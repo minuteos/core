@@ -256,6 +256,60 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_AsyncForLoopCounter_IsPlainLocalNotFramed()
+    {
+        // An await-free counter loop is single-state, so its counter never crosses
+        // a suspension and must stay a plain typed local - not `f.<slot>`, which
+        // would reference a nonexistent frame field (and there is no `f` at all in
+        // a frameless async method).
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public class W
+            {
+                public async Task<int> Leaf(int n) { return n; }
+                public async Task<int> Framed(int n)
+                {
+                    int acc = 0;
+                    for (int i = 0; i < 3; i++) { acc = acc + i; }
+                    int r = await Leaf(n);
+                    return acc + r;
+                }
+                public async Task<int> Frameless(int n)
+                {
+                    int acc = 0;
+                    for (int i = 0; i < n; i++) { acc = acc + i; }
+                    return acc;
+                }
+            }
+            """, "W.cs");
+
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("for (int i = 0; i < 3; i++)", cpp);   // framed method
+        Assert.Contains("for (int i = 0; i < n; i++)", cpp);   // frameless method
+        Assert.DoesNotContain("f.i = 0", cpp);                 // never force-framed
+    }
+
+    [Fact]
+    public void Transpile_ArrowBodiedTailSuspend_IsFrameless()
+    {
+        // `=> await Intrinsic()` is a tail suspend just like `{ await Intrinsic(); }`
+        // - no frame, a direct _ASYNC_RES. Previously only the block form was
+        // recognized, so the arrow form was needlessly framed.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class T
+            {
+                public async Task Wait() => await Async.DelayMs(5);
+            }
+            """, "T.cs");
+
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("return _ASYNC_RES(5, AsyncResult::DelayMilliseconds);", cpp);
+        Assert.DoesNotContain("__frame_T_Wait", cpp);   // no frame allocated
+    }
+
+    [Fact]
     public void Transpile_UsedParams_AreFramedAndSnapshottedInEntry()
     {
         var result = _transpiler.Transpile("""

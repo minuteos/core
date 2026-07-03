@@ -470,11 +470,20 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         else if (shape == AsyncShape.TailSuspend)
         {
-            var body = method.Body!;
-            for (int i = 0; i < body.Statements.Count - 1; i++)
-                GenerateStatement(body.Statements[i]);
-            var inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)
-                ((ExpressionStatementSyntax)body.Statements[^1]).Expression).Expression;
+            // Leading statements (if any) run first; an arrow body has none. The
+            // tail await is the last statement's expression, or the arrow body.
+            InvocationExpressionSyntax inv;
+            if (method.Body is { } body)
+            {
+                for (int i = 0; i < body.Statements.Count - 1; i++)
+                    GenerateStatement(body.Statements[i]);
+                inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)
+                    ((ExpressionStatementSyntax)body.Statements[^1]).Expression).Expression;
+            }
+            else
+            {
+                inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)method.ExpressionBody!.Expression).Expression;
+            }
             var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
             var arg = inv.ArgumentList.Arguments.Count > 0
                 ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression)
@@ -1341,12 +1350,27 @@ class CppImplementationGenerator : CppCodeGenerator
         }
     }
 
-    // A framed loop counter is assigned (no type) since it lives in the frame.
+    // For a base-generated (await-free) loop inside an async body, a counter that
+    // lives in the frame is assigned (no type); a non-framed counter - the usual
+    // case, since an await-free loop is single-state so its counter never crosses
+    // a suspension - is a plain typed local. Gating on _frameLocals mirrors
+    // EmitForInit/GenerateLocalDeclaration; force-framing every counter emitted
+    // `f.<slot>` for a field that does not exist (and had no `f` at all in a
+    // frameless method).
     protected override string ForInit(ForStatementSyntax forStmt)
     {
-        if (_inAsync && forStmt.Declaration != null)
-            return string.Join(", ", forStmt.Declaration.Variables.Select(v =>
-                $"f.{Slot(_model.GetDeclaredSymbol(v)!)}" + (v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "")));
+        if (_inAsync && forStmt.Declaration is { } decl)
+        {
+            var type = decl.Type.IsVar ? "auto" : MapType(decl.Type);
+            return string.Join(", ", decl.Variables.Select(v =>
+            {
+                var sym = _model.GetDeclaredSymbol(v);
+                var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
+                return sym != null && _frameLocals.Contains(sym)
+                    ? $"f.{Slot(sym)}{init}"
+                    : $"{type} {v.Identifier.Text}{init}";
+            }));
+        }
         return base.ForInit(forStmt);
     }
 

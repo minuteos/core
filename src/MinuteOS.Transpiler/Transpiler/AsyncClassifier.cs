@@ -46,16 +46,24 @@ static class AsyncClassifier
             return AllForwardsFrameless(method, model, options) ? AsyncShape.Forward : AsyncShape.Framed;
         }
 
-        // A single suspend-intrinsic await that is the whole last statement (a void
-        // `await Delay(...);`) needs nothing after it, so no frame is required.
-        if (awaits.Count == 1
-            && method.Body is { Statements.Count: > 0 } body
-            && body.Statements[^1] is ExpressionStatementSyntax
-               { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv } }
+        // A single suspend-intrinsic await in tail position needs nothing after it,
+        // so no frame is required. Two spellings reach here: a void
+        // `await Delay(...);` as the last statement, and an arrow body
+        // `=> await Delay(...)`.
+        if (awaits.Count == 1 && SoleTailAwait(method) is InvocationExpressionSyntax inv
             && IsSuspendIntrinsic(inv, model, options))
             return AsyncShape.TailSuspend;
 
         return AsyncShape.Framed;
+    }
+
+    // The invocation of the single await that forms the method's tail (last
+    // statement or arrow body), or null if the await is not in tail position.
+    private static InvocationExpressionSyntax? SoleTailAwait(MethodDeclarationSyntax method)
+    {
+        ExpressionSyntax? tail = method.ExpressionBody?.Expression
+            ?? (method.Body is { Statements: [.., ExpressionStatementSyntax last] } ? last.Expression : null);
+        return tail is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv } ? inv : null;
     }
 
     // Every returned task in a bare Task-returning method can be forwarded without a
@@ -68,8 +76,12 @@ static class AsyncClassifier
             {
                 if (IsSuspendIntrinsic(inv, model, options)) continue;
                 if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" }) continue;
-                if (m.DeclaringSyntaxReferences.Length > 0) continue;   // transpiled child
                 if (IsAsyncOnce(m)) continue;                            // AsyncFrame& native: caller passthrough
+                // A [CppName] stub is a native entity even though it has C# syntax;
+                // only a genuinely transpiled child forwards without a frame. This
+                // must agree with IsTranspiledCallee in the emitter.
+                if (MemberMarkers.CppName(m) == null && MemberMarkers.CppName(m.ContainingType) == null
+                    && m.DeclaringSyntaxReferences.Length > 0) continue;   // transpiled child
                 return false;                                            // full-frame native child
             }
             // Task.CompletedTask and anything unrecognized stay on the frameless path
