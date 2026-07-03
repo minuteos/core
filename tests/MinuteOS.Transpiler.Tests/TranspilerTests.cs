@@ -337,6 +337,49 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_HeaderGeneration_EdgeCases()
+    {
+        var result = _transpiler.Transpile("""
+            namespace n;
+            public class Base { public int X; }
+            public class Derived : n.Base { }
+            public class Ring<T>
+            {
+                private T head = default!;
+                public T Head { get { return head; } set { head = value; } }
+                public static bool operator ==(Ring<T> a, Ring<T> b) { var r = true; return r; }
+                public static bool operator !=(Ring<T> a, Ring<T> b) => !(a == b);
+            }
+            public class Box { public static int Count { get => _c; set { _c = value; } } private static int _c; }
+            """, "N.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        // base clause goes through the type mapper - no raw dotted C# name
+        Assert.Contains("class Derived : public Base", header);
+        Assert.DoesNotContain("n.Base", header);
+        // statement-bodied property + operator in a class template are defined inline
+        // (a template member cannot be split to the .cpp)
+        Assert.Contains("T Head() const", header);
+        Assert.Contains("return head;", header);
+        Assert.Contains("friend bool operator==(Ring<T> a, Ring<T> b)", header);
+        // a static property's block-bodied setter keeps `static`
+        Assert.Contains("static void Count(int value)", header);
+    }
+
+    [Fact]
+    public void Transpile_NonConstexprStaticArrayTable_FailsHard()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class T
+            {
+                static readonly int[] Table = { 1, 2, 3 };
+                public int F() => Table[0];
+            }
+            """, "T.cs"));
+        Assert.Contains("[Constexpr]", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_PatternSwitchLabel_FailsHard()
     {
         // A `case ... when` / pattern label has no C++ switch equivalent; silently

@@ -106,7 +106,8 @@ class CppTypeMapper
                 "Dictionary" => $"/* TODO: Dictionary<{string.Join(", ", args)}> */",
                 "Action" => $"Delegate<void, {string.Join(", ", args)}>",
                 "Func" => $"Delegate<{args.Last()}{(args.Length > 1 ? ", " + string.Join(", ", args.Take(args.Length - 1)) : "")}>",
-                _ => $"{name}<{string.Join(", ", args)}>",
+                // qualify a nested generic with its containers, like the non-generic path
+                _ => $"{Qualify(named, name)}<{string.Join(", ", args)}>",
             };
         }
 
@@ -117,10 +118,15 @@ class CppTypeMapper
 
         // A nested type is qualified with its containers so references from
         // outside (frame structs at namespace scope) resolve.
-        var qualified = named.Name;
+        return Qualify(named, named.Name);
+    }
+
+    // Prepends the enclosing-type chain (Outer::Inner) to a mapped type name.
+    private static string Qualify(INamedTypeSymbol named, string name)
+    {
         for (var c = named.ContainingType; c != null; c = c.ContainingType)
-            qualified = $"{c.Name}::{qualified}";
-        return qualified;
+            name = $"{c.Name}::{name}";
+        return name;
     }
 
     private string MapArray(string elementCpp)

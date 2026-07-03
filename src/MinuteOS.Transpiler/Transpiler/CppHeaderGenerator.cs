@@ -154,7 +154,7 @@ class CppHeaderGenerator
                 decls.Add($"{TemplatePrefix(c.TypeParameterList)}class {c.Identifier.Text};");
             else if (m is StructDeclarationSyntax st && !MemberMarkers.IsNativeStub(st, _model)
                 && !MemberMarkers.IsException(st, _model))
-                decls.Add($"struct {st.Identifier.Text};");
+                decls.Add($"{TemplatePrefix(st.TypeParameterList)}struct {st.Identifier.Text};");
         }
         if (decls.Count < 2) return;   // nothing can be out of order
         foreach (var d in decls) WriteLine(d);
@@ -176,7 +176,9 @@ class CppHeaderGenerator
 
         WriteXmlDocComment(cls);
 
-        var baseTypes = cls.BaseList?.Types.Select(t => t.ToString()).ToList() ?? new();
+        // Base names go through the type mapper - a raw C# name would leak dotted
+        // namespaces, generic arguments, and [CppName] remaps into the base clause.
+        var baseTypes = cls.BaseList?.Types.Select(t => MapType(t.Type)).ToList() ?? new();
         var baseClause = baseTypes.Count > 0
             ? " : " + string.Join(", ", baseTypes.Select(b => $"public {b}"))
             : "";
@@ -272,18 +274,25 @@ class CppHeaderGenerator
         // A struct template: all members are defined inline in the header.
         var outerGeneric = _inGenericType;
         _inGenericType = outerGeneric || str.TypeParameterList != null;
+        // Thread the enclosing-type qualification so a nested struct's out-of-line
+        // members (packed wrappers) name Outer::Inner, and its own nested types
+        // resolve - the same discipline GenerateClass follows.
+        var qualifiedName = _outerClasses + str.Identifier.Text;
+        var outerSaved = _outerClasses;
+        _outerClasses = qualifiedName + "::";
 
         WriteLine($"{TemplatePrefix(str.TypeParameterList)}struct {str.Identifier.Text}");
         WriteLine("{");
         _indent++;
 
         foreach (var m in str.Members)
-            GenerateClassMember(m, str.Identifier.Text);
+            GenerateClassMember(m, qualifiedName);
 
         _indent--;
         WriteLine("};");
         _body.AppendLine();
         _inGenericType = outerGeneric;
+        _outerClasses = outerSaved;
     }
 
     private void GenerateEnum(EnumDeclarationSyntax en)
@@ -438,6 +447,14 @@ class CppHeaderGenerator
         // a token of a struct type) -> a C++ static constexpr data member.
         bool isConstexpr = HasModifier(field, SyntaxKind.ConstKeyword) || MemberMarkers.IsConstexpr(field, _model);
 
+        // A C-array table (`T x[] = {...}`) is only legal in-class as `static
+        // constexpr`; anything else would emit an ill-formed in-class initializer.
+        if (suffix == "[]" && !isConstexpr)
+            throw new TranspileException(
+                $"Array table '{field.Declaration.Variables[0].Identifier}' at " +
+                $"{field.GetLocation().GetLineSpan()} must be marked [Constexpr] (a C-array " +
+                "initializer is only valid on a static constexpr member)");
+
         foreach (var variable in field.Declaration.Variables)
         {
             var init = variable.Initializer != null
@@ -493,29 +510,28 @@ class CppHeaderGenerator
         {
             foreach (var accessor in prop.AccessorList.Accessors)
             {
-                if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+                var head = accessor.IsKind(SyntaxKind.GetAccessorDeclaration)
+                    ? $"{staticKw}{type} {prop.Identifier.Text}(){constKw}"
+                    : $"{staticKw}void {prop.Identifier.Text}({type} value)";
+                bool isGet = accessor.IsKind(SyntaxKind.GetAccessorDeclaration);
+
+                if (accessor.ExpressionBody != null)
                 {
-                    if (accessor.ExpressionBody != null)
-                    {
-                        var expr = TranslateExpression(accessor.ExpressionBody.Expression);
-                        WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw} {{ return {expr}; }}");
-                    }
-                    else
-                    {
-                        WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw};");
-                    }
+                    var expr = TranslateExpression(accessor.ExpressionBody.Expression);
+                    WriteLine(isGet ? $"{head} {{ return {expr}; }}" : $"{head} {{ {expr}; }}");
                 }
-                else if (accessor.IsKind(SyntaxKind.SetAccessorDeclaration))
+                else if (accessor.Body is { } body)
                 {
-                    if (accessor.ExpressionBody != null)
-                    {
-                        var expr = TranslateExpression(accessor.ExpressionBody.Expression);
-                        WriteLine($"{staticKw}void {prop.Identifier.Text}({type} value) {{ {expr}; }}");
-                    }
-                    else
-                    {
-                        WriteLine($"void {prop.Identifier.Text}({type} value);");
-                    }
+                    // A statement-bodied accessor is defined out-of-line in the .cpp -
+                    // except in a class template, where it must be inline in the header
+                    // (the definition can never be emitted out-of-line). The setter
+                    // declaration also keeps `static` (H4).
+                    if (_inGenericType) EmitInlineBody(head, body);
+                    else WriteLine($"{head};");
+                }
+                else
+                {
+                    WriteLine($"{head};");
                 }
             }
         }
@@ -770,6 +786,9 @@ class CppHeaderGenerator
             WriteLine($"{kw} {ret} {name}({p}) {{ return {TranslateExpression(exprBody)}; }}");
         else if (body is { Statements.Count: 0 })
             WriteLine($"{kw} {ret} {name}({p}) {{ }}");
+        else if (body != null && _inGenericType)
+            // a statement-bodied operator in a class template must be defined inline
+            EmitInlineBody($"{kw} {ret} {name}({p})", body);
         else
             WriteLine($"{kw} {ret} {name}({p});");
     }
