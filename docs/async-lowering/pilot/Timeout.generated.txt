@@ -1,0 +1,74 @@
+===== Timeout.h =====
+/*
+ * Timeout.h
+ *
+ * Auto-generated from C# by cs-transpiler
+ */
+
+#pragma once
+
+#include <base/base.h>
+
+namespace kernel
+{
+class Timeout
+{
+public:
+    Timeout() { /* value = 0 */; }
+    bool IsInfinite() { return value == 0; }
+    bool IsAbsolute() { return value > MonoSignedMax; }
+    bool IsRelative() { return value <= MonoSignedMax; }
+    static Timeout Ticks(unsigned v) { return Timeout(v); }
+    static Timeout Absolute(unsigned instant) { return Timeout(instant | (MonoSignedMax + 1)); }
+    Timeout MakeAbsolute() { return MakeAbsoluteImpl(value); }
+    Timeout MakeAbsolute(unsigned relativeTo) { return MakeAbsoluteImpl(value, relativeTo); }
+    bool Elapsed() { return Relative() < 0; }
+    bool Pending() { return Pending(MonoClocks); }
+    bool Pending(unsigned at);
+    int Relative() { return Relative(MonoClocks); }
+    int Relative(unsigned to) { return IsRelative() ? (int)value : (int)((value - to) << 1) >> 1; }
+
+private:
+    unsigned value;
+    Timeout(unsigned v) { /* value = v */; }
+    static Timeout MakeAbsoluteImpl(unsigned v) { /* if (v == 0 || v > MonoSignedMax) { return new Timeout(v); } */ return MakeAbsoluteImpl(v, MonoClocks); }
+    static Timeout MakeAbsoluteImpl(unsigned v, unsigned relativeTo) { /* if (v == 0 || v > MonoSignedMax) { return new Timeout(v); } */ return Timeout((relativeTo + v) | (MonoSignedMax + 1)); }
+    static constexpr unsigned MonoSignedMax = 0x7FFFFFFF;
+    static unsigned MonoClocks() const { return 0; }
+};
+
+}
+
+===== Timeout.cpp =====
+/*
+ * Timeout.cpp
+ *
+ * Auto-generated from C# by cs-transpiler
+ */
+
+#include <Timeout.h>
+
+namespace kernel
+{
+
+bool Timeout::Pending(unsigned at)
+{
+    if (value == 0)
+    {
+        return false;
+    }
+    if (IsRelative())
+    {
+        value = (at + value) | (MonoSignedMax + 1);
+    }
+    if (Relative(at) < 0)
+    {
+        value = 0;
+        return false;
+    }
+    return true;
+}
+
+}
+
+

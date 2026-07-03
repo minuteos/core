@@ -1,0 +1,1320 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace MinuteOS.Transpiler;
+
+class CppImplementationGenerator : CppCodeGenerator
+{
+    private readonly TranspilerOptions _options;
+
+    // Async translation state: inside an async body, framed locals are referenced
+    // via 'f.'; everything else stays a plain C++ local or parameter.
+    private bool _inAsync;
+    private bool _framelessAsync;   // frameless specialization: returns emit Complete inline
+    private bool _forwardAsync;     // bare Task-returning forwarder: returns forward the task
+    private bool _bareTaskMethod;   // framed bare-Task method: `return <task>` is a return-await
+    private string? _packedReturnType;   // inside a packed impl: returns are packed
+    private ITypeSymbol? _packedReturnSymbol;
+    private int _packedReturnWords;
+    private HashSet<ISymbol> _frameLocals = new(SymbolEqualityComparer.Default);
+    private Dictionary<ISymbol, string> _frameSlot = new(SymbolEqualityComparer.Default);
+
+    // The frame field a framed variable lives in (a shared slot after coloring, or
+    // its own name before/without coloring).
+    private string Slot(ISymbol sym) => _frameSlot.TryGetValue(sym, out var n) ? n : sym.Name;
+
+    // Async CFG lowering state (see BuildStates).
+    private bool _planning;                 // pass 1: assign states + record refs, no emit
+    private bool _closed;                   // current state ended in a return/transition
+    private List<List<string>> _stateBodies = new();
+    private List<string>? _stateSink;       // when set, WriteLine routes here
+    private int _curState;
+    private Dictionary<ISymbol, HashSet<int>> _localStates = new(SymbolEqualityComparer.Default);
+    private readonly Stack<(int brk, int cont)> _loops = new();
+    private ExpressionSyntax? _exprBodyReturn;
+    private readonly StatementSyntax _exprBodyMarker = SyntaxFactory.EmptyStatement();
+
+    public CppImplementationGenerator(TranspilerOptions options, CppTypeMapper typeMapper, SemanticModel model)
+        : base(typeMapper, model, options.LineDirectives)
+    {
+        _options = options;
+    }
+
+    public string Generate(CompilationUnitSyntax root, string baseName, string? headerPath = null)
+    {
+        _sb.Clear();
+
+        var methods = new List<(string Ns, string ClassName, MethodDeclarationSyntax Method)>();
+        var ctors = new List<(string Ns, string ClassName, ConstructorDeclarationSyntax Ctor)>();
+        var properties = new List<(string Ns, string ClassName, PropertyDeclarationSyntax Prop)>();
+        var operators = new List<(string Ns, OperatorDeclarationSyntax Op)>();
+        var fields = new List<(string Ns, string ClassName, FieldDeclarationSyntax Field)>();
+        var exceptions = new List<(string Ns, string Name)>();
+
+        CollectImplementations(root.Members, "", "", methods, ctors, properties, operators, fields, exceptions);
+
+        if (methods.Count == 0 && ctors.Count == 0 && properties.Count == 0 && operators.Count == 0 && fields.Count == 0
+            && exceptions.Count == 0)
+            return "";
+
+        _sb.AppendLine("/*");
+        _sb.AppendLine($" * {baseName}.cpp");
+        _sb.AppendLine(" *");
+        _sb.AppendLine(" * Auto-generated from C# by minute-cs");
+        _sb.AppendLine(" */");
+        _sb.AppendLine();
+        _sb.AppendLine($"#include <{headerPath ?? baseName + ".h"}>");
+        if (methods.Any(m => AsyncClassifier.IsAsync(m.Method, _model)))
+            _sb.AppendLine("#include <kernel/async_transpiled.h>");
+        _sb.AppendLine();
+
+        // Emit definitions grouped per namespace, wrapped in a real namespace block
+        // so qualified names (Class::Method, anonymous frame structs) resolve and
+        // link against the rest of the native code. Definition order within a
+        // namespace stays ctors -> methods -> properties.
+        var namespaces = ctors.Select(c => c.Ns)
+            .Concat(methods.Select(m => m.Ns))
+            .Concat(operators.Select(o => o.Ns))
+            .Concat(properties.Select(p => p.Ns))
+            .Concat(fields.Select(f => f.Ns))
+            .Concat(exceptions.Select(e => e.Ns))
+            .Distinct().ToList();
+
+        foreach (var nsName in namespaces)
+        {
+            bool wrapped = !string.IsNullOrEmpty(nsName);
+            if (wrapped) { _sb.AppendLine($"namespace {nsName}"); _sb.AppendLine("{"); _sb.AppendLine(); }
+
+            foreach (var (_, name) in exceptions.Where(e => e.Ns == nsName))
+                _sb.AppendLine($"DEFINE_EXCEPTION({name});");
+            if (exceptions.Any(e => e.Ns == nsName)) _sb.AppendLine();
+
+            // static data member definitions (the header only declares them)
+            foreach (var (_, className, field) in fields.Where(f => f.Ns == nsName))
+            {
+                var ftype = MapType(field.Declaration.Type);
+                foreach (var v in field.Declaration.Variables)
+                {
+                    var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
+                    _sb.AppendLine($"{ftype} {className}::{v.Identifier.Text}{init};");
+                }
+                _sb.AppendLine();
+            }
+
+            foreach (var (_, className, ctor) in ctors.Where(c => c.Ns == nsName))
+                GenerateConstructorImpl(className, ctor);
+            foreach (var (_, className, method) in methods.Where(m => m.Ns == nsName))
+                GenerateMethodImpl(className, method);
+            foreach (var (_, op) in operators.Where(o => o.Ns == nsName))
+                GenerateOperatorImpl(op);
+            foreach (var (_, className, prop) in properties.Where(p => p.Ns == nsName))
+                GeneratePropertyImpl(className, prop);
+
+            if (wrapped) { _sb.AppendLine("}"); _sb.AppendLine(); }
+        }
+
+        return _sb.ToString();
+    }
+
+    private void CollectImplementations(
+        SyntaxList<MemberDeclarationSyntax> members,
+        string ns,
+        string prefix,
+        List<(string, string, MethodDeclarationSyntax)> methods,
+        List<(string, string, ConstructorDeclarationSyntax)> ctors,
+        List<(string, string, PropertyDeclarationSyntax)> properties,
+        List<(string, OperatorDeclarationSyntax)> operators,
+        List<(string, string, FieldDeclarationSyntax)> fields,
+        List<(string, string)> exceptions)
+    {
+        foreach (var member in members)
+        {
+            switch (member)
+            {
+                case NamespaceDeclarationSyntax nsDecl:
+                    CollectImplementations(nsDecl.Members, Join(ns, nsDecl.Name), prefix, methods, ctors, properties, operators, fields, exceptions);
+                    break;
+
+                case FileScopedNamespaceDeclarationSyntax nsDecl:
+                    CollectImplementations(nsDecl.Members, Join(ns, nsDecl.Name), prefix, methods, ctors, properties, operators, fields, exceptions);
+                    break;
+
+                case ClassDeclarationSyntax cls:
+                    // A class template defines all its members inline in the header.
+                    if (cls.TypeParameterList != null) break;
+                    // A [CppName] type is a native stub - referenced, never emitted.
+                    if (MemberMarkers.IsNativeStub(cls, _model)) break;
+                    if (MemberMarkers.IsException(cls, _model))
+                    {
+                        exceptions.Add((ns, cls.Identifier.Text));
+                        break;
+                    }
+                    var className = prefix + cls.Identifier.Text;
+                    foreach (var m in cls.Members)
+                    {
+                        switch (m)
+                        {
+                            // A suspend-intrinsic definition or a [CppName]/[AsyncOnce]
+                            // stub is a native primitive - not transpiled.
+                            case MethodDeclarationSyntax method when AsyncClassifier.IsIntrinsicDefinition(method, _model, _options)
+                                || MemberMarkers.IsNativeStub(method, _model):
+                                break;
+
+                            // Async methods (incl. bare Task-returning forwarders) always go
+                            // to the .cpp, regardless of size.
+                            case MethodDeclarationSyntax method when AsyncClassifier.IsAsync(method, _model) && (method.Body != null || method.ExpressionBody != null):
+                                methods.Add((ns, className, method));
+                                break;
+
+                            // Any statement body goes to the .cpp (the full translator);
+                            // only expression-bodied / empty members are inlined in the header.
+                            // Members marked [Inline]/[Constexpr] - and generic methods
+                            // (templates) - are emitted with their full body in the
+                            // header, so they are skipped here.
+                            case MethodDeclarationSyntax method when method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model):
+                                methods.Add((ns, className, method));
+                                break;
+
+                            case ConstructorDeclarationSyntax ctor when ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model):
+                                ctors.Add((ns, className, ctor));
+                                break;
+
+                            // Operators are free friend functions; statement bodies go to the .cpp.
+                            case OperatorDeclarationSyntax op when op.Body is { Statements.Count: > 0 }:
+                                operators.Add((ns, op));
+                                break;
+
+                            case PropertyDeclarationSyntax prop when HasNonTrivialAccessor(prop):
+                                properties.Add((ns, className, prop));
+                                break;
+
+                            // a static data member needs an out-of-line definition
+                            // (const/[Constexpr] members are inline in the header)
+                            case FieldDeclarationSyntax field when HasModifier(field, SyntaxKind.StaticKeyword)
+                                && !HasModifier(field, SyntaxKind.ConstKeyword)
+                                && !MemberMarkers.IsConstexpr(field, _model)
+                                && !MemberMarkers.IsNativeStub(field, _model):
+                                fields.Add((ns, className, field));
+                                break;
+
+                            case ClassDeclarationSyntax nested:
+                                CollectImplementations(new SyntaxList<MemberDeclarationSyntax>(new[] { nested }),
+                                    ns, className + "::", methods, ctors, properties, operators, fields, exceptions);
+                                break;
+                        }
+                    }
+                    break;
+
+                case StructDeclarationSyntax str:
+                    if (MemberMarkers.IsNativeStub(str, _model)) break;
+                    if (MemberMarkers.IsException(str, _model))
+                    {
+                        exceptions.Add((ns, str.Identifier.Text));
+                        break;
+                    }
+                    var structName = prefix + str.Identifier.Text;
+                    foreach (var m in str.Members)
+                    {
+                        if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model))
+                            methods.Add((ns, structName, method));
+                        else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
+                            ctors.Add((ns, structName, ctor));
+                    }
+                    break;
+            }
+        }
+    }
+
+    // Accumulates a C++ namespace path, mapping C# dotted names to ::.
+    private static string Join(string outer, NameSyntax inner)
+    {
+        var name = inner.ToString().Replace(".", "::");
+        return string.IsNullOrEmpty(outer) ? name : $"{outer}::{name}";
+    }
+
+    private void GenerateMethodImpl(string className, MethodDeclarationSyntax method)
+    {
+        if (AsyncClassifier.IsAsync(method, _model))
+        {
+            GenerateAsyncMethodImpl(className, method);
+            return;
+        }
+
+        // [Operator("op")] escape hatch: a free friend operator, not a Class::method.
+        if (MemberMarkers.OperatorToken(method, _model) is string op)
+        {
+            ResetLineDirective();
+            EmitLineDirective(method);
+            WriteLine($"{MapType(method.ReturnType)} operator{op}({GenerateParameterList(method.ParameterList)})");
+            WriteLine("{");
+            _indent++;
+            _inFreeFunction = true;
+            if (method.Body != null) GenerateBlock(method.Body);
+            _inFreeFunction = false;
+            _indent--;
+            WriteLine("}");
+            _sb.AppendLine();
+            return;
+        }
+
+        var ret = MapType(method.ReturnType);
+        var parms = GenerateParameterList(method.ParameterList);
+        var constSuffix = MemberMarkers.IsConst(method, _model) ? " const" : "";
+        // The packed split: this is the private impl half; returns are packed.
+        int? packedWords = method.ReturnType is NullableTypeSyntax ? null
+            : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
+        var name = packedWords is int ? $"_{method.Identifier.Text}_impl" : method.Identifier.Text;
+        var retDecl = packedWords is int w ? $"Packed<{ret}, {w} * sizeof(intptr_t)>" : ret;
+        _packedReturnType = packedWords is int ? ret : null;
+        _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
+        _packedReturnWords = packedWords ?? 0;
+        ResetLineDirective();
+        EmitLineDirective(method);
+        WriteLine($"{retDecl} {className}::{name}({parms}){constSuffix}");
+        WriteLine("{");
+        _indent++;
+        if (method.Body != null)
+            GenerateBlock(method.Body);
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+        _packedReturnType = null;
+    }
+
+    // Emits the validated direct-resume coroutine lowering (see docs/async-lowering).
+    // A transpiled function presents the async_once-style signature (AsyncFrame&),
+    // so a caller binds it with contAfter==true and resumes via next2 - arguments
+    // are evaluated exactly once, for any caller (transpiled or native). The
+    // function owns its frame, registers its resume on the task when it suspends,
+    // and trampolines to its caller on completion via AsyncResult::Continue.
+    //
+    // Three pieces per method: the public entry (allocates and seeds the frame,
+    // runs the body from state 0), a body state machine (the for(;;) switch), and a
+    // static step thunk installed as the spec's resume (recovers the state from
+    // cont and, for instance methods, the object from the frame).
+    private void GenerateAsyncMethodImpl(string className, MethodDeclarationSyntax method)
+    {
+        // A method that needs no persistent state runs frameless - no pool allocation,
+        // no state machine, no step thunk (the MCU-relevant `once` win).
+        var shape = AsyncClassifier.Classify(method, _model, _options);
+        if (shape != AsyncShape.Framed)
+        {
+            GenerateFramelessAsyncImpl(className, method, shape);
+            return;
+        }
+
+        var name = method.Identifier.Text;
+        var frameType = $"__frame_{className.Replace("::", "_")}_{name}";
+        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        var bodyFn = $"_{name}_body";
+        var stepFn = $"_{name}_step";
+
+        _inAsync = true;
+        // A framed bare-Task method (a forwarder to a native child): its `return <task>`
+        // statements are lowered as return-awaits.
+        _bareTaskMethod = !HasModifier(method, SyntaxKind.AsyncKeyword);
+
+        // Pass 1 - plan: walk the control-flow into states and record, per local,
+        // which states reference it. A local referenced in >= 2 states cannot live
+        // in a single case scope, so it must be framed; one confined to a single
+        // state stays a plain C++ local. A parameter is framed whenever it is used
+        // at all: the body state machine runs in a separate function with no access
+        // to the entry's arguments, so any used parameter is snapshotted into the
+        // frame by the entry.
+        _planning = true;
+        _localStates = new(SymbolEqualityComparer.Default);
+        BuildStates(method);
+        _planning = false;
+
+        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var (sym, states) in _localStates)
+            if (states.Count >= (sym is IParameterSymbol ? 1 : 2))
+                _frameLocals.Add(sym);
+
+        // Pass 2a - emit with each variable in its own named slot, to build the CFG
+        // that slot coloring reads (successor edges + per-state reads/writes).
+        _frameSlot = new(SymbolEqualityComparer.Default);
+        BuildStates(method);
+
+        // Slot coloring: framed variables of the same type whose live ranges never
+        // overlap share one frame slot.
+        var frameDecls = ComputeFrameSlots(method);
+
+        // Pass 2b - re-emit with the assigned (possibly shared) slot names.
+        BuildStates(method);
+        _stateSink = null;
+
+        _inAsync = false;
+        _bareTaskMethod = false;
+
+        // Frame struct (file-local to the .cpp). Header, then the caller frame and
+        // the suspended flag (used by the completion trampoline), then - for an
+        // instance method - the object (so the static step thunk can recover it),
+        // then framed variables. The state lives in the AsyncFrame cont slot (opaque
+        // to the scheduler), so it needs no word of its own.
+        var selfDecl = isStatic ? "" : $" {className}* __self;";
+        var extra = frameDecls.Count > 0 ? " " + string.Join(" ", frameDecls.Select(d => d + ";")) : "";
+        WriteLine($"namespace {{ struct {frameType} {{ AsyncFrame __async; AsyncFrame* __caller; bool __suspended;{selfDecl}{extra} }}; }}");
+        _sb.AppendLine();
+
+        // Body state machine. __state arrives as 0 from the entry, or the persisted
+        // resume state from the step thunk.
+        ResetLineDirective();
+        EmitLineDirective(method);
+        WriteLine($"async_res_t {className}::{bodyFn}(AsyncFrame* __base, int __state)");
+        WriteLine("{");
+        _indent++;
+        WriteLine($"[[maybe_unused]] {frameType}& f = *({frameType}*)__base;");
+        WriteLine("for (;;)");
+        WriteLine("{");
+        _indent++;
+        WriteLine("switch (__state)");
+        WriteLine("{");
+        for (int i = 0; i < _stateBodies.Count; i++)
+        {
+            WriteLine($"case {i}:");
+            WriteLine("{");
+            _indent++;
+            foreach (var line in _stateBodies[i])
+                WriteLine(line);
+            _indent--;
+            WriteLine("}");
+        }
+        WriteLine("}");   // switch
+        _indent--;
+        WriteLine("}");   // for
+        _indent--;
+        WriteLine("}");   // body
+        _sb.AppendLine();
+
+        // Step thunk: the spec's resume entry. Recovers the state from cont and (for
+        // instance methods) the object from the frame, then runs the body.
+        var dispatch = isStatic
+            ? $"{bodyFn}(__base, (int)(intptr_t)__base->cont)"
+            : $"(({frameType}*)__base)->__self->{bodyFn}(__base, (int)(intptr_t)__base->cont)";
+        WriteLine($"async_res_t {className}::{stepFn}(AsyncFrame* __base) {{ return {dispatch}; }}");
+        WriteLine($"static const AsyncSpec {frameType}_spec = {{ MemPoolGet<{frameType}>(), sizeof({frameType}), nullptr, &_async_epilog, &{className}::{stepFn} }};");
+        _sb.AppendLine();
+
+        // Public entry: async_res_t M(AsyncFrame&, args). Allocates and seeds the
+        // frame, snapshots used parameters, runs the body from state 0.
+        var entryParms = GenerateParameterList(method.ParameterList);
+        var entrySig = string.IsNullOrEmpty(entryParms)
+            ? "AsyncFrame& __caller"
+            : $"AsyncFrame& __caller, {entryParms}";
+        ResetLineDirective();
+        EmitLineDirective(method);
+        WriteLine($"async_res_t {className}::{name}({entrySig})");
+        WriteLine("{");
+        _indent++;
+        WriteLine($"auto* __f = ({frameType}*){frameType}_spec.pool->Alloc();");
+        WriteLine($"__f->__async.spec = &{frameType}_spec;");
+        WriteLine("__f->__caller = &__caller;");
+        WriteLine("__f->__suspended = false;");
+        if (!isStatic) WriteLine("__f->__self = this;");
+        foreach (var p in method.ParameterList.Parameters)
+            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
+            {
+                if (_typeMapper.MapType(ps.Type) == "va_list")
+                    WriteLine($"va_copy(__f->{Slot(ps)}, {ps.Name});");
+                else
+                    WriteLine($"__f->{Slot(ps)} = {ps.Name};");
+            }
+        WriteLine($"return {bodyFn}(&__f->__async, 0);");
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+    }
+
+    // Frameless async: the entry runs the body directly (no frame, no state machine).
+    // No-suspend returns Complete inline; a tail suspend returns the wait directly, and
+    // the caller's next2 continuation completes it on resume.
+    private void GenerateFramelessAsyncImpl(string className, MethodDeclarationSyntax method, AsyncShape shape)
+    {
+        _inAsync = true;
+        _framelessAsync = true;
+        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+
+        var entryParms = GenerateParameterList(method.ParameterList);
+        // A forwarder passes its caller frame through, so it names the parameter.
+        var callerParam = shape == AsyncShape.Forward ? "AsyncFrame& __caller" : "AsyncFrame&";
+        var sig = string.IsNullOrEmpty(entryParms) ? callerParam : $"{callerParam}, {entryParms}";
+        ResetLineDirective();
+        EmitLineDirective(method);
+        WriteLine($"async_res_t {className}::{method.Identifier.Text}({sig})");
+        WriteLine("{");
+        _indent++;
+
+        if (shape == AsyncShape.Forward)
+        {
+            _forwardAsync = true;
+            if (method.ExpressionBody != null)
+                WriteLine(ForwardReturn(method.ExpressionBody.Expression));
+            else if (method.Body != null)
+                GenerateBlock(method.Body);
+            _forwardAsync = false;
+        }
+        else if (shape == AsyncShape.TailSuspend)
+        {
+            var body = method.Body!;
+            for (int i = 0; i < body.Statements.Count - 1; i++)
+                GenerateStatement(body.Statements[i]);
+            var inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)
+                ((ExpressionStatementSyntax)body.Statements[^1]).Expression).Expression;
+            var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
+            var arg = inv.ArgumentList.Arguments.Count > 0
+                ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression)
+                : "0";
+            WriteLine($"return _ASYNC_RES({arg}, AsyncResult::{kind});");
+        }
+        else if (method.ExpressionBody != null)
+        {
+            WriteLine($"return _ASYNC_RES((intptr_t)({TranslateExpression(method.ExpressionBody.Expression)}), AsyncResult::Complete);");
+        }
+        else
+        {
+            if (method.Body != null) GenerateBlock(method.Body);
+            if (method.Body?.Statements.LastOrDefault() is not (ReturnStatementSyntax or ThrowStatementSyntax))
+                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
+        }
+
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+        _framelessAsync = false;
+        _inAsync = false;
+    }
+
+    // Translates `return <task>;` in a bare Task-returning method into a frameless
+    // forward: a transpiled child is called with our caller frame passed through, a
+    // suspend intrinsic returns its wait, and a completed-task factory returns Complete.
+    private string ForwardReturn(ExpressionSyntax expr)
+    {
+        if (expr is InvocationExpressionSyntax inv && _model.GetSymbolInfo(inv).Symbol is IMethodSymbol m)
+        {
+            if (AsyncClassifier.IsSuspendIntrinsic(inv, _model, _options))
+            {
+                var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
+                var a = inv.ArgumentList.Arguments.Count > 0
+                    ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression) : "0";
+                return $"return _ASYNC_RES({a}, AsyncResult::{kind});";
+            }
+            if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
+                return $"return _ASYNC_RES((intptr_t)({TranslateExpression(inv.ArgumentList.Arguments[0].Expression)}), AsyncResult::Complete);";
+            // A transpiled async child (source-defined) or a native async_once share
+            // the AsyncFrame& ABI: pass the caller frame straight through, so the
+            // child links directly to the original caller.
+            if (AsyncClassifier.IsAsyncOnce(m)
+                || (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask")))
+            {
+                var callee = TranslateAwaitCallee(inv.Expression);
+                var args = inv.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
+                return $"return {callee}({string.Join(", ", new[] { "__caller" }.Concat(args))});";
+            }
+        }
+        if (_model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
+            return "return _ASYNC_RES(0, AsyncResult::Complete);";
+
+        throw new TranspileException(
+            $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
+            + "method must forward to an async method, a suspend intrinsic, or Task.FromResult/CompletedTask");
+    }
+
+    // Assigns each framed variable to a frame slot, sharing a slot between same-typed
+    // variables whose live ranges never overlap (interference-graph coloring over the
+    // state CFG). Fills _frameSlot and returns the frame field declarations.
+    private List<string> ComputeFrameSlots(MethodDeclarationSyntax method)
+    {
+        // Framed variables in declaration order (params, then locals), with C++ type.
+        var vars = new List<(ISymbol sym, string name, string type)>();
+        foreach (var p in method.ParameterList.Parameters)
+            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
+                vars.Add((ps, ps.Name, MemberMarkers.CppTypeOf(p, _model) ?? _typeMapper.MapType(ps.Type)));
+        if (method.Body != null)
+            foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+                if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l))
+                    vars.Add((l, l.Name, _typeMapper.MapType(l.Type)));
+
+        _frameSlot = new(SymbolEqualityComparer.Default);
+        if (vars.Count == 0) return new();
+
+        var names = vars.Select(v => v.name).ToHashSet();
+        int n = _stateBodies.Count;
+
+        // Extract the CFG (successor edges) and per-state reads/writes from the state
+        // bodies emitted by pass 2a.
+        var succ = new List<HashSet<int>>();
+        var reads = new List<HashSet<string>>();
+        var writes = new List<HashSet<string>>();
+        var refs = new List<HashSet<string>>();
+        for (int s = 0; s < n; s++)
+        {
+            succ.Add(new()); reads.Add(new()); writes.Add(new()); refs.Add(new());
+            foreach (var line in _stateBodies[s])
+            {
+                if (line.StartsWith("#line")) continue;
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"__state = (\d+)|\(intptr_t\)(\d+)"))
+                    succ[s].Add(int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value));
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"f\.(\w+)"))
+                {
+                    var name = m.Groups[1].Value;
+                    if (!names.Contains(name)) continue;
+                    refs[s].Add(name);
+                    if (line.Substring(m.Index + m.Length).StartsWith(" = ")) writes[s].Add(name);
+                    else reads[s].Add(name);
+                }
+            }
+        }
+
+        // Backward liveness fixpoint.
+        var liveIn = new List<HashSet<string>>();
+        var liveOut = new List<HashSet<string>>();
+        for (int s = 0; s < n; s++) { liveIn.Add(new()); liveOut.Add(new()); }
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (int s = 0; s < n; s++)
+            {
+                var outSet = new HashSet<string>();
+                foreach (var t in succ[s]) outSet.UnionWith(liveIn[t]);
+                var inSet = new HashSet<string>(reads[s]);
+                foreach (var v in outSet) if (!writes[s].Contains(v)) inSet.Add(v);
+                if (!outSet.SetEquals(liveOut[s])) { liveOut[s] = outSet; changed = true; }
+                if (!inSet.SetEquals(liveIn[s])) { liveIn[s] = inSet; changed = true; }
+            }
+        }
+
+        // Interference: two variables conflict if simultaneously live at a state
+        // boundary, or both referenced in a state (a conservative catch for overlap
+        // within a multi-statement state).
+        var conflict = names.ToDictionary(x => x, _ => new HashSet<string>());
+        void Mark(IEnumerable<string> set)
+        {
+            var list = set.ToList();
+            for (int i = 0; i < list.Count; i++)
+                for (int j = i + 1; j < list.Count; j++)
+                { conflict[list[i]].Add(list[j]); conflict[list[j]].Add(list[i]); }
+        }
+        for (int s = 0; s < n; s++) { Mark(liveIn[s]); Mark(liveOut[s]); Mark(refs[s]); }
+
+        // Greedy coloring: reuse the first same-typed slot with no conflicting member.
+        var slots = new List<(string type, List<string> members)>();
+        foreach (var (sym, name, type) in vars)
+        {
+            int chosen = -1;
+            for (int i = 0; i < slots.Count; i++)
+                if (slots[i].type == type && !slots[i].members.Any(conflict[name].Contains))
+                { chosen = i; break; }
+            if (chosen < 0) { slots.Add((type, new())); chosen = slots.Count - 1; }
+            slots[chosen].members.Add(name);
+        }
+
+        // A shared slot is named after the variables it merges; a private slot keeps
+        // the variable name. (Emitted on one struct line, so no trailing ; or comment.)
+        var decls = new List<string>();
+        var nameToSym = vars.ToDictionary(v => v.name, v => v.sym);
+        foreach (var (type, members) in slots)
+        {
+            var field = members.Count == 1 ? members[0] : "_" + string.Join("_", members);
+            foreach (var mem in members) _frameSlot[nameToSym[mem]] = field;
+            decls.Add($"{type} {field}");
+        }
+        return decls;
+    }
+
+    // ===== Async control-flow lowering (CFG -> states) =====
+    // The same walk runs twice: once with _planning=true to allocate states and
+    // record which states each local is referenced in, then again to emit. Both
+    // passes allocate states in the same order, so state numbers match.
+
+    private void BuildStates(MethodDeclarationSyntax method)
+    {
+        _stateBodies = new();
+        _loops.Clear();
+        SwitchTo(NewState());   // state 0
+
+        // Used parameters are snapshotted into the frame by the entry, not here, so
+        // the body needs no parameter handling - references to framed parameters go
+        // through the frame like any other framed symbol.
+
+        if (method.Body != null)
+            EmitStmts(method.Body.Statements);
+        else if (method.ExpressionBody != null)
+            EmitStatement(SyntaxFactoryReturn(method.ExpressionBody.Expression));
+
+        if (!_closed)
+            Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+    }
+
+    // Expression-bodied async: handle its single expression as a return.
+    private StatementSyntax SyntaxFactoryReturn(ExpressionSyntax expr)
+    {
+        // The expression stays in the original tree; we only need to route it
+        // through the await/return handling, which reads the expression directly.
+        _exprBodyReturn = expr;
+        return _exprBodyMarker;
+    }
+
+    private int NewState()
+    {
+        _stateBodies.Add(new List<string>());
+        return _stateBodies.Count - 1;
+    }
+
+    private void SwitchTo(int state)
+    {
+        _curState = state;
+        _stateSink = _stateBodies[state];
+        _closed = false;
+        ResetLineDirective();
+    }
+
+    private void Emit(string line) => _stateSink!.Add(line);
+    private void Close(string line) { _stateSink!.Add(line); _closed = true; }
+
+    private void EmitStmts(IEnumerable<StatementSyntax> stmts)
+    {
+        foreach (var s in stmts)
+            EmitStatement(s);
+    }
+
+    private void EmitStatement(StatementSyntax stmt)
+    {
+        // The synthetic marker for an expression body.
+        if (ReferenceEquals(stmt, _exprBodyMarker))
+        {
+            EmitReturnExpr(_exprBodyReturn!);
+            return;
+        }
+
+        // In a bare-Task method every `return <task>` is lowered as a return-await.
+        if (_bareTaskMethod && stmt is ReturnStatementSyntax { Expression: { } re })
+        {
+            EmitReturnExpr(re);
+            return;
+        }
+
+        // Await-free statements (including await-free control flow) are emitted as
+        // ordinary C++ within the current state.
+        if (!StatementContainsAwait(stmt))
+        {
+            if (_planning) RecordRefs(stmt, _curState);
+            else GenerateStatement(stmt);
+            if (stmt is ReturnStatementSyntax or ThrowStatementSyntax) _closed = true;
+            return;
+        }
+
+        switch (stmt)
+        {
+            case BlockSyntax b: EmitStmts(b.Statements); return;
+            case IfStatementSyntax i: EmitIf(i); return;
+            case WhileStatementSyntax w: EmitWhile(w); return;
+            case DoStatementSyntax d: EmitDo(d); return;
+            case ForStatementSyntax fr: EmitFor(fr); return;
+            case ReturnStatementSyntax { Expression: AwaitExpressionSyntax } r: EmitReturnExpr(r.Expression!); return;
+            default:
+                if (GetAwaitShape(stmt) != null) { EmitAwait(stmt); return; }
+                throw new TranspileException(
+                    $"await in this position is not supported by the frame lowering at {stmt.GetLocation().GetLineSpan()}");
+        }
+    }
+
+    private void EmitReturnExpr(ExpressionSyntax expr)
+    {
+        if (expr is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax awInv })
+        {
+            EmitAwaitInvocation(awInv, AwaitKind.Return, lhs: null, declLocal: null);
+            return;
+        }
+        // In a framed bare-Task method, `return <task>` is lowered like `return await`:
+        // a completed-task factory completes with the value, an async child is awaited.
+        if (_bareTaskMethod && expr is InvocationExpressionSyntax bi && _model.GetSymbolInfo(bi).Symbol is IMethodSymbol bm)
+        {
+            if (bm is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
+            {
+                var v = bi.ArgumentList.Arguments[0].Expression;
+                if (_planning) RecordRefs(v, _curState);
+                else Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(v)}));");
+                _closed = true;
+                return;
+            }
+            EmitAwaitInvocation(bi, AwaitKind.Return, lhs: null, declLocal: null);
+            return;
+        }
+        if (_bareTaskMethod && _model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
+        {
+            if (!_planning) Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+            _closed = true;
+            return;
+        }
+        if (_planning) RecordRefs(expr, _curState);
+        else Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(expr)}));");
+        _closed = true;
+    }
+
+    private void EmitIf(IfStatementSyntax stmt)
+    {
+        GuardNoAwaitInExpr(stmt.Condition);
+        int thenEntry = NewState();
+        int elseEntry = stmt.Else != null ? NewState() : -1;
+        int join = NewState();
+
+        if (_planning) RecordRefs(stmt.Condition, _curState);
+        else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {thenEntry}; }} else {{ __state = {(elseEntry >= 0 ? elseEntry : join)}; }} continue;");
+
+        SwitchTo(thenEntry);
+        EmitStatement(stmt.Statement);
+        if (!_closed) Close($"__state = {join}; continue;");
+
+        if (elseEntry >= 0)
+        {
+            SwitchTo(elseEntry);
+            EmitStatement(stmt.Else!.Statement);
+            if (!_closed) Close($"__state = {join}; continue;");
+        }
+
+        SwitchTo(join);
+    }
+
+    private void EmitWhile(WhileStatementSyntax stmt)
+    {
+        GuardNoAwaitInExpr(stmt.Condition);
+        int header = NewState(), body = NewState(), after = NewState();
+        Close($"__state = {header}; continue;");
+
+        SwitchTo(header);
+        if (_planning) RecordRefs(stmt.Condition, _curState);
+        else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+
+        SwitchTo(body);
+        _loops.Push((after, header));
+        EmitStatement(stmt.Statement);
+        _loops.Pop();
+        if (!_closed) Close($"__state = {header}; continue;");
+
+        SwitchTo(after);
+    }
+
+    private void EmitDo(DoStatementSyntax stmt)
+    {
+        GuardNoAwaitInExpr(stmt.Condition);
+        int body = NewState(), footer = NewState(), after = NewState();
+        Close($"__state = {body}; continue;");
+
+        SwitchTo(body);
+        _loops.Push((after, footer));
+        EmitStatement(stmt.Statement);
+        _loops.Pop();
+        if (!_closed) Close($"__state = {footer}; continue;");
+
+        // the condition runs after the body (continue targets it)
+        SwitchTo(footer);
+        if (_planning) RecordRefs(stmt.Condition, _curState);
+        else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+
+        SwitchTo(after);
+    }
+
+    private void EmitFor(ForStatementSyntax stmt)
+    {
+        if (stmt.Condition != null) GuardNoAwaitInExpr(stmt.Condition);
+
+        // init runs in the current state
+        if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
+        foreach (var ini in stmt.Initializers)
+            if (_planning) RecordRefs(ini, _curState); else Emit($"{TranslateExpression(ini)};");
+
+        int header = NewState(), body = NewState(), inc = NewState(), after = NewState();
+        Close($"__state = {header}; continue;");
+
+        SwitchTo(header);
+        if (_planning) { if (stmt.Condition != null) RecordRefs(stmt.Condition, _curState); }
+        else
+        {
+            var cond = stmt.Condition != null ? TranslateExpression(stmt.Condition) : "true";
+            Close($"if ({cond}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+        }
+
+        SwitchTo(body);
+        _loops.Push((after, inc));
+        EmitStatement(stmt.Statement);
+        _loops.Pop();
+        if (!_closed) Close($"__state = {inc}; continue;");
+
+        SwitchTo(inc);
+        foreach (var incr in stmt.Incrementors)
+            if (_planning) RecordRefs(incr, _curState); else Emit($"{TranslateExpression(incr)};");
+        Close($"__state = {header}; continue;");
+
+        SwitchTo(after);
+    }
+
+    private void EmitForInit(VariableDeclarationSyntax decl)
+    {
+        foreach (var v in decl.Variables)
+        {
+            if (_planning) { RecordRefs(v, _curState); continue; }
+            var sym = _model.GetDeclaredSymbol(v);
+            bool framed = sym != null && _frameLocals.Contains(sym);
+            var init = v.Initializer != null ? TranslateExpression(v.Initializer.Value) : null;
+            if (framed)
+            {
+                if (init != null) Emit($"f.{Slot(sym!)} = {init};");
+            }
+            else
+            {
+                var t = decl.Type.IsVar ? "auto" : MapType(decl.Type);
+                Emit($"{t} {v.Identifier.Text}{(init != null ? $" = {init}" : "")};");
+            }
+        }
+    }
+
+    private void EmitAwait(StatementSyntax stmt)
+    {
+        var shape = GetAwaitShape(stmt)!.Value;
+        EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal);
+    }
+
+    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal)
+    {
+        // A suspend intrinsic (Delay/Sleep/Yield) lowers to a direct scheduler suspend,
+        // not a child call. These are void (Task), so always the discard form.
+        if (TryGetSuspendIntrinsic(inv, out var suspendKind))
+        {
+            EmitIntrinsicSuspend(inv, suspendKind);
+            return;
+        }
+
+        bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
+        bool transpiled = !asyncOnce && IsTranspiledCallee(inv);
+        int resume = NewState(), cont = NewState();
+
+        if (_planning)
+        {
+            // Transpiled/async_once child: arguments are evaluated once (first-call
+            // state only), the result arrives in our waitResult on resume. Full-frame
+            // native child: it is re-called on resume, so its arguments are evaluated
+            // in the resume state. Either way the assigned target is written on both paths.
+            RecordRefs(inv, transpiled || asyncOnce ? _curState : resume);
+            if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
+            if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
+            SwitchTo(resume);
+            SwitchTo(cont);
+            return;
+        }
+
+        EmitLineDirective(inv);
+        var callee = TranslateAwaitCallee(inv.Expression);
+        var args = inv.ArgumentList.Arguments.Count > 0
+            ? ", " + string.Join(", ", inv.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))
+            : "";
+        string? store = kind == AwaitKind.Assign
+            ? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!))
+            : null;
+
+        if (asyncOnce)
+            EmitAsyncOnceAwait(callee, args, store, kind, resume, cont);
+        else if (transpiled)
+            EmitTranspiledAwait(callee, args, store, kind, resume, cont);
+        else
+            EmitNativeAwait(callee, args, store, kind, resume, cont);
+        SwitchTo(cont);
+    }
+
+    private string Complete(string value) => $"return _drComplete(&f.__async, f.__caller, f.__suspended, {value});";
+
+    // Await of a transpiled child: bind via AsyncFrame& (contAfter==true -> next2),
+    // so the child is never re-called and its arguments are evaluated once. On
+    // suspend just propagate the wait - the child registers itself as the leaf; on
+    // resume read the result the child wrote into our waitResult.
+    private void EmitTranspiledAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont)
+    {
+        Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
+        Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return __r.p; }}");
+        if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
+        else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
+
+        SwitchTo(resume);
+        Emit("if (f.__async.waitResult.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, f.__async.waitResult.u);");
+        if (kind == AwaitKind.Return) Close(Complete("f.__async.waitResult.u.value"));
+        else { if (store != null) Emit($"{store} = f.__async.waitResult.u.value;"); Close($"__state = {cont}; continue;"); }
+    }
+
+    // Await of a native async_once child: called with OUR frame (it has none of its
+    // own - it writes wait bookkeeping into our header and returns the wait). We are
+    // therefore the suspension leaf and register via _drSuspend; on resume the result
+    // is in our waitResult, and the child is never re-called.
+    private void EmitAsyncOnceAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont)
+    {
+        Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
+        Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
+        if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
+        else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
+
+        SwitchTo(resume);
+        Emit("if (f.__async.waitResult.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, f.__async.waitResult.u);");
+        if (kind == AwaitKind.Return) Close(Complete("f.__async.waitResult.u.value"));
+        else { if (store != null) Emit($"{store} = f.__async.waitResult.u.value;"); Close($"__state = {cont}; continue;"); }
+    }
+
+    // Await of a native child: it presents the AsyncFrame** ABI and is re-called on
+    // resume, so the first-call state only clears the callee slot then jumps to the
+    // shared call state (re-entered directly by the scheduler on resume). This frame
+    // is the suspension leaf, so it registers its resume via _drSuspend.
+    private void EmitNativeAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont)
+    {
+        Emit("f.__async.callee = NULL;");
+        Close($"__state = {resume}; continue;");
+
+        SwitchTo(resume);
+        Emit($"{{ __async_res_t __r {{ {callee}(&f.__async.callee{args}) }};");
+        Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
+        if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
+        else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
+    }
+
+    private bool TryGetSuspendIntrinsic(InvocationExpressionSyntax inv, out string kind)
+    {
+        kind = "";
+        if (_model.GetSymbolInfo(inv).Symbol is not IMethodSymbol m) return false;
+        return _options.TypeMap.SuspendIntrinsics.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out kind!);
+    }
+
+    // Lowers `await Delay/Sleep/Yield(arg)` to a leaf suspend: persist the resume
+    // state, register the direct resume, and return the wait result the scheduler
+    // understands. The argument (the delay/sleep amount) is evaluated once.
+    private void EmitIntrinsicSuspend(InvocationExpressionSyntax inv, string kind)
+    {
+        int after = NewState();
+        if (_planning) { RecordRefs(inv, _curState); SwitchTo(after); return; }
+
+        EmitLineDirective(inv);
+        var arg = inv.ArgumentList.Arguments.Count > 0
+            ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression)
+            : "0";
+        if (kind.EndsWith("Timeout")) arg = $"::Timeout::__raw_value({arg})";
+        Emit($"f.__async.cont = (contptr_t)(intptr_t){after}; f.__suspended = true;");
+        Close($"return _drSuspend(&f.__async, _ASYNC_RES({arg}, AsyncResult::{kind}));");
+        SwitchTo(after);
+    }
+
+    // A callee is "transpiled" if it is an async method defined in the source we are
+    // transpiling; anything imported from a reference assembly (native C++) is not.
+    private bool IsTranspiledCallee(InvocationExpressionSyntax inv)
+    {
+        if (_model.GetSymbolInfo(inv).Symbol is not IMethodSymbol m)
+            throw new TranspileException(
+                $"Could not resolve awaited callee '{inv.Expression}' at {inv.GetLocation().GetLineSpan()}");
+        // Any Task-returning method defined in this compilation presents the
+        // transpiled AsyncFrame& ABI - including bare-Task forwarders without
+        // the async keyword (IsAsync is false for those). Native stubs
+        // ([CppName] members/types) keep the native AsyncFrame** ABI.
+        if (m.DeclaringSyntaxReferences.Length == 0) return false;
+        if (MemberMarkers.CppName(m) != null || MemberMarkers.CppName(m.ContainingType) != null) return false;
+        if (m.IsAsync) return true;
+        return m.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax decl
+            && AsyncClassifier.IsAsync(decl, _model.Compilation.GetSemanticModel(decl.SyntaxTree));
+    }
+
+    private enum AwaitKind { Discard, Assign, Return }
+
+    private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal)? GetAwaitShape(StatementSyntax stmt)
+    {
+        switch (stmt)
+        {
+            case ExpressionStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
+                return (aw, AwaitKind.Discard, null, null);
+
+            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw } asg }:
+                return (aw, AwaitKind.Assign, asg.Left, null);
+
+            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } when vars[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw:
+                return (aw, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol);
+
+            case ReturnStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
+                return (aw, AwaitKind.Return, null, null);
+
+            default:
+                return null;
+        }
+    }
+
+    private void GuardNoAwaitInExpr(ExpressionSyntax expr)
+    {
+        if (expr.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
+            throw new TranspileException(
+                $"await in a condition/sub-expression is not supported by the frame lowering at {expr.GetLocation().GetLineSpan()}");
+    }
+
+    private void Add(ISymbol sym, int state)
+    {
+        if (!_localStates.TryGetValue(sym, out var set))
+            _localStates[sym] = set = new HashSet<int>();
+        set.Add(state);
+    }
+
+    private void RecordRefs(SyntaxNode node, int state)
+    {
+        foreach (var id in node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        {
+            var sym = _model.GetSymbolInfo(id).Symbol;
+            if (sym is ILocalSymbol or IParameterSymbol)
+                Add(sym, state);
+        }
+        foreach (var d in node.DescendantNodesAndSelf().OfType<VariableDeclaratorSyntax>())
+            if (_model.GetDeclaredSymbol(d) is ILocalSymbol ds)
+                Add(ds, state);
+    }
+
+    private static bool StatementContainsAwait(StatementSyntax stmt)
+        => stmt.DescendantNodes().OfType<AwaitExpressionSyntax>().Any();
+
+    private void GenerateConstructorImpl(string className, ConstructorDeclarationSyntax ctor)
+    {
+        var parms = GenerateParameterList(ctor.ParameterList);
+        var simple = SimpleName(className);
+        var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
+
+        ResetLineDirective();
+        EmitLineDirective(ctor);
+        WriteLine($"{className}::{simple}({parms}){init}");
+        WriteLine("{");
+        _indent++;
+        if (ctor.Body != null)
+            GenerateBlock(ctor.Body);
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+    }
+
+    // Namespace-scope friend operator (declared friend in the class header).
+    private void GenerateOperatorImpl(OperatorDeclarationSyntax op)
+    {
+        var ret = MapType(op.ReturnType);
+        var parms = GenerateParameterList(op.ParameterList);
+        ResetLineDirective();
+        EmitLineDirective(op);
+        WriteLine($"{ret} operator{op.OperatorToken.Text}({parms})");
+        WriteLine("{");
+        _indent++;
+        _inFreeFunction = true;
+        if (op.Body != null)
+            GenerateBlock(op.Body);
+        _inFreeFunction = false;
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+    }
+
+    private static string SimpleName(string className)
+        => className.Contains("::") ? className[(className.LastIndexOf("::") + 2)..] : className;
+
+    // C# allows only : base(...) / : this(...). C++ names the target explicitly:
+    // the base class for base(...), the class itself (a delegating ctor) for this(...).
+    private string GenerateConstructorInitializer(ConstructorInitializerSyntax init, string className)
+    {
+        var args = string.Join(", ", init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
+        var target = init.IsKind(SyntaxKind.ThisConstructorInitializer) ? SimpleName(className) : BaseClassName(init);
+        return target != null ? $" : {target}({args})" : "";
+    }
+
+    private string? BaseClassName(SyntaxNode init)
+    {
+        var cls = init.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault();
+        if (cls?.BaseList == null) return null;
+        foreach (var bt in cls.BaseList.Types)
+            if (_model.GetSymbolInfo(bt.Type).Symbol is INamedTypeSymbol { TypeKind: TypeKind.Class })
+                return MapType(bt.Type);
+        return null;
+    }
+
+    private void GeneratePropertyImpl(string className, PropertyDeclarationSyntax prop)
+    {
+        if (prop.AccessorList == null) return;
+        var type = MapType(prop.Type);
+        // A static member function cannot be const; only instance getters are const.
+        var constKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "" : " const";
+
+        foreach (var accessor in prop.AccessorList.Accessors)
+        {
+            if (accessor.Body == null) continue;
+
+            if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+            {
+                ResetLineDirective();
+                EmitLineDirective(accessor);
+                WriteLine($"{type} {className}::{prop.Identifier.Text}(){constKw}");
+                WriteLine("{");
+                _indent++;
+                GenerateBlock(accessor.Body);
+                _indent--;
+                WriteLine("}");
+                _sb.AppendLine();
+            }
+            else if (accessor.IsKind(SyntaxKind.SetAccessorDeclaration))
+            {
+                ResetLineDirective();
+                EmitLineDirective(accessor);
+                WriteLine($"void {className}::{prop.Identifier.Text}({type} value)");
+                WriteLine("{");
+                _indent++;
+                GenerateBlock(accessor.Body);
+                _indent--;
+                WriteLine("}");
+                _sb.AppendLine();
+            }
+        }
+    }
+
+    // Packs a return value. When the type is exactly two word-sized fields, the
+    // words are composed directly via pack_from_words - the union-based pack()
+    // forces a stack spill + reload that this avoids (see docs/pilot/ringbuffer).
+    private string PackedReturn(ExpressionSyntax expr)
+    {
+        // Instance fields including inherited ones (base first - declaration order
+        // is layout order, e.g. Buffer : Span returns Span's words).
+        var fields = AllInstanceFields(_packedReturnSymbol);
+        bool decomposable = _packedReturnWords == 2 && fields is { Count: 2 } && fields.All(IsWordField);
+
+        if (!decomposable)
+            return $"return pack<{_packedReturnType}>({TranslateExpression(expr)});";
+
+        if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.DefaultLiteralExpression)
+            || expr is DefaultExpressionSyntax)
+            return $"return pack_from_words<{_packedReturnType}>(0, 0);";
+
+        return $"{{ auto&& __v = {TranslateExpression(expr)}; "
+             + $"return pack_from_words<{_packedReturnType}>((uintptr_t)__v.{fields![0].Name}, (uintptr_t)__v.{fields![1].Name}); }}";
+    }
+
+    private static List<IFieldSymbol>? AllInstanceFields(ITypeSymbol? type)
+    {
+        if (type == null) return null;
+        var fields = new List<IFieldSymbol>();
+        var chain = new Stack<ITypeSymbol>();
+        for (var t = type; t != null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
+            chain.Push(t);
+        foreach (var t in chain)
+            fields.AddRange(t.GetMembers().OfType<IFieldSymbol>()
+                .Where(f => !f.IsStatic && !f.IsImplicitlyDeclared));
+        return fields;
+    }
+
+    // A field that occupies exactly one machine word on every target.
+    private static bool IsWordField(IFieldSymbol f)
+        => f.Type is IPointerTypeSymbol
+        || f.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+        || f.Type.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
+
+    // ===== async-specific overrides of the shared code generator =====
+
+    // Inside an async body, references to framed locals go through the frame.
+    protected override string TranslateIdentifier(IdentifierNameSyntax id)
+    {
+        if (_inAsync && _frameLocals.Count > 0)
+        {
+            var symbol = _model.GetSymbolInfo(id).Symbol;
+            if (symbol != null && _frameLocals.Contains(symbol))
+                return $"f.{Slot(symbol)}";
+        }
+        return base.TranslateIdentifier(id);
+    }
+
+    // In an async body a return completes the frame via the direct-resume trampoline;
+    // in the frameless specialization there is no frame, so it returns Complete inline.
+    protected override void GenerateReturn(ReturnStatementSyntax ret)
+    {
+        if (_packedReturnType != null && ret.Expression != null)
+        {
+            WriteLine(PackedReturn(ret.Expression));
+            return;
+        }
+        if (!_inAsync) { base.GenerateReturn(ret); return; }
+        if (_forwardAsync)
+        {
+            WriteLine(ForwardReturn(ret.Expression!));
+            return;
+        }
+        if (_framelessAsync)
+        {
+            WriteLine(ret.Expression != null
+                ? $"return _ASYNC_RES((intptr_t)({TranslateExpression(ret.Expression)}), AsyncResult::Complete);"
+                : "return _ASYNC_RES(0, AsyncResult::Complete);");
+            return;
+        }
+        WriteLine(ret.Expression != null
+            ? $"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(ret.Expression)}));"
+            : "return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+    }
+
+    // `throw new ExType(value)` is the transpiled async_throw: complete the frame
+    // with the exception-carrying result (frameless methods return it inline).
+    protected override void GenerateThrow(ThrowStatementSyntax t)
+    {
+        if (!_inAsync) { base.GenerateThrow(t); return; }
+        var parts = ExceptionParts(t)
+            ?? throw new TranspileException(
+                $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
+        var type = parts.Type;
+        var value = parts.Value != null ? $"(intptr_t)({TranslateExpression(parts.Value)})" : "0";
+        if (_framelessAsync || _forwardAsync)
+            WriteLine($"return _ASYNC_RES({value}, (AsyncResult)::kernel::ExceptionType({type}));");
+        else
+            WriteLine($"return _drThrow(&f.__async, f.__caller, f.__suspended, {value}, ::kernel::ExceptionType({type}));");
+    }
+
+    // Framed locals live in the frame; only their initialization is emitted.
+    protected override void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
+    {
+        if (!_inAsync) { base.GenerateLocalDeclaration(local); return; }
+        foreach (var v in local.Declaration.Variables)
+        {
+            var declared = _model.GetDeclaredSymbol(v);
+            if (declared != null && _frameLocals.Contains(declared))
+            {
+                if (v.Initializer != null)
+                    WriteLine($"f.{Slot(declared)} = {TranslateExpression(v.Initializer.Value)};");
+            }
+            else
+            {
+                var t = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
+                var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
+                WriteLine($"{t} {v.Identifier.Text}{init};");
+            }
+        }
+    }
+
+    // A framed loop counter is assigned (no type) since it lives in the frame.
+    protected override string ForInit(ForStatementSyntax forStmt)
+    {
+        if (_inAsync && forStmt.Declaration != null)
+            return string.Join(", ", forStmt.Declaration.Variables.Select(v =>
+                $"f.{Slot(_model.GetDeclaredSymbol(v)!)}" + (v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "")));
+        return base.ForInit(forStmt);
+    }
+
+    // While lowering a state machine, generated lines are routed to the state sink.
+    protected override void WriteLine(string line)
+    {
+        if (_stateSink != null)
+            _stateSink.Add($"{new string(' ', _indent * 4)}{line}");
+        else
+            base.WriteLine(line);
+    }
+
+    protected override void WriteDirective(string line)
+    {
+        if (_stateSink != null)
+            _stateSink.Add(line);
+        else
+            base.WriteDirective(line);
+    }
+
+    private static bool HasNonTrivialAccessor(PropertyDeclarationSyntax prop)
+        => prop.AccessorList?.Accessors.Any(a => a.Body != null) == true;
+}

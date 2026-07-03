@@ -1,0 +1,115 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace MinuteOS.Transpiler;
+
+/// <summary>
+/// How much machinery a transpiled async method needs.
+/// A method needs no frame (no pool allocation) when no state must survive a
+/// suspension - either it never suspends, or its only suspension is a tail suspend
+/// (nothing runs after it, so the caller's next2 continuation just completes).
+/// </summary>
+enum AsyncShape
+{
+    /// <summary>Needs a frame: state crosses a suspension, or multiple/non-tail awaits.</summary>
+    Framed,
+    /// <summary>No await at all - runs synchronously and returns Complete inline.</summary>
+    NoSuspend,
+    /// <summary>A single suspend-intrinsic await in tail position - returns the wait directly.</summary>
+    TailSuspend,
+    /// <summary>Not marked async but returns a Task - forwards the returned task (frameless).</summary>
+    Forward,
+}
+
+static class AsyncClassifier
+{
+    /// <summary>A method the transpiler treats as async: marked async, or returning Task.</summary>
+    public static bool IsAsync(MethodDeclarationSyntax method, SemanticModel model)
+        => method.Modifiers.Any(m => m.IsKind(SyntaxKind.AsyncKeyword)) || ReturnsTask(method, model);
+
+    public static bool ReturnsTask(MethodDeclarationSyntax method, SemanticModel model)
+        => model.GetTypeInfo(method.ReturnType).Type is { Name: "Task" or "ValueTask" } t
+        && t.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+
+    public static AsyncShape Classify(MethodDeclarationSyntax method, SemanticModel model, TranspilerOptions options)
+    {
+        var awaits = method.DescendantNodes().OfType<AwaitExpressionSyntax>().ToList();
+        if (awaits.Count == 0)
+        {
+            // Marked async with no await runs synchronously.
+            if (method.Modifiers.Any(m => m.IsKind(SyntaxKind.AsyncKeyword)))
+                return AsyncShape.NoSuspend;
+            // A bare Task-returning method forwards. If every returned task is
+            // frameless-forwardable (a transpiled child, an intrinsic, or a completed-task
+            // factory) it forwards frameless; forwarding to a native child needs a frame.
+            return AllForwardsFrameless(method, model, options) ? AsyncShape.Forward : AsyncShape.Framed;
+        }
+
+        // A single suspend-intrinsic await that is the whole last statement (a void
+        // `await Delay(...);`) needs nothing after it, so no frame is required.
+        if (awaits.Count == 1
+            && method.Body is { Statements.Count: > 0 } body
+            && body.Statements[^1] is ExpressionStatementSyntax
+               { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv } }
+            && IsSuspendIntrinsic(inv, model, options))
+            return AsyncShape.TailSuspend;
+
+        return AsyncShape.Framed;
+    }
+
+    // Every returned task in a bare Task-returning method can be forwarded without a
+    // frame (a native async child can't - it needs a callee slot, hence a frame).
+    private static bool AllForwardsFrameless(MethodDeclarationSyntax method, SemanticModel model, TranspilerOptions options)
+    {
+        foreach (var expr in ForwardedExpressions(method))
+        {
+            if (expr is InvocationExpressionSyntax inv && model.GetSymbolInfo(inv).Symbol is IMethodSymbol m)
+            {
+                if (IsSuspendIntrinsic(inv, model, options)) continue;
+                if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" }) continue;
+                if (m.DeclaringSyntaxReferences.Length > 0) continue;   // transpiled child
+                if (IsAsyncOnce(m)) continue;                            // AsyncFrame& native: caller passthrough
+                return false;                                            // full-frame native child
+            }
+            // Task.CompletedTask and anything unrecognized stay on the frameless path
+            // (the forward emitter fails loud on truly unsupported returns).
+        }
+        return true;
+    }
+
+    private static IEnumerable<ExpressionSyntax> ForwardedExpressions(MethodDeclarationSyntax method)
+    {
+        if (method.ExpressionBody != null)
+            yield return method.ExpressionBody.Expression;
+        if (method.Body != null)
+            foreach (var r in method.Body.DescendantNodes().OfType<ReturnStatementSyntax>())
+                if (r.Expression != null)
+                    yield return r.Expression;
+    }
+
+    public static bool IsSuspendIntrinsic(InvocationExpressionSyntax inv, SemanticModel model, TranspilerOptions options)
+        => model.GetSymbolInfo(inv).Symbol is IMethodSymbol m
+        && options.TypeMap.SuspendIntrinsics.ContainsKey($"{m.ContainingType.ToDisplayString()}.{m.Name}");
+
+    /// <summary>A native async_once function (AsyncFrame& ABI - called with the
+    /// awaiter's frame, never re-called), marked by the reference generator.</summary>
+    public static bool IsAsyncOnce(IMethodSymbol? m)
+        => m != null
+        && m.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.AsyncOnceAttribute");
+
+    public static bool IsAsyncOnceCallee(InvocationExpressionSyntax inv, SemanticModel model)
+        => IsAsyncOnce(model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
+
+    /// <summary>True if the method itself is a registered suspend intrinsic - a native
+    /// primitive recognized at await sites, never transpiled (its body is a stub).</summary>
+    public static bool IsIntrinsicDefinition(MethodDeclarationSyntax method, SemanticModel model, TranspilerOptions options)
+        => model.GetDeclaredSymbol(method) is IMethodSymbol m
+        && options.TypeMap.SuspendIntrinsics.ContainsKey($"{m.ContainingType.ToDisplayString()}.{m.Name}");
+
+    public static string SuspendKind(InvocationExpressionSyntax inv, SemanticModel model, TranspilerOptions options)
+    {
+        var m = (IMethodSymbol)model.GetSymbolInfo(inv).Symbol!;
+        return options.TypeMap.SuspendIntrinsics[$"{m.ContainingType.ToDisplayString()}.{m.Name}"];
+    }
+}

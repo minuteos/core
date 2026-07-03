@@ -1,0 +1,900 @@
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace MinuteOS.Transpiler;
+
+class CppHeaderGenerator
+{
+    private readonly TranspilerOptions _options;
+    private readonly CppTypeMapper _typeMapper;
+    private readonly SemanticModel _model;
+    private readonly StringBuilder _header = new();
+    private readonly StringBuilder _body = new();
+    private readonly HashSet<string> _includes = new();
+    private int _indent;
+    private bool _inGenericType;   // emitting a class template: members are header-inline
+
+    public CppHeaderGenerator(TranspilerOptions options, CppTypeMapper typeMapper, SemanticModel model)
+    {
+        _options = options;
+        _typeMapper = typeMapper;
+        _model = model;
+    }
+
+    /// <summary>Source path -> generated header path for every file in the batch,
+    /// so references to types ported in other files resolve to their headers.</summary>
+    public IReadOnlyDictionary<string, string>? SourceHeaders { get; set; }
+
+    private void TrackCrossFileIncludes(CompilationUnitSyntax root)
+    {
+        var self = root.SyntaxTree.FilePath;
+        foreach (var id in root.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            var symbol = _model.GetSymbolInfo(id).Symbol;
+
+            // [Include] on a referenced native stub names the header it lives in.
+            if (MemberMarkers.IncludeOf(symbol) is string native)
+                _includes.Add(native);
+
+            if (SourceHeaders == null || symbol is not INamedTypeSymbol type) continue;
+            foreach (var r in type.DeclaringSyntaxReferences)
+            {
+                var path = r.SyntaxTree.FilePath;
+                if (path != self && SourceHeaders.TryGetValue(path, out var h))
+                    _includes.Add(h);
+            }
+        }
+    }
+
+    /// <summary>Resolves a type syntax to its symbol and maps it to C++.
+    /// A nullable class type (T?) maps to a pointer (T*).</summary>
+    private string MapType(TypeSyntax syntax)
+    {
+        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true })
+            return MapType(n.ElementType) + "*";
+        if (syntax is RefTypeSyntax r)
+            return MapType(r.Type) + "&";
+        var symbol = _model.GetTypeInfo(syntax).Type;
+        if (symbol == null || symbol is IErrorTypeSymbol)
+            throw new TranspileException(
+                $"Could not resolve type '{syntax}' at {syntax.GetLocation().GetLineSpan()}");
+        return _typeMapper.MapType(symbol);
+    }
+
+    public string Generate(CompilationUnitSyntax root, string baseName)
+    {
+        _header.Clear();
+        _body.Clear();
+        _includes.Clear();
+        _includes.Add("base/base.h");
+
+        foreach (var member in root.Members)
+        {
+            GenerateMember(member);
+        }
+        FlushDeferredInline();
+        TrackCrossFileIncludes(root);
+
+        // Write header
+        _header.AppendLine("/*");
+        _header.AppendLine($" * {baseName}.h");
+        _header.AppendLine(" *");
+        _header.AppendLine(" * Auto-generated from C# by minute-cs");
+        _header.AppendLine(" */");
+        _header.AppendLine();
+        _header.AppendLine("#pragma once");
+        _header.AppendLine();
+
+        foreach (var inc in _includes.OrderBy(i => i))
+        {
+            _header.AppendLine($"#include <{inc}>");
+        }
+
+        _header.AppendLine();
+        _header.Append(_body);
+
+        return _header.ToString();
+    }
+
+    private void GenerateMember(MemberDeclarationSyntax member)
+    {
+        switch (member)
+        {
+            case NamespaceDeclarationSyntax ns:
+                GenerateNamespace(ns.Name, ns.Members);
+                break;
+
+            case FileScopedNamespaceDeclarationSyntax ns:
+                GenerateNamespace(ns.Name, ns.Members);
+                break;
+
+            case ClassDeclarationSyntax cls:
+                GenerateClass(cls);
+                break;
+
+            case StructDeclarationSyntax str:
+                GenerateStruct(str);
+                break;
+
+            case EnumDeclarationSyntax en:
+                GenerateEnum(en);
+                break;
+
+            case InterfaceDeclarationSyntax iface:
+                GenerateInterface(iface);
+                break;
+        }
+    }
+
+    // A real C++ namespace block (C++17 nested form for dotted names). minuteOS
+    // does not indent namespace bodies, so neither do we.
+    private void GenerateNamespace(NameSyntax name, SyntaxList<MemberDeclarationSyntax> members)
+    {
+        WriteLine($"namespace {name.ToString().Replace(".", "::")}");
+        WriteLine("{");
+        EmitForwardDeclarations(members);
+        foreach (var m in members)
+            GenerateMember(m);
+        FlushDeferredInline();
+        WriteLine("}");
+    }
+
+    // Classes reference each other (return types, friends) regardless of the order
+    // they are defined in, so every class in the container is forward-declared first.
+    private void EmitForwardDeclarations(SyntaxList<MemberDeclarationSyntax> members)
+    {
+        var decls = new List<string>();
+        foreach (var m in members)
+        {
+            if (m is ClassDeclarationSyntax c && !MemberMarkers.IsNativeStub(c, _model)
+                && !MemberMarkers.IsException(c, _model))
+                decls.Add($"{TemplatePrefix(c.TypeParameterList)}class {c.Identifier.Text};");
+            else if (m is StructDeclarationSyntax st && !MemberMarkers.IsNativeStub(st, _model)
+                && !MemberMarkers.IsException(st, _model))
+                decls.Add($"struct {st.Identifier.Text};");
+        }
+        if (decls.Count < 2) return;   // nothing can be out of order
+        foreach (var d in decls) WriteLine(d);
+        _body.AppendLine();
+    }
+
+    private void GenerateClass(ClassDeclarationSyntax cls)
+    {
+        // A [CppName] type is a native stub - referenced, never emitted.
+        if (MemberMarkers.IsNativeStub(cls, _model)) return;
+
+        // [Exception] emits the kernel exception declaration macro.
+        if (MemberMarkers.IsException(cls, _model))
+        {
+            _includes.Add("kernel/kernel.h");
+            WriteLine($"DECLARE_EXCEPTION({cls.Identifier.Text});");
+            return;
+        }
+
+        WriteXmlDocComment(cls);
+
+        var baseTypes = cls.BaseList?.Types.Select(t => t.ToString()).ToList() ?? new();
+        var baseClause = baseTypes.Count > 0
+            ? " : " + string.Join(", ", baseTypes.Select(b => $"public {b}"))
+            : "";
+
+        // A class template: all members are defined inline in the header (a template
+        // member cannot be split to the .cpp without explicit instantiation).
+        var outerGeneric = _inGenericType;
+        _inGenericType = outerGeneric || cls.TypeParameterList != null;
+        var tmpl = TemplatePrefix(cls.TypeParameterList);
+
+        WriteLine($"{tmpl}class {cls.Identifier.Text}{baseClause}");
+        WriteLine("{");
+
+        // Group members by access
+        var publicMembers = new List<MemberDeclarationSyntax>();
+        var privateMembers = new List<MemberDeclarationSyntax>();
+
+        foreach (var m in cls.Members)
+        {
+            // internal maps to public: C++ has no assembly visibility, and internal
+            // members are reachable from the rest of the ported codebase.
+            if (HasModifier(m, SyntaxKind.PublicKeyword) || HasModifier(m, SyntaxKind.ProtectedKeyword)
+                || HasModifier(m, SyntaxKind.InternalKeyword))
+                publicMembers.Add(m);
+            else
+                privateMembers.Add(m);
+        }
+
+        if (publicMembers.Count > 0)
+        {
+            WriteLine("public:");
+            _indent++;
+            foreach (var m in publicMembers)
+                GenerateClassMember(m, cls.Identifier.Text);
+            _indent--;
+        }
+
+        // Auto-properties need a private backing field, declared here (not inline with
+        // the accessors, which may be public).
+        var autoProps = cls.Members.OfType<PropertyDeclarationSyntax>()
+            .Where(IsAutoProperty).ToList();
+
+        if (privateMembers.Count > 0 || autoProps.Count > 0)
+        {
+            _body.AppendLine();
+            WriteLine("private:");
+            _indent++;
+            foreach (var m in privateMembers)
+                GenerateClassMember(m, cls.Identifier.Text);
+            foreach (var prop in autoProps)
+            {
+                var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static " : "";
+                var init = prop.Initializer != null ? $" = {TranslateExpression(prop.Initializer.Value)}" : "";
+                WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop)}{init};");
+            }
+            _indent--;
+        }
+
+        var friends = MemberMarkers.FriendTypes(cls, _model).ToList();
+        if (friends.Count > 0)
+        {
+            _body.AppendLine();
+            _indent++;
+            foreach (var f in friends)
+                WriteLine($"friend class {f};");
+            _indent--;
+        }
+
+        WriteLine("};");
+        _body.AppendLine();
+        _inGenericType = outerGeneric;
+    }
+
+    private void GenerateStruct(StructDeclarationSyntax str)
+    {
+        // A [CppName] type is a native stub - referenced, never emitted.
+        if (MemberMarkers.IsNativeStub(str, _model)) return;
+
+        // [Exception] emits the kernel exception declaration macro.
+        if (MemberMarkers.IsException(str, _model))
+        {
+            _includes.Add("kernel/kernel.h");
+            WriteLine($"DECLARE_EXCEPTION({str.Identifier.Text});");
+            return;
+        }
+
+        WriteXmlDocComment(str);
+
+        // A struct template: all members are defined inline in the header.
+        var outerGeneric = _inGenericType;
+        _inGenericType = outerGeneric || str.TypeParameterList != null;
+
+        WriteLine($"{TemplatePrefix(str.TypeParameterList)}struct {str.Identifier.Text}");
+        WriteLine("{");
+        _indent++;
+
+        foreach (var m in str.Members)
+            GenerateClassMember(m, str.Identifier.Text);
+
+        _indent--;
+        WriteLine("};");
+        _body.AppendLine();
+        _inGenericType = outerGeneric;
+    }
+
+    private void GenerateEnum(EnumDeclarationSyntax en)
+    {
+        WriteXmlDocComment(en);
+
+        bool isFlags = en.AttributeLists
+            .SelectMany(a => a.Attributes)
+            .Any(a => a.Name.ToString().Contains("Flags"));
+
+        var baseType = en.BaseList?.Types.FirstOrDefault();
+        var underlying = baseType != null ? $" : {MapType(baseType.Type)}" : "";
+
+        WriteLine($"enum class {en.Identifier.Text}{underlying}");
+        WriteLine("{");
+        _indent++;
+
+        foreach (var member in en.Members)
+        {
+            var value = member.EqualsValue != null
+                ? $" = {TranslateExpression(member.EqualsValue.Value)}"
+                : "";
+            WriteLine($"{member.Identifier.Text}{value},");
+        }
+
+        _indent--;
+        WriteLine("};");
+
+        if (isFlags)
+        {
+            _includes.Add("base/enums.h");
+            _body.AppendLine();
+            WriteLine($"DEFINE_FLAG_ENUM({en.Identifier.Text});");
+        }
+
+        _body.AppendLine();
+    }
+
+    private void GenerateInterface(InterfaceDeclarationSyntax iface)
+    {
+        // A [Structural] interface only exists to give the C# compiler the member
+        // surface a C++ template duck-types.
+        if (MemberMarkers.IsStructural(iface, _model)) return;
+
+        WriteXmlDocComment(iface);
+        WriteLine($"class {iface.Identifier.Text}");
+        WriteLine("{");
+        WriteLine("public:");
+        _indent++;
+
+        foreach (var member in iface.Members)
+        {
+            if (member is MethodDeclarationSyntax method)
+            {
+                var ret = MapType(method.ReturnType);
+                var parms = GenerateParameterList(method.ParameterList);
+                WriteLine($"virtual {ret} {method.Identifier.Text}({parms}) = 0;");
+            }
+            else if (member is PropertyDeclarationSyntax prop)
+            {
+                var propType = MapType(prop.Type);
+                // Generate virtual getter/setter
+                if (prop.AccessorList?.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration)) == true)
+                    WriteLine($"virtual {propType} get{prop.Identifier.Text}() = 0;");
+                if (prop.AccessorList?.Accessors.Any(a => a.IsKind(SyntaxKind.SetAccessorDeclaration)) == true)
+                    WriteLine($"virtual void set{prop.Identifier.Text}({propType} value) = 0;");
+            }
+        }
+
+        _indent--;
+        WriteLine("};");
+        _body.AppendLine();
+    }
+
+    private void GenerateClassMember(MemberDeclarationSyntax member, string className)
+    {
+        switch (member)
+        {
+            case FieldDeclarationSyntax field:
+                GenerateField(field);
+                break;
+
+            case PropertyDeclarationSyntax prop:
+                GenerateProperty(prop);
+                break;
+
+            case MethodDeclarationSyntax method:
+                GenerateMethodDeclaration(method, className);
+                break;
+
+            case OperatorDeclarationSyntax op:
+                GenerateOperatorDeclaration(op);
+                break;
+
+            case ConversionOperatorDeclarationSyntax conv:
+                GenerateConversionOperator(conv);
+                break;
+
+            case IndexerDeclarationSyntax indexer:
+                GenerateIndexer(indexer);
+                break;
+
+            case ConstructorDeclarationSyntax ctor:
+                GenerateConstructorDeclaration(ctor, className);
+                break;
+
+            case ClassDeclarationSyntax nested:
+                GenerateClass(nested);
+                break;
+
+            case StructDeclarationSyntax nested:
+                GenerateStruct(nested);
+                break;
+
+            case EnumDeclarationSyntax nested:
+                GenerateEnum(nested);
+                break;
+
+            case EventDeclarationSyntax evt:
+                GenerateEvent(evt);
+                break;
+        }
+    }
+
+    private void GenerateField(FieldDeclarationSyntax field)
+    {
+        // A fixed buffer is an embedded C array: fixed float raw[9] -> float raw[9];
+        if (HasModifier(field, SyntaxKind.FixedKeyword))
+        {
+            var elemType = MapType(field.Declaration.Type);
+            foreach (var v in field.Declaration.Variables)
+            {
+                var size = string.Join(", ", v.ArgumentList!.Arguments.Select(a => TranslateExpression(a.Expression)));
+                WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
+            }
+            return;
+        }
+
+        // An array field with an initializer is a C-style array (tables); the
+        // TypedSpan mapping only applies to array-typed parameters/returns.
+        var suffix = "";
+        var fieldType = field.Declaration.Type;
+        if (fieldType is ArrayTypeSyntax arr && field.Declaration.Variables.Any(v => v.Initializer != null))
+        {
+            fieldType = arr.ElementType;
+            suffix = "[]";
+        }
+        var type = MapType(fieldType);
+        TrackInclude(type);
+        bool isStatic = HasModifier(field, SyntaxKind.StaticKeyword);
+        // C# `const` (primitives) or [Constexpr] (any literal-type static field, e.g.
+        // a token of a struct type) -> a C++ static constexpr data member.
+        bool isConstexpr = HasModifier(field, SyntaxKind.ConstKeyword) || MemberMarkers.IsConstexpr(field, _model);
+
+        foreach (var variable in field.Declaration.Variables)
+        {
+            var init = variable.Initializer != null
+                ? $" = {TranslateExpression(variable.Initializer.Value)}"
+                : "";
+
+            var decl = CppCodeGenerator.Declare(type, variable.Identifier.Text) + suffix;
+            if (isConstexpr)
+                WriteLine($"static constexpr {decl}{init};");
+            else if (isStatic)
+                WriteLine($"static {decl}{init};");
+            else
+                WriteLine($"{decl}{init};");
+        }
+    }
+
+    private void GenerateProperty(PropertyDeclarationSyntax prop)
+    {
+        // A [CppName] property is a native stub - referenced, never emitted.
+        if (MemberMarkers.IsNativeStub(prop, _model)) return;
+
+        var type = MapType(prop.Type);
+        TrackInclude(type);
+        bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword);
+        var staticKw = isStatic ? "static " : "";
+        // A static member function cannot be const; only instance getters are const.
+        var constKw = isStatic ? "" : " const";
+
+        if (prop.ExpressionBody != null)
+        {
+            // Expression-bodied property => inline getter
+            var expr = TranslateExpression(prop.ExpressionBody.Expression);
+            WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw} {{ return {expr}; }}");
+            return;
+        }
+
+        if (prop.AccessorList == null) return;
+
+        bool hasGetter = prop.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
+        bool hasSetter = prop.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.SetAccessorDeclaration));
+
+        // Auto-property: accessors over a private backing field (declared in GenerateClass).
+        if (IsAutoProperty(prop))
+        {
+            var fieldName = AutoPropBackingName(prop);
+
+            if (hasGetter)
+                WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw} {{ return {fieldName}; }}");
+            if (hasSetter)
+                WriteLine($"{staticKw}void {prop.Identifier.Text}({type} value) {{ {fieldName} = value; }}");
+        }
+        else
+        {
+            foreach (var accessor in prop.AccessorList.Accessors)
+            {
+                if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
+                {
+                    if (accessor.ExpressionBody != null)
+                    {
+                        var expr = TranslateExpression(accessor.ExpressionBody.Expression);
+                        WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw} {{ return {expr}; }}");
+                    }
+                    else
+                    {
+                        WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw};");
+                    }
+                }
+                else if (accessor.IsKind(SyntaxKind.SetAccessorDeclaration))
+                {
+                    if (accessor.ExpressionBody != null)
+                    {
+                        var expr = TranslateExpression(accessor.ExpressionBody.Expression);
+                        WriteLine($"{staticKw}void {prop.Identifier.Text}({type} value) {{ {expr}; }}");
+                    }
+                    else
+                    {
+                        WriteLine($"void {prop.Identifier.Text}({type} value);");
+                    }
+                }
+            }
+        }
+    }
+
+    private void GenerateMethodDeclaration(MethodDeclarationSyntax method, string className)
+    {
+        // A suspend-intrinsic definition or a [CppName]/[AsyncOnce] stub is a
+        // native primitive - not emitted.
+        if (AsyncClassifier.IsIntrinsicDefinition(method, _model, _options)
+            || MemberMarkers.IsNativeStub(method, _model))
+            return;
+
+        // [Operator("op")] escape hatch: emit the static method as a friend operator.
+        if (MemberMarkers.OperatorToken(method, _model) is string op)
+        {
+            EmitFriendOperator(op, method.ReturnType, method.ParameterList, method.ExpressionBody?.Expression, method.Body,
+                MemberMarkers.IsConstexpr(method, _model));
+            return;
+        }
+
+        var ret = MapType(method.ReturnType);
+        TrackInclude(ret);
+        var parms = GenerateParameterList(method.ParameterList);
+        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        bool isVirtual = HasModifier(method, SyntaxKind.VirtualKeyword) || HasModifier(method, SyntaxKind.AbstractKeyword);
+        bool isOverride = HasModifier(method, SyntaxKind.OverrideKeyword);
+        bool isAsync = AsyncClassifier.IsAsync(method, _model);
+
+        var prefix = "";
+        if (isStatic) prefix += "static ";
+        if (isVirtual && !isOverride) prefix += "virtual ";
+        if (isAsync)
+        {
+            _includes.Add("kernel/async.h");
+        }
+
+        var suffix = "";
+        if (MemberMarkers.IsConst(method, _model)) suffix += " const";
+        if (isOverride) suffix += " override";
+
+        WriteXmlDocComment(method);
+
+        // Async methods present the direct-resume ABI: async_res_t M(AsyncFrame&, args).
+        // The AsyncFrame& first parameter makes a caller bind with contAfter==true
+        // (next2), so arguments are evaluated once. The body state machine and the
+        // step thunk (the spec's resume entry) are generated in the .cpp; both are
+        // members so the body can reach instance members and the static step can
+        // recover the object from the frame. See docs/async-lowering.
+        if (isAsync)
+        {
+            var n = method.Identifier.Text;
+            var asyncParams = string.IsNullOrEmpty(parms) ? "" : $", {parms}";
+            var prefixAsync = isStatic ? "static " : (isVirtual && !isOverride ? "virtual " : "");
+            var pureSuffix = HasModifier(method, SyntaxKind.AbstractKeyword) ? " = 0" : "";
+            WriteLine($"{prefixAsync}async_res_t {n}(AsyncFrame& __caller{asyncParams}){suffix}{pureSuffix};");
+            // A frameless async method (no-suspend / tail-suspend) needs no state
+            // machine, so no body/step members - just the entry above.
+            if (pureSuffix == "" && AsyncClassifier.Classify(method, _model, _options) == AsyncShape.Framed)
+            {
+                _includes.Add("base/MemPool.h");
+                var bodyPrefix = isStatic ? "static " : "";
+                WriteLine($"{bodyPrefix}async_res_t _{n}_body(AsyncFrame* __base, int __state);   // transpiler-internal");
+                WriteLine($"static async_res_t _{n}_step(AsyncFrame* __base);   // transpiler-internal");
+            }
+        }
+        else
+        {
+            // [Inline]/[Constexpr] add a marker; a generic method gets a template
+            // prefix. Both force the definition (with body) into the header.
+            var inlineKw = MemberMarkers.IsInline(method, _model) ? "ALWAYS_INLINE " : "";
+            var constexprKw = MemberMarkers.IsConstexpr(method, _model) ? "constexpr " : "";
+            var tmpl = TemplatePrefix(method.TypeParameterList);
+            var head = $"{tmpl}{inlineKw}{prefix}{constexprKw}{ret} {method.Identifier.Text}({parms}){suffix}";
+            bool isGeneric = method.TypeParameterList != null;
+
+            if (HasModifier(method, SyntaxKind.AbstractKeyword))
+            {
+                WriteLine($"{head} = 0;");
+            }
+            else if (method.ExpressionBody != null)
+            {
+                var expr = TranslateExpression(method.ExpressionBody.Expression);
+                WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
+            }
+            else if (method.Body is { Statements.Count: 0 })
+            {
+                WriteLine($"{head} {{ }}");
+            }
+            else if (isGeneric || _inGenericType || MemberMarkers.ForcesHeaderBody(method, _model))
+            {
+                EmitInlineBody(head, method.Body!);
+            }
+            else if (PackedReturnWords(method) is int words)
+            {
+                // The packed split: a private out-of-line impl returns Packed<T, N>
+                // (registers, no sret; the explicit size works on the incomplete
+                // type), and the public wrapper unpacks inline. The wrapper body is
+                // deferred to the end of the namespace, where T is complete - the
+                // exact layout minuteOS code writes by hand as FooImpl + wrapper.
+                _includes.Add("base/Packed.h");
+                var n = method.Identifier.Text;
+                var constPart = MemberMarkers.IsConst(method, _model) ? " const" : "";
+                var staticKw = isStatic ? "static " : "";
+                var argNames = string.Join(", ", method.ParameterList.Parameters.Select(p => p.Identifier.Text));
+                WriteLine($"{staticKw}ALWAYS_INLINE {ret} {n}({parms}){constPart};");
+                WriteLine($"{staticKw}Packed<{ret}, {words} * sizeof(intptr_t)> _{n}_impl({parms}){constPart};   // transpiler-internal");
+                _deferredInline.Add($"ALWAYS_INLINE {ret} {className}::{n}({parms}){constPart} {{ return unpack<{ret}>(_{n}_impl({argNames})); }}");
+            }
+            else
+            {
+                // A plain statement body goes to the .cpp (the full translator).
+                WriteLine($"{head};");
+            }
+        }
+    }
+
+    // A statement-bodied method returning a by-value [Packed] class (a pointer
+    // return T?* is just a word and needs no packing).
+    private int? PackedReturnWords(MethodDeclarationSyntax method)
+        => method.ReturnType is NullableTypeSyntax ? null
+        : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
+
+    // Out-of-class inline definitions emitted once every class in the namespace is
+    // complete (packed unpack wrappers need sizeof of later-defined types).
+    private readonly List<string> _deferredInline = new();
+
+    private void FlushDeferredInline()
+    {
+        if (_deferredInline.Count == 0) return;
+        _body.AppendLine();
+        foreach (var d in _deferredInline) WriteLine(d);
+        _deferredInline.Clear();
+    }
+
+    // A C# type-parameter list -> a C++ template prefix (constraints are dropped;
+    // gnu++17 has no concepts).
+    private static string TemplatePrefix(TypeParameterListSyntax? tps)
+        => tps == null ? "" : $"template<{string.Join(", ", tps.Parameters.Select(p => $"typename {p.Identifier.Text}"))}> ";
+
+    // Emits a complete member definition with its body inside the class, rendering
+    // the statements through the shared full translator.
+    private void EmitInlineBody(string head, BlockSyntax body)
+    {
+        WriteLine(head);
+        WriteLine("{");
+        _body.Append(new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives).RenderBody(body, _indent + 1));
+        WriteLine("}");
+    }
+
+    private void GenerateConstructorDeclaration(ConstructorDeclarationSyntax ctor, string className)
+    {
+        var parms = GenerateParameterList(ctor.ParameterList);
+        // [Inline]/[Constexpr] add a marker and force the body into the header.
+        var inlineKw = MemberMarkers.IsInline(ctor, _model) ? "ALWAYS_INLINE " : "";
+        var constexprKw = MemberMarkers.IsConstexpr(ctor, _model) ? "constexpr " : "";
+        var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
+        var sig = $"{inlineKw}{constexprKw}{SimpleName(className)}({parms})";
+
+        if (ctor.ExpressionBody != null || ctor.Body is { Statements.Count: 0 })
+        {
+            var bodyStr = ctor.ExpressionBody != null ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "";
+            WriteLine($"{sig}{init} {{ {bodyStr} }}");
+        }
+        else if (MemberMarkers.IsConstexpr(ctor, _model))
+        {
+            // A C++17 constexpr ctor must initialize members via the init list, not by
+            // body assignment - so leading `field = expr;` statements are hoisted.
+            EmitConstexprConstructor(sig, init, ctor.Body!);
+        }
+        else if (_inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model))
+        {
+            EmitInlineBody($"{sig}{init}", ctor.Body!);
+        }
+        else
+        {
+            WriteLine($"{SimpleName(className)}({parms});");
+        }
+    }
+
+    private void EmitConstexprConstructor(string sig, string baseInit, BlockSyntax body)
+    {
+        var inits = new List<string>();
+        if (!string.IsNullOrEmpty(baseInit))
+            inits.Add(baseInit[(baseInit.IndexOf(':') + 1)..].Trim());   // " : Base(x)" -> "Base(x)"
+
+        var rest = new List<StatementSyntax>();
+        foreach (var stmt in body.Statements)
+        {
+            if (stmt is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
+                && asg.OperatorToken.IsKind(SyntaxKind.EqualsToken)
+                && TryInstanceFieldName(asg.Left, out var field))
+                inits.Add($"{field}({TranslateExpression(asg.Right)})");
+            else
+                rest.Add(stmt);
+        }
+
+        WriteLine(inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig);
+        WriteLine("{");
+        if (rest.Count > 0)
+            _body.Append(new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives).RenderStatements(rest, _indent + 1));
+        WriteLine("}");
+    }
+
+    // True if the expression is a write to an instance field of the enclosing type
+    // (`field` or `this.field`); yields the C++ member name.
+    private bool TryInstanceFieldName(ExpressionSyntax target, out string field)
+    {
+        field = "";
+        var inner = target is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } ma ? ma.Name : target as SimpleNameSyntax;
+        if (inner == null) return false;
+        if (_model.GetSymbolInfo(inner).Symbol is not IFieldSymbol { IsStatic: false } f) return false;
+        field = f.Name;
+        return true;
+    }
+
+    // C# operators are static with explicit operands. We emit a namespace-scope
+    // friend function (1:1 with the C# signature, found by ADL, and granted access
+    // to private members it compares). Expression/empty bodies inline in the class;
+    // statement bodies are declared here and defined in the .cpp.
+    // A C# conversion operator (static, explicit self parameter) becomes a C++
+    // member conversion operator; the parameter is substituted with (*this).
+    private void GenerateConversionOperator(ConversionOperatorDeclarationSyntax conv)
+    {
+        if (conv.ExpressionBody?.Expression is not { } expr
+            || _model.GetDeclaredSymbol(conv.ParameterList.Parameters[0]) is not { } param)
+            throw new TranspileException(
+                $"only expression-bodied conversion operators are supported at {conv.GetLocation().GetLineSpan()}");
+        var target = MapType(conv.Type);
+        var body = new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives)
+            .RenderExpression(expr, param, "(*this)");
+        var constexprKw = MemberMarkers.IsConstexpr(conv, _model) ? "constexpr " : "";
+        var explicitKw = conv.ImplicitOrExplicitKeyword.IsKind(SyntaxKind.ExplicitKeyword) ? "explicit " : "";
+        WriteLine($"{explicitKw}{constexprKw}operator {target}() const {{ return {body}; }}");
+    }
+
+    private void GenerateOperatorDeclaration(OperatorDeclarationSyntax op)
+        => EmitFriendOperator(op.OperatorToken.Text, op.ReturnType, op.ParameterList, op.ExpressionBody?.Expression, op.Body,
+            MemberMarkers.IsConstexpr(op, _model));
+
+    // Emits a friend operator declaration/inline definition. Shared by real C#
+    // operators and [Operator("...")] escape-hatch methods.
+    private void EmitFriendOperator(string opToken, TypeSyntax retType, ParameterListSyntax parms,
+        ExpressionSyntax? exprBody, BlockSyntax? body, bool constexpr = false)
+    {
+        var ret = MapType(retType);
+        TrackInclude(ret);
+        var p = GenerateParameterList(parms);
+        var name = $"operator{opToken}";
+        var kw = constexpr ? "friend constexpr" : "friend";
+        if (exprBody != null)
+            WriteLine($"{kw} {ret} {name}({p}) {{ return {TranslateExpression(exprBody)}; }}");
+        else if (body is { Statements.Count: 0 })
+            WriteLine($"{kw} {ret} {name}({p}) {{ }}");
+        else
+            WriteLine($"{kw} {ret} {name}({p});");
+    }
+
+    // An indexer is operator[]. A `ref` return maps to a C++ reference (the
+    // writable-element idiom, e.g. Buffer); the method is const either way,
+    // matching the original Span/Buffer indexers.
+    private void GenerateIndexer(IndexerDeclarationSyntax indexer)
+    {
+        var (retType, refSuffix) = indexer.Type is RefTypeSyntax r
+            ? (MapType(r.Type), "&")
+            : (MapType(indexer.Type), "");
+        TrackInclude(retType);
+        var parms = string.Join(", ", indexer.ParameterList.Parameters
+            .Select(p => $"{MapType(p.Type!)} {p.Identifier.Text}"));
+        var kw = MemberMarkers.IsConstexpr(indexer, _model) ? "constexpr " : "";
+
+        var getExpr = indexer.ExpressionBody?.Expression
+            ?? indexer.AccessorList?.Accessors
+                .FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration))?.ExpressionBody?.Expression;
+        if (getExpr == null)
+            throw new TranspileException(
+                $"Indexer at {indexer.GetLocation().GetLineSpan()} must have an expression-bodied getter");
+        if (getExpr is RefExpressionSyntax re) getExpr = re.Expression;
+
+        WriteLine($"{kw}{retType}{refSuffix} operator[]({parms}) const {{ return {TranslateExpression(getExpr)}; }}");
+    }
+
+    private void GenerateEvent(EventDeclarationSyntax evt)
+    {
+        _includes.Add("base/Delegate.h");
+        var type = MapType(evt.Type);
+        WriteLine($"Delegate<void> {evt.Identifier.Text};");
+    }
+
+    private string GenerateParameterList(ParameterListSyntax paramList)
+    {
+        var parms = new List<string>();
+        foreach (var p in paramList.Parameters)
+        {
+            if (p.Type == null) continue;
+            var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
+            if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
+            TrackInclude(type);
+
+            bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
+            var refSuffix = isRef ? "&" : "";
+
+            var defaultVal = p.Default != null
+                ? $" = {TranslateExpression(p.Default.Value)}"
+                : "";
+
+            parms.Add($"{CppCodeGenerator.Declare(type + refSuffix, p.Identifier.Text)}{defaultVal}");
+        }
+        return string.Join(", ", parms);
+    }
+
+    // C# allows only : base(...) / : this(...). C++ names the target explicitly:
+    // the base class for base(...), the class itself (a delegating ctor) for this(...).
+    private string GenerateConstructorInitializer(ConstructorInitializerSyntax init, string className)
+    {
+        var args = string.Join(", ", init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
+        var target = init.IsKind(SyntaxKind.ThisConstructorInitializer)
+            ? SimpleName(className)
+            : BaseClassName(init);
+        return target != null ? $" : {target}({args})" : "";
+    }
+
+    private static string SimpleName(string className)
+        => className.Contains("::") ? className[(className.LastIndexOf("::") + 2)..] : className;
+
+    private static bool IsAutoProperty(PropertyDeclarationSyntax prop)
+        => prop.AccessorList is { Accessors.Count: > 0 } list
+        && list.Accessors.All(a => a.Body == null && a.ExpressionBody == null);
+
+    // A distinctive backing-field name that won't collide with idiomatic _camelCase fields.
+    private static string AutoPropBackingName(PropertyDeclarationSyntax prop)
+        => $"_prop_{prop.Identifier.Text}";
+
+    // The C++ name of the (single) base class of the type the initializer belongs to.
+    private string? BaseClassName(SyntaxNode init)
+    {
+        var cls = init.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault();
+        if (cls?.BaseList == null) return null;
+        foreach (var bt in cls.BaseList.Types)
+            if (_model.GetSymbolInfo(bt.Type).Symbol is INamedTypeSymbol { TypeKind: TypeKind.Class })
+                return MapType(bt.Type);
+        return null;
+    }
+
+    // All expression translation delegates to the shared renderer - the header used
+    // to carry its own mini switch, which repeatedly drifted behind (sizeof,
+    // assignments, property calls, [CppName]).
+    private CppCodeGenerator? _expr;
+    private string TranslateExpression(ExpressionSyntax expr)
+        => (_expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)).RenderExpression(expr);
+
+    private void WriteXmlDocComment(MemberDeclarationSyntax member)
+    {
+        var trivia = member.GetLeadingTrivia();
+        var xmlComment = trivia.FirstOrDefault(t =>
+            t.IsKind(SyntaxKind.SingleLineDocumentationCommentTrivia) ||
+            t.IsKind(SyntaxKind.MultiLineDocumentationCommentTrivia));
+
+        if (xmlComment != default)
+        {
+            var text = xmlComment.ToString().Trim();
+            // Convert XML doc to C++ style
+            foreach (var line in text.Split('\n'))
+            {
+                var trimmed = line.Trim().TrimStart('/');
+                if (!string.IsNullOrWhiteSpace(trimmed))
+                    WriteLine($"///{trimmed}");
+            }
+        }
+    }
+
+    private void TrackInclude(string cppType)
+    {
+        // Extract base type name from templates
+        var baseName = cppType.Split('<')[0].Trim();
+        var include = _typeMapper.GetIncludeForType(baseName);
+        if (!string.IsNullOrEmpty(include))
+            _includes.Add(include);
+    }
+
+    private static bool HasModifier(MemberDeclarationSyntax member, SyntaxKind kind)
+        => member.Modifiers.Any(m => m.IsKind(kind));
+
+    private void WriteLine(string line) => _body.AppendLine($"{new string(' ', _indent * 4)}{line}");
+
+    private void WriteComment(string comment) => WriteLine($"// {comment}");
+}

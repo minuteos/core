@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MinuteOS.Transpiler.Cli</RootNamespace>
+    <AssemblyName>minute-cs</AssemblyName>
+
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>minute-cs</ToolCommandName>
+    <PackageId>minute-cs</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Bidirectional C# / minuteOS C++ transpiler CLI.</Description>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../MinuteOS.Transpiler/MinuteOS.Transpiler.csproj" />
+    <PackageReference Include="triaxis.CommandLine.Tool" Version="2.0.0" />
+  </ItemGroup>
+
+</Project>

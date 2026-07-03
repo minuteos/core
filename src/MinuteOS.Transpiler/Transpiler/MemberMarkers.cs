@@ -1,0 +1,155 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace MinuteOS.Transpiler;
+
+/// <summary>
+/// Reads the emit-policy attributes that override the default header/.cpp split:
+/// [MinuteOS.Attributes.Constexpr] and [MinuteOS.Attributes.Inline] (plus the
+/// built-in [MethodImpl(AggressiveInlining)]). A marked member is emitted with its
+/// full body inline in the header (constexpr definitions and force-inline hints
+/// must be visible there) rather than out-of-line in the .cpp.
+/// </summary>
+static class MemberMarkers
+{
+    public static bool IsConstexpr(MemberDeclarationSyntax member, SemanticModel model)
+        => HasAttribute(member, model, "MinuteOS.Attributes.ConstexprAttribute");
+
+    public static bool IsInline(MemberDeclarationSyntax member, SemanticModel model)
+        => HasAttribute(member, model, "MinuteOS.Attributes.InlineAttribute")
+        || HasAggressiveInlining(member, model);
+
+    /// <summary>A marked member is rendered in the header with its full body.</summary>
+    public static bool ForcesHeaderBody(MemberDeclarationSyntax member, SemanticModel model)
+        => IsConstexpr(member, model) || IsInline(member, model);
+
+    /// <summary>An instance method that does not mutate the object: [Const] or a C#
+    /// `readonly` method (struct). Emitted as a C++ const member function.</summary>
+    public static bool IsConst(MethodDeclarationSyntax method, SemanticModel model)
+        => !method.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))
+        && (HasAttribute(method, model, "MinuteOS.Attributes.ConstAttribute")
+            || method.Modifiers.Any(m => m.IsKind(SyntaxKind.ReadOnlyKeyword)));
+
+    /// <summary>The exact C++ name from [CppName("...")] on a symbol, or null.</summary>
+    public static string? CppName(ISymbol? symbol)
+    {
+        if (symbol == null) return null;
+        foreach (var a in symbol.GetAttributes())
+            if (a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.CppNameAttribute"
+                && a.ConstructorArguments is [{ Value: string name }])
+                return name;
+        return null;
+    }
+
+    /// <summary>The exact C++ type from [CppType("...")] on a parameter, or null.
+    /// C# async methods cannot take pointer parameters; they travel as nint with
+    /// the emitted type pinned back to the pointer.</summary>
+    public static string? CppTypeOf(ParameterSyntax param, SemanticModel model)
+    {
+        foreach (var list in param.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.CppTypeAttribute"
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.LiteralExpressionSyntax lit)
+                    return lit.Token.ValueText;
+        return null;
+    }
+
+    /// <summary>[Exception]: a kernel exception type (DECLARE/DEFINE_EXCEPTION).</summary>
+    public static bool IsException(MemberDeclarationSyntax member, SemanticModel model)
+        => HasAttribute(member, model, "MinuteOS.Attributes.ExceptionAttribute");
+
+    /// <summary>[Exception] check on a resolved type symbol.</summary>
+    public static bool IsExceptionType(ITypeSymbol? type)
+        => type != null && type.GetAttributes().Any(a =>
+            a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ExceptionAttribute");
+
+    /// <summary>[Structural]: a C#-only constraint interface, never emitted.</summary>
+    public static bool IsStructural(InterfaceDeclarationSyntax iface, SemanticModel model)
+        => HasAttribute(iface, model, "MinuteOS.Attributes.StructuralAttribute");
+
+    /// <summary>The C++ header from [Include("...")] on a symbol, or null.</summary>
+    public static string? IncludeOf(ISymbol? symbol)
+    {
+        if (symbol == null) return null;
+        foreach (var a in symbol.GetAttributes())
+            if (a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IncludeAttribute"
+                && a.ConstructorArguments is [{ Value: string path }])
+                return path;
+        return null;
+    }
+
+    /// <summary>A declaration that only *names* a native entity ([CppName] member/type,
+    /// [AsyncOnce] stub) - referenced by generated code but never itself emitted.</summary>
+    public static bool IsNativeStub(MemberDeclarationSyntax member, SemanticModel model)
+    {
+        var sym = model.GetDeclaredSymbol(member);
+        if (CppName(sym) != null) return true;
+        if (sym is IMethodSymbol m && AsyncClassifier.IsAsyncOnce(m)) return true;
+        // members inside a [CppName] stub type are part of the stub
+        for (var t = sym?.ContainingType; t != null; t = t.ContainingType)
+            if (CppName(t) != null) return true;
+        return false;
+    }
+
+    /// <summary>A [Packed(words)] value class: out-of-line methods returning it get
+    /// the Packed&lt;T, N&gt; impl + ALWAYS_INLINE unpack wrapper split. Returns the
+    /// size in words, or null when the type is not packed.</summary>
+    public static int? PackedWords(ITypeSymbol? type)
+    {
+        var a = type?.GetAttributes().FirstOrDefault(
+            a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.PackedAttribute");
+        if (a == null) return null;
+        return a.ConstructorArguments is [{ Value: int n }] ? n : 2;
+    }
+
+    /// <summary>[ConstPointer] on a parameter: C# cannot express pointer-to-const.</summary>
+    public static bool IsConstPointer(ParameterSyntax p, SemanticModel model)
+        => model.GetDeclaredSymbol(p) is IParameterSymbol ps
+        && ps.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ConstPointerAttribute");
+
+    /// <summary>The C++ operator symbol from [Operator("...")] on a method, or null.</summary>
+    public static string? OperatorToken(MethodDeclarationSyntax method, SemanticModel model)
+    {
+        foreach (var list in method.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.OperatorAttribute"
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax lit)
+                    return lit.Token.ValueText;
+        return null;
+    }
+
+    /// <summary>The C++ names of the types named by [Friend(typeof(X))] on a type.</summary>
+    public static IEnumerable<string> FriendTypes(MemberDeclarationSyntax type, SemanticModel model)
+    {
+        foreach (var list in type.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.FriendAttribute"
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is TypeOfExpressionSyntax tof
+                    && model.GetTypeInfo(tof.Type).Type is { } ts)
+                    yield return ts.ToDisplayString().Replace(".", "::");
+    }
+
+    private static bool HasAttribute(MemberDeclarationSyntax member, SemanticModel model, string fullName)
+    {
+        foreach (var list in member.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == fullName)
+                    return true;
+        return false;
+    }
+
+    private static bool HasAggressiveInlining(MemberDeclarationSyntax member, SemanticModel model)
+    {
+        foreach (var list in member.AttributeLists)
+            foreach (var attr in list.Attributes)
+            {
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() != "System.Runtime.CompilerServices.MethodImplAttribute")
+                    continue;
+                // MethodImplOptions.AggressiveInlining, by name in any argument.
+                if (attr.ArgumentList?.Arguments.Any(a => a.ToString().Contains("AggressiveInlining")) == true)
+                    return true;
+            }
+        return false;
+    }
+}

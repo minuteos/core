@@ -1,0 +1,268 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace MinuteOS.Transpiler;
+
+public readonly record struct SourceFile(string RelativePath, string Source);
+
+public class CSharpToCppTranspiler
+{
+    private readonly TranspilerOptions _options;
+
+    public CSharpToCppTranspiler(TranspilerOptions options)
+    {
+        _options = options;
+    }
+
+    /// <summary>Single-file convenience used mainly by tests.</summary>
+    public TranspileResult Transpile(string source, string relativePath)
+        => Transpile(new[] { new SourceFile(relativePath, source) }).Single();
+
+    /// <summary>
+    /// Transpiles all input files as one compilation so cross-file symbols resolve.
+    /// Builds a real semantic model and fails hard if the input does not compile
+    /// (e.g. a referenced type is missing) - it never falls back to guessing.
+    /// </summary>
+    // Injected so [Constexpr]/[Inline] resolve under the fail-hard semantic check.
+    // The global using lets source use them unqualified; this tree is never emitted.
+    private const string AttributesSource = """
+        global using MinuteOS.Attributes;
+        namespace MinuteOS.Attributes
+        {
+            [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Constructor | System.AttributeTargets.Property | System.AttributeTargets.Field)]
+            internal sealed class ConstexprAttribute : System.Attribute { }
+            [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Constructor | System.AttributeTargets.Property)]
+            internal sealed class InlineAttribute : System.Attribute { }
+            [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Property)]
+            internal sealed class ConstAttribute : System.Attribute { }
+            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct, AllowMultiple = true)]
+            internal sealed class FriendAttribute : System.Attribute { public FriendAttribute(System.Type type) { } }
+            // Escape hatch: emit a static method as a C++ operator C# cannot overload (||, &&, ...).
+            [System.AttributeUsage(System.AttributeTargets.Method)]
+            internal sealed class OperatorAttribute : System.Attribute { public OperatorAttribute(string symbol) { } }
+            // Marks a native async_once (AsyncFrame& ABI); generated reference
+            // assemblies define their own copy - hand-written stubs use this one.
+            [System.AttributeUsage(System.AttributeTargets.Method)]
+            internal sealed class AsyncOnceAttribute : System.Attribute { }
+            // C# cannot express pointer-to-const; marks a parameter as const T*.
+            [System.AttributeUsage(System.AttributeTargets.Parameter)]
+            internal sealed class ConstPointerAttribute : System.Attribute { }
+            // Pins the emitted C++ type of a parameter (async methods cannot take
+            // pointer parameters in C#; they travel as nint, emitted as the pointer).
+            [System.AttributeUsage(System.AttributeTargets.Parameter)]
+            internal sealed class CppTypeAttribute : System.Attribute { public CppTypeAttribute(string type) { } }
+            // A small value class returned from out-of-line methods via Packed<T>
+            // (registers instead of sret); the transpiler generates the impl/wrapper
+            // split that minuteOS code writes by hand.
+            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct)]
+            internal sealed class PackedAttribute : System.Attribute { public PackedAttribute(int words = 2) { } }
+            // Reference a member or type by an exact C++ name (a native macro/typedef/global).
+            [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Property
+                | System.AttributeTargets.Field | System.AttributeTargets.Class
+                | System.AttributeTargets.Struct | System.AttributeTargets.Enum)]
+            internal sealed class CppNameAttribute : System.Attribute { public CppNameAttribute(string name) { } }
+            // The C++ header a [CppName] entity lives in; added to the includes of
+            // every generated header that references the entity.
+            [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Property
+                | System.AttributeTargets.Field | System.AttributeTargets.Class
+                | System.AttributeTargets.Struct | System.AttributeTargets.Enum)]
+            internal sealed class IncludeAttribute : System.Attribute { public IncludeAttribute(string path) { } }
+            // A C#-only structural constraint for generic type parameters: gives the
+            // C# compiler the member surface a C++ template duck-types. Never emitted;
+            // member accesses through it stay direct (use [CppName] to pin field names).
+            [System.AttributeUsage(System.AttributeTargets.Interface)]
+            internal sealed class StructuralAttribute : System.Attribute { }
+            // A kernel exception type: emits DECLARE_EXCEPTION in the header and
+            // DEFINE_EXCEPTION in the .cpp; `throw new T(value)` in async methods
+            // becomes the exception-carrying async result.
+            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct)]
+            internal sealed class ExceptionAttribute : System.Attribute { }
+        }
+        """;
+
+    // The standard async surface: suspend intrinsics (delays/sleeps/yield, matched
+    // via TypeMap.SuspendIntrinsics) and the masked-wait family (async_once natives
+    // from kernel/async.h; the C++ Timeout parameter defaults when omitted here).
+    private const string AsyncSurfaceSource = """
+        using System.Threading.Tasks;
+        using MinuteOS.Attributes;
+        namespace MinuteOS;
+
+        // The native ::Timeout value type (kernel/Timeout.h); construction goes
+        // through its constexpr factories.
+        [CppName("::Timeout")]
+        public readonly struct Timeout
+        {
+            [CppName("::Timeout::Milliseconds")] public static Timeout Ms(uint ms) => default;
+            [CppName("::Timeout::Seconds")] public static Timeout Sec(uint sec) => default;
+            [CppName("::Timeout::Ticks")] public static Timeout Ticks(uint ticks) => default;
+            [CppName("::Timeout::Absolute")] public static Timeout Absolute(uint instant) => default;
+            [CppName("::Timeout::Infinite")] public static Timeout Infinite => default;
+
+            public Timeout MakeAbsolute() => default;
+            public bool Elapsed() => default;
+            public bool Pending() => default;
+        }
+
+        public static class Async
+        {
+            public static Task DelayMs(uint ms) => default!;
+            public static Task DelaySec(uint sec) => default!;
+            public static Task DelayTicks(uint ticks) => default!;
+            public static Task DelayUntil(uint instant) => default!;
+            public static Task SleepMs(uint ms) => default!;
+            public static Task SleepSec(uint sec) => default!;
+            public static Task SleepTicks(uint ticks) => default!;
+            public static Task SleepUntil(uint instant) => default!;
+            public static Task DelayTimeout(Timeout timeout) => default!;
+            public static Task SleepTimeout(Timeout timeout) => default!;
+            public static Task Yield() => default!;
+
+            [AsyncOnce][CppName("WaitMask")] public static Task<bool> WaitMask<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("WaitMaskNot")] public static Task<bool> WaitMaskNot<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("AcquireMask")] public static Task<bool> AcquireMask<TReg, TMask>(ref TReg reg, TMask mask) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("AcquireMaskZero")] public static Task<bool> AcquireMaskZero<TReg, TMask>(ref TReg reg, TMask mask) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("WaitSignal")] public static Task<bool> WaitSignal<TSig>(ref TSig signal) where TSig : unmanaged => default!;
+            [AsyncOnce][CppName("WaitSignalOff")] public static Task<bool> WaitSignalOff<TSig>(ref TSig signal) where TSig : unmanaged => default!;
+
+            // timeout-carrying overloads (a mask wait resolves to false on timeout)
+            [AsyncOnce][CppName("WaitMask")] public static Task<bool> WaitMask<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect, Timeout timeout) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("WaitMaskNot")] public static Task<bool> WaitMaskNot<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect, Timeout timeout) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("AcquireMask")] public static Task<bool> AcquireMask<TReg, TMask>(ref TReg reg, TMask mask, Timeout timeout) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("AcquireMaskZero")] public static Task<bool> AcquireMaskZero<TReg, TMask>(ref TReg reg, TMask mask, Timeout timeout) where TReg : unmanaged => default!;
+            [AsyncOnce][CppName("WaitSignal")] public static Task<bool> WaitSignal<TSig>(ref TSig signal, Timeout timeout) where TSig : unmanaged => default!;
+            [AsyncOnce][CppName("WaitSignalOff")] public static Task<bool> WaitSignalOff<TSig>(ref TSig signal, Timeout timeout) where TSig : unmanaged => default!;
+
+            // pointer registers (pointers cannot be generic type arguments)
+            [AsyncOnce][CppName("WaitMask")] public static unsafe Task<bool> WaitMask(ref byte* reg, nuint mask, nuint expect) => default!;
+            [AsyncOnce][CppName("WaitMaskNot")] public static unsafe Task<bool> WaitMaskNot(ref byte* reg, nuint mask, nuint expect) => default!;
+        }
+        """;
+
+    // The typed-pointer casts the T? = T* contract cannot express in C# syntax:
+    // untyped memory <-> class pointer, in both directions.
+    private const string PtrSurfaceSource = """
+        namespace MinuteOS;
+        public static unsafe class Ptr
+        {
+            //! Views untyped memory as a T* (emits `(T*)p`)
+            public static T? Cast<T>(void* p) where T : class => default;
+            //! The raw address a T? holds (emits the pointer expression itself)
+            public static void* Of<T>(T? r) where T : class => default;
+            //! Placement construction: emits new(mem) T(args...)
+            public static T? Construct<T>(void* mem) where T : class => default;
+            public static T? Construct<T, A>(void* mem, A a) where T : class => default;
+            public static T? Construct<T, A, B>(void* mem, A a, B b) where T : class => default;
+            public static T? Construct<T, A, B, C>(void* mem, A a, B b, C c) where T : class => default;
+        }
+
+        //! The C varargs surface: a ported function can *consume* a va_list
+        //! passed in from a native va_call site (C# cannot create one).
+        [MinuteOS.Attributes.CppName("va_list")]
+        public struct VaList { }
+
+        public static unsafe class Va
+        {
+            //! Emits va_arg(va, T)
+            public static T Arg<T>(ref VaList va) => default!;
+            //! Emits va_arg(va, T*) (pointers cannot be generic type arguments)
+            public static T* Ptr<T>(ref VaList va) where T : unmanaged => default;
+            //! Emits va_copy(dst, src)
+            public static void Copy(out VaList dst, VaList src) => dst = default;
+            //! Emits va_end(va)
+            public static void End(ref VaList va) { }
+        }
+        """;
+
+    public IReadOnlyList<TranspileResult> Transpile(IReadOnlyList<SourceFile> files)
+    {
+        var trees = files
+            .Select(f => CSharpSyntaxTree.ParseText(f.Source, path: f.RelativePath))
+            .ToList();
+
+        var parseErrors = trees
+            .SelectMany(t => t.GetDiagnostics())
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToList();
+        if (parseErrors.Count > 0)
+            throw new TranspileException(FormatDiagnostics("Parse errors", parseErrors));
+
+        var references = ReferenceResolver.Resolve(_options.ReferencePaths);
+        var attributesTree = CSharpSyntaxTree.ParseText(AttributesSource, path: "__minuteos_attributes.cs");
+        var asyncTree = CSharpSyntaxTree.ParseText(AsyncSurfaceSource, path: "__minuteos_async.cs");
+        var ptrTree = CSharpSyntaxTree.ParseText(PtrSurfaceSource, path: "__minuteos_ptr.cs");
+        var compilation = CSharpCompilation.Create(
+            "transpiler-input",
+            trees.Append(attributesTree).Append(asyncTree).Append(ptrTree),
+            references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true,
+                nullableContextOptions: NullableContextOptions.Enable));
+
+        // Hard requirement: the input must fully resolve. A missing reference
+        // surfaces here as an error and aborts transpilation.
+        var errors = compilation.GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToList();
+        if (errors.Count > 0)
+            throw new TranspileException(FormatDiagnostics(
+                "C# did not compile - cannot transpile without full semantic resolution", errors));
+
+        var typeMapper = new CppTypeMapper(_options.TypeMap);
+        // The root namespace is the include-path root of the generated tree:
+        // outputs land under <ns>/<dir>/ and are included as <ns/dir/File.h>,
+        // which keeps ported headers from shadowing the originals.
+        var prefix = _options.RootNamespace ?? "";
+        var sourceHeaders = files.ToDictionary(
+            f => f.RelativePath,
+            f => Path.Combine(prefix, Path.ChangeExtension(f.RelativePath, ".h")).Replace('\\', '/'));
+        var results = new List<TranspileResult>(files.Count);
+
+        for (int i = 0; i < files.Count; i++)
+        {
+            var tree = trees[i];
+            var model = compilation.GetSemanticModel(tree);
+            var root = tree.GetCompilationUnitRoot();
+            var baseName = Path.GetFileNameWithoutExtension(files[i].RelativePath);
+            var dir = Path.GetDirectoryName(files[i].RelativePath) ?? "";
+
+            var result = new TranspileResult();
+
+            var headerPath = sourceHeaders[files[i].RelativePath];
+            var headerGen = new CppHeaderGenerator(_options, typeMapper, model) { SourceHeaders = sourceHeaders };
+            result.OutputFiles.Add(new OutputFile
+            {
+                RelativePath = Path.Combine(prefix, dir, baseName + ".h"),
+                Content = headerGen.Generate(root, baseName),
+            });
+
+            if (!_options.HeaderOnly)
+            {
+                var implGen = new CppImplementationGenerator(_options, typeMapper, model);
+                var implContent = implGen.Generate(root, baseName, headerPath);
+                if (!string.IsNullOrWhiteSpace(implContent))
+                {
+                    result.OutputFiles.Add(new OutputFile
+                    {
+                        RelativePath = Path.Combine(prefix, dir, baseName + ".cpp"),
+                        Content = implContent,
+                    });
+                }
+            }
+
+            results.Add(result);
+        }
+
+        return results;
+    }
+
+    private static string FormatDiagnostics(string header, IReadOnlyList<Diagnostic> diagnostics)
+    {
+        var lines = diagnostics
+            .Take(20)
+            .Select(d => $"  {d.Location.GetLineSpan()}: {d.Id}: {d.GetMessage()}");
+        var text = $"{header}:\n{string.Join("\n", lines)}";
+        if (diagnostics.Count > 20)
+            text += $"\n  ... and {diagnostics.Count - 20} more";
+        return text;
+    }
+}

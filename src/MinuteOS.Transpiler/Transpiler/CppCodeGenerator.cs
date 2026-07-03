@@ -1,0 +1,723 @@
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace MinuteOS.Transpiler;
+
+/// <summary>
+/// Shared C# -> C++ statement/expression translator: turns a method body into
+/// plain C++. This is the single "ordinary code generator" used wherever a body
+/// is emitted - the implementation .cpp, and (in time) full-body inline emission
+/// in the header. The async state-machine lowering subclasses this and injects its
+/// behavior through the virtual hooks (TranslateIdentifier, GenerateReturn,
+/// GenerateLocalDeclaration, ForInit, WriteLine).
+/// </summary>
+class CppCodeGenerator
+{
+    protected readonly CppTypeMapper _typeMapper;
+    protected readonly SemanticModel _model;
+    protected readonly StringBuilder _sb = new();
+    protected int _indent;
+
+    // True while emitting a free function (a friend operator), where member lookup
+    // does not apply, so bare references to the type's static members are qualified.
+    protected bool _inFreeFunction;
+
+    // #line directives map compiler diagnostics (and debugger stepping) back to the
+    // original C# source. Consecutive duplicates are suppressed.
+    protected readonly bool _lineDirectives;
+    private (string file, int line) _lastDirective;
+
+    public CppCodeGenerator(CppTypeMapper typeMapper, SemanticModel model, bool lineDirectives = true)
+    {
+        _typeMapper = typeMapper;
+        _model = model;
+        _lineDirectives = lineDirectives;
+    }
+
+    /// <summary>Emits a #line directive pointing at the C# node's source position.</summary>
+    protected void EmitLineDirective(SyntaxNode node)
+    {
+        if (!_lineDirectives) return;
+        var span = node.GetLocation().GetLineSpan();
+        if (span.Path is not { Length: > 0 } file) return;
+        var line = span.StartLinePosition.Line + 1;
+        if ((file, line) == _lastDirective) return;
+        _lastDirective = (file, line);
+        WriteDirective($"#line {line} \"{file.Replace("\\", "/")}\"");
+    }
+
+    protected void ResetLineDirective() => _lastDirective = default;
+
+    // Directives are emitted unindented; the async generator reroutes to state sinks.
+    protected virtual void WriteDirective(string line) => _sb.AppendLine(line);
+
+    /// <summary>Renders a single expression, optionally substituting one identifier
+    /// (a conversion operator's parameter becomes (*this)).</summary>
+    public string RenderExpression(ExpressionSyntax expr, ISymbol? substitute = null, string? replacement = null)
+    {
+        if (substitute != null) _identifierOverrides[substitute] = replacement!;
+        var result = TranslateExpression(expr);
+        if (substitute != null) _identifierOverrides.Remove(substitute);
+        return result;
+    }
+
+    /// <summary>Renders a statement body to indented C++ lines (used for full-body
+    /// inline emission of constexpr/inline members in the header).</summary>
+    public string RenderBody(BlockSyntax block, int indent)
+        => RenderStatements(block.Statements, indent);
+
+    /// <summary>Renders the given statements (kept as original nodes so the semantic
+    /// model still resolves them) to indented C++ lines.</summary>
+    public string RenderStatements(IEnumerable<StatementSyntax> statements, int indent)
+    {
+        _sb.Clear();
+        _indent = indent;
+        ResetLineDirective();
+        foreach (var s in statements)
+            GenerateStatement(s);
+        return _sb.ToString();
+    }
+
+    /// <summary>Forms a declarator: function-pointer types splice the name into
+    /// the (*) slot, everything else is `type name`.</summary>
+    internal static string Declare(string type, string name)
+        => type.Contains("(*)") ? type.Replace("(*)", $"(*{name})") : $"{type} {name}";
+
+    // A goto-case target label derived from the case value ('d' -> __case_d).
+    private static string CaseLabelName(string caseValue)
+        => "__case_" + new string(caseValue.Where(char.IsLetterOrDigit).ToArray());
+
+    /// <summary>Resolves a type syntax to its symbol and maps it to C++.
+    /// A nullable class type (T?) maps to a pointer (T*).</summary>
+    protected string MapType(TypeSyntax syntax)
+    {
+        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true })
+            return MapType(n.ElementType) + "*";
+        if (syntax is RefTypeSyntax r)
+            return MapType(r.Type) + "&";
+        var symbol = _model.GetTypeInfo(syntax).Type;
+        if (symbol == null || symbol is IErrorTypeSymbol)
+            throw new TranspileException(
+                $"Could not resolve type '{syntax}' at {syntax.GetLocation().GetLineSpan()}");
+        return _typeMapper.MapType(symbol);
+    }
+
+    // ===== statements =====
+
+    protected void GenerateBlock(BlockSyntax block)
+    {
+        foreach (var stmt in block.Statements)
+            GenerateStatement(stmt);
+    }
+
+    protected void GenerateStatement(StatementSyntax stmt)
+    {
+        EmitLineDirective(stmt);
+        switch (stmt)
+        {
+            case ReturnStatementSyntax ret:
+                GenerateReturn(ret);
+                break;
+
+            case ExpressionStatementSyntax expr:
+                WriteLine($"{TranslateExpression(expr.Expression)};");
+                break;
+
+            case LocalDeclarationStatementSyntax local:
+                GenerateLocalDeclaration(local);
+                break;
+
+            case IfStatementSyntax ifStmt:
+                WriteLine($"if ({TranslateExpression(ifStmt.Condition)})");
+                GenerateEmbeddedStatement(ifStmt.Statement);
+                if (ifStmt.Else != null)
+                {
+                    WriteLine("else");
+                    GenerateEmbeddedStatement(ifStmt.Else.Statement);
+                }
+                break;
+
+            case WhileStatementSyntax whileStmt:
+                WriteLine($"while ({TranslateExpression(whileStmt.Condition)})");
+                GenerateEmbeddedStatement(whileStmt.Statement);
+                break;
+
+            case DoStatementSyntax doStmt:
+                WriteLine("do");
+                GenerateEmbeddedStatement(doStmt.Statement);
+                WriteLine($"while ({TranslateExpression(doStmt.Condition)});");
+                break;
+
+            case ForStatementSyntax forStmt:
+                var forCond = forStmt.Condition != null ? TranslateExpression(forStmt.Condition) : "";
+                var forInc = string.Join(", ", forStmt.Incrementors.Select(TranslateExpression));
+                WriteLine($"for ({ForInit(forStmt)}; {forCond}; {forInc})");
+                GenerateEmbeddedStatement(forStmt.Statement);
+                break;
+
+            case ForEachStatementSyntax forEach:
+                WriteLine($"for (auto {forEach.Identifier.Text} : {TranslateExpression(forEach.Expression)})");
+                GenerateEmbeddedStatement(forEach.Statement);
+                break;
+
+            case SwitchStatementSyntax switchStmt:
+                // C++ has no `goto case X`; every case targeted by one gets a real
+                // label (__case_X:) right after its case label.
+                var gotoTargets = switchStmt.DescendantNodes().OfType<GotoStatementSyntax>()
+                    .Where(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
+                    .Select(g => g.Expression != null ? CaseLabelName(TranslateExpression(g.Expression)) : "__case_default")
+                    .ToHashSet();
+
+                WriteLine($"switch ({TranslateExpression(switchStmt.Expression)})");
+                WriteLine("{");
+                _indent++;
+                foreach (var section in switchStmt.Sections)
+                {
+                    foreach (var label in section.Labels)
+                    {
+                        if (label is CaseSwitchLabelSyntax caseLabel)
+                        {
+                            var value = TranslateExpression(caseLabel.Value);
+                            WriteLine($"case {value}:");
+                            if (gotoTargets.Contains(CaseLabelName(value)))
+                                WriteLine($"{CaseLabelName(value)}:;");
+                        }
+                        else
+                        {
+                            WriteLine("default:");
+                            if (gotoTargets.Contains("__case_default"))
+                                WriteLine("__case_default:;");
+                        }
+                    }
+                    _indent++;
+                    foreach (var s in section.Statements)
+                        GenerateStatement(s);
+                    _indent--;
+                }
+                _indent--;
+                WriteLine("}");
+                break;
+
+            case LabeledStatementSyntax labeled:
+                WriteLine($"{labeled.Identifier.Text}:;");
+                GenerateStatement(labeled.Statement);
+                break;
+
+            case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoCaseStatement):
+                WriteLine($"goto {CaseLabelName(TranslateExpression(g.Expression!))};");
+                break;
+
+            case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoDefaultStatement):
+                WriteLine("goto __case_default;");
+                break;
+
+            case GotoStatementSyntax g:
+                WriteLine($"goto {TranslateExpression(g.Expression!)};");
+                break;
+
+            case BreakStatementSyntax:
+                WriteLine("break;");
+                break;
+
+            case ContinueStatementSyntax:
+                WriteLine("continue;");
+                break;
+
+            case BlockSyntax block:
+                WriteLine("{");
+                _indent++;
+                GenerateBlock(block);
+                _indent--;
+                WriteLine("}");
+                break;
+
+            case ThrowStatementSyntax throwStmt:
+                GenerateThrow(throwStmt);
+                break;
+
+            // C# requires pointer work in async methods to sit in unsafe blocks
+            // (await cannot); C++ is all unsafe, so it is a plain scope.
+            case UnsafeStatementSyntax unsafeStmt:
+                WriteLine("{");
+                _indent++;
+                GenerateBlock(unsafeStmt.Block);
+                _indent--;
+                WriteLine("}");
+                break;
+
+            case TryStatementSyntax tryStmt:
+                WriteComment("try-catch not directly supported in minuteOS");
+                GenerateEmbeddedStatement(tryStmt.Block);
+                break;
+
+            case UsingStatementSyntax usingStmt:
+                WriteComment("using - resource will be stack-allocated");
+                if (usingStmt.Declaration != null)
+                {
+                    var utype = MapType(usingStmt.Declaration.Type);
+                    foreach (var v in usingStmt.Declaration.Variables)
+                    {
+                        var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
+                        WriteLine($"{utype} {v.Identifier.Text}{init};");
+                    }
+                }
+                if (usingStmt.Statement != null)
+                    GenerateEmbeddedStatement(usingStmt.Statement);
+                break;
+
+            default:
+                // Silently commenting a statement out produces code that compiles
+                // and misbehaves (a dropped do-while cost a debugging session).
+                throw new TranspileException(
+                    $"Unsupported statement '{stmt.Kind()}' at {stmt.GetLocation().GetLineSpan()}");
+        }
+    }
+
+    protected void GenerateEmbeddedStatement(StatementSyntax stmt)
+    {
+        if (stmt is BlockSyntax block)
+        {
+            WriteLine("{");
+            _indent++;
+            GenerateBlock(block);
+            _indent--;
+            WriteLine("}");
+        }
+        else
+        {
+            _indent++;
+            GenerateStatement(stmt);
+            _indent--;
+        }
+    }
+
+    // Hooks the async lowering overrides; the base behavior is ordinary C++.
+
+    protected virtual void GenerateReturn(ReturnStatementSyntax ret)
+        => WriteLine(ret.Expression != null ? $"return {TranslateExpression(ret.Expression)};" : "return;");
+
+    // Kernel exceptions are async-result values; only async methods can throw
+    // (the async generator overrides this with the direct-resume lowering).
+    protected virtual void GenerateThrow(ThrowStatementSyntax t)
+        => throw new TranspileException(
+            $"throw outside an async method at {t.GetLocation().GetLineSpan()} - kernel exceptions are async results");
+
+    /// <summary>Deconstructs `throw new ExType(value)` for an [Exception] type;
+    /// null value expression means 0.</summary>
+    protected (string Type, ExpressionSyntax? Value)? ExceptionParts(ThrowStatementSyntax t)
+    {
+        if (t.Expression is ObjectCreationExpressionSyntax oc
+            && MemberMarkers.IsExceptionType(_model.GetTypeInfo(oc.Type).Type))
+            return (MapType(oc.Type), oc.ArgumentList?.Arguments.FirstOrDefault()?.Expression);
+        return null;
+    }
+
+    protected virtual void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
+    {
+        var type = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
+        foreach (var v in local.Declaration.Variables)
+        {
+            // `byte* buf = stackalloc byte[16]` is a local array; the C# variable
+            // is the decayed pointer.
+            if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
+                && sa.Type is ArrayTypeSyntax saArr)
+            {
+                var size = TranslateExpression(saArr.RankSpecifiers[0].Sizes[0]);
+                WriteLine($"{MapType(saArr.ElementType)} {v.Identifier.Text}[{size}];");
+                continue;
+            }
+            var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
+            WriteLine($"{Declare(type, v.Identifier.Text)}{init};");
+        }
+    }
+
+    protected virtual string ForInit(ForStatementSyntax forStmt)
+    {
+        if (forStmt.Declaration != null)
+        {
+            var type = forStmt.Declaration.Type.IsVar ? "auto" : MapType(forStmt.Declaration.Type);
+            return $"{type} {string.Join(", ", forStmt.Declaration.Variables.Select(v => v.Identifier.Text + (v.Initializer != null ? " = " + TranslateExpression(v.Initializer.Value) : "")))}";
+        }
+        return string.Join(", ", forStmt.Initializers.Select(TranslateExpression));
+    }
+
+    // ===== expressions =====
+
+    protected string TranslateExpression(ExpressionSyntax expr)
+    {
+        return expr switch
+        {
+            LiteralExpressionSyntax lit => TranslateLiteral(lit),
+            BinaryExpressionSyntax bin => $"{TranslateExpression(bin.Left)} {bin.OperatorToken.Text} {TranslateExpression(bin.Right)}",
+            PrefixUnaryExpressionSyntax pre => $"{pre.OperatorToken.Text}{TranslateExpression(pre.Operand)}",
+            // the null-suppression operator is a C#-side annotation only
+            PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression)
+                => TranslateExpression(post.Operand),
+            PostfixUnaryExpressionSyntax post => $"{TranslateExpression(post.Operand)}{post.OperatorToken.Text}",
+            ParenthesizedExpressionSyntax paren => $"({TranslateExpression(paren.Expression)})",
+            MemberAccessExpressionSyntax access => TranslateMemberAccess(access),
+            InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
+            ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
+            // `new()`: value-init for no args, else a constructor call on the target type
+            ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
+                ? "{}"
+                : $"{_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!)}({string.Join(", ", ioc.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))})",
+            CastExpressionSyntax cast => $"({MapType(cast.Type)}){TranslateExpression(cast.Expression)}",
+            IdentifierNameSyntax id => TranslateIdentifier(id),
+            // Standalone `this` is the object (*this) - except where the declared
+            // target is a nullable class type, i.e. a pointer per the T? = T*
+            // contract. `this.x` never reaches here (handled in TranslateMemberAccess).
+            ThisExpressionSyntax t => ThisTargetIsPointer(t) ? "this" : "(*this)",
+            ConditionalExpressionSyntax cond => $"{TranslateExpression(cond.Condition)} ? {TranslateExpression(cond.WhenTrue)} : {TranslateExpression(cond.WhenFalse)}",
+            AssignmentExpressionSyntax assign => TranslateAssignment(assign),
+            ElementAccessExpressionSyntax elem => $"{TranslateExpression(elem.Expression)}[{string.Join(", ", elem.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))}]",
+            AwaitExpressionSyntax awaitExpr => TranslateAwait(awaitExpr),
+            DefaultExpressionSyntax => "{}",
+            SizeOfExpressionSyntax so => $"sizeof({MapType(so.Type)})",
+            // `ref x` (ref returns/locals) - C++ references need no marker
+            RefExpressionSyntax re => TranslateExpression(re.Expression),
+            InitializerExpressionSyntax init => $"{{ {string.Join(", ", init.Expressions.Select(TranslateExpression))} }}",
+            ArrayCreationExpressionSyntax ac when ac.Initializer != null => TranslateExpression(ac.Initializer),
+            ImplicitArrayCreationExpressionSyntax iac => TranslateExpression(iac.Initializer),
+            CollectionExpressionSyntax coll => $"{{ {string.Join(", ", coll.Elements.OfType<ExpressionElementSyntax>().Select(e => TranslateExpression(e.Expression)))} }}",
+            BaseExpressionSyntax => "/* base */",
+            LambdaExpressionSyntax lambda => TranslateLambda(lambda),
+            _ => $"/* {expr} */",
+        };
+    }
+
+    protected string TranslateLambda(LambdaExpressionSyntax lambda)
+    {
+        return lambda switch
+        {
+            SimpleLambdaExpressionSyntax simple => $"[this]({simple.Parameter}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
+            ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
+                $"[this]{paren.ParameterList} {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+            _ => $"/* lambda */",
+        };
+    }
+
+    protected string TranslateLiteral(LiteralExpressionSyntax lit)
+    {
+        return lit.Kind() switch
+        {
+            SyntaxKind.TrueLiteralExpression => "true",
+            SyntaxKind.FalseLiteralExpression => "false",
+            SyntaxKind.NullLiteralExpression => "NULL",
+            SyntaxKind.DefaultLiteralExpression => "{}",
+            SyntaxKind.NumericLiteralExpression => TranslateNumericLiteral(lit.Token),
+            _ => lit.Token.Text,
+        };
+    }
+
+    // C# long/ulong are always 64-bit; C++ long is 32-bit on the MCU targets,
+    // so an L suffix must become LL.
+    private static string TranslateNumericLiteral(SyntaxToken token)
+    {
+        var text = token.Text;
+        if (text.EndsWith("UL", StringComparison.OrdinalIgnoreCase)
+            && !text.EndsWith("LU", StringComparison.OrdinalIgnoreCase))
+            return text[..^2] + "ULL";
+        if (text.EndsWith("LU", StringComparison.OrdinalIgnoreCase))
+            return text[..^2] + "ULL";
+        if (text.EndsWith("L", StringComparison.OrdinalIgnoreCase) && !text.EndsWith("UL", StringComparison.OrdinalIgnoreCase))
+            return text[..^1] + "LL";
+        return text;
+    }
+
+    // Per-scope identifier substitutions (e.g. a conversion operator's parameter
+    // becomes (*this)).
+    protected readonly Dictionary<ISymbol, string> _identifierOverrides = new(SymbolEqualityComparer.Default);
+
+    protected bool IsPointerReceiver(ExpressionSyntax receiver)
+    {
+        switch (_model.GetSymbolInfo(receiver).Symbol)
+        {
+            case IParameterSymbol p: return IsPointerType(p.Type);
+            case IFieldSymbol f: return IsPointerType(f.Type);
+            case IPropertySymbol pr: return IsPointerType(pr.Type);
+            case IMethodSymbol m: return IsPointerType(m.ReturnType);
+            case ILocalSymbol l: return IsPointerLocal(l);
+            default: return IsPointerType(_model.GetTypeInfo(receiver).Type);
+        }
+    }
+
+    private static bool IsPointerType(ITypeSymbol? t)
+        => t is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated };
+
+    // Whether standalone `this` flows into a declared T? (= pointer) target.
+    // Roslyn flow-types `this` as non-null, so the conversion target's annotation
+    // is unusable - the *declared* type of the destination decides.
+    private bool ThisTargetIsPointer(ThisExpressionSyntax t)
+    {
+        switch (t.Parent)
+        {
+            // argument: the corresponding parameter's declared type
+            case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
+                && _model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol m:
+                int idx = list.Arguments.IndexOf(arg);
+                return idx >= 0 && idx < m.Parameters.Length && IsPointerType(m.Parameters[idx].Type);
+
+            // assignment: the declared type of the left-hand side
+            case AssignmentExpressionSyntax a when a.Right == t:
+                return IsPointerType(_model.GetSymbolInfo(a.Left).Symbol switch
+                {
+                    IFieldSymbol f => f.Type,
+                    IPropertySymbol p => p.Type,
+                    IParameterSymbol p => p.Type,
+                    ILocalSymbol l => l.Type,
+                    IMethodSymbol m => m.ReturnType,   // ref-returning target (Unsafe.As)
+                    _ => null,
+                });
+
+            // return: the enclosing method's declared return type
+            case ReturnStatementSyntax:
+            case ArrowExpressionClauseSyntax:
+                return t.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault()
+                    ?.ReturnType is NullableTypeSyntax;
+
+            // initializer: the declared type of the local
+            case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
+                return decl.Type is NullableTypeSyntax;
+
+            default:
+                return false;
+        }
+    }
+
+    // A `var` local is always nullable-annotated in Roslyn, so its pointer-ness comes
+    // from the declaration: an explicit `T?`, or the declared type of the initializer.
+    private bool IsPointerLocal(ILocalSymbol local)
+    {
+        if (!local.Type.IsReferenceType) return false;
+        if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax d
+            || d.Parent is not VariableDeclarationSyntax decl)
+            return IsPointerType(local.Type);
+        if (!decl.Type.IsVar)
+            return decl.Type is NullableTypeSyntax;
+        return d.Initializer != null && IsPointerReceiver(d.Initializer.Value);
+    }
+
+    protected virtual string TranslateIdentifier(IdentifierNameSyntax id)
+    {
+        var sym = _model.GetSymbolInfo(id).Symbol;
+        if (sym != null && _identifierOverrides.TryGetValue(sym, out var subst)) return subst;
+        // [CppName] pins an exact native name (macro/typedef/global); no getter call.
+        if (MemberMarkers.CppName(sym) is string cpp) return cpp;
+        // A C# property maps to a C++ getter method, so a read is a call.
+        var call = sym is IPropertySymbol ? "()" : "";
+        // In a free friend operator, a bare static-member reference needs its type.
+        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+            return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{id.Identifier.Text}{call}";
+        return $"{id.Identifier.Text}{call}";
+    }
+
+    // C# property writes/compound-assignments become setter/getter calls; everything
+    // else is a plain C++ assignment.
+    private string TranslateAssignment(AssignmentExpressionSyntax assign)
+    {
+        if (_model.GetSymbolInfo(assign.Left).Symbol is IPropertySymbol prop
+            // an instance [CppName] property is a duck-typed field, not a setter
+            && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
+        {
+            var target = PropertyTarget(assign.Left);
+            var rhs = TranslateExpression(assign.Right);
+            if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
+                return $"{target}({rhs})";
+            // e.g. Prop += x  ->  Prop(Prop() <op> x)
+            var op = assign.OperatorToken.Text.TrimEnd('=');
+            return $"{target}({target}() {op} {rhs})";
+        }
+        return $"{TranslateExpression(assign.Left)} {assign.OperatorToken.Text} {TranslateExpression(assign.Right)}";
+    }
+
+    // The setter/getter reference for a property, without the call parentheses.
+    private string PropertyTarget(ExpressionSyntax target)
+    {
+        if (target is MemberAccessExpressionSyntax ma)
+        {
+            if (ma.Expression is ThisExpressionSyntax)
+                return ma.Name.Identifier.Text;
+            var op = _model.GetSymbolInfo(ma.Expression).Symbol is INamespaceOrTypeSymbol ? "::" : ".";
+            return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
+        }
+        return target is IdentifierNameSyntax id ? id.Identifier.Text : TranslateExpression(target);
+    }
+
+    protected string TranslateAwait(AwaitExpressionSyntax awaitExpr)
+    {
+        // minuteOS await passes the awaited function and its arguments separately:
+        //   await Foo(a, b)  ->  await(Foo, a, b)
+        if (awaitExpr.Expression is InvocationExpressionSyntax inv)
+        {
+            var parts = new List<string> { TranslateAwaitCallee(inv.Expression) };
+            parts.AddRange(inv.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
+            return $"await({string.Join(", ", parts)})";
+        }
+        return $"await({TranslateExpression(awaitExpr.Expression)})";
+    }
+
+    protected string TranslateAwaitCallee(ExpressionSyntax callee)
+    {
+        // A [CppName] callee is a native entity - the exact name, receiver dropped
+        // (covers both `WaitMask(...)` via using static and `Async.WaitMask(...)`).
+        if (MemberMarkers.CppName(_model.GetSymbolInfo(callee).Symbol) is string cpp)
+            return cpp;
+        // 'this.Method' and a bare 'Method' both reduce to the method name.
+        if (callee is MemberAccessExpressionSyntax ma)
+        {
+            if (ma.Expression is ThisExpressionSyntax)
+                return ma.Name.Identifier.Text;
+            // Static access through a type/namespace uses ::, a pointer receiver
+            // (T? contract) uses ->, instance access uses .
+            var op = _model.GetSymbolInfo(ma.Expression).Symbol is INamespaceOrTypeSymbol ? "::"
+                : IsPointerReceiver(ma.Expression) ? "->"
+                : ".";
+            return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
+        }
+        return callee is IdentifierNameSyntax id ? id.Identifier.Text : TranslateExpression(callee);
+    }
+
+    protected string TranslateMemberAccess(MemberAccessExpressionSyntax access)
+    {
+        // [CppName] pins an exact native name. On a static/type member the C#
+        // receiver is dropped (a global macro/typedef); on an instance member it
+        // is a duck-typed field access through the receiver (structural
+        // constraints - the property-call parentheses are dropped too).
+        var symbol = _model.GetSymbolInfo(access).Symbol;
+        if (MemberMarkers.CppName(symbol) is string cpp)
+        {
+            if (symbol!.IsStatic || symbol is INamespaceOrTypeSymbol) return cpp;
+            var recv = TranslateExpression(access.Expression);
+            var accessOp = IsPointerReceiver(access.Expression) ? "->" : ".";
+            return $"{recv}{accessOp}{cpp}";
+        }
+
+        // Arrays emit as C-style arrays, so .Length is countof().
+        if (access.Name.Identifier.Text == "Length"
+            && _model.GetTypeInfo(access.Expression).Type is IArrayTypeSymbol)
+            return $"countof({TranslateExpression(access.Expression)})";
+
+        // base.Member is a qualified call on the base class.
+        if (access.Expression is BaseExpressionSyntax)
+            return $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{access.Name.Identifier.Text}";
+
+        var left = TranslateExpression(access.Expression);
+        var right = access.Name.Identifier.Text;
+        // A property read is a getter call.
+        var call = _model.GetSymbolInfo(access).Symbol is IPropertySymbol ? "()" : "";
+
+        // `this.x` is always emitted as `this->x` - dropping the qualifier breaks
+        // whenever a parameter OR local shadows the member.
+        if (access.Expression is ThisExpressionSyntax)
+            return "this->" + right + call;
+
+        // Static/type/namespace access uses :: ; a pointer receiver (C# pointer
+        // member access, or a nullable class per the T? = T* contract) uses -> ;
+        // value access uses .
+        var op = _model.GetSymbolInfo(access.Expression).Symbol is INamespaceOrTypeSymbol ? "::"
+            : access.IsKind(SyntaxKind.PointerMemberAccessExpression) || IsPointerReceiver(access.Expression) ? "->"
+            : ".";
+        return $"{left}{op}{right}{call}";
+    }
+
+    protected string TranslateInvocation(InvocationExpressionSyntax invocation)
+    {
+        var args = invocation.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
+        // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
+        if (MappedFunction(invocation) is string fn)
+            return $"{fn}({string.Join(", ", args)})";
+        if (TranslateUnsafeIntrinsic(invocation) is string unsafeExpr)
+            return unsafeExpr;
+        var expr = TranslateExpression(invocation.Expression);
+        return $"{expr}({string.Join(", ", args)})";
+    }
+
+    // System.Runtime.CompilerServices.Unsafe (plus the injected MinuteOS.Ptr) is
+    // the C# surface for the reinterpretation C++ writes as casts (union punning,
+    // header backrefs, untyped-memory <-> class-pointer conversions).
+    private string? TranslateUnsafeIntrinsic(InvocationExpressionSyntax invocation)
+    {
+        if (_model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol m)
+            return null;
+
+        string Arg(int i) => TranslateExpression(invocation.ArgumentList.Arguments[i].Expression);
+        string T(int i) => _typeMapper.MapType(m.TypeArguments[i]);
+
+        if (m.ContainingType.ToDisplayString() == "MinuteOS.Ptr")
+            return m.Name switch
+            {
+                "Cast" => $"(({T(0)}*)({Arg(0)}))",
+                "Of" => $"({Arg(0)})",
+                "Construct" => $"new({Arg(0)}) {T(0)}({string.Join(", ",
+                    invocation.ArgumentList.Arguments.Skip(1).Select(a => TranslateExpression(a.Expression)))})",
+                _ => null,
+            };
+
+        if (m.ContainingType.ToDisplayString() == "MinuteOS.Va")
+            return m.Name switch
+            {
+                "Arg" => $"va_arg({Arg(0)}, {T(0)})",
+                "Ptr" => $"va_arg({Arg(0)}, {T(0)}*)",
+                "Copy" => $"va_copy({Arg(0)}, {Arg(1)})",
+                "End" => $"va_end({Arg(0)})",
+                _ => null,
+            };
+
+        if (m.ContainingType.ToDisplayString() != "System.Runtime.CompilerServices.Unsafe")
+            return null;
+
+        return m.Name switch
+        {
+            // As<TFrom, TTo>(ref x): the same storage viewed as TTo (assignable);
+            // outer parens so member access binds to the cast, not through it
+            "As" when m.TypeArguments.Length == 2 => $"(({T(1)}&)({Arg(0)}))",
+            // Read<T>(p) / Write<T>(p, v): typed access through an untyped pointer
+            "Read" => $"(*({T(0)}*)({Arg(0)}))",
+            "Write" => $"*({T(0)}*)({Arg(0)}) = {Arg(1)}",
+            // AsPointer<T>(ref x): the address of an lvalue
+            "AsPointer" => $"(&({Arg(0)}))",
+            "SizeOf" => $"sizeof({T(0)})",
+            _ => throw new TranspileException(
+                $"Unsupported Unsafe.{m.Name} at {invocation.GetLocation().GetLineSpan()}"),
+        };
+    }
+
+    protected string? MappedFunction(InvocationExpressionSyntax invocation)
+        => _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol m
+            && _typeMapper.Map.Functions.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out var fn)
+            ? fn : null;
+
+    protected string TranslateObjectCreation(ObjectCreationExpressionSyntax creation)
+    {
+        var type = MapType(creation.Type);
+        var args = creation.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
+        return $"{type}({string.Join(", ", args)})";
+    }
+
+    protected string GenerateParameterList(ParameterListSyntax paramList)
+    {
+        var parms = new List<string>();
+        foreach (var p in paramList.Parameters)
+        {
+            if (p.Type == null) continue;
+            var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
+            if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
+            bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
+            var refSuffix = isRef ? "&" : "";
+            // Default arguments belong only on the header declaration, never the definition.
+            parms.Add(Declare(type + refSuffix, p.Identifier.Text));
+        }
+        return string.Join(", ", parms);
+    }
+
+    protected static bool HasModifier(MemberDeclarationSyntax member, SyntaxKind kind)
+        => member.Modifiers.Any(m => m.IsKind(kind));
+
+    protected virtual void WriteLine(string line)
+        => _sb.AppendLine($"{new string(' ', _indent * 4)}{line}");
+
+    protected void WriteComment(string comment) => WriteLine($"// {comment}");
+}
