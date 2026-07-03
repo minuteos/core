@@ -184,11 +184,20 @@ class CppCodeGenerator
                             if (gotoTargets.Contains(CaseLabelName(value)))
                                 WriteLine($"{CaseLabelName(value)}:;");
                         }
-                        else
+                        else if (label is DefaultSwitchLabelSyntax)
                         {
                             WriteLine("default:");
                             if (gotoTargets.Contains("__case_default"))
                                 WriteLine("__case_default:;");
+                        }
+                        else
+                        {
+                            // A pattern label (`case T x`, `case ... when ...`) has no
+                            // C++ switch equivalent; emitting `default:` would silently
+                            // reroute control flow. Fail loud instead.
+                            throw new TranspileException(
+                                $"Pattern switch label '{label}' at {label.GetLocation().GetLineSpan()} " +
+                                "cannot be lowered to a C++ switch");
                         }
                     }
                     _indent++;
@@ -393,11 +402,15 @@ class CppCodeGenerator
 
     protected string TranslateLambda(LambdaExpressionSyntax lambda)
     {
+        // A lambda parameter without a declared type must become `auto x` - C++
+        // rejects a bare identifier as a parameter.
+        string Param(ParameterSyntax p) => p.Type != null ? $"{MapType(p.Type)} {p.Identifier.Text}" : $"auto {p.Identifier.Text}";
         return lambda switch
         {
-            SimpleLambdaExpressionSyntax simple => $"[this]({simple.Parameter}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
+            SimpleLambdaExpressionSyntax simple =>
+                $"[this]({Param(simple.Parameter)}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
-                $"[this]{paren.ParameterList} {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+                $"[this]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
             _ => $"/* lambda */",
         };
     }
@@ -490,6 +503,14 @@ class CppCodeGenerator
         }
     }
 
+    // A field emitted as a C-style array (`T x[]`): an array-typed field with an
+    // initializer (the table idiom). Matches GenerateField; every other C# array
+    // is a TypedSpan value.
+    private static bool IsCArrayField(ISymbol? symbol)
+        => symbol is IFieldSymbol f
+        && f.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
+            is VariableDeclaratorSyntax { Initializer: not null, Parent: VariableDeclarationSyntax { Type: ArrayTypeSyntax } };
+
     // A `var` local is always nullable-annotated in Roslyn, so its pointer-ness comes
     // from the declaration: an explicit `T?`, or the declared type of the initializer.
     private bool IsPointerLocal(ILocalSymbol local)
@@ -543,7 +564,12 @@ class CppCodeGenerator
         {
             if (ma.Expression is ThisExpressionSyntax)
                 return ma.Name.Identifier.Text;
-            var op = _model.GetSymbolInfo(ma.Expression).Symbol is INamespaceOrTypeSymbol ? "::" : ".";
+            // Match TranslateMemberAccess: static/type uses ::, a pointer receiver
+            // (T? contract or a C# pointer) uses ->, value access uses . — the write
+            // path must not diverge from the read path.
+            var op = _model.GetSymbolInfo(ma.Expression).Symbol is INamespaceOrTypeSymbol ? "::"
+                : ma.IsKind(SyntaxKind.PointerMemberAccessExpression) || IsPointerReceiver(ma.Expression) ? "->"
+                : ".";
             return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
         }
         return target is IdentifierNameSyntax id ? id.Identifier.Text : TranslateExpression(target);
@@ -598,19 +624,25 @@ class CppCodeGenerator
             return $"{recv}{accessOp}{cpp}";
         }
 
-        // Arrays emit as C-style arrays, so .Length is countof().
+        // `.Length` on an array: countof() for a C-style array (a const/constexpr
+        // static table field emitted as `T x[]`), else the array is a TypedSpan
+        // value, whose element count is Count().
         if (access.Name.Identifier.Text == "Length"
             && _model.GetTypeInfo(access.Expression).Type is IArrayTypeSymbol)
-            return $"countof({TranslateExpression(access.Expression)})";
+            return IsCArrayField(_model.GetSymbolInfo(access.Expression).Symbol)
+                ? $"countof({TranslateExpression(access.Expression)})"
+                : $"{TranslateExpression(access.Expression)}.Count()";
 
-        // base.Member is a qualified call on the base class.
-        if (access.Expression is BaseExpressionSyntax)
-            return $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{access.Name.Identifier.Text}";
-
-        var left = TranslateExpression(access.Expression);
         var right = access.Name.Identifier.Text;
         // A property read is a getter call.
         var call = _model.GetSymbolInfo(access).Symbol is IPropertySymbol ? "()" : "";
+
+        // base.Member is a qualified access on the base class (property read keeps
+        // its getter parentheses).
+        if (access.Expression is BaseExpressionSyntax)
+            return $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{right}{call}";
+
+        var left = TranslateExpression(access.Expression);
 
         // `this.x` is always emitted as `this->x` - dropping the qualifier breaks
         // whenever a parameter OR local shadows the member.

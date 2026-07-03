@@ -310,6 +310,50 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ExpressionLowering_EdgeCases()
+    {
+        var result = _transpiler.Transpile("""
+            public class A { public int Count => 1; }
+            public class B : A { public int Get() => base.Count; }
+            public unsafe class Node { public Node? next; public int Value { get => Value; set { } } }
+            public unsafe class C
+            {
+                public void WriteProp(Node? n) { n.Value = 3; }
+                public int SpanLen(int[] a) => a.Length;
+                [Constexpr] private static readonly int[] Table = { 1, 2, 3 };
+                public int TableLen() => Table.Length;
+            }
+            """, "E.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // base.Property read keeps its getter parentheses
+        Assert.Contains("return A::Count();", header);
+        // property write through a T? pointer uses -> (read path already did)
+        Assert.Contains("n->Value(3);", cpp);
+        // .Length: Count() for a span-mapped array, countof() for a C-array table field
+        Assert.Contains("a.Count()", header);
+        Assert.Contains("countof(Table)", header);
+    }
+
+    [Fact]
+    public void Transpile_PatternSwitchLabel_FailsHard()
+    {
+        // A `case ... when` / pattern label has no C++ switch equivalent; silently
+        // emitting `default:` would reroute control flow, so it must fail loud.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class P
+            {
+                public int F(object o)
+                {
+                    switch (o) { case int x when x > 0: return 1; default: return 0; }
+                }
+            }
+            """, "P.cs"));
+        Assert.Contains("cannot be lowered to a C++ switch", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_UsedParams_AreFramedAndSnapshottedInEntry()
     {
         var result = _transpiler.Transpile("""
