@@ -399,6 +399,28 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_SingleReturnBody_InlinesIntoHeader()
+    {
+        // `{ return expr; }` is an arrow body in disguise: emit it inline in the
+        // header (inlines into callers) rather than one out-of-line copy in the .cpp.
+        // A void expression-statement body stays out-of-line (may use runtime helpers).
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                private int v;
+                public int Get() { return v + 1; }        // single return -> header
+                public void Set(int x) { v = x; }         // void statement -> .cpp
+            }
+            """, "W.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int Get() { return v + 1; }", header);   // inlined
+        Assert.DoesNotContain("W::Get", cpp);                     // not out-of-line
+        Assert.Contains("void W::Set(int x)", cpp);               // still out-of-line
+    }
+
+    [Fact]
     public void Transpile_PatternSwitchLabel_FailsHard()
     {
         // A `case ... when` / pattern label has no C++ switch equivalent; silently
@@ -926,7 +948,7 @@ public class TranspilerTests
         var cpp = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("mono_t stamp;", header);          // [CppName] type
         Assert.Contains("t = MONO_CLOCKS;", cpp);          // [CppName] property -> bare macro
-        Assert.Contains("return MonoFromMilliseconds(ms);", cpp);  // [CppName] method
+        Assert.Contains("return MonoFromMilliseconds(ms);", header);  // [CppName] method (single-return -> header)
     }
 
     [Fact]
@@ -1541,11 +1563,11 @@ public class TranspilerTests
             }
             """, "AB.cs");
 
+        // every method here is single-return/arrow, so all inline in the header (no .cpp)
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("From(A::Left(n))", header);
         // standalone `this` with a non-pointer target is the object
-        Assert.Contains("return (*this);", cpp);
+        Assert.Contains("return (*this);", header);
     }
 
     [Fact]
@@ -1802,7 +1824,7 @@ public class TranspilerTests
                 namespace p;
                 public class B
                 {
-                    public int Y() { return A.X; }
+                    public int Y() { int r = A.X; return r; }
                 }
                 """),
         });

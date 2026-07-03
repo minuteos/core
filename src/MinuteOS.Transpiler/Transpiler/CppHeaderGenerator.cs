@@ -644,6 +644,14 @@ class CppHeaderGenerator
                 WriteLine($"{staticKw}Packed<{ret}, {words} * sizeof(intptr_t)> _{n}_impl({parms}){constPart};   // transpiler-internal");
                 _deferredInline.Add($"ALWAYS_INLINE {ret} {className}::{n}({parms}){constPart} {{ return unpack<{ret}>(_{n}_impl({argNames})); }}");
             }
+            else if (MemberMarkers.IsInlinableBody(method, _model))
+            {
+                // A single `return <expr>;` is an arrow body in disguise: emit it
+                // inline in the header so it inlines into callers, instead of emitting
+                // one out-of-line copy per .cpp.
+                var re = ((ReturnStatementSyntax)method.Body!.Statements[0]).Expression!;
+                WriteLine($"{head} {{ return {TranslateExpression(re)}; }}");
+            }
             else
             {
                 // A plain statement body goes to the .cpp (the full translator).

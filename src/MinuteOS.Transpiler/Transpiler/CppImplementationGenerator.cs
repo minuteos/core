@@ -154,7 +154,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     var structName = prefix + str.Identifier.Text;
                     foreach (var m in str.Members)
                     {
-                        if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model))
+                        if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && !MemberMarkers.IsInlinableBody(method, _model))
                             methods.Add((ns, structName, method));
                         else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
                             ctors.Add((ns, structName, ctor));
@@ -206,7 +206,7 @@ class CppImplementationGenerator : CppCodeGenerator
                             // Members marked [Inline]/[Constexpr] - and generic methods
                             // (templates) - are emitted with their full body in the
                             // header, so they are skipped here.
-                            case MethodDeclarationSyntax method when method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model):
+                            case MethodDeclarationSyntax method when method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && !MemberMarkers.IsInlinableBody(method, _model):
                                 methods.Add((ns, className, method));
                                 break;
 
@@ -421,10 +421,9 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine($"async_res_t {className}::{name}({entrySig})");
         WriteLine("{");
         _indent++;
-        WriteLine($"auto* __f = ({frameType}*){frameType}_spec.pool->Alloc();");
-        WriteLine($"__f->__async.spec = &{frameType}_spec;");
-        WriteLine("__f->__caller = &__caller;");
-        WriteLine("__f->__suspended = false;");
+        // The alloc + spec/caller/suspended seed is shared (_drEnter); only the
+        // object and param snapshots are method-specific.
+        WriteLine($"auto* __f = ({frameType}*)_drEnter(&{frameType}_spec, &__caller);");
         if (!isStatic) WriteLine("__f->__self = this;");
         foreach (var p in method.ParameterList.Parameters)
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))

@@ -56,6 +56,16 @@ static class MemberMarkers
         return null;
     }
 
+    /// <summary>A body that is a single `return <expr>;` is semantically an arrow
+    /// body: emit it inline in the header (the compiler chooses to inline), matching
+    /// a C++ method defined in the class body, rather than one-per-.cpp. Restricted
+    /// to value returns - a void expression-statement body is left out-of-line, since
+    /// it may reference runtime helpers (e.g. _drTaskRun) not visible in the header.
+    /// Excludes packed-return methods, which need their impl/wrapper split.</summary>
+    public static bool IsInlinableBody(MethodDeclarationSyntax method, SemanticModel model)
+        => method.Body is { Statements: [ReturnStatementSyntax { Expression: not null }] }
+        && PackedWords(model.GetTypeInfo(method.ReturnType).Type) is null;
+
     /// <summary>[Exception]: a kernel exception type (DECLARE/DEFINE_EXCEPTION).</summary>
     public static bool IsException(MemberDeclarationSyntax member, SemanticModel model)
         => HasAttribute(member, model, "MinuteOS.Attributes.ExceptionAttribute");
