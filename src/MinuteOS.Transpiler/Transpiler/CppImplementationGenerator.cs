@@ -1252,6 +1252,45 @@ class CppImplementationGenerator : CppCodeGenerator
             : "return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
     }
 
+    // break/continue that bind to a *state-lowered* loop must jump between
+    // states - a plain break/continue would bind to the emitted state-machine
+    // switch (continue replays the current state forever). A loop without
+    // awaits is emitted as real C++, where the plain forms are correct.
+    protected override void GenerateBreak(BreakStatementSyntax stmt)
+    {
+        if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+            WriteLine($"{{ __state = {_loops.Peek().brk}; continue; }}");
+        else
+            base.GenerateBreak(stmt);
+    }
+
+    protected override void GenerateContinue(ContinueStatementSyntax stmt)
+    {
+        if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+            WriteLine($"{{ __state = {_loops.Peek().cont}; continue; }}");
+        else
+            base.GenerateContinue(stmt);
+    }
+
+    // The nearest enclosing loop/switch decides what break/continue bind to;
+    // state-lowered means that construct contains awaits.
+    private bool BindsToLoweredLoop(StatementSyntax stmt)
+    {
+        foreach (var anc in stmt.Ancestors())
+        {
+            switch (anc)
+            {
+                case SwitchStatementSyntax sw when stmt is BreakStatementSyntax:
+                    return false;   // binds to the switch (never lowered)
+                case ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax:
+                    return StatementContainsAwait((StatementSyntax)anc);
+                case MethodDeclarationSyntax:
+                    return false;
+            }
+        }
+        return false;
+    }
+
     // `throw new ExType(value)` is the transpiled async_throw: complete the frame
     // with the exception-carrying result (frameless methods return it inline).
     protected override void GenerateThrow(ThrowStatementSyntax t)

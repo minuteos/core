@@ -156,6 +156,16 @@ public class CSharpToCppTranspiler
             public static T? Construct<T, A, B, C>(void* mem, A a, B b, C c) where T : class => default;
         }
 
+        //! Spawning kernel tasks from ported code: Run(obj, Method) emits
+        //! _drTaskRun(obj, &T::Method[, args]) - the method argument must be a
+        //! method group on obj's type.
+        public static class KernelTask
+        {
+            public static void Run<T>(T? obj, System.Func<System.Threading.Tasks.Task> method) where T : class { }
+            public static void Run<T, A>(T? obj, System.Func<A, System.Threading.Tasks.Task> method, A arg) where T : class { }
+            public static void Run<T, A, B>(T? obj, System.Func<A, B, System.Threading.Tasks.Task> method, A a, B b) where T : class { }
+        }
+
         //! The C varargs surface: a ported function can *consume* a va_list
         //! passed in from a native va_call site (C# cannot create one).
         [MinuteOS.Attributes.CppName("va_list")]

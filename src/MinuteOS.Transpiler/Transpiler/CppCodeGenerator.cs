@@ -217,12 +217,12 @@ class CppCodeGenerator
                 WriteLine($"goto {TranslateExpression(g.Expression!)};");
                 break;
 
-            case BreakStatementSyntax:
-                WriteLine("break;");
+            case BreakStatementSyntax brk:
+                GenerateBreak(brk);
                 break;
 
-            case ContinueStatementSyntax:
-                WriteLine("continue;");
+            case ContinueStatementSyntax cont:
+                GenerateContinue(cont);
                 break;
 
             case BlockSyntax block:
@@ -297,6 +297,9 @@ class CppCodeGenerator
 
     protected virtual void GenerateReturn(ReturnStatementSyntax ret)
         => WriteLine(ret.Expression != null ? $"return {TranslateExpression(ret.Expression)};" : "return;");
+
+    protected virtual void GenerateBreak(BreakStatementSyntax stmt) => WriteLine("break;");
+    protected virtual void GenerateContinue(ContinueStatementSyntax stmt) => WriteLine("continue;");
 
     // Kernel exceptions are async-result values; only async methods can throw
     // (the async generator overrides this with the direct-resume lowering).
@@ -672,6 +675,18 @@ class CppCodeGenerator
                     invocation.ArgumentList.Arguments.Skip(1).Select(a => TranslateExpression(a.Expression)))})",
                 _ => null,
             };
+
+        if (m.ContainingType.ToDisplayString() == "MinuteOS.KernelTask" && m.Name == "Run")
+        {
+            // the method-group argument names the member; obj's type qualifies it
+            var methodArg = invocation.ArgumentList.Arguments[1].Expression;
+            if (_model.GetSymbolInfo(methodArg).Symbol is not IMethodSymbol target)
+                throw new TranspileException(
+                    $"KernelTask.Run requires a method group at {invocation.GetLocation().GetLineSpan()}");
+            var extra = string.Join("", invocation.ArgumentList.Arguments.Skip(2)
+                .Select(a => ", " + TranslateExpression(a.Expression)));
+            return $"_drTaskRun({Arg(0)}, &{target.ContainingType.Name}::{target.Name}{extra})";
+        }
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.Va")
             return m.Name switch
