@@ -969,16 +969,19 @@ class CppImplementationGenerator : CppCodeGenerator
     // own - it writes wait bookkeeping into our header and returns the wait). We are
     // therefore the suspension leaf and register via _drSuspend; on resume the result
     // is in our waitResult, and the child is never re-called.
+    //
+    // An async_once resolves to a value (a mask/signal wait -> bool) or a wait; it
+    // never yields an exception, inline or on resume - so no exception-propagation
+    // check is emitted here, unlike a transpiled or native full-async child that can
+    // complete-with-exception on the first call.
     private void EmitAsyncOnceAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont)
     {
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
-        Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
         else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
 
         SwitchTo(resume);
-        Emit("if (f.__async.waitResult.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, f.__async.waitResult.u);");
         if (kind == AwaitKind.Return) Close(Complete("f.__async.waitResult.u.value"));
         else { if (store != null) Emit($"{store} = f.__async.waitResult.u.value;"); Close($"__state = {cont}; continue;"); }
     }
