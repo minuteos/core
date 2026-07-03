@@ -1,0 +1,72 @@
+# The minute-cs dialect
+
+How C# expresses minuteOS C++ (see `ports/MANIFEST.md` for the lib port that
+drove every rule, and `ports/README.md` for validation workflow).
+
+## Core contracts
+
+- C# `class` = C++ **value class** (inheritance included); C# `struct` = value
+  struct; `internal` = `public` (no assembly visibility in C++).
+- **`T?` = `T*`**: a nullable class type is a pointer (fields, params, locals);
+  member access emits `->`, `== null` compares NULL. Non-nullable = by value.
+  Declared types decide, not flow state.
+- `unsafe` pointers = native pointers; `nint`/`nuint` = `intptr_t`/`size_t`;
+  C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`.
+- **Fields are uninitialized unless explicitly initialized** (C++ semantics;
+  C#'s zero-init does not apply - port initializers literally).
+- `async Task<T>` = the direct-resume ABI `async_res_t M(AsyncFrame&, args)`;
+  bare-Task forwarders are frameless; `throw new <[Exception] T>(value)` is
+  the transpiled `async_throw`, propagating through awaits.
+
+## Attributes
+
+| attribute | meaning |
+|---|---|
+| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const |
+| `[Friend(typeof(X))]` | friend declaration |
+| `[Operator("||")]` | static method emits as an operator C# cannot overload (incl. `+=`) |
+| `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access |
+| `[Include("h")]` | header a native stub lives in |
+| `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back) |
+| `[ConstPointer]` | parameter is `const T*` |
+| `[Packed(words)]` | out-of-line methods returning the type get the register-return impl/wrapper split |
+| `[AsyncOnce]` | native async_once stub (AsyncFrame& ABI) |
+| `[Structural]` | C#-only constraint interface: gives the compiler the members a C++ template duck-types; never emitted |
+| `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
+
+## Injected surfaces (never emitted)
+
+- `MinuteOS.Async` - suspend intrinsics (Delay*/Sleep*/Yield/`*Timeout`) and
+  the masked-wait family (`WaitMask[Not]`, `AcquireMask*`, `WaitSignal*`).
+- `MinuteOS.Timeout` - the native `::Timeout` (factories + MakeAbsolute etc.).
+- `MinuteOS.Ptr` - typed-pointer casts C# cannot express: `Cast<T>(void*)` =
+  `(T*)p`, `Of(T?)` = the pointer itself, `Construct<T,...>(mem, args)` =
+  placement new.
+- `MinuteOS.Va` - varargs consumption: `Arg<T>/Ptr<T>` = `va_arg`,
+  `Copy`/`End` = `va_copy`/`va_end` (C# consumes but never creates a va_list).
+- `MinuteOS.KernelTask` - `Run(obj, Method[, args])` spawns any async method
+  as a kernel task through the `_drTaskRun` runtime bridge.
+- `System.Runtime.CompilerServices.Unsafe` - `As<From,To>(ref)` = `(To&)x`
+  (union punning), `Read/Write<T>(p)`, `AsPointer(ref x)` = `&x`, `SizeOf<T>`.
+
+## BCL mappings
+
+`Math.Min/Max/Abs/Clamp` = `std::`; `MathF.*` = C float functions;
+`BitConverter.SingleToUInt32Bits`/back = `unsafe_cast<>`;
+`BitOperations.LeadingZeroCount` = `__builtin_clz`; `Task.Delay/Yield` =
+suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
+`fixed T x[n]` = embedded arrays; `stackalloc` = local arrays;
+`delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
+
+## Idioms
+
+- **Pointer-to-link** (`T** p`): a `void*` field + `Unsafe.Read/Write<T?>` +
+  `Unsafe.AsPointer(ref x.next)` (see SelfLinkedList, MemPool, Pipe).
+- **Duck-typed templates**: generic classes with `[Structural]` constraints
+  (or System.Numerics operator interfaces, dropped at emission).
+- **Size template params** have no C# surface - ports take external storage
+  (RingBuffer, MovingAverage) or stay native (pool selection layers).
+- **Async + pointers**: pointer work sits in `unsafe {}` blocks (emitted as
+  plain scopes), awaits outside; pointer params travel as `[CppType]` nints.
+- **Frame-as-object** originals (Receiver/Transmitter) move their frame state
+  onto the instance and spawn helpers via `KernelTask.Run`.

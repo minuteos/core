@@ -15,6 +15,7 @@ class CppHeaderGenerator
     private readonly HashSet<string> _includes = new();
     private int _indent;
     private bool _inGenericType;   // emitting a class template: members are header-inline
+    private string _outerClasses = "";   // qualification for nested types (Pipe::Iterator)
 
     public CppHeaderGenerator(TranspilerOptions options, CppTypeMapper typeMapper, SemanticModel model)
     {
@@ -185,6 +186,9 @@ class CppHeaderGenerator
         var outerGeneric = _inGenericType;
         _inGenericType = outerGeneric || cls.TypeParameterList != null;
         var tmpl = TemplatePrefix(cls.TypeParameterList);
+        var qualifiedName = _outerClasses + cls.Identifier.Text;
+        var outerSaved = _outerClasses;
+        _outerClasses = qualifiedName + "::";
 
         WriteLine($"{tmpl}class {cls.Identifier.Text}{baseClause}");
         WriteLine("{");
@@ -209,7 +213,7 @@ class CppHeaderGenerator
             WriteLine("public:");
             _indent++;
             foreach (var m in publicMembers)
-                GenerateClassMember(m, cls.Identifier.Text);
+                GenerateClassMember(m, qualifiedName);
             _indent--;
         }
 
@@ -224,7 +228,7 @@ class CppHeaderGenerator
             WriteLine("private:");
             _indent++;
             foreach (var m in privateMembers)
-                GenerateClassMember(m, cls.Identifier.Text);
+                GenerateClassMember(m, qualifiedName);
             foreach (var prop in autoProps)
             {
                 var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static " : "";
@@ -247,6 +251,7 @@ class CppHeaderGenerator
         WriteLine("};");
         _body.AppendLine();
         _inGenericType = outerGeneric;
+        _outerClasses = outerSaved;
     }
 
     private void GenerateStruct(StructDeclarationSyntax str)

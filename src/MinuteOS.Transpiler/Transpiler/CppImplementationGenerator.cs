@@ -141,17 +141,51 @@ class CppImplementationGenerator : CppCodeGenerator
                     break;
 
                 case ClassDeclarationSyntax cls:
-                    // A class template defines all its members inline in the header.
-                    if (cls.TypeParameterList != null) break;
-                    // A [CppName] type is a native stub - referenced, never emitted.
-                    if (MemberMarkers.IsNativeStub(cls, _model)) break;
-                    if (MemberMarkers.IsException(cls, _model))
+                    CollectClass(cls, ns, prefix, methods, ctors, properties, operators, fields, exceptions);
+                    break;
+
+                case StructDeclarationSyntax str:
+                    if (MemberMarkers.IsNativeStub(str, _model)) break;
+                    if (MemberMarkers.IsException(str, _model))
                     {
-                        exceptions.Add((ns, cls.Identifier.Text));
+                        exceptions.Add((ns, str.Identifier.Text));
                         break;
                     }
-                    var className = prefix + cls.Identifier.Text;
-                    foreach (var m in cls.Members)
+                    var structName = prefix + str.Identifier.Text;
+                    foreach (var m in str.Members)
+                    {
+                        if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model))
+                            methods.Add((ns, structName, method));
+                        else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
+                            ctors.Add((ns, structName, ctor));
+                    }
+                    break;
+            }
+        }
+    }
+
+    private void CollectClass(
+        ClassDeclarationSyntax cls,
+        string ns,
+        string prefix,
+        List<(string, string, MethodDeclarationSyntax)> methods,
+        List<(string, string, ConstructorDeclarationSyntax)> ctors,
+        List<(string, string, PropertyDeclarationSyntax)> properties,
+        List<(string, OperatorDeclarationSyntax)> operators,
+        List<(string, string, FieldDeclarationSyntax)> fields,
+        List<(string, string)> exceptions)
+    {
+        // A class template defines all its members inline in the header.
+        if (cls.TypeParameterList != null) return;
+        // A [CppName] type is a native stub - referenced, never emitted.
+        if (MemberMarkers.IsNativeStub(cls, _model)) return;
+        if (MemberMarkers.IsException(cls, _model))
+        {
+            exceptions.Add((ns, cls.Identifier.Text));
+            return;
+        }
+        var className = prefix + cls.Identifier.Text;
+        foreach (var m in cls.Members)
                     {
                         switch (m)
                         {
@@ -199,31 +233,10 @@ class CppImplementationGenerator : CppCodeGenerator
                                 break;
 
                             case ClassDeclarationSyntax nested:
-                                CollectImplementations(new SyntaxList<MemberDeclarationSyntax>(new[] { nested }),
-                                    ns, className + "::", methods, ctors, properties, operators, fields, exceptions);
+                                CollectClass(nested, ns, className + "::", methods, ctors, properties, operators, fields, exceptions);
                                 break;
                         }
                     }
-                    break;
-
-                case StructDeclarationSyntax str:
-                    if (MemberMarkers.IsNativeStub(str, _model)) break;
-                    if (MemberMarkers.IsException(str, _model))
-                    {
-                        exceptions.Add((ns, str.Identifier.Text));
-                        break;
-                    }
-                    var structName = prefix + str.Identifier.Text;
-                    foreach (var m in str.Members)
-                    {
-                        if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model))
-                            methods.Add((ns, structName, method));
-                        else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
-                            ctors.Add((ns, structName, ctor));
-                    }
-                    break;
-            }
-        }
     }
 
     // Accumulates a C++ namespace path, mapping C# dotted names to ::.
