@@ -623,9 +623,26 @@ class CppCodeGenerator
         return $"{left}{op}{right}{call}";
     }
 
+    /// <summary>Translates an invocation's arguments; an argument to a
+    /// [CppType]-pinned parameter casts to the pinned type (the C# side
+    /// carries pointers as nint in async signatures).</summary>
+    protected IEnumerable<string> TranslateArguments(InvocationExpressionSyntax invocation)
+    {
+        return invocation.ArgumentList.Arguments.Select((a, i) =>
+        {
+            var text = TranslateExpression(a.Expression);
+            if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
+                && i < callee.Parameters.Length
+                && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
+                && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
+                return $"({pinned})({text})";
+            return text;
+        });
+    }
+
     protected string TranslateInvocation(InvocationExpressionSyntax invocation)
     {
-        var args = invocation.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
+        var args = TranslateArguments(invocation);
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)
             return $"{fn}({string.Join(", ", args)})";

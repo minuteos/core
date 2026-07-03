@@ -509,7 +509,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 || (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask")))
             {
                 var callee = TranslateAwaitCallee(inv.Expression);
-                var args = inv.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
+                var args = TranslateArguments(inv);
                 return $"return {callee}({string.Join(", ", new[] { "__caller" }.Concat(args))});";
             }
         }
@@ -908,7 +908,7 @@ class CppImplementationGenerator : CppCodeGenerator
         EmitLineDirective(inv);
         var callee = TranslateAwaitCallee(inv.Expression);
         var args = inv.ArgumentList.Arguments.Count > 0
-            ? ", " + string.Join(", ", inv.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))
+            ? ", " + string.Join(", ", TranslateArguments(inv))
             : "";
         string? store = kind == AwaitKind.Assign
             ? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!))
