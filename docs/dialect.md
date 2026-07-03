@@ -44,8 +44,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   placement new.
 - `MinuteOS.Va` - varargs consumption: `Arg<T>/Ptr<T>` = `va_arg`,
   `Copy`/`End` = `va_copy`/`va_end` (C# consumes but never creates a va_list).
-- `MinuteOS.KernelTask` - `Run(obj, Method[, args])` spawns any async method
-  as a kernel task through the `_drTaskRun` runtime bridge.
+- `MinuteOS.KernelTask` - `Run(obj, Method[, args])` spawns any async method as a
+  kernel task through the `_drTaskRun` runtime macro, which binds the call
+  synchronously on the caller's stack (`obj->Method(root, args...)`) onto one
+  shared, non-templated `DirectTask` - no per-signature bridge frame.
 - `System.Runtime.CompilerServices.Unsafe` - `As<From,To>(ref)` = `(To&)x`
   (union punning), `Read/Write<T>(p)`, `AsPointer(ref x)` = `&x`, `SizeOf<T>`.
 

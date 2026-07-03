@@ -106,6 +106,35 @@ once per translation unit or into a support header):
   **native-child** await on suspend.
 - `_drComplete(self, parent, suspended, result)` → the completion trampoline above.
 
+## Spawning a method as a task
+
+`KernelTask.Run(obj, Method, args...)` needs a *parent* for the spawned method to
+trampoline into and a *task* for it to register its resume on — the same two
+things an ordinary await supplies from the caller's frame and running task. A
+spawn has neither, so it manufactures both, but without a per-signature bridge
+frame:
+
+- `DirectTask : Task` carries a synthetic `root` frame (`spec->resume == NULL`, so
+  the completion trampoline treats it as the native/re-walk boundary and hands
+  back through `drReturn`). One non-templated type, one mempool, shared by every
+  spawn.
+- `_DrSpawn` (a stack RAII object at the call site) seeds the `DirectTask`, swaps
+  it in as the scheduler's current task, and the emitted code calls
+  `obj->Method(spawn.Root(), args...)` **directly** — arguments bound
+  synchronously on the caller's stack, the only per-signature code a spawn emits.
+- If the method runs to completion (or throws) inline, `Finish` drops the task.
+  Otherwise the synchronous run already suspended and `_drSuspend` repointed
+  `fn` to the leaf resume; `Finish` stashes that plus the captured first wait and
+  installs a one-shot `Replay` fn, then `Add`s the task. On its first dispatch the
+  scheduler sees the replayed wait and sets up the wait exactly as for any task —
+  no scheduler-loop changes. `drReturn` (captured on that first suspend) points at
+  a trivial `Terminate` step that reports `Complete` when the method finally
+  trampolines back into `root`.
+
+This replaces the earlier `_drTaskBridge<T,M,Args...>` + `TaskFnWithArgs<Args...>`
+per-signature templates; on the Transmitter+Receiver ports it cut their combined
+`.text` by ~14% at `-Os` (the shared spawn code folds to one copy at link).
+
 ## What the prototype proves
 
 - **30** native task → native `TopC` → transpiled `C` → native `Leaf` (sleeps):

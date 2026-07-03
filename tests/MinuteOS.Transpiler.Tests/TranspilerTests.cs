@@ -1837,4 +1837,26 @@ public class TranspilerTests
         Assert.Equal("ported/base/B.cpp", cppB.RelativePath.Replace('\\', '/'));
         Assert.Contains("#include <ported/base/B.h>", cppB.Content);
     }
+
+    [Fact]
+    public void Transpile_KernelTaskRun_EmitsSynchronousSpawn()
+    {
+        // KernelTask.Run spawns via the _drTaskRun macro, which names the member
+        // directly (obj->method(Root(), args...)) so the call binds synchronously
+        // on the caller's stack - no per-signature method-pointer bridge.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class T
+            {
+                public async Task Pump(uint n) { await Async.DelayMs(n); }
+                public void Start(uint n) { KernelTask.Run(this, Pump, n); }
+            }
+            """, "T.cs");
+
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("_drTaskRun(this, Pump, n)", cpp);
+        Assert.DoesNotContain("&T::Pump", cpp);       // no method-pointer form
+        Assert.DoesNotContain("_drTaskBridge", cpp);
+    }
 }

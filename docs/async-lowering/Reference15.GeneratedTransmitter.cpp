@@ -5,7 +5,7 @@
  *
  * kernel/tests/sanity/GeneratedTransmitter.cpp
  *
- * Validates the transpiled io/Transmitter port and the _drTaskRun bridge:
+ * Validates the transpiled io/Transmitter port and the _drTaskRun spawn:
  * a native mock subclass implements the pure virtual strategy surface, the
  * ported TransmitFromPipe pumps a pipe into it under the real scheduler.
  */

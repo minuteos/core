@@ -717,7 +717,9 @@ class CppCodeGenerator
                     $"KernelTask.Run requires a method group at {invocation.GetLocation().GetLineSpan()}");
             var extra = string.Join("", invocation.ArgumentList.Arguments.Skip(2)
                 .Select(a => ", " + TranslateExpression(a.Expression)));
-            return $"_drTaskRun({Arg(0)}, &{target.ContainingType.Name}::{target.Name}{extra})";
+            // _drTaskRun binds the call synchronously: it names the member directly
+            // (obj->method(Root(), args...)) rather than passing a method pointer.
+            return $"_drTaskRun({Arg(0)}, {target.Name}{extra})";
         }
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.Va")

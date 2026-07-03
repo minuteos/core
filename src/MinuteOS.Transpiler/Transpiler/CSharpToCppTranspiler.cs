@@ -157,8 +157,8 @@ public class CSharpToCppTranspiler
         }
 
         //! Spawning kernel tasks from ported code: Run(obj, Method) emits
-        //! _drTaskRun(obj, &T::Method[, args]) - the method argument must be a
-        //! method group on obj's type.
+        //! _drTaskRun(obj, Method[, args]) - the method argument must be a
+        //! method group on obj's type; the spawn binds the call synchronously.
         public static class KernelTask
         {
             public static void Run<T>(T? obj, System.Func<System.Threading.Tasks.Task> method) where T : class { }
