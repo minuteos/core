@@ -419,6 +419,9 @@ class CppHeaderGenerator
 
     private void GenerateField(FieldDeclarationSyntax field)
     {
+        // A [CppName] field names a native global - referenced, never emitted.
+        if (MemberMarkers.IsNativeStub(field, _model)) return;
+
         // A fixed buffer is an embedded C array: fixed float raw[9] -> float raw[9];
         if (HasModifier(field, SyntaxKind.FixedKeyword))
         {

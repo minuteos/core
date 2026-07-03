@@ -50,8 +50,9 @@ static class MemberMarkers
         foreach (var list in param.AttributeLists)
             foreach (var attr in list.Attributes)
                 if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.CppTypeAttribute"
-                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is Microsoft.CodeAnalysis.CSharp.Syntax.LiteralExpressionSyntax lit)
-                    return lit.Token.ValueText;
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } argExpr
+                    && model.GetConstantValue(argExpr).Value is string s)
+                    return s;
         return null;
     }
 
@@ -83,7 +84,11 @@ static class MemberMarkers
     /// [AsyncOnce] stub) - referenced by generated code but never itself emitted.</summary>
     public static bool IsNativeStub(MemberDeclarationSyntax member, SemanticModel model)
     {
-        var sym = model.GetDeclaredSymbol(member);
+        // A field/event declares its symbol on the variable declarator, not the
+        // member node - GetDeclaredSymbol(FieldDeclarationSyntax) is null.
+        var sym = member is BaseFieldDeclarationSyntax { Declaration.Variables: [var v, ..] }
+            ? model.GetDeclaredSymbol(v)
+            : model.GetDeclaredSymbol(member);
         if (CppName(sym) != null) return true;
         if (sym is IMethodSymbol m && AsyncClassifier.IsAsyncOnce(m)) return true;
         // members inside a [CppName] stub type are part of the stub
@@ -114,8 +119,9 @@ static class MemberMarkers
         foreach (var list in method.AttributeLists)
             foreach (var attr in list.Attributes)
                 if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.OperatorAttribute"
-                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is LiteralExpressionSyntax lit)
-                    return lit.Token.ValueText;
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } argExpr
+                    && model.GetConstantValue(argExpr).Value is string s)
+                    return s;
         return null;
     }
 

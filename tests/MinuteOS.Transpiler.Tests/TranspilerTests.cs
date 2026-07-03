@@ -380,6 +380,25 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_CppNameField_IsNativeStubNotEmitted()
+    {
+        // GetDeclaredSymbol(FieldDeclarationSyntax) is null (the symbol lives on the
+        // variable declarator), so IsNativeStub used to miss [CppName] fields and
+        // emit a bogus member + out-of-line definition for a native global.
+        var result = _transpiler.Transpile("""
+            public class R
+            {
+                [CppName("::g_reg")] internal static uint Reg;
+                public uint Read() => Reg;
+            }
+            """, "R.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.DoesNotContain("Reg;", header);        // no member declaration
+        Assert.Contains("return ::g_reg;", header);   // usage maps to the native name
+    }
+
+    [Fact]
     public void Transpile_PatternSwitchLabel_FailsHard()
     {
         // A `case ... when` / pattern label has no C++ switch equivalent; silently
