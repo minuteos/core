@@ -79,6 +79,22 @@ static class MemberMarkers
     public static bool IsStructural(InterfaceDeclarationSyntax iface, SemanticModel model)
         => HasAttribute(iface, model, "MinuteOS.Attributes.StructuralAttribute");
 
+    /// <summary>[Union]: the class's instance data fields emit inside an anonymous union.</summary>
+    public static bool IsUnion(MemberDeclarationSyntax member, SemanticModel model)
+        => HasAttribute(member, model, "MinuteOS.Attributes.UnionAttribute");
+
+    /// <summary>[Bitfield(bits)] on a field: the bit width, or null.</summary>
+    public static int? Bitfield(FieldDeclarationSyntax field, SemanticModel model)
+    {
+        foreach (var list in field.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.BitfieldAttribute"
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } e
+                    && model.GetConstantValue(e).Value is int bits)
+                    return bits;
+        return null;
+    }
+
     /// <summary>[Peripheral(name, base)] on a value class: the accessor macro name and
     /// the base-address expression for the CM_PERIPHERAL emission, or null.</summary>
     public static (string Name, string Base)? Peripheral(MemberDeclarationSyntax member, SemanticModel model)

@@ -195,12 +195,24 @@ class CppHeaderGenerator
         WriteLine($"{tmpl}class {cls.Identifier.Text}{baseClause}");
         WriteLine("{");
 
+        // [Union]: the instance data fields overlay each other in an anonymous union,
+        // emitted first (private, as in the originals). They are then skipped by the
+        // normal access-grouped member emission below.
+        HashSet<MemberDeclarationSyntax> unionFields = new();
+        if (MemberMarkers.IsUnion(cls, _model))
+        {
+            _indent++;
+            unionFields = EmitUnion(cls);
+            _indent--;
+        }
+
         // Group members by access
         var publicMembers = new List<MemberDeclarationSyntax>();
         var privateMembers = new List<MemberDeclarationSyntax>();
 
         foreach (var m in cls.Members)
         {
+            if (unionFields.Contains(m)) continue;
             // internal maps to public: C++ has no assembly visibility, and internal
             // members are reachable from the rest of the ported codebase.
             if (HasModifier(m, SyntaxKind.PublicKeyword) || HasModifier(m, SyntaxKind.ProtectedKeyword)
@@ -265,6 +277,51 @@ class CppHeaderGenerator
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
+    }
+
+    // Emits the instance data fields of a [Union] type inside an anonymous union: a
+    // contiguous run of [Bitfield] fields becomes an anonymous struct (one alternative
+    // holding the packed layout), every other field is a direct alternative overlaying
+    // it. Returns the field declarations consumed, so the caller skips them.
+    private HashSet<MemberDeclarationSyntax> EmitUnion(TypeDeclarationSyntax type)
+    {
+        var fields = type.Members.OfType<FieldDeclarationSyntax>()
+            .Where(f => !MemberMarkers.IsNativeStub(f, _model)
+                && !HasModifier(f, SyntaxKind.StaticKeyword) && !HasModifier(f, SyntaxKind.ConstKeyword))
+            .ToList();
+        if (fields.Count == 0) return new();
+
+        WriteLine("union");
+        WriteLine("{");
+        _indent++;
+        for (int i = 0; i < fields.Count; )
+        {
+            if (MemberMarkers.Bitfield(fields[i], _model) is { })
+            {
+                // pack the contiguous bitfield run into one anonymous struct alternative
+                WriteLine("struct");
+                WriteLine("{");
+                _indent++;
+                for (; i < fields.Count && MemberMarkers.Bitfield(fields[i], _model) is { } bits; i++)
+                {
+                    var t = MapType(fields[i].Declaration.Type);
+                    foreach (var v in fields[i].Declaration.Variables)
+                        WriteLine($"{t} {v.Identifier.Text} : {bits};");
+                }
+                _indent--;
+                WriteLine("};");
+            }
+            else
+            {
+                var t = MapType(fields[i].Declaration.Type);
+                TrackInclude(t);
+                WriteLine($"{t} {string.Join(", ", fields[i].Declaration.Variables.Select(v => v.Identifier.Text))};");
+                i++;
+            }
+        }
+        _indent--;
+        WriteLine("};");
+        return fields.Cast<MemberDeclarationSyntax>().ToHashSet();
     }
 
     private void GenerateStruct(StructDeclarationSyntax str)

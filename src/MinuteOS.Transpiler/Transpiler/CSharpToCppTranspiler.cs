@@ -86,6 +86,16 @@ public class CSharpToCppTranspiler
             {
                 public PeripheralAttribute(string name, string @base) { }
             }
+            // A value class whose instance data fields overlay each other: they emit
+            // inside an anonymous `union { ... }`. A contiguous run of [Bitfield]
+            // fields packs into an anonymous `struct { ... }` (one union alternative);
+            // every other field is a direct alternative. C# has no unions - the fields
+            // are laid out normally for the compiler; only the emission overlays them.
+            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct)]
+            internal sealed class UnionAttribute : System.Attribute { }
+            // A field emitted as a C bitfield `type name : bits`.
+            [System.AttributeUsage(System.AttributeTargets.Field)]
+            internal sealed class BitfieldAttribute : System.Attribute { public BitfieldAttribute(int bits) { } }
         }
         """;
 

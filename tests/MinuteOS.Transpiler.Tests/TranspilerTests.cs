@@ -1884,4 +1884,34 @@ public class TranspilerTests
         Assert.Contains("#define RTC\tCM_PERIPHERAL(_RTC, RTC_BASE)", header);
         Assert.DoesNotContain("class RtcRegs", header);                // [CppName] stub not emitted
     }
+
+    [Fact]
+    public void Transpile_UnionWithBitfields_EmitsAnonymousUnionAndStruct()
+    {
+        // A [Union] value class overlays its data fields; a contiguous [Bitfield] run
+        // packs into an anonymous struct (one alternative), scalars are direct ones.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [Union]
+            public class PinId
+            {
+                public ushort id;
+                public byte raw;
+                [Bitfield(4)] public byte port;
+                [Bitfield(4)] public byte index;
+                [Constexpr, Const] public int Port() { return port; }
+            }
+            """, "PinId.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        // the union groups the two scalars + one bitfield struct; fields keep order
+        Assert.Contains("union", header);
+        Assert.Contains("uint16_t id;", header);
+        Assert.Contains("uint8_t raw;", header);
+        Assert.Contains("struct", header);
+        Assert.Contains("uint8_t port : 4;", header);
+        Assert.Contains("uint8_t index : 4;", header);
+        // the union block precedes the accessor, which is not itself a data field
+        Assert.True(header.IndexOf("union") < header.IndexOf("int Port()"));
+    }
 }
