@@ -2,9 +2,11 @@
 
 A probe at whether the transpiler can carry a *hardware* support library
 (`minuteos/lib-stm32`) rather than the algorithm/data-structure code the base-lib
-port covered. Short answer: the memory-mapped-register core already works, and a
-full peripheral (RTC) ports end-to-end against the real vendor headers. The
-remaining gaps are a small, well-defined set of dialect features.
+port covered. Short answer: the memory-mapped-register core already works — the
+generated code compiles bare-metal (`arm-none-eabi-g++ -mcpu=cortex-m4`) against
+the real vendor headers and **runs correctly under QEMU** on an emulated Cortex-M
+(see Validation). The remaining gaps are a small, well-defined set of dialect
+features, only one still open.
 
 ## The layers, and who owns them
 
@@ -101,13 +103,34 @@ per-part `#if` accessor boilerplate is unaddressed, and it is optional glue.
 
 ## Validation
 
-No STM32 build toolchain is assembled here, but every input is real:
+Every input is real, and the generated code was taken all the way to running on an
+emulated Cortex-M:
 
 - `lib-stm32` (public) — the port target.
 - `lib-arm` (public) — `CM_PERIPHERAL` and the cortex-m/CMSIS-core headers.
 - `STMicroelectronics/cmsis_device_l4` (public, the `lib-stm32` register submodule)
-  — the real `*_TypeDef` / `*_BASE`.
+  — the real `*_TypeDef` / `*_BASE` / bit-constants.
 
-Generated headers are syntax-checked against those real headers with host g++ and
-`arm-linux-gnueabihf-g++` (32-bit widths matching cortex-m) — the same discipline
-as `ports/check.sh`. `lib-cortex-m` does **not** exist; the base is `lib-arm`.
+Three levels, each stronger than the last:
+
+1. **Bare-metal compile.** `arm-none-eabi-g++ -mcpu=cortex-m4` compiles the generated
+   `RTC.h`, `GPIOPinID.h`, and `GPIO.cpp` against the real CMSIS chain — pulled in
+   through `<base/base.h>` exactly as a real firmware build does (generic `lib` base
+   → `lib-arm` cortex-m `platform.h` → `<cmsis.h>` → the device header). No manual
+   CMSIS includes.
+2. **Disassembly.** `GPIOPort::Configure` emits genuine memory-mapped I/O at the real
+   register offsets: the `__DSB()` intrinsic becomes a real `dsb sy` instruction, the
+   `RCC->AHB2ENR` read-modify-write hits offset `0x4c`, `BSRR`/`BRR` writes hit
+   `0x18`/`0x28`. `-O2` is 224 bytes of `.text`.
+3. **Execution under QEMU.** A semihosting test image (`qemu-system-arm -machine
+   lm3s6965evb -semihosting`) runs the transpiled code on an emulated Cortex-M and
+   checks results at runtime: the `GPIOPinID` bit-packing round-trips, and
+   `MODMASK(MODER, 0xF, 0xA)` over a RAM-backed port turns `0xFFFFFFFF` into
+   `0xFFFFFFFA`. Reports `RESULT:PASS` / exit 0; a negative control (wrong expected
+   value) correctly reports `RESULT:FAIL` / exit 8, so the pass is not vacuous.
+
+QEMU has no STM32L4 machine, so level 3 exercises the ported *logic* (value types +
+register read-modify-write over RAM-backed registers), not a modelled GPIO
+peripheral; the fixed-address peripheral wiring is covered by levels 1–2. Host g++
+and `arm-linux-gnueabihf-g++` remain the quick width-sensitive syntax gate, as in
+`ports/check.sh`. `lib-cortex-m` does **not** exist; the base is `lib-arm`.
