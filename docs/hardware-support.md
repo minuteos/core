@@ -66,23 +66,24 @@ The generated header compiles against the **real** `cmsis_device_l4`
 `RTC_TypeDef`/`RTC_BASE` and `lib-arm` `CM_PERIPHERAL`, on host g++ and 32-bit ARM.
 (The base is a raw C++ address expression, so computed bases work too.)
 
-## Gaps for a full driver (GPIO)
+## Gaps for a full driver (GPIO) — status
 
-`GPIOPin`/`GPIOPort` (`stm32l/hw/GPIO.{h,cpp}`) is the realistic next step. Its
-register access — inherited writes, `RCC->` enable, register-ref macros — is
-covered above. The genuinely new dialect features it needs, ranked:
+`GPIOPin`/`GPIOPort` (`stm32l/hw/GPIO.{h,cpp}`) is the realistic driver. The
+features it needs beyond the register core, and where each now stands:
 
-| # | Gap | Where it shows up | Size |
-|---|-----|-------------------|------|
-| A | **Bitfields + unions** | `GPIOPinID` (`uint8_t port:4; index:4; afn:4;` unioned with `uint16_t id`), `AltSpec` | medium — C# has neither; needs `[Bitfield]`/`[Union]` emitting the packed struct |
-| B | **Parameterized / aliased accessor macros** | `#define GPIO_P(n) CM_PERIPHERAL(GPIOPort, GPIOA_BASE + …*(n))`, `#define PA GPIOPort::A`, `#define pA(...) GPIOPinID(0, __VA_ARGS__)` | medium — `[Peripheral]` covers singletons only; the function-like/alias forms need an escape hatch |
-| C | **`#if <native-macro>` conditional members** | per-port `A`…`H` gated on `#if GPIOx_BASE` | medium — needs an `[IfDefined("GPIOB_BASE")]` member gate |
-| D | **Register-ref intrinsics** | `MODMASK(OTYPER, …)`, `MODMASK(AFR[i], …)`, `&BSRR`, `await_mask_timeout(IDR, …)` | small — native macros/waits taking a register `ref`/pointer; mostly `[CppName]` intrinsics with `ref`/`Ptr` params |
-| E | **CMSIS intrinsics/builtins** | `__DSB`, `__builtin_ctz`, `RESBIT`, `STRINGS` | trivial — native stubs, existing pattern |
+| # | Gap | Status |
+|---|-----|--------|
+| A | **Bitfields + unions** — `GPIOPinID` packs `port/index/afn:4` in a union with `id`/`pinId` | **done** — `[Union]`/`[Bitfield]`; `GPIOPinID` ports verbatim + constexpr round-trip on host/ARM. (`AltSpec` is defined-but-unused upstream, skipped.) |
+| B | **Multi-instance accessor macros** — `#define GPIO_P(n) CM_PERIPHERAL(GPIOPort, GPIOA_BASE + …*(n))` | **done** — `[Peripheral]` takes a function-like name + computed base; emits `GPIO_P(n)` verbatim, compiles over the real `GPIO_TypeDef`. |
+| D | **Register-ref intrinsics** — `MODMASK(reg, …)`, `await_mask(IDR, …)` | **already supported** — the masked-wait family already uses `ref TReg` params (→ bare lvalue at the call site, like `va_arg(va, …)`); `MODMASK`/`RESBIT` are the same shape, declared as `[CppName]` intrinsics. |
+| E | **CMSIS intrinsics/builtins** — `__DSB`, `__builtin_ctz`, `STRINGS` | **trivial** — native `[CppName]` stubs, the established pattern. |
+| C | **`#if <native-macro>` conditional members** — per-port `A`…`H` gated on `#if GPIOx_BASE`, plus the `PA`/`pA(...)` alias macros | **open** — needs an `[IfDefined("GPIOB_BASE")]` member gate and a raw-macro escape hatch. This is the per-part boilerplate; a thin hand-written glue header is also a reasonable answer. |
 
-None are load-bearing surprises; **A** (bitfields/unions) is the only substantial
-new feature, and it is orthogonal to registers (it is really "value types C# can't
-spell"). B–E are mechanical.
+The register-manipulation logic itself (`GPIOPort::Configure`: `RCC->AHB2ENR |=`,
+`BSRR = mask`, the `MODMASK` loop, `__DSB`) needs no new capability beyond D+E —
+register writes are proven by RTC, register-ref args by the wait family. The only
+open item is **C**, the per-part accessor boilerplate, which is arguably better
+left as a small glue header than machine-generated.
 
 ## Validation
 

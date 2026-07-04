@@ -266,11 +266,14 @@ class CppHeaderGenerator
 
         // [Peripheral]: the typed accessor at the fixed base address. CM_PERIPHERAL
         // comes from lib-arm (via base.h); the macro references the class by the
-        // name it is declared under, so it resolves in the surrounding scope.
+        // name it is declared under, so it resolves in the surrounding scope. The
+        // name may be function-like (`GPIO_P(n)`) for a family of instances at a
+        // computed base; #undef clears any prior (CMSIS) definition of the bare name.
         if (MemberMarkers.Peripheral(cls, _model) is { } p)
         {
+            var bareName = p.Name.Split('(')[0];
             _body.AppendLine();
-            WriteLine($"#undef {p.Name}");
+            WriteLine($"#undef {bareName}");
             WriteLine($"#define {p.Name}\tCM_PERIPHERAL({qualifiedName}, {p.Base})");
         }
 

@@ -33,7 +33,8 @@ drove every rule, and `ports/README.md` for validation workflow).
 | `[AsyncOnce]` | native async_once stub (AsyncFrame& ABI) |
 | `[Structural]` | C#-only constraint interface: gives the compiler the members a C++ template duck-types; never emitted |
 | `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
-| `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)` (see docs/hardware-support.md) |
+| `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)`. `NAME` may be function-like (`"GPIO_P(n)"`) for a family at a computed base (see docs/hardware-support.md) |
+| `[Union]` / `[Bitfield(n)]` | bit-packed value type: data fields emit inside an anonymous union; a contiguous `[Bitfield]` run packs into an anonymous struct (`type name : n`) |
 
 ## Injected surfaces (never emitted)
 

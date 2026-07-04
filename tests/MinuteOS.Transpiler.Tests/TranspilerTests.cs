@@ -1886,6 +1886,24 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
+    {
+        // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like
+        // accessor at a computed base; #undef clears any prior definition of the
+        // bare name, and the macro keeps its parameter.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("GPIO_TypeDef")] public class Regs { public uint BSRR; }
+            [Peripheral("GPIO_P(n)", "GPIOA_BASE + (GPIOB_BASE - GPIOA_BASE) * (n)")]
+            public class GPIOPort : Regs { public void Set(uint m) { BSRR = m; } }
+            """, "GPIOPort.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("#undef GPIO_P", header);   // bare name, not GPIO_P(n)
+        Assert.Contains("#define GPIO_P(n)\tCM_PERIPHERAL(GPIOPort, GPIOA_BASE + (GPIOB_BASE - GPIOA_BASE) * (n))", header);
+    }
+
+    [Fact]
     public void Transpile_UnionWithBitfields_EmitsAnonymousUnionAndStruct()
     {
         // A [Union] value class overlays its data fields; a contiguous [Bitfield] run
