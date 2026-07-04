@@ -4,8 +4,9 @@ A probe at whether the transpiler can carry a *hardware* support library
 (`minuteos/lib-stm32`) rather than the algorithm/data-structure code the base-lib
 port covered. Short answer: the memory-mapped-register core already works — the
 generated code compiles bare-metal (`arm-none-eabi-g++ -mcpu=cortex-m4`) against
-the real vendor headers and **runs correctly under QEMU** on an emulated Cortex-M
-(see Validation). The remaining gaps are a small, well-defined set of dialect
+the real vendor headers and **runs correctly on an emulated Cortex-M**, including
+the transpiled `GPIOPort::Configure` driving a modelled STM32 GPIO peripheral under
+Renode (see Validation). The remaining gaps are a small, well-defined set of dialect
 features, only one still open.
 
 ## The layers, and who owns them
@@ -128,9 +129,16 @@ Three levels, each stronger than the last:
    `MODMASK(MODER, 0xF, 0xA)` over a RAM-backed port turns `0xFFFFFFFF` into
    `0xFFFFFFFA`. Reports `RESULT:PASS` / exit 0; a negative control (wrong expected
    value) correctly reports `RESULT:FAIL` / exit 8, so the pass is not vacuous.
+4. **Execution against a modelled STM32 peripheral (Renode).** The strongest check:
+   a hand-written L4 platform (`CPU.CortexM cortex-m4` + Renode's real
+   `GPIOPort.STM32_GPIOPort` at the L4 address `0x48000000`) runs the transpiled
+   `GPIOPort::Configure(PA5, Output|FlagSet)` and reads the *modelled peripheral*
+   registers back: `MODER = 0x00000400` (PA5 = output), `ODR = 0x00000020` (PA5
+   driven high via `BSRR`), `RCC_AHB2ENR = 0x00000001` (GPIOA clock enabled). The
+   fixed-address peripheral wiring (`GPIO_P(n)`, `RCC->`, register offsets) is thus
+   confirmed against a live model, not just disassembly.
 
-QEMU has no STM32L4 machine, so level 3 exercises the ported *logic* (value types +
-register read-modify-write over RAM-backed registers), not a modelled GPIO
-peripheral; the fixed-address peripheral wiring is covered by levels 1–2. Host g++
-and `arm-linux-gnueabihf-g++` remain the quick width-sensitive syntax gate, as in
-`ports/check.sh`. `lib-cortex-m` does **not** exist; the base is `lib-arm`.
+QEMU has no STM32L4 machine (level 3 runs over RAM-backed registers); Renode
+supplies the modelled peripheral (level 4). Host g++ and `arm-linux-gnueabihf-g++`
+remain the quick width-sensitive syntax gate, as in `ports/check.sh`.
+`lib-cortex-m` does **not** exist; the base is `lib-arm`.
