@@ -1859,4 +1859,29 @@ public class TranspilerTests
         Assert.DoesNotContain("&T::Pump", cpp);       // no method-pointer form
         Assert.DoesNotContain("_drTaskBridge", cpp);
     }
+
+    [Fact]
+    public void Transpile_Peripheral_EmitsAccessorMacroOverNativeRegisterBlock()
+    {
+        // A memory-mapped peripheral: a value class over a native CMSIS register
+        // block ([CppName] stub, inherited volatile register writes) plus the
+        // [Peripheral] accessor macro that binds it to a fixed base address.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("RTC_TypeDef")]
+            public class RtcRegs { public uint WPR; }
+            [Peripheral("RTC", "RTC_BASE")]
+            public class _RTC : RtcRegs
+            {
+                [Inline] public void Unlock() { WPR = 0xCA; WPR = 0x53; }
+            }
+            """, "RTC.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("class _RTC : public RTC_TypeDef", header);   // native block is the base
+        Assert.Contains("WPR = 0xCA;", header);                        // inherited register write
+        Assert.Contains("#undef RTC", header);
+        Assert.Contains("#define RTC\tCM_PERIPHERAL(_RTC, RTC_BASE)", header);
+        Assert.DoesNotContain("class RtcRegs", header);                // [CppName] stub not emitted
+    }
 }

@@ -33,6 +33,7 @@ drove every rule, and `ports/README.md` for validation workflow).
 | `[AsyncOnce]` | native async_once stub (AsyncFrame& ABI) |
 | `[Structural]` | C#-only constraint interface: gives the compiler the members a C++ template duck-types; never emitted |
 | `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
+| `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)` (see docs/hardware-support.md) |
 
 ## Injected surfaces (never emitted)
 

@@ -251,6 +251,17 @@ class CppHeaderGenerator
         }
 
         WriteLine("};");
+
+        // [Peripheral]: the typed accessor at the fixed base address. CM_PERIPHERAL
+        // comes from lib-arm (via base.h); the macro references the class by the
+        // name it is declared under, so it resolves in the surrounding scope.
+        if (MemberMarkers.Peripheral(cls, _model) is { } p)
+        {
+            _body.AppendLine();
+            WriteLine($"#undef {p.Name}");
+            WriteLine($"#define {p.Name}\tCM_PERIPHERAL({qualifiedName}, {p.Base})");
+        }
+
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;

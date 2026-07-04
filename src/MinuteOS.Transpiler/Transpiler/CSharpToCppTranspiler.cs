@@ -77,6 +77,15 @@ public class CSharpToCppTranspiler
             // becomes the exception-carrying async result.
             [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct)]
             internal sealed class ExceptionAttribute : System.Attribute { }
+            // A memory-mapped peripheral: after the class, emits the accessor macro
+            // `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, Base)` (from lib-arm),
+            // so `NAME->reg` resolves to the typed peripheral at the fixed base
+            // address. `base` is a raw C++ address expression (e.g. "RTC_BASE").
+            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct)]
+            internal sealed class PeripheralAttribute : System.Attribute
+            {
+                public PeripheralAttribute(string name, string @base) { }
+            }
         }
         """;
 
