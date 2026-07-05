@@ -55,18 +55,36 @@ class CppCodeGenerator
 
     /// <summary>Renders a single expression, optionally substituting one identifier
     /// (a conversion operator's parameter becomes (*this)).</summary>
-    public string RenderExpression(ExpressionSyntax expr, ISymbol? substitute = null, string? replacement = null)
+    public string RenderExpression(ExpressionSyntax expr, ISymbol? substitute = null, string? replacement = null,
+        IParameterSymbol? receiver = null)
     {
         if (substitute != null) _identifierOverrides[substitute] = replacement!;
+        _receiver = receiver;
         var result = TranslateExpression(expr);
+        _receiver = null;
         if (substitute != null) _identifierOverrides.Remove(substitute);
         return result;
     }
 
     /// <summary>Renders a statement body to indented C++ lines (used for full-body
-    /// inline emission of constexpr/inline members in the header).</summary>
-    public string RenderBody(BlockSyntax block, int indent)
-        => RenderStatements(block.Statements, indent);
+    /// inline emission of constexpr/inline members in the header). When emitting an
+    /// extension method as a member of the synthesized subclass, <paramref
+    /// name="receiver"/> is the `this T self` parameter - it renders as C++ `this`.</summary>
+    public string RenderBody(BlockSyntax block, int indent, IParameterSymbol? receiver = null)
+    {
+        _receiver = receiver;
+        var r = RenderStatements(block.Statements, indent);
+        _receiver = null;
+        return r;
+    }
+
+    /// <summary>The receiver parameter of an extension method being lowered to a
+    /// subclass member: it behaves exactly like C++ `this`.</summary>
+    protected IParameterSymbol? _receiver;
+
+    protected bool IsReceiver(ExpressionSyntax e)
+        => _receiver != null && e is IdentifierNameSyntax id
+        && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(id).Symbol, _receiver);
 
     /// <summary>Renders the given statements (kept as original nodes so the semantic
     /// model still resolves them) to indented C++ lines.</summary>
@@ -527,6 +545,8 @@ class CppCodeGenerator
     protected virtual string TranslateIdentifier(IdentifierNameSyntax id)
     {
         var sym = _model.GetSymbolInfo(id).Symbol;
+        // an extension method's receiver is C++ `this`
+        if (_receiver != null && SymbolEqualityComparer.Default.Equals(sym, _receiver)) return "this";
         if (sym != null && _identifierOverrides.TryGetValue(sym, out var subst)) return subst;
         // [CppName] pins an exact native name (macro/typedef/global); no getter call.
         if (MemberMarkers.CppName(sym) is string cpp) return cpp;
@@ -562,7 +582,7 @@ class CppCodeGenerator
     {
         if (target is MemberAccessExpressionSyntax ma)
         {
-            if (ma.Expression is ThisExpressionSyntax)
+            if (ma.Expression is ThisExpressionSyntax || IsReceiver(ma.Expression))
                 return ma.Name.Identifier.Text;
             // Match TranslateMemberAccess: static/type uses ::, a pointer receiver
             // (T? contract or a C# pointer) uses ->, value access uses . — the write
@@ -645,8 +665,9 @@ class CppCodeGenerator
         var left = TranslateExpression(access.Expression);
 
         // `this.x` is always emitted as `this->x` - dropping the qualifier breaks
-        // whenever a parameter OR local shadows the member.
-        if (access.Expression is ThisExpressionSyntax)
+        // whenever a parameter OR local shadows the member. An extension receiver
+        // (`self.x`) is `this`, so it takes the same path.
+        if (access.Expression is ThisExpressionSyntax || IsReceiver(access.Expression))
             return "this->" + right + call;
 
         // Static/type/namespace access uses :: ; a pointer receiver (C# pointer

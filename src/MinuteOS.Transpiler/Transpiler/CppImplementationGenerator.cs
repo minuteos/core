@@ -179,6 +179,10 @@ class CppImplementationGenerator : CppCodeGenerator
         if (cls.TypeParameterList != null) return;
         // A [CppName] type is a native stub - referenced, never emitted.
         if (MemberMarkers.IsNativeStub(cls, _model)) return;
+        // A static [Peripheral] extension holder is lowered entirely in the header
+        // (synthesized subclass); its extension methods have no .cpp of their own.
+        if (cls.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))
+            && MemberMarkers.Peripheral(cls, _model) != null) return;
         if (MemberMarkers.IsException(cls, _model))
         {
             exceptions.Add((ns, cls.Identifier.Text));

@@ -1886,6 +1886,33 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ExtensionPeripheral_SynthesizesSubclassView()
+    {
+        // A [Peripheral] static class of extension methods on the CMSIS register block
+        // lowers to the `_NAME : REG_TypeDef` subclass-view idiom: the extension
+        // methods become members with their `this` receiver rendered as C++ `this`,
+        // preceded by the accessor macro. No hand-written underscore type.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("RTC_TypeDef")] public class RTC_TypeDef { public uint WPR; }
+            [Peripheral("RTC", "RTC_BASE")]
+            public static class Rtc
+            {
+                [Inline] public static void Unlock(this RTC_TypeDef self) { self.WPR = 0xCA; self.WPR = 0x53; }
+                [Inline] public static void Lock(this RTC_TypeDef self) { self.WPR = 0; }
+            }
+            """, "RTC.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("#define RTC\tCM_PERIPHERAL(_RTC, RTC_BASE)", header);
+        Assert.Contains("class _RTC : public RTC_TypeDef", header);
+        Assert.Contains("ALWAYS_INLINE void Unlock()", header);   // receiver dropped from params
+        Assert.Contains("this->WPR = 0xCA;", header);              // receiver -> this
+        Assert.DoesNotContain("class Rtc", header);                // the holder is not emitted
+        Assert.DoesNotContain("self", header);                     // receiver fully lowered
+    }
+
+    [Fact]
     public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
     {
         // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like

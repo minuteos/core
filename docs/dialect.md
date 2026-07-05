@@ -33,7 +33,7 @@ drove every rule, and `ports/README.md` for validation workflow).
 | `[AsyncOnce]` | native async_once stub (AsyncFrame& ABI) |
 | `[Structural]` | C#-only constraint interface: gives the compiler the members a C++ template duck-types; never emitted |
 | `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
-| `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)`. `NAME` may be function-like (`"GPIO_P(n)"`) for a family at a computed base (see docs/hardware-support.md) |
+| `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)`. `NAME` may be function-like (`"GPIO_P(n)"`) for a family at a computed base. On a **static class of extension methods** on a (generated) `X_TypeDef` register block, it instead synthesizes the `_NAME : X_TypeDef` subclass-view from the extensions (receiver → `this`) — behaviour is written as `extension`s on the block, no hand-written underscore type (see docs/hardware-support.md) |
 | `[Union]` / `[Bitfield(n)]` | bit-packed value type: data fields emit inside an anonymous union; a contiguous `[Bitfield]` run packs into an anonymous struct (`type name : n`) |
 | `[IfDefined("MACRO")]` | member emitted inside `#if MACRO` / `#endif` (present only when a native macro, e.g. `GPIOx_BASE`, is defined for the part) |
 | `[CppMacro("NAME","BODY",ifDef?)]` | emits `#define NAME BODY` after the type, optionally `#if`-gated (accessor aliases like `PA`/`pA(...)`); repeatable |

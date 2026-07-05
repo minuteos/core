@@ -170,6 +170,17 @@ class CppHeaderGenerator
         // A [CppName] type is a native stub - referenced, never emitted.
         if (MemberMarkers.IsNativeStub(cls, _model)) return;
 
+        // A static class of extension methods marked [Peripheral] is a driver: its
+        // extension methods on the CMSIS register block become a synthesized
+        // layout-compatible subclass (the `_RTC : RTC_TypeDef` idiom, now implicit),
+        // plus the accessor macro. The underscore type survives only as this emission.
+        if (cls.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))
+            && MemberMarkers.Peripheral(cls, _model) is { } perip)
+        {
+            GenerateExtensionPeripheral(cls, perip);
+            return;
+        }
+
         // [Exception] emits the kernel exception declaration macro.
         if (MemberMarkers.IsException(cls, _model))
         {
@@ -284,6 +295,69 @@ class CppHeaderGenerator
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
+    }
+
+    // Lowers a static [Peripheral] extension holder into the `_NAME : REG_TypeDef`
+    // subclass-view idiom: the extension methods on the CMSIS register block become
+    // members of a synthesized layout-compatible subclass (their `this T self`
+    // receiver rendered as C++ `this`), preceded by the accessor macro binding NAME
+    // to that subclass at the base address.
+    private void GenerateExtensionPeripheral(ClassDeclarationSyntax cls, (string Name, string Base) p)
+    {
+        var methods = cls.Members.OfType<MethodDeclarationSyntax>()
+            .Where(m => m.ParameterList.Parameters is [var p0, ..]
+                && p0.Modifiers.Any(mod => mod.IsKind(SyntaxKind.ThisKeyword)))
+            .ToList();
+        if (methods.Count == 0) return;
+
+        var receiverType = MapType(methods[0].ParameterList.Parameters[0].Type!);
+        TrackInclude(receiverType);
+        var sub = "_" + p.Name;
+
+        WriteXmlDocComment(cls);
+        WriteLine($"#undef {p.Name}");
+        WriteLine($"#define {p.Name}\tCM_PERIPHERAL({sub}, {p.Base})");
+        _body.AppendLine();
+        WriteLine($"class {sub} : public {receiverType}");
+        WriteLine("{");
+        WriteLine("public:");
+        _indent++;
+        foreach (var m in methods) EmitExtensionMethod(m);
+        _indent--;
+        WriteLine("};");
+        EmitTypeMacros(cls);
+        _body.AppendLine();
+    }
+
+    // Emits one extension method as a member of the synthesized subclass: the
+    // receiver is dropped from the parameter list (GenerateParameterList skips it)
+    // and rendered as `this` in the body.
+    private void EmitExtensionMethod(MethodDeclarationSyntax method)
+    {
+        var ret = MapType(method.ReturnType);
+        TrackInclude(ret);
+        var parms = GenerateParameterList(method.ParameterList);
+        var inlineKw = MemberMarkers.IsInline(method, _model) ? "ALWAYS_INLINE " : "";
+        var constexprKw = MemberMarkers.IsConstexpr(method, _model) ? "constexpr " : "";
+        var constSuffix = MemberMarkers.IsConst(method, _model) ? " const" : "";
+        var head = $"{inlineKw}{constexprKw}{ret} {method.Identifier.Text}({parms}){constSuffix}";
+        var receiver = _model.GetDeclaredSymbol(method.ParameterList.Parameters[0]) as IParameterSymbol;
+
+        WriteXmlDocComment(method);
+        if (method.ExpressionBody != null)
+        {
+            var g = new CppCodeGenerator(_typeMapper, _model, lineDirectives: false);
+            var expr = g.RenderExpression(method.ExpressionBody.Expression, receiver: receiver);
+            WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
+        }
+        else
+        {
+            WriteLine(head);
+            WriteLine("{");
+            _body.Append(new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives)
+                .RenderBody(method.Body!, _indent + 1, receiver));
+            WriteLine("}");
+        }
     }
 
     // Emits the [CppMacro(name, body, ifDefined?)] convenience macros declared on a
@@ -954,6 +1028,8 @@ class CppHeaderGenerator
         foreach (var p in paramList.Parameters)
         {
             if (p.Type == null) continue;
+            // an extension method's `this T self` receiver becomes C++ `this` - dropped
+            if (p.Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))) continue;
             var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
             if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
             TrackInclude(type);
