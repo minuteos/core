@@ -96,6 +96,21 @@ public class CSharpToCppTranspiler
             // A field emitted as a C bitfield `type name : bits`.
             [System.AttributeUsage(System.AttributeTargets.Field)]
             internal sealed class BitfieldAttribute : System.Attribute { public BitfieldAttribute(int bits) { } }
+            // A member emitted inside `#if <macro>` / `#endif` - present only when the
+            // native macro (e.g. a CMSIS GPIOx_BASE) is defined for the target part.
+            [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.Property
+                | System.AttributeTargets.Field)]
+            internal sealed class IfDefinedAttribute : System.Attribute { public IfDefinedAttribute(string macro) { } }
+            // Emits `#define NAME BODY` after the type (an accessor alias / convenience
+            // macro C++ needs but C# cannot express). Repeatable.
+            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct
+                | System.AttributeTargets.Enum, AllowMultiple = true)]
+            internal sealed class CppMacroAttribute : System.Attribute { public CppMacroAttribute(string name, string body, string ifDefined = null) { } }
+            // An ALWAYS_INLINE method whose definition is deferred to after every type
+            // in the file: it is declared in-class but defined below, where a type it
+            // dereferences (e.g. a sibling class it holds a pointer to) is complete.
+            [System.AttributeUsage(System.AttributeTargets.Method)]
+            internal sealed class DeferInlineAttribute : System.Attribute { }
         }
         """;
 

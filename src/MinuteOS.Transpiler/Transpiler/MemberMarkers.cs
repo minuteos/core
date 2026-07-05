@@ -79,6 +79,40 @@ static class MemberMarkers
     public static bool IsStructural(InterfaceDeclarationSyntax iface, SemanticModel model)
         => HasAttribute(iface, model, "MinuteOS.Attributes.StructuralAttribute");
 
+    /// <summary>[IfDefined(macro)] on a member: the macro to gate its emission with
+    /// `#if macro` / `#endif`, or null.</summary>
+    public static string? IfDefined(MemberDeclarationSyntax member, SemanticModel model)
+    {
+        foreach (var list in member.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute"
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } e
+                    && model.GetConstantValue(e).Value is string macro)
+                    return macro;
+        return null;
+    }
+
+    /// <summary>[DeferInline]: an ALWAYS_INLINE method defined after every type in the file.</summary>
+    public static bool IsDeferInline(MemberDeclarationSyntax member, SemanticModel model)
+        => HasAttribute(member, model, "MinuteOS.Attributes.DeferInlineAttribute");
+
+    /// <summary>The [CppMacro(name, body, ifDefined?)] definitions on a type, in order.</summary>
+    public static IEnumerable<(string Name, string Body, string? IfDefined)> CppMacros(
+        MemberDeclarationSyntax member, SemanticModel model)
+    {
+        foreach (var list in member.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.CppMacroAttribute"
+                    && attr.ArgumentList?.Arguments is [{ } a0, { } a1, ..] args)
+                {
+                    var name = model.GetConstantValue(a0.Expression).Value as string;
+                    var body = model.GetConstantValue(a1.Expression).Value as string;
+                    if (name == null || body == null) continue;
+                    var ifDef = args.Count > 2 ? model.GetConstantValue(args[2].Expression).Value as string : null;
+                    yield return (name, body, ifDef);
+                }
+    }
+
     /// <summary>[Union]: the class's instance data fields emit inside an anonymous union.</summary>
     public static bool IsUnion(MemberDeclarationSyntax member, SemanticModel model)
         => HasAttribute(member, model, "MinuteOS.Attributes.UnionAttribute");

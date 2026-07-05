@@ -80,27 +80,33 @@ features it needs beyond the register core, and where each now stands:
 | B | **Multi-instance accessor macros** — `#define GPIO_P(n) CM_PERIPHERAL(GPIOPort, GPIOA_BASE + …*(n))` | **done** — `[Peripheral]` takes a function-like name + computed base; emits `GPIO_P(n)` verbatim, compiles over the real `GPIO_TypeDef`. |
 | D | **Register-ref intrinsics** — `MODMASK(reg, …)`, `await_mask(IDR, …)` | **done** — the masked-wait family already uses `ref TReg` params (→ bare lvalue at the call site, like `va_arg(va, …)`); `MODMASK`/`RESBIT` are the same shape as `[CppName]` intrinsics. |
 | E | **CMSIS intrinsics/builtins** — `__DSB`, `__builtin_ctz`, `STRINGS` | **done** — native `[CppName]` stubs, the established pattern. |
-| C | **`#if <native-macro>` conditional members** — per-port `A`…`H` gated on `#if GPIOx_BASE`, plus the `PA`/`pA(...)` alias macros | **open** — needs an `[IfDefined("GPIOB_BASE")]` member gate and a raw-macro escape hatch. This is the per-part boilerplate; a thin hand-written glue header is also a reasonable answer. |
+| C | **`#if <native-macro>` conditional members** — per-port `A`…`H` gated on `#if GPIOx_BASE`, plus the `PA`/`pA(...)` alias macros | **done** — `[IfDefined("GPIOx_BASE")]` gates the member, `[CppMacro(name, body, ifDef?)]` emits the aliases, and `[DeferInline]` handles `GPIOPin`'s `port->…` methods (declared in-class, defined after `GPIOPort`). The full `GPIO.h`/`GPIO.cpp` (minus the two subsystem pieces below) ports and runs. |
 
 The register-manipulation logic itself is **proven end-to-end**: the full
 `GPIOPort::Configure` (`RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN << Index()`, `__DSB()`,
 `BSRR = mask`, and the `do { … MODMASK(AFR[bit>7], …); MODMASK(MODER, …); } while`
-loop with `__builtin_ctz`/`RESBIT`) ports from the original `GPIO.cpp` and compiles
-against the real `GPIO_TypeDef`/`RCC` and the real `MODMASK`/`RESBIT` from
-`base/bitfields.h`, on host g++ and 32-bit ARM.
+loop with `__builtin_ctz`/`RESBIT`) ports from the original `GPIO.cpp` and, together
+with the whole `GPIOPin` pin API, compiles against the real `GPIO_TypeDef`/`RCC` and
+`MODMASK`/`RESBIT` and **runs on a modelled STM32 GPIO under Renode**
+(`GPIOPort::A(5).ConfigureDigitalOutput` / `Set` / `Toggle` → `MODER=0x400`,
+`ODR=0x20`, `AHB2ENR=0x1`).
 
-The one open item is **C**, the per-part accessor boilerplate (the eight
-`#if GPIOx_BASE` blocks with their `A(pin)`/`PA`/`pA(...)` conveniences), which is
-arguably better left as a small hand-written glue header than machine-generated.
+Two pieces are deliberately **out of scope** — they depend on subsystems beyond
+register support, not on any missing transpiler capability: the kernel-gated async
+pin waits (`GPIOPin::WaitFor`, which needs the direct-resume async model over a
+register `await_mask`) and the EXTI-based `EnableInterrupt`. The diagnostic
+`Name()`/`ConfigureAlternate` are likewise skipped.
 
 ## Net: what a hardware library needs from the transpiler
 
-Everything load-bearing is in place. A peripheral driver is: a value class over a
-native `[CppName]` CMSIS register block, `[Peripheral]` for its accessor(s),
-`[Union]`/`[Bitfield]` for bit-packed ids, and `[CppName]` intrinsics (with `ref`
-for register-ref macros) for the base/CMSIS surface. The driver *logic* — clock
-enables, register read/modify/writes, bit loops — ports as ordinary code. Only the
-per-part `#if` accessor boilerplate is unaddressed, and it is optional glue.
+Everything load-bearing is in place, and GPIO — the hardest register-support driver
+in `lib-stm32` — is fully ported and runs on emulated silicon. A peripheral driver
+is: a value class over a native `[CppName]` CMSIS register block, `[Peripheral]` for
+its accessor(s), `[Union]`/`[Bitfield]` for bit-packed ids, `[IfDefined]`/`[CppMacro]`
+for per-part accessors, `[DeferInline]` for cross-class register methods, and
+`[CppName]` intrinsics (with `ref` for register-ref macros) for the base/CMSIS
+surface. The driver *logic* — clock enables, register read/modify/writes, bit loops,
+the pin API — ports as ordinary code.
 
 ## Validation
 

@@ -1904,6 +1904,42 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_IfDefinedMacroDeferInline_EmitGpioAccessorShape()
+    {
+        // The GPIO per-part boilerplate: [IfDefined] gates a member on a native macro,
+        // [CppMacro] emits an alias, and [DeferInline] defines a method after a later
+        // sibling it dereferences (Pin holds a Port* whose registers it touches).
+        var result = _transpiler.Transpile("""
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [CppName("GPIO_TypeDef")] public unsafe class Regs { public uint BSRR; }
+            public unsafe class Pin
+            {
+                Port? port; uint mask;
+                [Constexpr] public Pin(Port? p, uint m) { port = p; mask = m; }
+                [DeferInline, Const] public void Set() { port.BSRR = mask; }
+            }
+            [Peripheral("GPIO_P(n)", "B + n")]
+            [CppMacro("PA", "GPIOPort::A", "GPIOA_BASE")]
+            public unsafe class Port : Regs
+            {
+                [IfDefined("GPIOA_BASE")] public static Pin A(int n) => new Pin(null, (uint)n);
+            }
+            """, "Port.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("class Pin;", header);                       // fwd-decl in a global-namespace file
+        Assert.Contains("void Set() const;", header);                // declared in-class
+        Assert.Contains("ALWAYS_INLINE void Pin::Set() const", header); // defined after Port
+        Assert.Contains("port->BSRR = mask;", header);
+        Assert.Contains("#if GPIOA_BASE", header);
+        Assert.Contains("#endif", header);
+        Assert.Contains("#if GPIOA_BASE\n#define PA\tGPIOPort::A\n#endif", header.Replace("\r\n", "\n"));
+        // the DeferInline definition sits after the Port class, not before Pin
+        Assert.True(header.IndexOf("class Port") < header.IndexOf("ALWAYS_INLINE void Pin::Set"));
+    }
+
+    [Fact]
     public void Transpile_UnionWithBitfields_EmitsAnonymousUnionAndStruct()
     {
         // A [Union] value class overlays its data fields; a contiguous [Bitfield] run

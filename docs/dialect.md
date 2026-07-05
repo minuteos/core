@@ -35,6 +35,9 @@ drove every rule, and `ports/README.md` for validation workflow).
 | `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
 | `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)`. `NAME` may be function-like (`"GPIO_P(n)"`) for a family at a computed base (see docs/hardware-support.md) |
 | `[Union]` / `[Bitfield(n)]` | bit-packed value type: data fields emit inside an anonymous union; a contiguous `[Bitfield]` run packs into an anonymous struct (`type name : n`) |
+| `[IfDefined("MACRO")]` | member emitted inside `#if MACRO` / `#endif` (present only when a native macro, e.g. `GPIOx_BASE`, is defined for the part) |
+| `[CppMacro("NAME","BODY",ifDef?)]` | emits `#define NAME BODY` after the type, optionally `#if`-gated (accessor aliases like `PA`/`pA(...)`); repeatable |
+| `[DeferInline]` | ALWAYS_INLINE method declared in-class but defined after every type in the file, where a sibling it dereferences (`port->…`) is complete |
 
 ## Injected surfaces (never emitted)
 

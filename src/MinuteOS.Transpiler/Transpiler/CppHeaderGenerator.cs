@@ -71,6 +71,10 @@ class CppHeaderGenerator
         _includes.Clear();
         _includes.Add("base/base.h");
 
+        // Global-namespace files (the hardware ports) skip GenerateNamespace, so
+        // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
+        // before GPIOPort is defined.
+        EmitForwardDeclarations(root.Members);
         foreach (var member in root.Members)
         {
             GenerateMember(member);
@@ -192,6 +196,18 @@ class CppHeaderGenerator
         var outerSaved = _outerClasses;
         _outerClasses = qualifiedName + "::";
 
+        // [Peripheral]: the accessor macro precedes the class (as in the originals),
+        // so it is available inside the class body too (e.g. GPIO_P(n) in GPIOPort::A).
+        // CM_PERIPHERAL comes from lib-arm (via base.h); the class is forward-declared
+        // above when the file has several types, so the macro's cast resolves.
+        if (MemberMarkers.Peripheral(cls, _model) is { } p)
+        {
+            var bareName = p.Name.Split('(')[0];
+            WriteLine($"#undef {bareName}");
+            WriteLine($"#define {p.Name}\tCM_PERIPHERAL({qualifiedName}, {p.Base})");
+            _body.AppendLine();
+        }
+
         WriteLine($"{tmpl}class {cls.Identifier.Text}{baseClause}");
         WriteLine("{");
 
@@ -264,22 +280,23 @@ class CppHeaderGenerator
 
         WriteLine("};");
 
-        // [Peripheral]: the typed accessor at the fixed base address. CM_PERIPHERAL
-        // comes from lib-arm (via base.h); the macro references the class by the
-        // name it is declared under, so it resolves in the surrounding scope. The
-        // name may be function-like (`GPIO_P(n)`) for a family of instances at a
-        // computed base; #undef clears any prior (CMSIS) definition of the bare name.
-        if (MemberMarkers.Peripheral(cls, _model) is { } p)
-        {
-            var bareName = p.Name.Split('(')[0];
-            _body.AppendLine();
-            WriteLine($"#undef {bareName}");
-            WriteLine($"#define {p.Name}\tCM_PERIPHERAL({qualifiedName}, {p.Base})");
-        }
-
+        EmitTypeMacros(cls);
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
+    }
+
+    // Emits the [CppMacro(name, body, ifDefined?)] convenience macros declared on a
+    // type, each optionally gated on a native macro. Directives sit at column 0.
+    private void EmitTypeMacros(MemberDeclarationSyntax type)
+    {
+        foreach (var (name, body, ifDef) in MemberMarkers.CppMacros(type, _model))
+        {
+            _body.AppendLine();
+            if (ifDef != null) _body.AppendLine($"#if {ifDef}");
+            _body.AppendLine($"#define {name}\t{body}");
+            if (ifDef != null) _body.AppendLine("#endif");
+        }
     }
 
     // Emits the instance data fields of a [Union] type inside an anonymous union: a
@@ -399,6 +416,7 @@ class CppHeaderGenerator
             WriteLine($"DEFINE_FLAG_ENUM({en.Identifier.Text});");
         }
 
+        EmitTypeMacros(en);
         _body.AppendLine();
     }
 
@@ -439,6 +457,16 @@ class CppHeaderGenerator
     }
 
     private void GenerateClassMember(MemberDeclarationSyntax member, string className)
+    {
+        // [IfDefined]: gate the member on a native macro. The directives sit at
+        // column 0 (a preprocessor line is not part of the indented member).
+        var ifDef = MemberMarkers.IfDefined(member, _model);
+        if (ifDef != null) _body.AppendLine($"#if {ifDef}");
+        GenerateClassMemberInner(member, className);
+        if (ifDef != null) _body.AppendLine("#endif");
+    }
+
+    private void GenerateClassMemberInner(MemberDeclarationSyntax member, string className)
     {
         switch (member)
         {
@@ -681,6 +709,20 @@ class CppHeaderGenerator
             var tmpl = TemplatePrefix(method.TypeParameterList);
             var head = $"{tmpl}{inlineKw}{prefix}{constexprKw}{ret} {method.Identifier.Text}({parms}){suffix}";
             bool isGeneric = method.TypeParameterList != null;
+
+            // [DeferInline]: declare in-class, define below every type (a later sibling
+            // it dereferences is complete only there). Always ALWAYS_INLINE.
+            if (MemberMarkers.IsDeferInline(method, _model))
+            {
+                WriteLine($"{prefix}{ret} {method.Identifier.Text}({parms}){suffix};");
+                var body = method.ExpressionBody != null
+                    ? (ret == "void"
+                        ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
+                        : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
+                    : "\n{\n" + new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives).RenderBody(method.Body!, 0) + "}";
+                _deferredInline.Add($"ALWAYS_INLINE {ret} {className}::{method.Identifier.Text}({parms}){suffix} {body}");
+                return;
+            }
 
             if (HasModifier(method, SyntaxKind.AbstractKeyword))
             {
