@@ -122,7 +122,7 @@ static int GenClock(string headerPath, string outDir, string family, string type
     sb.AppendLine("//! bit) resolves from the base and folds to a constant for a constant accessor.");
     foreach (var (inst, _, _) in rows)
         sb.AppendLine($"[Peripheral(\"{inst}\", \"{inst}_BASE\")]");
-    sb.AppendLine($"public unsafe class {family} : {typeDef}");
+    sb.AppendLine($"public unsafe partial class {family} : {typeDef}");
     sb.AppendLine("{");
     // native address / bit-constant stubs referenced below (never emitted)
     foreach (var (inst, _, en) in rows)

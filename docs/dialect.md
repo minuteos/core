@@ -38,6 +38,7 @@ drove every rule, and `ports/README.md` for validation workflow).
 | `[IfDefined("MACRO")]` | member emitted inside `#if MACRO` / `#endif` (present only when a native macro, e.g. `GPIOx_BASE`, is defined for the part) |
 | `[CppMacro("NAME","BODY",ifDef?)]` | emits `#define NAME BODY` after the type, optionally `#if`-gated (accessor aliases like `PA`/`pA(...)`); repeatable |
 | `[DeferInline]` | ALWAYS_INLINE method declared in-class but defined after every type in the file, where a sibling it dereferences (`port->…`) is complete |
+| `partial class` | merged into one emitted C++ class across all its declarations (even in different files) — a generated driver partial (accessors + generated methods) composes with a hand-written partial's behaviour on one type; emitted at the declaration with the base clause |
 
 ## Injected surfaces (never emitted)
 

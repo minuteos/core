@@ -9,7 +9,9 @@ class CppHeaderGenerator
 {
     private readonly TranspilerOptions _options;
     private readonly CppTypeMapper _typeMapper;
-    private readonly SemanticModel _model;
+    private SemanticModel _model;              // current tree's model (swapped when merging partials)
+    private readonly SemanticModel _fileModel; // the model of the file being emitted
+    private readonly Dictionary<SyntaxTree, SemanticModel> _modelCache = new();
     private readonly StringBuilder _header = new();
     private readonly StringBuilder _body = new();
     private readonly HashSet<string> _includes = new();
@@ -21,8 +23,20 @@ class CppHeaderGenerator
     {
         _options = options;
         _typeMapper = typeMapper;
-        _model = model;
+        _model = _fileModel = model;
+        _modelCache[model.SyntaxTree] = model;
     }
+
+    // The semantic model for a node's tree (a partial's members may live in another
+    // file). Swapping _model also invalidates the cached expression renderer, which
+    // binds a model at creation.
+    private SemanticModel ModelFor(SyntaxTree tree)
+    {
+        if (!_modelCache.TryGetValue(tree, out var m))
+            _modelCache[tree] = m = _fileModel.Compilation.GetSemanticModel(tree);
+        return m;
+    }
+    private void UseModel(SemanticModel m) { if (!ReferenceEquals(m, _model)) { _model = m; _expr = null; } }
 
     /// <summary>Source path -> generated header path for every file in the batch,
     /// so references to types ported in other files resolve to their headers.</summary>
@@ -189,6 +203,20 @@ class CppHeaderGenerator
             return;
         }
 
+        // Partial class: emit once at the primary declaration (the one with the base
+        // clause) and merge every partial's members in - a generated driver type
+        // (accessors + generated methods) composes with a hand-written partial's
+        // behaviour on one type. Members from another file render with that file's model.
+        var partials = _model.GetDeclaredSymbol(cls)?.DeclaringSyntaxReferences
+            .Select(r => r.GetSyntax()).OfType<ClassDeclarationSyntax>().ToList()
+            ?? new() { cls };
+        if (partials.Count > 1)
+        {
+            var primary = partials.FirstOrDefault(d => d.BaseList != null) ?? partials[0];
+            if (cls != primary) return;   // emitted at the primary; skip here
+        }
+        var memberSets = partials.Select(d => (decl: d, model: ModelFor(d.SyntaxTree))).ToList();
+
         WriteXmlDocComment(cls);
 
         // Base names go through the type mapper - a raw C# name would leak dotted
@@ -212,8 +240,8 @@ class CppHeaderGenerator
         // CM_PERIPHERAL comes from lib-arm (via base.h); the class is forward-declared
         // above when the file has several types, so the macro's cast resolves.
         // one accessor per [Peripheral] (repeat it for an indexed driver: TIM1..TIM17
-        // all cast to this one nameable reference type).
-        var accessors = MemberMarkers.Peripherals(cls, _model).ToList();
+        // all cast to this one nameable reference type), gathered across partials.
+        var accessors = memberSets.SelectMany(s => MemberMarkers.Peripherals(s.decl, s.model)).ToList();
         foreach (var (name, @base) in accessors)
         {
             WriteLine($"#undef {name.Split('(')[0]}");
@@ -235,53 +263,55 @@ class CppHeaderGenerator
             _indent--;
         }
 
-        // Group members by access
-        var publicMembers = new List<MemberDeclarationSyntax>();
-        var privateMembers = new List<MemberDeclarationSyntax>();
+        // Group members by access, across all partials (each carries its own model).
+        var publicMembers = new List<(MemberDeclarationSyntax m, SemanticModel model)>();
+        var privateMembers = new List<(MemberDeclarationSyntax m, SemanticModel model)>();
 
-        foreach (var m in cls.Members)
-        {
-            if (unionFields.Contains(m)) continue;
-            // internal maps to public: C++ has no assembly visibility, and internal
-            // members are reachable from the rest of the ported codebase.
-            if (HasModifier(m, SyntaxKind.PublicKeyword) || HasModifier(m, SyntaxKind.ProtectedKeyword)
-                || HasModifier(m, SyntaxKind.InternalKeyword))
-                publicMembers.Add(m);
-            else
-                privateMembers.Add(m);
-        }
+        foreach (var (decl, model) in memberSets)
+            foreach (var m in decl.Members)
+            {
+                if (unionFields.Contains(m)) continue;
+                // internal maps to public: C++ has no assembly visibility, and internal
+                // members are reachable from the rest of the ported codebase.
+                if (HasModifier(m, SyntaxKind.PublicKeyword) || HasModifier(m, SyntaxKind.ProtectedKeyword)
+                    || HasModifier(m, SyntaxKind.InternalKeyword))
+                    publicMembers.Add((m, model));
+                else
+                    privateMembers.Add((m, model));
+            }
 
         if (publicMembers.Count > 0)
         {
             WriteLine("public:");
             _indent++;
-            foreach (var m in publicMembers)
-                GenerateClassMember(m, qualifiedName);
+            foreach (var (m, model) in publicMembers) { UseModel(model); GenerateClassMember(m, qualifiedName); }
+            UseModel(_fileModel);
             _indent--;
         }
 
         // Auto-properties need a private backing field, declared here (not inline with
         // the accessors, which may be public).
-        var autoProps = cls.Members.OfType<PropertyDeclarationSyntax>()
-            .Where(IsAutoProperty).ToList();
+        var autoProps = memberSets.SelectMany(s => s.decl.Members.OfType<PropertyDeclarationSyntax>()
+            .Where(IsAutoProperty).Select(p => (p, s.model))).ToList();
 
         if (privateMembers.Count > 0 || autoProps.Count > 0)
         {
             _body.AppendLine();
             WriteLine("private:");
             _indent++;
-            foreach (var m in privateMembers)
-                GenerateClassMember(m, qualifiedName);
-            foreach (var prop in autoProps)
+            foreach (var (m, model) in privateMembers) { UseModel(model); GenerateClassMember(m, qualifiedName); }
+            foreach (var (prop, model) in autoProps)
             {
+                UseModel(model);
                 var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static " : "";
                 var init = prop.Initializer != null ? $" = {TranslateExpression(prop.Initializer.Value)}" : "";
                 WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop)}{init};");
             }
+            UseModel(_fileModel);
             _indent--;
         }
 
-        var friends = MemberMarkers.FriendTypes(cls, _model).ToList();
+        var friends = memberSets.SelectMany(s => MemberMarkers.FriendTypes(s.decl, s.model)).ToList();
         if (friends.Count > 0)
         {
             _body.AppendLine();
@@ -293,7 +323,8 @@ class CppHeaderGenerator
 
         WriteLine("};");
 
-        EmitTypeMacros(cls);
+        foreach (var (decl, model) in memberSets) { UseModel(model); EmitTypeMacros(decl); }
+        UseModel(_fileModel);
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;

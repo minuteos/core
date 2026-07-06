@@ -1961,6 +1961,29 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_PartialClassMerge_ComposesGeneratedAndHandBehaviour()
+    {
+        // Composing a generated driver partial (base clause + accessor + generated
+        // method) with a hand-written partial (behaviour) onto ONE emitted class.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("TIM_TypeDef")] public class TIM_TypeDef { public uint CR1; public uint CNT; }
+            // "generated" partial: the reference type + accessor + generated method
+            [Peripheral("TIM1", "TIM1_BASE")]
+            public partial class TIM : TIM_TypeDef { [Inline] public void EnableClock() { CR1 |= 1; } }
+            // hand-written partial: behaviour
+            public partial class TIM { [Inline] public uint Count() { return CNT; } }
+            """, "TIM.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        // one class, both members present, one accessor
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(header, @"class TIM : public TIM_TypeDef"));
+        Assert.Contains("void EnableClock()", header);   // from the generated partial
+        Assert.Contains("unsigned Count()", header);      // from the hand partial
+        Assert.Contains("#define TIM1\tCM_PERIPHERAL(TIM, TIM1_BASE)", header);
+    }
+
+    [Fact]
     public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
     {
         // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like
