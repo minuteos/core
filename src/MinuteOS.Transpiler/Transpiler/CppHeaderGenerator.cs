@@ -175,9 +175,9 @@ class CppHeaderGenerator
         // layout-compatible subclass (the `_RTC : RTC_TypeDef` idiom, now implicit),
         // plus the accessor macro. The underscore type survives only as this emission.
         if (cls.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))
-            && MemberMarkers.Peripheral(cls, _model) is { } perip)
+            && MemberMarkers.Peripheral(cls, _model) != null)
         {
-            GenerateExtensionPeripheral(cls, perip);
+            GenerateExtensionPeripheral(cls);
             return;
         }
 
@@ -302,7 +302,7 @@ class CppHeaderGenerator
     // members of a synthesized layout-compatible subclass (their `this T self`
     // receiver rendered as C++ `this`), preceded by the accessor macro binding NAME
     // to that subclass at the base address.
-    private void GenerateExtensionPeripheral(ClassDeclarationSyntax cls, (string Name, string Base) p)
+    private void GenerateExtensionPeripheral(ClassDeclarationSyntax cls)
     {
         var methods = cls.Members.OfType<MethodDeclarationSyntax>()
             .Where(m => m.ParameterList.Parameters is [var p0, ..]
@@ -312,11 +312,16 @@ class CppHeaderGenerator
 
         var receiverType = MapType(methods[0].ParameterList.Parameters[0].Type!);
         TrackInclude(receiverType);
-        var sub = "_" + p.Name;
+        // one synthesized subclass, named after the register block (RTC_TypeDef ->
+        // _RTC, I2C_TypeDef -> _I2C); an indexed peripheral points many accessors at it.
+        var sub = "_" + (receiverType.EndsWith("_TypeDef") ? receiverType[..^"_TypeDef".Length] : receiverType);
 
         WriteXmlDocComment(cls);
-        WriteLine($"#undef {p.Name}");
-        WriteLine($"#define {p.Name}\tCM_PERIPHERAL({sub}, {p.Base})");
+        foreach (var (name, @base) in MemberMarkers.Peripherals(cls, _model))
+        {
+            WriteLine($"#undef {name.Split('(')[0]}");
+            WriteLine($"#define {name}\tCM_PERIPHERAL({sub}, {@base})");
+        }
         _body.AppendLine();
         WriteLine($"class {sub} : public {receiverType}");
         WriteLine("{");

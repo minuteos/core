@@ -1913,6 +1913,30 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_IndexedPeripheral_OneTypeManyAccessors()
+    {
+        // An indexed peripheral (I2C1/I2C2/I2C3) repeats [Peripheral] per instance:
+        // one synthesized subclass (named after the register block), one accessor each.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("I2C_TypeDef")] public class I2C_TypeDef { public uint CR1; }
+            [Peripheral("I2C1", "I2C1_BASE")]
+            [Peripheral("I2C2", "I2C2_BASE")]
+            [Peripheral("I2C3", "I2C3_BASE")]
+            public static class I2c
+            {
+                [Inline] public static void Disable(this I2C_TypeDef self) { self.CR1 = 0; }
+            }
+            """, "I2C.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("class _I2C : public I2C_TypeDef", header);           // one type, from the block
+        Assert.Contains("#define I2C1\tCM_PERIPHERAL(_I2C, I2C1_BASE)", header);
+        Assert.Contains("#define I2C2\tCM_PERIPHERAL(_I2C, I2C2_BASE)", header);
+        Assert.Contains("#define I2C3\tCM_PERIPHERAL(_I2C, I2C3_BASE)", header);
+    }
+
+    [Fact]
     public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
     {
         // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like

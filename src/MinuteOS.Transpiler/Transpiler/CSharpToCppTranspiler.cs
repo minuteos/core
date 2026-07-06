@@ -81,7 +81,8 @@ public class CSharpToCppTranspiler
             // `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, Base)` (from lib-arm),
             // so `NAME->reg` resolves to the typed peripheral at the fixed base
             // address. `base` is a raw C++ address expression (e.g. "RTC_BASE").
-            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct)]
+            [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct,
+                AllowMultiple = true)]
             internal sealed class PeripheralAttribute : System.Attribute
             {
                 public PeripheralAttribute(string name, string @base) { }
