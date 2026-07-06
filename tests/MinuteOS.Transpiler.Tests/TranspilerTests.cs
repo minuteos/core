@@ -1937,6 +1937,30 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_IndexedDriverReferenceType_ManyAccessorsOneNameableClass()
+    {
+        // The minuteOS linchpin: a nameable driver reference type (value class over
+        // the block) that every numbered accessor points at, so a driver can hold any
+        // instance by reference and use it at runtime. Repeat [Peripheral] on a value
+        // class -> one class, one accessor each, all casting to it.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("TIM_TypeDef")] public class TIM_TypeDef { public uint CR1; }
+            [Peripheral("TIM1", "TIM1_BASE")]
+            [Peripheral("TIM2", "TIM2_BASE")]
+            public class TIM : TIM_TypeDef
+            {
+                [Inline] public void Enable() { CR1 |= 1; }
+            }
+            """, "TIM.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("class TIM : public TIM_TypeDef", header);        // the nameable reference type
+        Assert.Contains("#define TIM1\tCM_PERIPHERAL(TIM, TIM1_BASE)", header);
+        Assert.Contains("#define TIM2\tCM_PERIPHERAL(TIM, TIM2_BASE)", header);   // both cast to the one class
+    }
+
+    [Fact]
     public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
     {
         // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like

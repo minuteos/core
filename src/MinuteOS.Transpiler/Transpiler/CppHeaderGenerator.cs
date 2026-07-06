@@ -211,13 +211,15 @@ class CppHeaderGenerator
         // so it is available inside the class body too (e.g. GPIO_P(n) in GPIOPort::A).
         // CM_PERIPHERAL comes from lib-arm (via base.h); the class is forward-declared
         // above when the file has several types, so the macro's cast resolves.
-        if (MemberMarkers.Peripheral(cls, _model) is { } p)
+        // one accessor per [Peripheral] (repeat it for an indexed driver: TIM1..TIM17
+        // all cast to this one nameable reference type).
+        var accessors = MemberMarkers.Peripherals(cls, _model).ToList();
+        foreach (var (name, @base) in accessors)
         {
-            var bareName = p.Name.Split('(')[0];
-            WriteLine($"#undef {bareName}");
-            WriteLine($"#define {p.Name}\tCM_PERIPHERAL({qualifiedName}, {p.Base})");
-            _body.AppendLine();
+            WriteLine($"#undef {name.Split('(')[0]}");
+            WriteLine($"#define {name}\tCM_PERIPHERAL({qualifiedName}, {@base})");
         }
+        if (accessors.Count > 0) _body.AppendLine();
 
         WriteLine($"{tmpl}class {cls.Identifier.Text}{baseClause}");
         WriteLine("{");
