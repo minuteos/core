@@ -42,12 +42,26 @@ class CppHeaderGenerator
     /// so references to types ported in other files resolve to their headers.</summary>
     public IReadOnlyDictionary<string, string>? SourceHeaders { get; set; }
 
+    // Partial declarations from other files that merged into a class emitted here;
+    // their type references must contribute includes to this header too.
+    private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
+
     private void TrackCrossFileIncludes(CompilationUnitSyntax root)
     {
         var self = root.SyntaxTree.FilePath;
-        foreach (var id in root.DescendantNodes().OfType<IdentifierNameSyntax>())
+        TrackIncludesIn(root.DescendantNodes().OfType<IdentifierNameSyntax>(), _model, self);
+        // Members merged in from other-file partials emit into this header, so a
+        // cross-file type they reference (e.g. a merged CH() returning TimChannel)
+        // needs its header included here, not just in the file it was written in.
+        foreach (var (node, model) in _mergedForeign)
+            TrackIncludesIn(node.DescendantNodes().OfType<IdentifierNameSyntax>(), model, self);
+    }
+
+    private void TrackIncludesIn(IEnumerable<IdentifierNameSyntax> ids, SemanticModel model, string self)
+    {
+        foreach (var id in ids)
         {
-            var symbol = _model.GetSymbolInfo(id).Symbol;
+            var symbol = model.GetSymbolInfo(id).Symbol;
 
             // [Include] on a referenced native stub names the header it lives in.
             if (MemberMarkers.IncludeOf(symbol) is string native)
@@ -216,6 +230,9 @@ class CppHeaderGenerator
             if (cls != primary) return;   // emitted at the primary; skip here
         }
         var memberSets = partials.Select(d => (decl: d, model: ModelFor(d.SyntaxTree))).ToList();
+        foreach (var s in memberSets)
+            if (s.decl.SyntaxTree != _fileModel.SyntaxTree)
+                _mergedForeign.Add((s.decl, s.model));
 
         WriteXmlDocComment(cls);
 

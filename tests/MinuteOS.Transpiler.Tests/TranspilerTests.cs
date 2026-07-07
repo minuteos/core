@@ -1984,6 +1984,56 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ChannelSubView_FoldingSwitchAndCrossFileMerge()
+    {
+        // A timer channel is a value view {register block + 1-based channel number};
+        // register selection is a switch on the number (folds to one arm for a constant
+        // channel). CH() lives in the channel file but merges into the driver partial
+        // (the base-clause file, in another file), so that header must pull in the
+        // channel's header for the by-value return type to be complete.
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("cmsis/TIM.g.cs",
+                "using MinuteOS.Attributes; [CppName(\"TIM_TypeDef\")] public class TIM_TypeDef { public uint CCR1; public uint CCR2; }"),
+            new SourceFile("TIMChannel.cs", """
+                using MinuteOS.Attributes;
+                public unsafe struct TimChannel
+                {
+                    readonly TIM_TypeDef? regs; readonly uint n;
+                    [Inline] public TimChannel(TIM_TypeDef? regs, uint n) { this.regs = regs; this.n = n; }
+                    [Inline] public void CompareValue(uint v)
+                    {
+                        switch (n) { case 1: regs.CCR1 = v; break; default: regs.CCR2 = v; break; }
+                    }
+                }
+                public unsafe partial class TIM
+                {
+                    [Inline] public TimChannel CH(uint n) { return new TimChannel(this, n); }
+                    [Inline] public TimChannel CH1() { return CH(1); }
+                }
+                """),
+            new SourceFile("TIM.driver.g.cs", """
+                using MinuteOS.Attributes;
+                [Peripheral("TIM1", "TIM1_BASE")]
+                public unsafe partial class TIM : TIM_TypeDef { }
+                """),
+        });
+
+        var channel = results.First(r => r.OutputFiles.Any(f => f.RelativePath.Contains("TIMChannel")))
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("switch (n)", channel);
+        Assert.Contains("regs->CCR1 = v", channel);   // the switch selects the register by channel
+
+        // CH merged into the driver class (the base-clause file), which now includes the
+        // channel header so the by-value TimChannel return type is complete there.
+        var driver = results.First(r => r.OutputFiles.Any(f => f.RelativePath.Contains("TIM.driver")))
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("class TIM : public TIM_TypeDef", driver);
+        Assert.Contains("TimChannel CH1()", driver);
+        Assert.Contains("#include <TIMChannel.h>", driver);
+    }
+
+    [Fact]
     public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
     {
         // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like

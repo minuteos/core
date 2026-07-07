@@ -97,6 +97,29 @@ pin waits (`GPIOPin::WaitFor`, which needs the direct-resume async model over a
 register `await_mask`) and the EXTI-based `EnableInterrupt`. The diagnostic
 `Name()`/`ConfigureAlternate` are likewise skipped.
 
+## Indexed drivers and channel sub-views (TIM)
+
+The indexed peripherals (`TIM1`…`TIM17`, `I2C1`…`I2C3`) are one nameable value class
+over the register block with a `[Peripheral]` accessor per instance; per-instance data
+(clock enable, IRQ number) is a table keyed on the base address that folds to a constant
+for a constant accessor and dispatches for a runtime reference — the minuteOS linchpin,
+"hold any instance by reference and use it." `hwgen driver` generates those tables
+straight from the CMSIS header (see `ports-hw/README.md`).
+
+A timer *channel* pushes the same idea one level down. lib-stm32 makes a channel a
+zero-size reinterpret view parameterized by a **compile-time** channel number
+(`_TIMChannel<ntim, n>`), selecting `CCRn` and the `CCMR`/`CCER` bitfields by template
+specialization. C# has no int-templates, so the port makes the channel a small value —
+`TimChannel { TIM_TypeDef* regs; uint n; }`, `n` 1-based — and selects the register with a
+`switch (n)`. It folds exactly like the base-derived instance `Index()`: a constant
+channel from `CH1()`…`CH6()` collapses the switch to one arm, a runtime channel dispatches.
+Proven by disassembly against the real CMSIS: `TIM2->CH1().CompareValue(v)` is a lone
+`str v, [TIM2+0x34]`; `TIM1->CH3().OutputCompare(PWM1, v)` is one `CCMR2` RMW plus one
+`CCR3` store; `t->CH(ch).CompareValue(v)` is a `tbb` jump table. No new attribute — a plain
+value struct plus a switch is the whole mechanism. (The by-value `CH()` accessors live in
+the channel file but merge into the driver partial in another file; the merge now pulls the
+channel header into the driver header so the return type is complete there.)
+
 ## Net: what a hardware library needs from the transpiler
 
 Everything load-bearing is in place, and GPIO — the hardest register-support driver
