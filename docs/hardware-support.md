@@ -116,9 +116,22 @@ channel from `CH1()`…`CH6()` collapses the switch to one arm, a runtime channe
 Proven by disassembly against the real CMSIS: `TIM2->CH1().CompareValue(v)` is a lone
 `str v, [TIM2+0x34]`; `TIM1->CH3().OutputCompare(PWM1, v)` is one `CCMR2` RMW plus one
 `CCR3` store; `t->CH(ch).CompareValue(v)` is a `tbb` jump table. No new attribute — a plain
-value struct plus a switch is the whole mechanism. (The by-value `CH()` accessors live in
+value type plus a switch is the whole mechanism. (The by-value `CH()` accessors live in
 the channel file but merge into the driver partial in another file; the merge now pulls the
 channel header into the driver header so the return type is complete there.)
+
+The per-channel **DMA** mapping is the third generated table (after clock and IRQ). Each
+`(timer, channel)` pair maps to a `{dma, ch, map}` `ChannelSpec` fed to `DMA::ClaimChannel`;
+lib-stm32 encodes it as ~25 `_TIMChannel<t, c>::Dma()` template specializations, and `hwgen
+tim-dma` reads them out of `hw/TIM.h` into a folding `Dma()` on the channel — keyed on the
+timer base + channel, composed on as a generated `partial class TimChannel`. `TIM1->CH1().Dma()`
+folds to `movs r0, #0x74` (the packed `{0,2,7}` spec) + a tail-call to `DMA::ClaimChannel`,
+and a runtime channel dispatches via a `tbb` table — the same zero-cost result as the
+templates, off the same base-address key as the instance tables. It references the real
+lib-stm32 DMA surface (`DMAChannel`/`DMA::ClaimChannel`) through `[Include("hw/DMA.h")]`; the
+DMA allocator/transfer subsystem behind it is not ported. Notably the generator's source
+here is a lib-stm32 *driver* header (`hw/TIM.h`), not the CMSIS device header — the same
+table-extraction idea, pointed at whichever header holds the vendor mapping.
 
 ## Net: what a hardware library needs from the transpiler
 

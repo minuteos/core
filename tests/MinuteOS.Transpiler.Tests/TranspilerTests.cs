@@ -2034,6 +2034,38 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ChannelDmaTable_FoldingRequestPerTimerAndChannel()
+    {
+        // The per-(timer, channel) DMA table: a generated partial on the channel value
+        // type, keyed on the timer base + channel number, returning ClaimChannel({...}).
+        // The {dma, ch, map} request is a braced init list; a constant timer+channel
+        // folds the nested if/switch to one ClaimChannel call.
+        var result = _transpiler.Transpile("""
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [CppName("TIM_TypeDef")] public class TIM_TypeDef { public uint CCR1; }
+            [CppName("DMAChannel")] public class DMAChannel { }
+            public static class D { [CppName("DMA::ClaimChannel")] public static DMAChannel? ClaimChannel(byte[] s) => null; }
+            public unsafe partial class TimChannel
+            {
+                readonly TIM_TypeDef? regs; readonly uint n;
+                [CppName("TIM1_BASE")] static nuint TIM1_BASE => 0;
+                [Inline] public DMAChannel? Dma()
+                {
+                    nuint b = (nuint)Ptr.Of(regs);
+                    if (b == TIM1_BASE) { switch (n) { case 1: return D.ClaimChannel([0, 2, 7]); } }
+                    return null;
+                }
+            }
+            """, "TIMChannel.dma.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("switch (n)", header);
+        // the {dma, ch, map} request emits as a braced init list into the real ClaimChannel
+        Assert.Contains("return DMA::ClaimChannel({ 0, 2, 7 });", header);
+    }
+
+    [Fact]
     public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
     {
         // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like
