@@ -90,14 +90,24 @@ class CppImplementationGenerator : CppCodeGenerator
                 _sb.AppendLine($"DEFINE_EXCEPTION({name});");
             if (exceptions.Any(e => e.Ns == nsName)) _sb.AppendLine();
 
-            // static data member definitions (the header only declares them)
+            // static data member definitions (the header only declares them);
+            // [Section]/[Used]/[Weak] placement lands here, on the definition.
             foreach (var (_, className, field) in fields.Where(f => f.Ns == nsName))
             {
-                var ftype = MapType(field.Declaration.Type);
+                // an initialized array field is a C-style table: T Class::x[] = {...}
+                var fieldType = field.Declaration.Type;
+                var suffix = "";
+                if (fieldType is ArrayTypeSyntax arr && field.Declaration.Variables.Any(v => v.Initializer != null))
+                {
+                    fieldType = arr.ElementType;
+                    suffix = "[]";
+                }
+                var ftype = MapType(fieldType);
+                var placement = MemberMarkers.Placement(field, _model);
                 foreach (var v in field.Declaration.Variables)
                 {
                     var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-                    _sb.AppendLine($"{ftype} {className}::{v.Identifier.Text}{init};");
+                    _sb.AppendLine($"{placement}{ftype} {className}::{v.Identifier.Text}{suffix}{init};");
                 }
                 _sb.AppendLine();
             }
@@ -288,7 +298,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnWords = packedWords ?? 0;
         ResetLineDirective();
         EmitLineDirective(method);
-        WriteLine($"{retDecl} {className}::{name}({parms}){constSuffix}");
+        WriteLine($"{MemberMarkers.Placement(method, _model)}{retDecl} {className}::{name}({parms}){constSuffix}");
         WriteLine("{");
         _indent++;
         if (method.Body != null)

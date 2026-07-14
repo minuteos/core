@@ -678,13 +678,14 @@ class CppHeaderGenerator
         // a token of a struct type) -> a C++ static constexpr data member.
         bool isConstexpr = HasModifier(field, SyntaxKind.ConstKeyword) || MemberMarkers.IsConstexpr(field, _model);
 
-        // A C-array table (`T x[] = {...}`) is only legal in-class as `static
-        // constexpr`; anything else would emit an ill-formed in-class initializer.
-        if (suffix == "[]" && !isConstexpr)
+        // A C-array table (`T x[] = {...}`) is legal in-class as `static constexpr`;
+        // a non-constexpr *static* one declares here (incomplete array is fine on a
+        // static data member) and defines in the .cpp - where [Section]/[Used] land.
+        if (suffix == "[]" && !isConstexpr && !isStatic)
             throw new TranspileException(
                 $"Array table '{field.Declaration.Variables[0].Identifier}' at " +
-                $"{field.GetLocation().GetLineSpan()} must be marked [Constexpr] (a C-array " +
-                "initializer is only valid on a static constexpr member)");
+                $"{field.GetLocation().GetLineSpan()} must be static (marked [Constexpr] " +
+                "for an in-class table, or a plain static for an attributed definition)");
 
         foreach (var variable in field.Declaration.Variables)
         {
@@ -696,7 +697,8 @@ class CppHeaderGenerator
             if (isConstexpr)
                 WriteLine($"static constexpr {decl}{init};");
             else if (isStatic)
-                WriteLine($"static {decl}{init};");
+                // initializer moves to the out-of-line definition in the .cpp
+                WriteLine($"static {decl};");
             else
                 WriteLine($"{decl}{init};");
         }

@@ -112,6 +112,17 @@ public class CSharpToCppTranspiler
             // dereferences (e.g. a sibling class it holds a pointer to) is complete.
             [System.AttributeUsage(System.AttributeTargets.Method)]
             internal sealed class DeferInlineAttribute : System.Attribute { }
+            // Linker placement (startup code authored in C#): the definition gets
+            // __attribute__((section("..."))) - e.g. the vector table in .isr_vector.
+            [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Method)]
+            internal sealed class SectionAttribute : System.Attribute { public SectionAttribute(string name) { } }
+            // __attribute__((used)): keep the symbol against --gc-sections/LTO even
+            // when nothing in the program references it (vector table, init arrays).
+            [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Method)]
+            internal sealed class UsedAttribute : System.Attribute { }
+            // __attribute__((weak)): an overridable default definition (handlers).
+            [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Method)]
+            internal sealed class WeakAttribute : System.Attribute { }
             // A register field view: a [CppName("uint32_t")] struct whose properties
             // name the fields of one hardware register. The argument is the CMSIS
             // define prefix; member F lowers through <prefix>_F_Pos / <prefix>_F_Msk:

@@ -75,6 +75,23 @@ static class MemberMarkers
         => type != null && type.GetAttributes().Any(a =>
             a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ExceptionAttribute");
 
+    /// <summary>[Section]/[Used]/[Weak] combined into the GCC attribute prefix for
+    /// the member's *definition* (`__attribute__((used, section(".x"))) `), or "".
+    /// Placement belongs on definitions - the in-class declaration stays clean.</summary>
+    public static string Placement(MemberDeclarationSyntax member, SemanticModel model)
+    {
+        var parts = new List<string>();
+        if (HasAttribute(member, model, "MinuteOS.Attributes.UsedAttribute")) parts.Add("used");
+        if (HasAttribute(member, model, "MinuteOS.Attributes.WeakAttribute")) parts.Add("weak");
+        foreach (var list in member.AttributeLists)
+            foreach (var attr in list.Attributes)
+                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.SectionAttribute"
+                    && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } arg
+                    && model.GetConstantValue(arg).Value is string section)
+                    parts.Add($"section(\"{section}\")");
+        return parts.Count == 0 ? "" : $"__attribute__(({string.Join(", ", parts)})) ";
+    }
+
     /// <summary>[RegisterFields(prefix)] on a type: the CMSIS define prefix its
     /// members lower through (&lt;prefix&gt;_F_Pos / _Msk), or null.</summary>
     public static string? RegisterFieldsPrefix(ITypeSymbol? type)

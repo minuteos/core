@@ -367,16 +367,36 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_NonConstexprStaticArrayTable_FailsHard()
+    public void Transpile_StaticArrayTable_DeclaresInClassDefinesOutOfLine()
     {
-        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+        // A non-constexpr static array table declares `static T x[];` in-class
+        // (incomplete array is legal on a static data member) and defines with its
+        // initializer in the .cpp - where [Section]/[Used] placement can land.
+        var result = _transpiler.Transpile("""
             public class T
             {
                 static readonly int[] Table = { 1, 2, 3 };
                 public int F() => Table[0];
             }
+            """, "T.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("static int Table[];", header);
+        Assert.Contains("int T::Table[] = { 1, 2, 3 };", cpp);
+    }
+
+    [Fact]
+    public void Transpile_InstanceArrayTable_FailsHard()
+    {
+        // An instance array field with an initializer has no legal C++ lowering.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class T
+            {
+                readonly int[] table = { 1, 2, 3 };
+                public int F() => table[0];
+            }
             """, "T.cs"));
-        Assert.Contains("[Constexpr]", ex.Message);
+        Assert.Contains("static", ex.Message);
     }
 
     [Fact]
@@ -2063,6 +2083,34 @@ public class TranspilerTests
         Assert.Contains("switch (n)", header);
         // the {dma, ch, map} request emits as a braced init list into the real ClaimChannel
         Assert.Contains("return DMA::ClaimChannel({ 0, 2, 7 });", header);
+    }
+
+    [Fact]
+    public void Transpile_PlacementAttributes_SectionUsedWeakOnDefinitions()
+    {
+        // [Section]/[Used]/[Weak] land on the .cpp *definition* (where GCC wants
+        // them); the in-class declaration stays clean. A non-constexpr static array
+        // with an initializer declares `static T x[];` in-class and defines out of
+        // line - the vector-table shape.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public static unsafe class Startup
+            {
+                [Used] public static void ResetHandler() { for (;;) { } }
+                static int faults;
+                [Weak] public static void NmiHandler() { faults += 1; }
+                [Used, Section(".isr_vector")]
+                static readonly void*[] Vectors = { (void*)(delegate*<void>)&ResetHandler };
+            }
+            """, "Startup.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("static void* Vectors[];", header);          // clean in-class declaration
+        Assert.DoesNotContain("attribute", header);
+        Assert.Contains("__attribute__((used, section(\".isr_vector\"))) void* Startup::Vectors[] = { (void*)(void (*)())&ResetHandler };", cpp);
+        Assert.Contains("__attribute__((used)) void Startup::ResetHandler()", cpp);
+        Assert.Contains("__attribute__((weak)) void Startup::NmiHandler()", cpp);
     }
 
     [Fact]
