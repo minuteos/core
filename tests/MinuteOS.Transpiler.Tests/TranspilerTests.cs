@@ -2125,6 +2125,33 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_AsyncRuntimeIncludes_AreConfigurable()
+    {
+        // A C#-first tree (minuteos2) supplies its own async ABI floor: the runtime
+        // include (emitted .cpp) and the ABI include (emitted headers) both follow
+        // options; the defaults stay 1.x-interop (kernel/async_transpiled.h, kernel/async.h).
+        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions
+        {
+            AsyncRuntimeInclude = "kernel2/async_transpiled.h",
+            AsyncAbiInclude = "kernel2/abi.h",
+        });
+        var result = transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                public async Task M() { await Async.DelayTicks(5); }
+            }
+            """, "W.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("#include <kernel2/abi.h>", header);
+        Assert.DoesNotContain("kernel/async.h", header);
+        Assert.Contains("#include <kernel2/async_transpiled.h>", cpp);
+        Assert.DoesNotContain("kernel/async_transpiled.h", cpp.Replace("kernel2/async_transpiled.h", ""));
+    }
+
+    [Fact]
     public void Transpile_HandlerCollection_GeneratesFullVectorTable()
     {
         // [Handler(slot)] methods across the program become one generated flash

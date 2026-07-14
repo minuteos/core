@@ -514,6 +514,10 @@ class CppHeaderGenerator
 
     private void GenerateEnum(EnumDeclarationSyntax en)
     {
+        // A [CppName] enum is a native stub - referenced, never emitted (the C#
+        // declaration mirrors the native values for the compiler's benefit only).
+        if (MemberMarkers.IsNativeStub(en, _model)) return;
+
         WriteXmlDocComment(en);
 
         bool isFlags = en.AttributeLists
@@ -802,7 +806,7 @@ class CppHeaderGenerator
         if (isVirtual && !isOverride) prefix += "virtual ";
         if (isAsync)
         {
-            _includes.Add("kernel/async.h");
+            _includes.Add(_options.AsyncAbiInclude);
         }
 
         var suffix = "";
@@ -828,7 +832,9 @@ class CppHeaderGenerator
             // machine, so no body/step members - just the entry above.
             if (pureSuffix == "" && AsyncClassifier.Classify(method, _model, _options) == AsyncShape.Framed)
             {
-                _includes.Add("base/MemPool.h");
+                // the spec's frame pool comes with the async ABI header (1.x
+                // kernel/async.h includes base/MemPool.h; kernel2/abi.h has its own)
+                _includes.Add(_options.AsyncAbiInclude);
                 var bodyPrefix = isStatic ? "static " : "";
                 WriteLine($"{bodyPrefix}async_res_t _{n}_body(AsyncFrame* __base, int __state);   // transpiler-internal");
                 WriteLine($"static async_res_t _{n}_step(AsyncFrame* __base);   // transpiler-internal");

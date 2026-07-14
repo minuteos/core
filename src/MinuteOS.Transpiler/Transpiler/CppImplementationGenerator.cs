@@ -66,7 +66,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _sb.AppendLine();
         _sb.AppendLine($"#include <{headerPath ?? baseName + ".h"}>");
         if (methods.Any(m => AsyncClassifier.IsAsync(m.Method, _model)))
-            _sb.AppendLine("#include <kernel/async_transpiled.h>");
+            _sb.AppendLine($"#include <{_options.AsyncRuntimeInclude}>");
         _sb.AppendLine();
 
         // Emit definitions grouped per namespace, wrapped in a real namespace block

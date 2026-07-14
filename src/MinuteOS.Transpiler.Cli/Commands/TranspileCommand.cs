@@ -30,6 +30,12 @@ class TranspileCommand
     [Option("--ref", "-r", Description = "Reference assembly (.dll) to resolve against, e.g. the generated minuteOS reference")]
     public string[]? References { get; set; }
 
+    [Option("--async-include", Description = "Header emitted async code includes for the direct-resume runtime (default kernel/async_transpiled.h)")]
+    public string? AsyncInclude { get; set; }
+
+    [Option("--async-abi-include", Description = "Header emitted async declarations include for the frame/result types (default kernel/async.h)")]
+    public string? AsyncAbiInclude { get; set; }
+
     public TranspileCommand(ILogger<TranspileCommand> logger)
     {
         _logger = logger;
@@ -87,6 +93,8 @@ class TranspileCommand
             RootNamespace = RootNamespace ?? config?.Transpile?.Namespace,
             TypeMap = typeMap,
             ReferencePaths = references,
+            AsyncRuntimeInclude = AsyncInclude ?? "kernel/async_transpiled.h",
+            AsyncAbiInclude = AsyncAbiInclude ?? "kernel/async.h",
         });
 
         var inputRoot = Directory.Exists(inputPath) ? inputPath : Path.GetDirectoryName(inputPath)!;

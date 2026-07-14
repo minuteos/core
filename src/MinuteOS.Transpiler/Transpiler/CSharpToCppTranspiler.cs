@@ -14,6 +14,11 @@ public class CSharpToCppTranspiler
     public CSharpToCppTranspiler(TranspilerOptions options)
     {
         _options = options;
+        // the ABI-type include mappings (async_res_t/mono_t/AsyncFrame) follow the
+        // chosen async ABI header - a C#-first tree supplies its own floor
+        foreach (var key in options.TypeMap.Includes
+                     .Where(kv => kv.Value == "kernel/async.h").Select(kv => kv.Key).ToList())
+            options.TypeMap.Includes[key] = options.AsyncAbiInclude;
     }
 
     /// <summary>Single-file convenience used mainly by tests.</summary>

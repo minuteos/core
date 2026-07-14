@@ -11,6 +11,15 @@ public class TranspilerOptions
     public string? RootNamespace { get; set; }
     public TypeMap TypeMap { get; set; } = TypeMap.CreateDefault();
 
+    /// <summary>The header emitted async code includes for the direct-resume runtime
+    /// (frames, _dr* helpers, spawn). Default is the 1.x-interop runtime; a C#-first
+    /// tree (minuteos2) points this at its own ABI floor.</summary>
+    public string AsyncRuntimeInclude { get; set; } = "kernel/async_transpiled.h";
+
+    /// <summary>The header emitted async *declarations* need (async_res_t/AsyncFrame
+    /// types only). Split from the runtime include so generated headers stay light.</summary>
+    public string AsyncAbiInclude { get; set; } = "kernel/async.h";
+
     /// <summary>Paths to reference assemblies (e.g. the generated minuteOS reference .dll).</summary>
     public List<string> ReferencePaths { get; set; } = new();
 }
