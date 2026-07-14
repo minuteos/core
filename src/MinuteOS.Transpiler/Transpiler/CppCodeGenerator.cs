@@ -390,10 +390,20 @@ class CppCodeGenerator
             MemberAccessExpressionSyntax access => TranslateMemberAccess(access),
             InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
             ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
+            // A register view built from scratch (reg = new() { F = v, ... }): the
+            // listed fields compose into one value, unlisted fields are zero.
+            ImplicitObjectCreationExpressionSyntax ioc
+                when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(ioc).Type) is string pfx
+                => ComposeRegisterInit(ioc.Initializer, pfx).Values is { Length: > 0 } v ? v : "0",
             // `new()`: value-init for no args, else a constructor call on the target type
             ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
                 ? "{}"
                 : $"{_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!)}({string.Join(", ", ioc.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))})",
+            // A register view derived from another value (v with { F = x }): general
+            // masked merge; the self-assigned form is caught in TranslateAssignment.
+            WithExpressionSyntax w
+                when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(w.Expression).Type) is string pfx
+                => TranslateRegisterWith(w, pfx),
             CastExpressionSyntax cast => $"({MapType(cast.Type)}){TranslateExpression(cast.Expression)}",
             IdentifierNameSyntax id => TranslateIdentifier(id),
             // Standalone `this` is the object (*this) - except where the declared
@@ -562,6 +572,33 @@ class CppCodeGenerator
     // else is a plain C++ assignment.
     private string TranslateAssignment(AssignmentExpressionSyntax assign)
     {
+        // Register-field write (X.R.F = v): one MODMASK over the field's Pos/Msk.
+        // Compound ops are rejected - they would hide a second volatile read; the
+        // whole-register `reg = reg with { ... }` form makes the RMW explicit.
+        if (assign.Left is MemberAccessExpressionSyntax fma
+            && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(fma.Expression).Type) is string fpfx)
+        {
+            if (!assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
+                throw new TranspileException(
+                    $"Compound assignment to register field '{fma.Name}' at {assign.GetLocation().GetLineSpan()}"
+                    + " - RMW the whole register explicitly: reg = reg with { ... }");
+            var f = $"{fpfx}_{fma.Name.Identifier.Text}";
+            return $"MODMASK({TranslateExpression(fma.Expression)}, {f}_Msk, "
+                + $"({TranslateExpression(assign.Right)}) << {f}_Pos & {f}_Msk)";
+        }
+
+        // Whole-register RMW (X.R = X.R with { F = v, ... }): the idiomatic single
+        // MODMASK - one volatile read, one write, all listed fields in one pass.
+        if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken)
+            && assign.Right is WithExpressionSyntax we
+            && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(we.Expression).Type) is string wpfx
+            && we.Expression.ToString() == assign.Left.ToString())
+        {
+            var (masks, values) = ComposeRegisterInit(we.Initializer, wpfx);
+            if (masks.Length > 0)
+                return $"MODMASK({TranslateExpression(assign.Left)}, {masks}, {values})";
+        }
+
         if (_model.GetSymbolInfo(assign.Left).Symbol is IPropertySymbol prop
             // an instance [CppName] property is a duck-typed field, not a setter
             && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
@@ -642,6 +679,15 @@ class CppCodeGenerator
             var recv = TranslateExpression(access.Expression);
             var accessOp = IsPointerReceiver(access.Expression) ? "->" : ".";
             return $"{recv}{accessOp}{cpp}";
+        }
+
+        // Register-field read (E.F on a [RegisterFields] view): masked extract.
+        // Fully parenthesized - `>>` binds looser than arithmetic around it.
+        if (symbol is IPropertySymbol
+            && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(access.Expression).Type) is string rpfx)
+        {
+            var f = $"{rpfx}_{access.Name.Identifier.Text}";
+            return $"((({TranslateExpression(access.Expression)}) & {f}_Msk) >> {f}_Pos)";
         }
 
         // `.Length` on an array: countof() for a C-style array (a const/constexpr
@@ -779,9 +825,44 @@ class CppCodeGenerator
 
     protected string TranslateObjectCreation(ObjectCreationExpressionSyntax creation)
     {
+        // An explicit register-view creation composes like the target-typed form.
+        if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
+            return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
         var type = MapType(creation.Type);
         var args = creation.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
         return $"{type}({string.Join(", ", args)})";
+    }
+
+    // ---- register field views ([RegisterFields(prefix)]): a [CppName("uint32_t")]
+    // struct whose properties name one hardware register's fields; every member
+    // lowers through the CMSIS <prefix>_<FIELD>_Pos/_Msk defines. ----
+
+    /// <summary>Composes an object/with initializer's `F = v` entries into the
+    /// OR-of-masks and OR-of-positioned-values pair.</summary>
+    private (string Masks, string Values) ComposeRegisterInit(InitializerExpressionSyntax? init, string pfx)
+    {
+        var masks = new List<string>();
+        var values = new List<string>();
+        if (init != null)
+            foreach (var e in init.Expressions)
+            {
+                if (e is not AssignmentExpressionSyntax a || a.Left is not IdentifierNameSyntax f)
+                    throw new TranspileException(
+                        $"Register view initializer entry '{e}' at {e.GetLocation().GetLineSpan()} must be 'Field = value'");
+                var name = $"{pfx}_{f.Identifier.Text}";
+                masks.Add($"{name}_Msk");
+                values.Add($"(({TranslateExpression(a.Right)}) << {name}_Pos & {name}_Msk)");
+            }
+        return (string.Join(" | ", masks), string.Join(" | ", values));
+    }
+
+    /// <summary>`v with { F = x, ... }` as a value: masked merge over v.</summary>
+    private string TranslateRegisterWith(WithExpressionSyntax w, string pfx)
+    {
+        var (masks, values) = ComposeRegisterInit(w.Initializer, pfx);
+        return masks.Length == 0
+            ? TranslateExpression(w.Expression)
+            : $"((({TranslateExpression(w.Expression)}) & ~({masks})) | {values})";
     }
 
     protected string GenerateParameterList(ParameterListSyntax paramList)

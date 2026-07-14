@@ -75,6 +75,18 @@ static class MemberMarkers
         => type != null && type.GetAttributes().Any(a =>
             a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ExceptionAttribute");
 
+    /// <summary>[RegisterFields(prefix)] on a type: the CMSIS define prefix its
+    /// members lower through (&lt;prefix&gt;_F_Pos / _Msk), or null.</summary>
+    public static string? RegisterFieldsPrefix(ITypeSymbol? type)
+    {
+        if (type == null) return null;
+        foreach (var a in type.GetAttributes())
+            if (a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.RegisterFieldsAttribute"
+                && a.ConstructorArguments is [{ Value: string prefix }])
+                return prefix;
+        return null;
+    }
+
     /// <summary>[Structural]: a C#-only constraint interface, never emitted.</summary>
     public static bool IsStructural(InterfaceDeclarationSyntax iface, SemanticModel model)
         => HasAttribute(iface, model, "MinuteOS.Attributes.StructuralAttribute");

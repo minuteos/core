@@ -112,6 +112,14 @@ public class CSharpToCppTranspiler
             // dereferences (e.g. a sibling class it holds a pointer to) is complete.
             [System.AttributeUsage(System.AttributeTargets.Method)]
             internal sealed class DeferInlineAttribute : System.Attribute { }
+            // A register field view: a [CppName("uint32_t")] struct whose properties
+            // name the fields of one hardware register. The argument is the CMSIS
+            // define prefix; member F lowers through <prefix>_F_Pos / <prefix>_F_Msk:
+            //   reg = new() { F = v }   -> reg = (v << Pos & Msk) | ...   (one write)
+            //   reg = reg with { F = v }-> MODMASK(reg, Msk|..., vals)    (one RMW)
+            //   reg.F = v / reg.F       -> single-field MODMASK / masked extract
+            [System.AttributeUsage(System.AttributeTargets.Struct)]
+            internal sealed class RegisterFieldsAttribute : System.Attribute { public RegisterFieldsAttribute(string prefix) { } }
         }
         """;
 

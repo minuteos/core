@@ -11,7 +11,8 @@ using System.Text.RegularExpressions;
 
 if (args.Length < 3)
 {
-    Console.Error.WriteLine("usage: hwgen <cmsis-header> <out-dir> <PERIPH> [PERIPH ...]");
+    Console.Error.WriteLine("usage: hwgen <cmsis-header> <out-dir> <PERIPH>[=REG,REG...] [PERIPH ...]");
+    Console.Error.WriteLine("         PERIPH=REG,...  also emits [RegisterFields] views for the listed registers");
     Console.Error.WriteLine("       hwgen driver  <cmsis-header> <out-dir> <FAMILY> <TypeDef>");
     Console.Error.WriteLine("       hwgen tim-dma <lib-stm32-TIM.h> <out-dir>");
     return 1;
@@ -63,8 +64,14 @@ var byName = structRe.Matches(text)
     .ToDictionary(m => m.Groups["name"].Value, m => m.Groups["body"].Value);
 
 int emitted = 0;
-foreach (var p in periphs)
+foreach (var spec in periphs)
 {
+    // PERIPH=REG1,REG2: the listed registers get a [RegisterFields] view (typed
+    // field access lowered through the CMSIS _Pos/_Msk defines) + a _raw alias.
+    var eq = spec.IndexOf('=');
+    var p = eq < 0 ? spec : spec[..eq];
+    var viewRegs = eq < 0 ? Array.Empty<string>() : spec[(eq + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries);
+
     var typeDef = $"{p}_TypeDef";
     if (!byName.TryGetValue(typeDef, out var body))
     {
@@ -77,6 +84,38 @@ foreach (var p in periphs)
     sb.AppendLine("// Regenerate with tools/hwgen; do not edit by hand.");
     sb.AppendLine("using MinuteOS.Attributes;");
     sb.AppendLine();
+
+    // field views: one [CppName("uint32_t")] + [RegisterFields] struct per listed
+    // register, its properties parsed from the <PERIPH>_<REG>_<FIELD>_Pos defines.
+    var viewed = new HashSet<string>();
+    foreach (var reg in viewRegs)
+    {
+        var fields = new List<(string Name, int Pos)>();
+        var seen = new HashSet<string>();
+        foreach (Match m in Regex.Matches(text, $@"#define\s+{Regex.Escape(p)}_{Regex.Escape(reg)}_(\w+)_Pos\s+\((\d+)U"))
+            if (seen.Add(m.Groups[1].Value))
+                fields.Add((m.Groups[1].Value, int.Parse(m.Groups[2].Value)));
+        if (fields.Count == 0)
+        {
+            Console.Error.WriteLine($"note: no {p}_{reg}_*_Pos defines in {headerName} - {reg} stays raw");
+            continue;
+        }
+        viewed.Add(reg);
+        sb.AppendLine($"//! Field view over {p} {reg} (transpiler-only, emitted as uint32_t): members");
+        sb.AppendLine($"//! lower through the {p}_{reg}_*_Pos/_Msk defines - `{reg} = new() {{ F = v }}`");
+        sb.AppendLine($"//! is one composed write, `{reg} = {reg} with {{ F = v }}` is one MODMASK.");
+        sb.AppendLine($"[CppName(\"uint32_t\")]");
+        sb.AppendLine($"[RegisterFields(\"{p}_{reg}\")]");
+        sb.AppendLine($"public struct {p}_{reg}_bits");
+        sb.AppendLine("{");
+        foreach (var (f, _) in fields.OrderBy(f => f.Pos))
+            sb.AppendLine($"    public uint {f} {{ get => 0; set {{ }} }}");
+        sb.AppendLine($"    public static implicit operator uint({p}_{reg}_bits v) => 0;");
+        sb.AppendLine($"    public static implicit operator {p}_{reg}_bits(uint v) => default;");
+        sb.AppendLine("}");
+        sb.AppendLine();
+    }
+
     sb.AppendLine($"//! CMSIS register block for the {p} peripheral. Native: referenced");
     sb.AppendLine("//! by this exact name, never emitted; layout comes from the vendor header.");
     sb.AppendLine($"[CppName(\"{typeDef}\")]");
@@ -88,12 +127,21 @@ foreach (var p in periphs)
         var type = CsType(m.Groups["type"].Value);
         var name = m.Groups["name"].Value;
         if (name.StartsWith("RESERVED")) continue;   // belt-and-braces
+        if (viewed.Contains(name) && !m.Groups["arr"].Success)
+        {
+            // the view owns the register name; the raw alias keeps ref-taking
+            // (MODMASK et al) working, and [Include] pulls in the MODMASK macro
+            // for every file that touches the viewed register.
+            sb.AppendLine($"    [Include(\"base/bitfields.h\")] public {p}_{name}_bits {name};   // {acc}, field view");
+            sb.AppendLine($"    [CppName(\"{name}\")] public {type} {name}_raw;");
+            continue;
+        }
         var decl = m.Groups["arr"].Success ? $"{type}[] {name}" : $"{type} {name}";
         sb.AppendLine($"    public {decl};   // {acc}");
     }
     sb.AppendLine("}");
     File.WriteAllText(Path.Combine(outDir, $"{p}.g.cs"), sb.ToString());
-    Console.WriteLine($"  -> {p}.g.cs ({typeDef})");
+    Console.WriteLine($"  -> {p}.g.cs ({typeDef}{(viewed.Count > 0 ? $", views: {string.Join(",", viewed)}" : "")})");
     emitted++;
 }
 Console.WriteLine($"generated {emitted} binding(s)");

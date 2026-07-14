@@ -2066,6 +2066,52 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_RegisterFieldView_ComposeRmwSingleFieldAndRead()
+    {
+        // A [RegisterFields] view names one register's fields; members lower through
+        // the CMSIS _Pos/_Msk defines. `new() { ... }` is one composed store (unlisted
+        // fields zero), self-`with` is one MODMASK (unlisted fields preserved), a
+        // single-field write is a single-field MODMASK, and a read is a masked extract.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("uint32_t")]
+            [RegisterFields("TIM_CCMR1")]
+            public struct TIM_CCMR1_bits
+            {
+                public uint OC1M { get => 0; set { } }
+                public uint OC1PE { get => 0; set { } }
+                public static implicit operator uint(TIM_CCMR1_bits v) => 0;
+                public static implicit operator TIM_CCMR1_bits(uint v) => default;
+            }
+            [CppName("TIM_TypeDef")] public class TIM_TypeDef
+            {
+                [Include("base/bitfields.h")] public TIM_CCMR1_bits CCMR1;
+                [CppName("CCMR1")] public uint CCMR1_raw;
+            }
+            public static unsafe class Probe
+            {
+                public static void Compose(TIM_TypeDef? t) { t.CCMR1 = new() { OC1M = 6, OC1PE = 1 }; }
+                public static void Rmw(TIM_TypeDef? t) { t.CCMR1 = t.CCMR1 with { OC1M = 6 }; }
+                public static void One(TIM_TypeDef? t) { t.CCMR1.OC1PE = 1; }
+                public static uint Read(TIM_TypeDef? t) { return t.CCMR1.OC1M; }
+            }
+            """, "Probe.cs");
+
+        var all = string.Join("\n", result.OutputFiles.Select(f => f.Content));
+        // composed store: both fields positioned+masked, OR'd into one assignment
+        Assert.Contains("t->CCMR1 = ((6) << TIM_CCMR1_OC1M_Pos & TIM_CCMR1_OC1M_Msk) | ((1) << TIM_CCMR1_OC1PE_Pos & TIM_CCMR1_OC1PE_Msk)", all);
+        // whole-register RMW: the idiomatic single MODMASK
+        Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1M_Msk, ((6) << TIM_CCMR1_OC1M_Pos & TIM_CCMR1_OC1M_Msk))", all);
+        // single-field write: single-field MODMASK
+        Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1PE_Msk, (1) << TIM_CCMR1_OC1PE_Pos & TIM_CCMR1_OC1PE_Msk)", all);
+        // read: masked extract
+        Assert.Contains("((t->CCMR1) & TIM_CCMR1_OC1M_Msk) >> TIM_CCMR1_OC1M_Pos", all);
+        // the raw alias stays a duck-typed access to the same register
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("#include <base/bitfields.h>", header);   // [Include] rides the viewed field
+    }
+
+    [Fact]
     public void Transpile_PeripheralFamily_EmitsFunctionLikeAccessor()
     {
         // A multi-instance peripheral (GPIOA, GPIOB, ...) exposes a function-like

@@ -133,6 +133,39 @@ DMA allocator/transfer subsystem behind it is not ported. Notably the generator'
 here is a lib-stm32 *driver* header (`hw/TIM.h`), not the CMSIS device header — the same
 table-extraction idea, pointed at whichever header holds the vendor mapping.
 
+## Register field views: `reg = new() { F = v }` / `reg = reg with { F = v }`
+
+The last layer of sugar: named field access on a register, generated from the CMSIS
+`_Pos`/`_Msk` defines. `hwgen <header> <out> TIM=CR1,CCMR1,…` emits a
+`[RegisterFields("TIM_CCMR1")]` + `[CppName("uint32_t")]` struct per listed register
+(a transpiler fiction — never emitted, maps to `uint32_t`), and types the register
+field with it. Four forms, each lowering to exactly the access pattern it names:
+
+```csharp
+tim.CCMR1 = new() { OC1M = 6, OC1PE = 1 };       // ONE composed store, rest = 0
+tim.CCMR1 = tim.CCMR1 with { OC1M = 6 };         // ONE MODMASK, rest preserved
+tim.CR1.CEN = 1;                                  // single-field MODMASK
+uint m = tim.CCMR1.OC1M;                          // masked extract
+```
+
+The volatile contract is the design center: **the source states the access count and
+order, and the emission never changes it**. Overwrite is `new` (no read), modify is
+`with` (one read, one write) — merging multiple changes into one access is something
+you *write*, never something the transpiler infers, so ordered same-register sequences
+(the RTC `WPR = 0xCA; WPR = 0x53;` unlock) can never be coalesced into breakage.
+Compound ops on a field (`reg.F |= x`) are rejected with a pointer at the `with` form.
+Raw whole-register writes still work unchanged (implicit conversions keep
+`RCC.AHB2ENR |= …` compiling and emitting verbatim), and a generated `_raw` alias
+keeps `ref`-taking intrinsics (`MODMASK`, `await_mask`) on viewed registers.
+
+Proven on the real defines: the composed store folds to `movs r3, #0x68` + one `str`;
+the `with` RMW to one `ldr` + `bic 0x10070` (OC1M's **split** mask — bits 6:4 + 16,
+which the Pos/Msk convention handles with no special casing) + `orr` + one `str`; and
+`RCC.AHB2ENR.GPIOAEN = 1` — the motivating example — to exactly the hand-written
+clock-enable RMW at offset `0x4c`. W1C/read-sensitive registers are handled by
+opt-in: only registers listed in the hwgen invocation get views, so RMW sugar never
+appears on a register the porter didn't vouch for.
+
 ## Net: what a hardware library needs from the transpiler
 
 Everything load-bearing is in place, and GPIO — the hardest register-support driver
