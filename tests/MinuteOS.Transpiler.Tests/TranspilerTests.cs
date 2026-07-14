@@ -2125,6 +2125,53 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_HandlerCollection_GeneratesFullVectorTable()
+    {
+        // [Handler(slot)] methods across the program become one generated flash
+        // vector table: initial SP, direct entries at their slots, default-handler
+        // fill between. Slot 1 (reset) is mandatory; duplicate slots fail hard.
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("Startup.cs", """
+                using MinuteOS.Attributes;
+                public static class Startup { [Handler(1)] public static void Reset() { for (;;) { } } }
+                """),
+            new SourceFile("App.cs", """
+                using MinuteOS.Attributes;
+                public static class App { [Handler(15)] public static void Tick() { } }
+                """),
+        });
+
+        var vectors = results[^1].OutputFiles.First(f => f.RelativePath.EndsWith("__vectors.g.cpp")).Content;
+        Assert.Contains("(void*)&__stack_end,", vectors);
+        Assert.Contains("(void*)&Startup::Reset,   // 1", vectors);
+        Assert.Contains("(void*)&App::Tick,   // 15", vectors);
+        Assert.Equal(13, System.Text.RegularExpressions.Regex.Matches(vectors, @"minuteos_default_handler,").Count); // slots 2..14
+        Assert.Contains("section(\".isr_vector\")", vectors);
+
+        // no reset handler -> hard failure, not a silently unbootable image
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using MinuteOS.Attributes; public static class A { [Handler(15)] public static void T() { } }", "A.cs"));
+        Assert.Contains("reset", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_VolatileField_PassesThrough()
+    {
+        // C# volatile carries MMIO/ISR-shared access semantics straight to C++ -
+        // on instance fields (C#-defined register blocks) and static definitions.
+        var result = _transpiler.Transpile("""
+            public class Regs { public volatile uint CTRL; }
+            public static class P { static volatile uint ticks; public static uint T() { return ticks; } }
+            """, "V.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("volatile unsigned CTRL;", header);
+        Assert.Contains("static volatile unsigned ticks;", header);
+        Assert.Contains("volatile unsigned P::ticks;", cpp);
+    }
+
+    [Fact]
     public void Transpile_PlacementAttributes_SectionUsedWeakOnDefinitions()
     {
         // [Section]/[Used]/[Weak] land on the .cpp *definition* (where GCC wants

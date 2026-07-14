@@ -114,6 +114,14 @@ public class CSharpToCppTranspiler
             // dereferences (e.g. a sibling class it holds a pointer to) is complete.
             [System.AttributeUsage(System.AttributeTargets.Method)]
             internal sealed class DeferInlineAttribute : System.Attribute { }
+            // Whole-program exception/interrupt vector registration: [Handler(slot)]
+            // static methods are collected into one generated flash vector table
+            // (slot 0 = initial SP, slot 1 = reset) with direct entries - no RAM
+            // table, no dispatch trampoline, no asm. Unregistered slots fall to a
+            // generated spin handler. Hand-maintaining a full table is miserable in
+            // C++ (hence 1.x's RAM table + IPSR trampoline); generated code doesn't care.
+            [System.AttributeUsage(System.AttributeTargets.Method)]
+            internal sealed class HandlerAttribute : System.Attribute { public HandlerAttribute(int slot) { } }
             // Whole-program init registration: [Init] static methods are collected
             // across the entire compilation into one generated minuteos_init() that
             // calls them directly, in ascending order (ties broken by type/method
@@ -327,12 +335,88 @@ public class CSharpToCppTranspiler
             results.Add(result);
         }
 
-        // Whole-program [Init] collection: emitted only when something registers,
-        // so single-file transpiles and init-free programs are unaffected.
+        // Whole-program [Init]/[Handler] collection: emitted only when something
+        // registers, so single-file transpiles and plain programs are unaffected.
         if (GenerateInitUnit(compilation, trees, files, sourceHeaders, prefix) is TranspileResult init)
             results.Add(init);
+        if (GenerateVectorUnit(compilation, trees, files, sourceHeaders, prefix) is TranspileResult vectors)
+            results.Add(vectors);
 
         return results;
+    }
+
+    // Collects every [Handler(slot)] method into one generated flash vector table:
+    // slot 0 is the initial SP (the __stack_end linker symbol), slot 1 must be the
+    // reset handler, every other registered slot gets the method's address directly,
+    // and unregistered slots spin in a generated default handler. This replaces both
+    // the hand-maintained table and 1.x's RAM-table + IPSR-trampoline dispatch for
+    // statically-known handlers - the generated C++ is repetitive, and that's fine.
+    private TranspileResult? GenerateVectorUnit(
+        CSharpCompilation compilation, List<SyntaxTree> trees, IReadOnlyList<SourceFile> files,
+        Dictionary<string, string> sourceHeaders, string prefix)
+    {
+        var handlers = new SortedDictionary<int, (string Qualified, string Header)>();
+        for (int i = 0; i < files.Count; i++)
+        {
+            var model = compilation.GetSemanticModel(trees[i]);
+            foreach (var method in trees[i].GetCompilationUnitRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                int? slot = null;
+                foreach (var list in method.AttributeLists)
+                    foreach (var attr in list.Attributes)
+                        if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.HandlerAttribute"
+                            && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } arg)
+                            slot = (int?)(model.GetConstantValue(arg).Value ?? null);
+                if (slot is not int s) continue;
+
+                if (model.GetDeclaredSymbol(method) is not IMethodSymbol sym
+                    || !sym.IsStatic || sym.Parameters.Length != 0 || !sym.ReturnsVoid
+                    || sym.DeclaredAccessibility != Accessibility.Public)
+                    throw new TranspileException(
+                        $"[Handler] method '{method.Identifier}' at {method.GetLocation().GetLineSpan()} "
+                        + "must be a public static parameterless void method");
+                if (s < 1)
+                    throw new TranspileException(
+                        $"[Handler] slot {s} on '{method.Identifier}' is invalid - slot 0 is the initial SP; handlers start at 1 (reset)");
+                var qualified = sym.ContainingType.ToDisplayString().Replace(".", "::") + "::" + sym.Name;
+                if (!handlers.TryAdd(s, (qualified, sourceHeaders[files[i].RelativePath])))
+                    throw new TranspileException(
+                        $"[Handler] slot {s} registered twice: {handlers[s].Qualified} and {qualified}");
+            }
+        }
+        if (handlers.Count == 0) return null;
+        if (!handlers.ContainsKey(1))
+            throw new TranspileException("[Handler] table has no reset handler - mark one method [Handler(1)]");
+
+        var body = new StringBuilder()
+            .AppendLine("/*\n * __vectors.g.cpp\n *\n * Auto-generated from C# by minute-cs\n */")
+            .AppendLine();
+        foreach (var inc in handlers.Values.Select(h => h.Header).Distinct().OrderBy(h => h))
+            body.AppendLine($"#include <{inc}>");
+        body.AppendLine();
+        body.AppendLine("extern uint32_t __stack_end;   // link.ld: initial SP");
+        body.AppendLine();
+        body.AppendLine("//! Unregistered vector slots land here.");
+        body.AppendLine("extern \"C\" void minuteos_default_handler() { for (;;) { } }");
+        body.AppendLine();
+        body.AppendLine("__attribute__((used, section(\".isr_vector\")))");
+        body.AppendLine("void* const minuteos_vectors[] =");
+        body.AppendLine("{");
+        body.AppendLine("    (void*)&__stack_end,");
+        int last = handlers.Keys.Max();
+        for (int s = 1; s <= last; s++)
+            body.AppendLine(handlers.TryGetValue(s, out var h)
+                ? $"    (void*)&{h.Qualified},   // {s}"
+                : $"    (void*)&minuteos_default_handler,   // {s}");
+        body.AppendLine("};");
+
+        var result = new TranspileResult();
+        result.OutputFiles.Add(new OutputFile
+        {
+            RelativePath = Path.Combine(prefix, "__vectors.g.cpp"),
+            Content = body.ToString(),
+        });
+        return result;
     }
 
     // Collects every [Init] static method in the compilation into one generated

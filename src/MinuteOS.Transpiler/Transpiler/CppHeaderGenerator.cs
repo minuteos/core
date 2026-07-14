@@ -673,6 +673,9 @@ class CppHeaderGenerator
         }
         var type = MapType(fieldType);
         TrackInclude(type);
+        // C# volatile passes straight through - MMIO registers in C#-defined
+        // blocks and ISR-shared state need the C++ access semantics.
+        if (HasModifier(field, SyntaxKind.VolatileKeyword)) type = "volatile " + type;
         bool isStatic = HasModifier(field, SyntaxKind.StaticKeyword);
         // C# `const` (primitives) or [Constexpr] (any literal-type static field, e.g.
         // a token of a struct type) -> a C++ static constexpr data member.

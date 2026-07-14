@@ -103,6 +103,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     suffix = "[]";
                 }
                 var ftype = MapType(fieldType);
+                if (HasModifier(field, SyntaxKind.VolatileKeyword)) ftype = "volatile " + ftype;
                 var placement = MemberMarkers.Placement(field, _model);
                 foreach (var v in field.Declaration.Variables)
                 {
