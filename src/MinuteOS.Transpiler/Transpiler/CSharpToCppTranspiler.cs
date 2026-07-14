@@ -1,5 +1,7 @@
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace MinuteOS.Transpiler;
 
@@ -112,6 +114,15 @@ public class CSharpToCppTranspiler
             // dereferences (e.g. a sibling class it holds a pointer to) is complete.
             [System.AttributeUsage(System.AttributeTargets.Method)]
             internal sealed class DeferInlineAttribute : System.Attribute { }
+            // Whole-program init registration: [Init] static methods are collected
+            // across the entire compilation into one generated minuteos_init() that
+            // calls them directly, in ascending order (ties broken by type/method
+            // name - deterministic). Replaces the C++ linker-section registries
+            // (.rospec.hwinit.fn pointer arrays) and __init_array walking: no
+            // tables, no indirection, just direct (inlinable) calls the transpiler
+            // can see because it sees the whole program.
+            [System.AttributeUsage(System.AttributeTargets.Method)]
+            internal sealed class InitAttribute : System.Attribute { public InitAttribute(int order = 0) { } }
             // Linker placement (startup code authored in C#): the definition gets
             // __attribute__((section("..."))) - e.g. the vector table in .isr_vector.
             [System.AttributeUsage(System.AttributeTargets.Field | System.AttributeTargets.Method)]
@@ -316,7 +327,84 @@ public class CSharpToCppTranspiler
             results.Add(result);
         }
 
+        // Whole-program [Init] collection: emitted only when something registers,
+        // so single-file transpiles and init-free programs are unaffected.
+        if (GenerateInitUnit(compilation, trees, files, sourceHeaders, prefix) is TranspileResult init)
+            results.Add(init);
+
         return results;
+    }
+
+    // Collects every [Init] static method in the compilation into one generated
+    // translation unit defining minuteos_init(): direct calls in deterministic
+    // order (ascending [Init(order)], then type/method name). This is the
+    // transpiler-freedom replacement for minuteOS 1.x's linker-section function
+    // registries - the whole program is visible here, so no runtime table is needed.
+    private TranspileResult? GenerateInitUnit(
+        CSharpCompilation compilation, List<SyntaxTree> trees, IReadOnlyList<SourceFile> files,
+        Dictionary<string, string> sourceHeaders, string prefix)
+    {
+        var inits = new List<(int Order, string Qualified, string Header)>();
+        for (int i = 0; i < files.Count; i++)
+        {
+            var model = compilation.GetSemanticModel(trees[i]);
+            foreach (var method in trees[i].GetCompilationUnitRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                int? order = null;
+                foreach (var list in method.AttributeLists)
+                    foreach (var attr in list.Attributes)
+                        if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.InitAttribute")
+                            order = attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } arg
+                                ? (int?)(model.GetConstantValue(arg).Value ?? 0) ?? 0
+                                : 0;
+                if (order is not int o) continue;
+
+                if (model.GetDeclaredSymbol(method) is not IMethodSymbol sym
+                    || !sym.IsStatic || sym.Parameters.Length != 0 || !sym.ReturnsVoid
+                    || sym.DeclaredAccessibility != Accessibility.Public)
+                    throw new TranspileException(
+                        $"[Init] method '{method.Identifier}' at {method.GetLocation().GetLineSpan()} "
+                        + "must be a public static parameterless void method");
+
+                var qualified = sym.ContainingType.ToDisplayString().Replace(".", "::") + "::" + sym.Name;
+                inits.Add((o, qualified, sourceHeaders[files[i].RelativePath]));
+            }
+        }
+        if (inits.Count == 0) return null;
+
+        var ordered = inits.OrderBy(i => i.Order).ThenBy(i => i.Qualified, StringComparer.Ordinal).ToList();
+        var header = new StringBuilder()
+            .AppendLine("/*\n * __init.g.h\n *\n * Auto-generated from C# by minute-cs\n */")
+            .AppendLine()
+            .AppendLine("#pragma once")
+            .AppendLine()
+            .AppendLine("//! Runs every [Init] method in the program, in declared order.")
+            .AppendLine("extern \"C\" void minuteos_init();");
+        var body = new StringBuilder()
+            .AppendLine("/*\n * __init.g.cpp\n *\n * Auto-generated from C# by minute-cs\n */")
+            .AppendLine();
+        body.AppendLine($"#include <{Path.Combine(prefix, "__init.g.h").Replace('\\', '/')}>");
+        foreach (var inc in ordered.Select(i => i.Header).Distinct().OrderBy(h => h))
+            body.AppendLine($"#include <{inc}>");
+        body.AppendLine();
+        body.AppendLine("extern \"C\" void minuteos_init()");
+        body.AppendLine("{");
+        foreach (var (order, qualified, _) in ordered)
+            body.AppendLine($"    {qualified}();   // [Init({order})]");
+        body.AppendLine("}");
+
+        var result = new TranspileResult();
+        result.OutputFiles.Add(new OutputFile
+        {
+            RelativePath = Path.Combine(prefix, "__init.g.h"),
+            Content = header.ToString(),
+        });
+        result.OutputFiles.Add(new OutputFile
+        {
+            RelativePath = Path.Combine(prefix, "__init.g.cpp"),
+            Content = body.ToString(),
+        });
+        return result;
     }
 
     private static string FormatDiagnostics(string header, IReadOnlyList<Diagnostic> diagnostics)

@@ -2086,6 +2086,45 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_InitCollection_GeneratesOrderedWholeProgramInitUnit()
+    {
+        // [Init] methods are collected across the whole compilation into one
+        // generated minuteos_init() of direct calls - ascending [Init(order)], ties
+        // by qualified name. The transpiler-freedom replacement for linker-section
+        // function registries. Emitted only when something registers.
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("Board.cs", """
+                using MinuteOS.Attributes;
+                public static class Board
+                {
+                    [Init(-10)] public static void Early() { }
+                    [Init] public static void Mid() { }
+                }
+                """),
+            new SourceFile("App.cs", """
+                using MinuteOS.Attributes;
+                public static class App { [Init(10)] public static void Late() { } }
+                """),
+        });
+
+        var init = results[^1].OutputFiles.First(f => f.RelativePath.EndsWith("__init.g.cpp")).Content;
+        Assert.Contains("#include <Board.h>", init);
+        Assert.Contains("#include <App.h>", init);
+        var early = init.IndexOf("Board::Early();");
+        var mid = init.IndexOf("Board::Mid();");
+        var late = init.IndexOf("App::Late();");
+        Assert.True(0 < early && early < mid && mid < late);   // deterministic order
+        // the companion header declares the entry the startup binds to
+        Assert.Contains("extern \"C\" void minuteos_init();",
+            results[^1].OutputFiles.First(f => f.RelativePath.EndsWith("__init.g.h")).Content);
+
+        // no [Init] anywhere -> no generated unit (single-file transpiles unaffected)
+        var none = _transpiler.Transpile("public class P { }", "P.cs");
+        Assert.DoesNotContain(none.OutputFiles, f => f.RelativePath.Contains("__init"));
+    }
+
+    [Fact]
     public void Transpile_PlacementAttributes_SectionUsedWeakOnDefinitions()
     {
         // [Section]/[Used]/[Weak] land on the .cpp *definition* (where GCC wants
