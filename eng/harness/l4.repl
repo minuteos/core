@@ -1,0 +1,20 @@
+// Minimal STM32L4-style platform for the GPIO Configure check: a Cortex-M4 with
+// Renode's real STM32 GPIO peripheral model at the L4 GPIOA address, plus a
+// memory-backed RCC block so the clock-enable read-modify-write is observable.
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4"
+    nvic: nvic
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    -> cpu@0
+
+flash: Memory.MappedMemory @ sysbus 0x00000000
+    size: 0x00040000
+
+sram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x00010000
+
+gpioPortA: GPIOPort.STM32_GPIOPort @ sysbus <0x48000000, +0x400>
+
+rcc: Memory.MappedMemory @ sysbus <0x40021000, +0x400>
+    size: 0x400

@@ -1,0 +1,13 @@
+mach create "m2"
+machine LoadPlatformDescription @@REPL@
+sysbus LoadELF @@ELF@
+emulation RunFor "0.2"
+echo "CHECK DATA"
+sysbus ReadDoubleWord @DATA@
+echo "CHECK BSS"
+sysbus ReadDoubleWord @BSS@
+echo "CHECK INITSEQ"
+sysbus ReadDoubleWord @SEQ@
+echo "CHECK RESULT"
+sysbus ReadDoubleWord @RES@
+quit
