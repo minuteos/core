@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>MinuteOS.Cli</RootNamespace>
-    <AssemblyName>minuteos</AssemblyName>
+    <AssemblyName>mn</AssemblyName>
 
     <!-- Ship as a dotnet global tool by default. A native AOT publish
          (`dotnet publish -r <rid> -p:PublishAot=true`) produces a
@@ -15,8 +15,8 @@
          (triaxis.CommandLine, source-gen) and config loading (YamlDotNet static
          context) are both reflection-free, so AOT needs no per-command work. -->
     <PackAsTool Condition="'$(PublishAot)' != 'true'">true</PackAsTool>
-    <ToolCommandName>minuteos</ToolCommandName>
-    <PackageId>minuteos</PackageId>
+    <ToolCommandName>mn</ToolCommandName>
+    <PackageId>mn</PackageId>
     <Version>0.1.0</Version>
     <Description>CLI for managing minuteos projects: build, test, and scaffold.</Description>
     <InvariantGlobalization>true</InvariantGlobalization>

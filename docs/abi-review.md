@@ -1,0 +1,47 @@
+# ABI review — `os/native/minuteos/abi.h` is provisional
+
+The seed ships the spike's ABI floor verbatim because it is emulator-proven
+and keeps the boot gate green. It is **not** the final ABI. Reviewed items and
+their verdicts:
+
+## Rework (open)
+
+1. **`Packed` result encoding → transpiler-emitted, target-dependent.**
+   `async_res_t` currently rides v1's `base/Packed.h` template machinery,
+   which exists so *hand-written* C++ could portably return a value pair in
+   registers. The transpiler controls both ends of every call it emits, so it
+   can emit the target-correct convention directly (register-pair struct
+   return on ARM, whatever the host ABI does naturally elsewhere). Removes the
+   template magic and the `base/Packed.h` dependency from the floor.
+
+2. **Frame pools → transpiler-managed.** The pools exist to be a super-fast
+   allocator for the (varying but statically known) frame sizes. The current
+   fixed 8-items-per-frame-type constexpr guess is nonsense; the transpiler
+   knows every frame size in the whole program and can lay out the pools
+   itself, choosing pool sizes by heuristics (overridable where the developer
+   knows better).
+
+3. **No pre-clearing of pool memory.** Zeroing frames on allocation wastes
+   cycles in most cases and has repeatedly bred code that silently relied on
+   zeroed state (and it contradicts the dialect rule that fields are
+   uninitialized unless explicitly initialized). Instead, the emitter's
+   liveness analysis must guarantee no frame slot is read before it is
+   written.
+
+## Settled (by design, documented here so they don't get re-litigated)
+
+- **`mono_t` is uint32, enforced.** At the canonical 32768 Hz RTC-crystal
+  rate the counter wraps at ~36.4 h and a single timeout spans up to ~18.2 h
+  (31 bits after Timeout's absolute/relative tag bit); even at a
+  hypothetical-extreme 1 MHz that's still ~71.6 min / ~35.8 min. Nothing on an
+  MCU should ride mono time longer — such designs must use a different
+  mechanism. The wraparound figures belong in user-facing docs as a notice.
+
+- **`Timeout` encoding stays.** One register-passable word; 0 = infinite,
+  ≤ `MONO_SIGNED_MAX` = relative ticks, else absolute with the top bit as tag;
+  constexpr, branch-cheap, wrap-correct. Its known edges get *compile-time
+  guards in the transpiler* instead of an encoding change:
+  - literal `Ticks(0)` aliases `Infinite` — reject/warn at transpile time,
+    flow-warn on computed-zero paths;
+  - `Seconds`/`Milliseconds` unit conversion can overflow `mono_t` silently —
+    constant-fold and reject overflowing literals.

@@ -1,0 +1,250 @@
+# minuteOS 2 — the C#-first core
+
+> Design narrative, originally written as the go/no-go record of the
+> `minuteos2/` spike in the cs-transpiler repo; paths updated to this repo's
+> layout. The claims below are all verified by `eng/check-boot.sh`.
+
+The go/no-go gate for minuteOS 2.0: can the parts everyone assumes must be
+native be authored in C#? First answer: **the startup can.** `os/` contains a
+complete Cortex-M boot — vector table, reset handler, memory init — plus the
+kernel, with the test payload in `samples/boot/`, written in the minute-cs
+dialect with **no native .cpp or .S linked**.
+`eng/check-boot.sh` transpiles it, links a bare-metal image, and boots it.
+
+## Why startup isn't magical (on Cortex-M)
+
+The hardware does the only privileged step: on reset the core loads SP from
+`vector[0]` and jumps to `vector[1]`. `Startup.ResetHandler` therefore begins as
+an ordinary function with a valid stack — the `.data` copy and `.bss` zero are
+plain pointer loops (GCC recognizes them and emits `memcpy`/`memset`, the same
+calls lib-arm's original makes explicitly). It mirrors `lib-arm`
+`targets/cortex-m/startup.cpp`: a two-entry flash vector table (minuteOS moves
+the real ISR table to RAM later), init memory, run main.
+
+What it took in the dialect:
+
+| piece | expression |
+|---|---|
+| vector table | `[Used, Section(".isr_vector")] static readonly void*[] Vectors = { StackEnd, (void*)(delegate*<void>)&ResetHandler };` — a non-constexpr static array table declares in-class, defines attributed in the `.cpp` |
+| linker symbols | `[CppName("&__data_start"), Include("ld_symbols.h")]` — the address-of expression is the binding; `ld_symbols.h` is lib-arm's existing declaration header for `link.ld` |
+| placement | `[Section("name")]` / `[Used]` / `[Weak]` → `__attribute__((...))` on the **definition** |
+| handlers | ordinary static methods; addresses taken with `(delegate*<void>)&Method` |
+
+The native floor that remains: the linker script (`os/targets/qemu-lm3s6965/link.ld` — not code),
+the vendor/lib-arm headers, and the semihosting test observer (inline-asm
+`bkpt`, part of the harness, not the OS).
+
+## Simpler than 1.x by construction: whole-program `[Init]`
+
+minuteOS 1.x's design had to be *writable as reasonable C++* — so decentralized
+init uses the only tools separate C++ files have: function-pointer arrays in
+magic linker sections (`.rospec.hwinit.fn`), `__hwinit_start..__hwinit_end`
+symbol walking, and the `__init_array` loop. The transpiler sees the **whole
+program**, so 2.0 needs none of it: any file marks a method `[Init(order)]` and
+the generated `os/__init.g.cpp` is just direct, ordered, inlinable calls —
+
+```cpp
+extern "C" void minuteos_init()
+{
+    Board::EarlyInit();   // [Init(-10)]
+    Board::MidInit();     // [Init(0)]
+    Program::LateInit();  // [Init(10)]
+}
+```
+
+— no flash tables, no RAM, no indirection, deterministic order, and a build
+error (not a silent skip) if a registration is malformed. `Board.cs` +
+`Program.cs` exercise it across files; the boot test verifies the sequence ran
+in order before `main` (and Renode reads the sequence counter out of modelled
+RAM).
+
+## Interrupts without asm: `[Handler]` + the generated vector table
+
+The same whole-program trick, applied to the vector table. 1.x keeps a
+two-entry flash table plus a full RAM table dispatched through a naked-asm
+IPSR trampoline — because hand-maintaining a complete per-application table in
+C++ is miserable. Generated code doesn't care: every `[Handler(slot)]` method
+lands *directly* in a generated, complete flash table (`__vectors.g.cpp` —
+initial SP, direct entries, default-handler fill, duplicate slots and a
+missing reset handler are build errors). The hand-written `Vectors` array is
+gone from `Startup.cs`; interrupts dispatch with **no RAM table, no
+indirection, and no assembly**.
+
+`Cortex.cs` is the first C#-*defined* register block (not a CMSIS binding):
+`SysTickRegs` carries MMIO semantics via `volatile` fields, pinned at the
+architectural address. The boot test configures it and **takes 3 SysTick
+exceptions in a C#-authored ISR** (`[Handler(Vec.SysTick)]`, a `volatile`
+tick counter) before reporting PASS — interrupt handling is now proven in the
+dialect on both emulators, which is the last prerequisite for the scheduler.
+
+**The dynamic tier keeps the 1.x trampoline.** Runtime-claimed IRQs (drivers
+owning their interrupt as a `{method, instance}` delegate) will *not* use
+generated per-IRQ thunks — that would spend ~1KB of flash re-encoding an index
+the CPU already provides in IPSR. The 1.x naked trampoline (5 instructions,
+~14 bytes, `ldmia {r0, pc}` loading the delegate argument and jumping in one
+instruction — unwritable in C++) is the optimal dispatch and is retained
+verbatim as the one legitimate assembly resident of the floor.
+
+**Vector table placement is a per-image policy, not an architecture.** The
+1.x scheme — an 8-byte flash table (SP + reset), the full table built in RAM
+at reset, VTOR → RAM — is load-bearing, not legacy: with the table (and the
+critical handlers, see `[Section(".ramfunc")]`) resident in RAM, interrupts
+keep working through **flash erases** (OTA, EEPROM emulation), which a
+flash-resident table makes impossible — the vector fetch itself would stall
+on the busy bank. And a 2 KB first-stage bootloader on a 180-ISR part cannot
+afford ~780 B of mostly-default flash table. So the `[Handler]` collection
+serves three generated profiles: **bootloader** (table sized to the highest
+registered slot — registering only reset yields exactly the 1.x 8-byte
+table), **application/1.x** (static `[Handler]` entries become generated
+*RAM-table initialization* — pre-placed slots, trampoline defaults, VTOR
+moved in reset; lands with the kernel core), and **static** (the full
+direct-entry flash table this spike boots with — only for images that never
+touch flash at runtime and want the RAM back).
+
+## Verification (`eng/check-boot.sh`)
+
+1. **QEMU** (`lm3s6965evb`, semihosting): the image boots and `main` verifies at
+   runtime that the reset handler's work actually happened — `.data` holds its
+   value (the ELF loads `.data` at its *flash* address, so the value only
+   appears in RAM if the C#-authored copy ran) and `.bss` reads zero, then both
+   are mutated to prove they're RAM-backed. Prints `RESULT:PASS`.
+2. **Renode** (`RENODE=<Renode.dll>`): the same image boots on the modelled
+   Cortex-M and the script reads the test variables straight out of modelled
+   RAM (`0xDEADBEF0` at the `.data` base, `2` in `.bss`) — no semihosting in
+   the loop.
+
+## The kernel: the 1.x scheduler authored in C#
+
+`os/kernel/` is the go/no-go answer: **the minuteOS cooperative tickless
+scheduler runs, authored in the dialect**, scheduling real C# `async` methods.
+`check-boot.sh` boots it on QEMU and Renode; PASS requires three spawned tasks
+to complete — a mono-time-verified `await Async.DelayTicks`, a mask-wait
+ping-pong between two tasks, a `WaitMask` resolving `true`, and an
+**ISR-driven wake** (a task waiting on a word the SysTick wrap handler
+advances). The whole image — boot, kernel, tasks, test — is **2620 B of code** (4216 B with data+bss) at the project's `-O3 -Os`.
+
+The split:
+
+- `os/native/minuteos/abi.h` — the ABI floor: `AsyncFrame`/`AsyncSpec`/
+  `async_res_t` packing, `Timeout` value semantics, and a constexpr-constructed
+  per-type frame pool, extracted from 1.x `kernel/async.h`. Data shapes only.
+- `os/native/minuteos/async.h` — the direct-resume runtime the emitted
+  async code includes (`--async-include`/`--async-abi-include`, new transpiler
+  options): `_drEnter/_drSuspend/_drComplete`, the `WaitMask` family, and the
+  `_drTaskRun` spawn macro — every behavior a thin forward into the C# kernel.
+- `os/kernel/Kernel.cs` — `TCB` + the 1.x `Scheduler::Run` algorithm ported:
+  three queues (active/delayed/waiting), the direct-resume `Continue`
+  trampoline, delay/wait dispatch with 1.x deadline-continuation semantics,
+  mask-wait checks with acquire/invert/timeout, and the spawn bookkeeping
+  (1.x `_DrSpawn`/`DirectTask`). A deliberate 2.0 simplification: with every
+  task root a transpiled method, the native `Delegate<>` machinery has no
+  callers — a resume is a plain `{function pointer, frame}` pair.
+- `os/kernel/Platform.cs` — the platform contract (`Mono()`/`PreSleep()`/
+  `Sleep()`) for the emulation target: mono time over free-running SysTick
+  (24-bit + wrap accumulator in the `[Handler]` ISR), sleep as a spin — the
+  same call 1.x's `qemu-arm` platform makes (`PLATFORM_SLEEP()` empty).
+  Real-silicon ports implement the same contract over an RTC/LPTIM compare +
+  WFE (`stm32-rtc-timing` is the 1.x reference).
+
+One boot-model dividend fell out of debugging: the generated `AsyncSpec`
+statics originally needed `.init_array` (which 1.x's reset handler walks and
+ours deliberately doesn't) — the pools are now constexpr-constructed inline
+variables, so the image has **zero dynamic initializers**. Everything is
+`.data`/`.bss`; there is no CRT init to run or miss.
+
+### Size vs 1.x (`eng/size-compare.sh`)
+
+Same compiler, same target (cortex-m3), the project's blessed `-O3 -Os`,
+stats/debug compiled out on both sides:
+
+| unit | 1.x C++ | 2.0 C# (transpiled) |
+|---|---|---|
+| core scheduler loop (`Run`) | 794 B | 568 B |
+| spawn/add path | ~70 B (+ inline `_DrSpawn` in app TUs) | 180 B |
+| platform (`Mono`/`Start`/wrap ISR) | uncounted (shim) | 76 B |
+| **kernel text total** | **1424 B** | **850 B** |
+
+Read as a parity check, not a race: the 2.0 loop is a declared subset (no
+pre-sleep callbacks, `WaitMultiple`, ms/sec delay conversions, `onComplete`),
+and the 1.x total carries `Reset`/`Switch`/`RunAll` and the native-frame
+prolog/epilog machinery that 2.0 deleted by design (every task root is a
+transpiled method, so a resume is a `{function pointer, frame}` pair instead
+of a `Delegate<>`). Feature-adjusted, the comparable core is ~1050 B vs
+~775 B — authoring the kernel in C# costs nothing, and the architectural
+deletion is worth a couple hundred bytes.
+
+## Split-state async (`--split-async-states`)
+
+The emission experiment that makes `cont` mean what it says. The default
+lowering compiles an async method to one body function with a `for(;;)
+switch(__state)` and smuggles an integer state through the `contptr_t` field;
+resume costs a thunk call, a state load, and a switch dispatch. With
+`--split-async-states` (how this tree builds), **every state is a static
+member function of the frame struct** (befriended by the class, so private
+access survives), and:
+
+- `cont` holds the **state function pointer** — a real continuation, exactly
+  like the 1.x native macros' `&&label`;
+- the step thunk and `spec->resume` cease to exist — the kernel resumes a
+  suspension by calling `cont(frame)` directly, one indirect call landing at
+  the state;
+- transitions between states are **tail calls** (verified `b.w` in the image —
+  loop backedges grow no stack), and GCC re-inlines states where profitable,
+  so the split costs almost nothing: the same test sources compile to 1524 B
+  (switch) vs 1552 B (split) at `-O3 -Os`;
+- the task resume, the frame continuation, and (future) delegate ISR entries
+  become the *same* two-word concept: a function and its context;
+- and the whole emission is a **well-defined control-flow subset** — every
+  resume point is a function entry, never a label inside a half-evaluated
+  expression. The 1.x macro DSL's `goto *cont` into statement expressions had
+  edge cases that confused GCC and that clang eventually refused outright;
+  the generated 2.0 tree **compiles under clang unchanged** (`check-boot.sh`
+  runs an armv7m clang syntax pass over every TU when clang is present).
+
+**Compiler comparison** (full image, same sources, both boot & PASS in QEMU):
+gcc `-O3 -Os` 4354 B text vs **clang `-Oz` 4138 B (−5%)** — measure per
+project; the one flag that matters when mixing with the GNU toolchain is
+`-fshort-enums` (arm-none-eabi's EABI default; without it the enum-size ABI
+mismatch produces an image that links and then hangs).
+
+**Build profiles.** The split emission's loop safety rides on tail-call
+optimization, which gcc does **not** perform at `-Og` (verified: transitions
+become real calls — loops would stack-creep in debug builds). The kernel is
+therefore dual-mode — it resumes via `spec.resume` when the emission provides
+a step (switch mode) and via `cont` otherwise (split mode) — so the profiles
+are: **release** = `--split-async-states` + `-O3 -Os` (or clang `-Oz`),
+**debug** = default switch emission + `-Og`, which has no tail-call
+dependence at all. Both profiles boot and PASS the full kernel test.
+
+The same change grew the lowering: **awaits as loop/if conditions** now work —
+`while (await Async.WaitMask(...))`, `for (...; await X(...); i++)`, including
+`!await` — the awaited value is consumed directly as the branch (no temp
+slot), and the false arm (e.g. a `Timeout` miss) is the loop exit. The boot
+test's `TaskLoop` exercises both loops end-to-end, timeouts included, on QEMU
+and Renode.
+
+And the escalation: **general await-expression decomposition**. Any expression
+containing awaits — `for (; await x < await y || await z && await q; )` —
+lowers to a state sequence: awaits hoist into synthesized frame temps
+(`__xN`), await-free operands to the *left* of a later await are hoisted too
+(C#'s left-to-right side-effect order survives the suspension), comparisons
+and arithmetic combine the temps, and `||`/`&&`/`?:` become branch states so
+the right side's awaits run **only when the left doesn't decide**. Works in
+statements too (`uint v = await X() + await Y();`, awaited call arguments,
+`return` expressions), in both emission modes. The boot test's `TaskExpr`
+runs the exact expression above for three rounds with side-effect counters
+and requires `xCalls==3, yCalls==3, zCalls==2, qCalls==2` — the short-circuit
+skipped `Z`/`Q` in round one and `Q`'s absence in no round, verified at
+runtime on both emulators, with every operand a real framed async child
+suspending mid-expression.
+
+## What's next on the 2.0 path
+
+The ABI rework per `abi-review.md` (transpiler-emitted target-dependent result
+packing, transpiler-managed frame pools), the delegate IRQ tier (the RAM-table
+vector profile + the retained 1.x trampoline), `Timeout`-carrying waits
+end-to-end, exceptions (`_drThrow` is plumbed but untested), the `mn` build
+driver (`build.md`, `components.md`), and then the v2 standard library —
+**written fresh in the dialect, not ported from 1.x** — grows in `os/`. The
+only asm anticipated anywhere: the IPSR-indexed interrupt trampoline (one
+naked function in 1.x lib-arm today).
