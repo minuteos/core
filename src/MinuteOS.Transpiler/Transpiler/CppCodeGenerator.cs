@@ -114,7 +114,9 @@ class CppCodeGenerator
     /// A nullable class type (T?) maps to a pointer (T*).</summary>
     protected string MapType(TypeSyntax syntax)
     {
-        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true })
+        // T? on a user class is a pointer (T*); object/string carry their own null
+        // representation (void*/Span), so the annotation adds no extra pointer.
+        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None })
             return MapType(n.ElementType) + "*";
         if (syntax is RefTypeSyntax r)
             return MapType(r.Type) + "&";
@@ -161,17 +163,20 @@ class CppCodeGenerator
                 break;
 
             case WhileStatementSyntax whileStmt:
+                NoteBackedge();
                 WriteLine($"while ({TranslateExpression(whileStmt.Condition)})");
                 GenerateEmbeddedStatement(whileStmt.Statement);
                 break;
 
             case DoStatementSyntax doStmt:
+                NoteBackedge();
                 WriteLine("do");
                 GenerateEmbeddedStatement(doStmt.Statement);
                 WriteLine($"while ({TranslateExpression(doStmt.Condition)});");
                 break;
 
             case ForStatementSyntax forStmt:
+                NoteBackedge();
                 var forCond = forStmt.Condition != null ? TranslateExpression(forStmt.Condition) : "";
                 var forInc = string.Join(", ", forStmt.Incrementors.Select(TranslateExpression));
                 WriteLine($"for ({ForInit(forStmt)}; {forCond}; {forInc})");
@@ -179,6 +184,7 @@ class CppCodeGenerator
                 break;
 
             case ForEachStatementSyntax forEach:
+                NoteBackedge();
                 WriteLine($"for (auto {forEach.Identifier.Text} : {TranslateExpression(forEach.Expression)})");
                 GenerateEmbeddedStatement(forEach.Statement);
                 break;
@@ -222,8 +228,10 @@ class CppCodeGenerator
                         }
                     }
                     _indent++;
+                    _condDepth++;   // only the matched section runs
                     foreach (var s in section.Statements)
                         GenerateStatement(s);
+                    _condDepth--;
                     _indent--;
                 }
                 _indent--;
@@ -231,19 +239,23 @@ class CppCodeGenerator
                 break;
 
             case LabeledStatementSyntax labeled:
+                NoteBackedge();
                 WriteLine($"{labeled.Identifier.Text}:;");
                 GenerateStatement(labeled.Statement);
                 break;
 
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoCaseStatement):
+                NoteBackedge();
                 WriteLine($"goto {CaseLabelName(TranslateExpression(g.Expression!))};");
                 break;
 
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoDefaultStatement):
+                NoteBackedge();
                 WriteLine("goto __case_default;");
                 break;
 
             case GotoStatementSyntax g:
+                NoteBackedge();
                 WriteLine($"goto {TranslateExpression(g.Expression!)};");
                 break;
 
@@ -294,8 +306,18 @@ class CppCodeGenerator
         }
     }
 
+    // The body of a conditional/loop statement may not execute; the async lowering
+    // reads this depth so a frame write emitted here is not treated as a definite
+    // kill (which would truncate liveness and let coloring clobber a live value).
+    protected int _condDepth;
+
+    // Called when an await-free loop or goto/label is emitted; the async lowering
+    // overrides it to flag the current state as containing an intra-state backedge.
+    protected virtual void NoteBackedge() { }
+
     protected void GenerateEmbeddedStatement(StatementSyntax stmt)
     {
+        _condDepth++;
         if (stmt is BlockSyntax block)
         {
             WriteLine("{");
@@ -310,6 +332,7 @@ class CppCodeGenerator
             GenerateStatement(stmt);
             _indent--;
         }
+        _condDepth--;
     }
 
     // Hooks the async lowering overrides; the base behavior is ordinary C++.
@@ -336,11 +359,18 @@ class CppCodeGenerator
         return null;
     }
 
-    protected virtual void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
+    // The dialect has no dispose semantics, so a `using` declaration would silently
+    // leak; reject it everywhere a local declaration is lowered.
+    protected static void RejectUsingDeclaration(LocalDeclarationStatementSyntax local)
     {
         if (local.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
             throw new TranspileException(
                 $"`using` declarations are not supported at {local.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
+    }
+
+    protected virtual void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
+    {
+        RejectUsingDeclaration(local);
         var type = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
         foreach (var v in local.Declaration.Variables)
         {
@@ -375,12 +405,19 @@ class CppCodeGenerator
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
+            // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick.
+            // `is`/`as` are RTTI type tests with no minuteOS equivalent - fail loud.
+            BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression)
+                => $"({TranslateExpression(coalesce.Left)} ? {TranslateExpression(coalesce.Left)} : {TranslateExpression(coalesce.Right)})",
+            BinaryExpressionSyntax typeTest when typeTest.IsKind(SyntaxKind.IsExpression) || typeTest.IsKind(SyntaxKind.AsExpression)
+                => throw new TranspileException(
+                    $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI"),
             BinaryExpressionSyntax bin => $"{TranslateExpression(bin.Left)} {bin.OperatorToken.Text} {TranslateExpression(bin.Right)}",
-            PrefixUnaryExpressionSyntax pre => $"{pre.OperatorToken.Text}{TranslateExpression(pre.Operand)}",
+            PrefixUnaryExpressionSyntax pre => $"{RejectRegisterFieldMutation(pre.Operand, pre.OperatorToken)}{pre.OperatorToken.Text}{TranslateExpression(pre.Operand)}",
             // the null-suppression operator is a C#-side annotation only
             PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression)
                 => TranslateExpression(post.Operand),
-            PostfixUnaryExpressionSyntax post => $"{TranslateExpression(post.Operand)}{post.OperatorToken.Text}",
+            PostfixUnaryExpressionSyntax post => $"{RejectRegisterFieldMutation(post.Operand, post.OperatorToken)}{TranslateExpression(post.Operand)}{post.OperatorToken.Text}",
             ParenthesizedExpressionSyntax paren => $"({TranslateExpression(paren.Expression)})",
             MemberAccessExpressionSyntax access => TranslateMemberAccess(access),
             InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
@@ -479,10 +516,17 @@ class CppCodeGenerator
     }
 
     // C# long/ulong are always 64-bit; C++ long is 32-bit on the MCU targets,
-    // so an L suffix must become LL.
+    // so an L suffix must become LL. C# digit separators (_) are not valid C++,
+    // and the d/m real suffixes have no C++ spelling.
     private static string TranslateNumericLiteral(SyntaxToken token)
     {
-        var text = token.Text;
+        var text = token.Text.Replace("_", "");   // 1_000 / 0b1111_0000 -> C++ has no separators
+        // C#-only real suffixes: decimal has no C++ type; double is the default, so
+        // its suffix is simply dropped (an `f` float suffix is valid C++, kept).
+        if (text.EndsWith("m", StringComparison.OrdinalIgnoreCase))
+            throw new TranspileException($"decimal literal '{token.Text}' has no C++ equivalent");
+        if (text.EndsWith("d", StringComparison.OrdinalIgnoreCase) && !text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            text = text[..^1];
         if (text.EndsWith("UL", StringComparison.OrdinalIgnoreCase)
             && !text.EndsWith("LU", StringComparison.OrdinalIgnoreCase))
             return text[..^2] + "ULL";
@@ -538,11 +582,11 @@ class CppCodeGenerator
                     _ => null,
                 });
 
-            // return: the enclosing method's declared return type
+            // return: the enclosing member's declared return type (a method, a
+            // property/indexer accessor, or a local function - not the outer method).
             case ReturnStatementSyntax:
             case ArrowExpressionClauseSyntax:
-                return t.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault()
-                    ?.ReturnType is NullableTypeSyntax;
+                return EnclosingReturnType(t) is NullableTypeSyntax;
 
             // initializer: the declared type of the local
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
@@ -551,6 +595,23 @@ class CppCodeGenerator
             default:
                 return false;
         }
+    }
+
+    // The declared return type of the member a node returns from: a method, a
+    // property/indexer accessor (the property's type), or a local function. Stops at
+    // lambda boundaries (their return type is inferred, so pointer-ness is unknown).
+    private static TypeSyntax? EnclosingReturnType(SyntaxNode n)
+    {
+        foreach (var a in n.Ancestors())
+            switch (a)
+            {
+                case AnonymousFunctionExpressionSyntax: return null;
+                case LocalFunctionStatementSyntax lf: return lf.ReturnType;
+                case MethodDeclarationSyntax m: return m.ReturnType;
+                case PropertyDeclarationSyntax p: return p.Type;
+                case IndexerDeclarationSyntax ix: return ix.Type;
+            }
+        return null;
     }
 
     // A field emitted as a C-style array (`T x[]`): an array-typed field with an
@@ -637,6 +698,20 @@ class CppCodeGenerator
             return $"{target}({target}() {op} {rhs})";
         }
         return $"{TranslateExpression(assign.Left)} {assign.OperatorToken.Text} {TranslateExpression(assign.Right)}";
+    }
+
+    // ++/-- on a register field would translate through the masked-read path to an
+    // increment of an rvalue; the register RMW must be explicit (reg = reg with {...}).
+    // Returns "" for anything else (so it composes into the operator rendering).
+    private string RejectRegisterFieldMutation(ExpressionSyntax operand, SyntaxToken op)
+    {
+        if ((op.IsKind(SyntaxKind.PlusPlusToken) || op.IsKind(SyntaxKind.MinusMinusToken))
+            && operand is MemberAccessExpressionSyntax ma
+            && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(ma.Expression).Type) is not null)
+            throw new TranspileException(
+                $"'{op.Text}' on register field '{ma.Name}' at {operand.GetLocation().GetLineSpan()}"
+                + " - RMW the whole register explicitly: reg = reg with { ... }");
+        return "";
     }
 
     // The setter/getter reference for a property, without the call parentheses.
@@ -781,6 +856,10 @@ class CppCodeGenerator
 
     protected string TranslateInvocation(InvocationExpressionSyntax invocation)
     {
+        // nameof(x) is a compile-time constant string, not a call.
+        if (invocation.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" }
+            && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
+            return $"\"{nm}\"";
         var args = TranslateArguments(invocation);
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)

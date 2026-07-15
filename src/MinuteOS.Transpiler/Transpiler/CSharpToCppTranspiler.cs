@@ -20,20 +20,16 @@ public partial class CSharpToCppTranspiler
                 "SplitAsyncStates requires a cont-resuming runtime - point AsyncRuntimeInclude "
                 + "(--async-include) at one (e.g. kernel2/async_transpiled.h); the default 1.x "
                 + "runtime resumes through spec->resume, which split mode does not emit");
-        _options = options;
+        // Options are snapshotted at construction over a PRIVATE deep copy of the
+        // TypeMap: the caller's map is never mutated (it may be shared or reused),
+        // and later mutations to the caller's options are consistently not seen.
+        var map = options.TypeMap.Clone();
         // The ABI-type include mappings (async_res_t/mono_t/AsyncFrame) follow the
-        // chosen async ABI header - a C#-first tree supplies its own floor. The
-        // remap is applied to the transpiler's own view only: the caller's TypeMap
-        // stays untouched (it may be shared or reused with different options).
-        if (options.AsyncAbiInclude != "kernel/async.h"
-            && options.TypeMap.Includes.Any(kv => kv.Value == "kernel/async.h"))
-        {
-            var map = options.TypeMap.Clone();
-            foreach (var key in map.Includes
-                         .Where(kv => kv.Value == "kernel/async.h").Select(kv => kv.Key).ToList())
-                map.Includes[key] = options.AsyncAbiInclude;
-            _options = options with { TypeMap = map };
-        }
+        // chosen async ABI header - a C#-first tree supplies its own floor.
+        foreach (var key in map.Includes
+                     .Where(kv => kv.Value == "kernel/async.h").Select(kv => kv.Key).ToList())
+            map.Includes[key] = options.AsyncAbiInclude;
+        _options = options with { TypeMap = map };
     }
 
     /// <summary>Single-file convenience used mainly by tests. Returns the file's own
@@ -341,7 +337,7 @@ public partial class CSharpToCppTranspiler
 
             if (!_options.HeaderOnly)
             {
-                var implGen = new CppImplementationGenerator(_options, typeMapper, model);
+                var implGen = new CppImplementationGenerator(_options, typeMapper, model) { SourceHeaders = sourceHeaders };
                 var implContent = implGen.Generate(root, baseName, headerPath);
                 if (!string.IsNullOrWhiteSpace(implContent))
                 {

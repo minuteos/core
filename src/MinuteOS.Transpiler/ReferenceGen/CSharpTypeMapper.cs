@@ -149,16 +149,15 @@ public class CSharpTypeMapper
             }
         }
 
-        // Check named reverse mappings
+        // Resolution order: an explicit named reverse mapping wins over the standard
+        // typedef table, which wins over the built-in primitive keywords.
         var namedMapping = _map.FindNamedCppToCs(name);
         if (namedMapping != null)
             return namedMapping.CSharp;
 
-        // Standard typedefs
         if (s_stdTypedefs.TryGetValue(name, out var mapped))
             return mapped;
 
-        // C++ primitive keywords
         return name switch
         {
             "bool" => "bool",

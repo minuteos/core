@@ -158,20 +158,6 @@ static class MemberMarkers
         return null;
     }
 
-    /// <summary>[Peripheral(name, base)] on a value class: the accessor macro name and
-    /// the base-address expression for the CM_PERIPHERAL emission, or null.</summary>
-    public static (string Name, string Base)? Peripheral(MemberDeclarationSyntax member, SemanticModel model)
-    {
-        foreach (var list in member.AttributeLists)
-            foreach (var attr in list.Attributes)
-                if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.PeripheralAttribute"
-                    && attr.ArgumentList?.Arguments is [{ } a0, { } a1]
-                    && model.GetConstantValue(a0.Expression).Value is string name
-                    && model.GetConstantValue(a1.Expression).Value is string @base)
-                    return (name, @base);
-        return null;
-    }
-
     /// <summary>Every [Peripheral(name, base)] on a member, in source order - an
     /// indexed peripheral (I2C1/I2C2/…) declares one per numbered instance.</summary>
     public static IEnumerable<(string Name, string Base)> Peripherals(MemberDeclarationSyntax member, SemanticModel model)

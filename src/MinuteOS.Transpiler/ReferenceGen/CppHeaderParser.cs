@@ -111,9 +111,11 @@ public class CppHeaderParser
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Fallback: common Linux paths
+            // The probe failed (clang++ missing, PATH, timeout); leave a trail before
+            // falling back to hardcoded paths so a wrong include dir is diagnosable.
+            _logger.LogWarning(ex, "clang++ include-path probe failed; using fallback system include paths");
             var fallbackPaths = new[]
             {
                 "/usr/include",
