@@ -381,6 +381,9 @@ class CppImplementationGenerator : CppCodeGenerator
         _asyncSelf = null;
         _inFreeFunction = false;
 
+        // synthesized decomposition temps (awaits inside expressions) join the frame
+        frameDecls.AddRange(_exprTempDecls);
+
         _inAsync = false;
         _bareTaskMethod = false;
 
@@ -788,6 +791,8 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         _stateBodies = new();
         _loops.Clear();
+        _exprTempDecls.Clear();
+        _exprTempN = 0;
         SwitchTo(NewState());   // state 0
 
         // Used parameters are snapshotted into the frame by the entry, not here, so
@@ -871,6 +876,7 @@ class CppImplementationGenerator : CppCodeGenerator
             case ReturnStatementSyntax { Expression: AwaitExpressionSyntax } r: EmitReturnExpr(r.Expression!); return;
             default:
                 if (GetAwaitShape(stmt) != null) { EmitAwait(stmt); return; }
+                if (TryEmitDecomposedStatement(stmt)) return;
                 throw new TranspileException(
                     $"await in this position is not supported by the frame lowering at {stmt.GetLocation().GetLineSpan()}");
         }
@@ -917,8 +923,12 @@ class CppImplementationGenerator : CppCodeGenerator
 
         if (!TryEmitConditionAwait(stmt.Condition, thenEntry, elseEntry >= 0 ? elseEntry : join))
         {
-            GuardNoAwaitInExpr(stmt.Condition);
-            if (_planning) RecordRefs(stmt.Condition, _curState);
+            if (ExprContainsAwait(stmt.Condition))
+            {
+                var c = Decompose(stmt.Condition, awaitsFollow: false);
+                if (!_planning) Close($"if (({c})) {{ __state = {thenEntry}; }} else {{ __state = {(elseEntry >= 0 ? elseEntry : join)}; }} continue;");
+            }
+            else if (_planning) { RecordRefs(stmt.Condition, _curState); }
             else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {thenEntry}; }} else {{ __state = {(elseEntry >= 0 ? elseEntry : join)}; }} continue;");
         }
 
@@ -944,8 +954,12 @@ class CppImplementationGenerator : CppCodeGenerator
         SwitchTo(header);
         if (!TryEmitConditionAwait(stmt.Condition, body, after))
         {
-            GuardNoAwaitInExpr(stmt.Condition);
-            if (_planning) RecordRefs(stmt.Condition, _curState);
+            if (ExprContainsAwait(stmt.Condition))
+            {
+                var c = Decompose(stmt.Condition, awaitsFollow: false);
+                if (!_planning) Close($"if (({c})) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+            }
+            else if (_planning) { RecordRefs(stmt.Condition, _curState); }
             else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
         }
 
@@ -973,8 +987,12 @@ class CppImplementationGenerator : CppCodeGenerator
         SwitchTo(footer);
         if (!TryEmitConditionAwait(stmt.Condition, body, after))
         {
-            GuardNoAwaitInExpr(stmt.Condition);
-            if (_planning) RecordRefs(stmt.Condition, _curState);
+            if (ExprContainsAwait(stmt.Condition))
+            {
+                var c = Decompose(stmt.Condition, awaitsFollow: false);
+                if (!_planning) Close($"if (({c})) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+            }
+            else if (_planning) { RecordRefs(stmt.Condition, _curState); }
             else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
         }
 
@@ -994,8 +1012,12 @@ class CppImplementationGenerator : CppCodeGenerator
         SwitchTo(header);
         if (stmt.Condition == null || !TryEmitConditionAwait(stmt.Condition, body, after))
         {
-            if (stmt.Condition != null) GuardNoAwaitInExpr(stmt.Condition);
-            if (_planning) { if (stmt.Condition != null) RecordRefs(stmt.Condition, _curState); }
+            if (stmt.Condition != null && ExprContainsAwait(stmt.Condition))
+            {
+                var c = Decompose(stmt.Condition, awaitsFollow: false);
+                if (!_planning) Close($"if (({c})) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+            }
+            else if (_planning) { if (stmt.Condition != null) RecordRefs(stmt.Condition, _curState); }
             else
             {
                 var cond = stmt.Condition != null ? TranslateExpression(stmt.Condition) : "true";
@@ -1043,7 +1065,7 @@ class CppImplementationGenerator : CppCodeGenerator
         EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal);
     }
 
-    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null)
+    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeRaw = null)
     {
         // A suspend intrinsic (Delay/Sleep/Yield) lowers to a direct scheduler suspend,
         // not a child call. These are void (Task), so always the discard form.
@@ -1077,7 +1099,7 @@ class CppImplementationGenerator : CppCodeGenerator
             ? ", " + string.Join(", ", TranslateArguments(inv))
             : "";
         string? store = kind == AwaitKind.Assign
-            ? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!))
+            ? (storeRaw ?? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!)))
             : null;
 
         if (asyncOnce)
@@ -1193,6 +1215,180 @@ class CppImplementationGenerator : CppCodeGenerator
         if (m.IsAsync) return true;
         return m.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax decl
             && AsyncClassifier.IsAsync(decl, _model.Compilation.GetSemanticModel(decl.SyntaxTree));
+    }
+
+    // ===== General await-expression decomposition =====
+    // Any expression containing awaits lowers to a state sequence: awaits hoist
+    // into synthesized frame temps (they live across suspensions by definition),
+    // C#'s left-to-right evaluation is preserved by hoisting await-free operands
+    // that precede a later await, and the short-circuit operators become control
+    // flow - `a || b` / `a && b` / `c ? x : y` evaluate their right side in a
+    // separate state only when the left side does not decide. Both emission modes
+    // share this: the temps are ordinary frame slots and the branches are the
+    // standard transition strings.
+    private readonly List<string> _exprTempDecls = new();
+    private int _exprTempN;
+
+    private string NewExprTemp(ExpressionSyntax e)
+    {
+        var name = $"__x{_exprTempN++}";
+        if (_exprTempDecls.Count < _exprTempN)
+        {
+            var t = _model.GetTypeInfo(e).Type;
+            var cpp = t == null || t.SpecialType == SpecialType.System_Boolean ? "bool"
+                : _typeMapper.MapType(t);
+            _exprTempDecls.Add($"{cpp} {name}");
+        }
+        return $"f.{name}";
+    }
+
+    private static bool ExprContainsAwait(ExpressionSyntax e)
+        => e.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any();
+
+    private void EmitD(string line) { if (!_planning) Emit(line); }
+
+    //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
+    //! rendered pure leaves). `awaitsFollow`: a later await exists in the enclosing
+    //! decomposition, so an await-free operand must be hoisted to preserve its
+    //! pre-suspension value and C#'s left-to-right side-effect order.
+    private string Decompose(ExpressionSyntax e, bool awaitsFollow)
+    {
+        if (!ExprContainsAwait(e))
+        {
+            if (_planning) { RecordRefs(e, _curState); if (!awaitsFollow) return ""; }
+            if (!awaitsFollow) return _planning ? "" : $"({TranslateExpression(e)})";
+            var t0 = NewExprTemp(e);
+            EmitD($"{t0} = {(_planning ? "" : TranslateExpression(e))};");
+            return t0;
+        }
+
+        switch (e)
+        {
+            case ParenthesizedExpressionSyntax par:
+                return Decompose(par.Expression, awaitsFollow);
+
+            case AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv }:
+            {
+                var tmp = NewExprTemp(e);
+                EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeRaw: tmp);
+                return tmp;
+            }
+
+            case PrefixUnaryExpressionSyntax pre:
+                return $"{pre.OperatorToken.Text}({Decompose(pre.Operand, awaitsFollow)})";
+
+            case CastExpressionSyntax cast:
+                return $"({MapType(cast.Type)})({Decompose(cast.Expression, awaitsFollow)})";
+
+            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
+                                              || bin.IsKind(SyntaxKind.LogicalOrExpression):
+            {
+                bool isAnd = bin.IsKind(SyntaxKind.LogicalAndExpression);
+                var tmp = NewExprTemp(bin);
+                int rightState = NewState(), done = NewState();
+                var l = Decompose(bin.Left, awaitsFollow: false);
+                EmitD($"{tmp} = ({l});");
+                // && evaluates the right side only when the left is true; || only when false
+                if (!_planning)
+                    Close(isAnd
+                        ? $"if ({tmp}) {{ __state = {rightState}; }} else {{ __state = {done}; }} continue;"
+                        : $"if ({tmp}) {{ __state = {done}; }} else {{ __state = {rightState}; }} continue;");
+                SwitchTo(rightState);
+                var r = Decompose(bin.Right, awaitsFollow: false);
+                EmitD($"{tmp} = ({r});");
+                if (!_planning) Close($"__state = {done}; continue;");
+                SwitchTo(done);
+                return tmp;
+            }
+
+            case ConditionalExpressionSyntax cond:
+            {
+                var tmp = NewExprTemp(cond);
+                int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
+                var c = Decompose(cond.Condition, awaitsFollow: false);
+                if (!_planning)
+                    Close($"if (({c})) {{ __state = {whenTrue}; }} else {{ __state = {whenFalse}; }} continue;");
+                SwitchTo(whenTrue);
+                EmitD($"{tmp} = ({Decompose(cond.WhenTrue, awaitsFollow: false)});");
+                if (!_planning) Close($"__state = {done}; continue;");
+                SwitchTo(whenFalse);
+                EmitD($"{tmp} = ({Decompose(cond.WhenFalse, awaitsFollow: false)});");
+                if (!_planning) Close($"__state = {done}; continue;");
+                SwitchTo(done);
+                return tmp;
+            }
+
+            case BinaryExpressionSyntax bin:
+            {
+                var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
+                var r = Decompose(bin.Right, awaitsFollow);
+                return $"{l} {bin.OperatorToken.Text} {r}";
+            }
+
+            case InvocationExpressionSyntax call when !_planning || true:
+            {
+                // a sync call with awaits among its arguments: hoist each argument
+                var parts = new List<string>();
+                var args = call.ArgumentList.Arguments;
+                for (int i = 0; i < args.Count; i++)
+                {
+                    bool later = awaitsFollow || args.Skip(i + 1).Any(a => ExprContainsAwait(a.Expression));
+                    parts.Add(Decompose(args[i].Expression, later));
+                }
+                var callee = _planning ? "" : TranslateExpression(call.Expression);
+                return $"{callee}({string.Join(", ", parts)})";
+            }
+
+            default:
+                throw new TranspileException(
+                    $"await inside a {e.Kind()} is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
+        }
+    }
+
+    //! Statement forms whose expressions need general decomposition (multiple/nested
+    //! awaits). The single-await shapes stay on the optimized store/branch paths.
+    private bool TryEmitDecomposedStatement(StatementSyntax stmt)
+    {
+        switch (stmt)
+        {
+            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
+                when asg.OperatorToken.IsKind(SyntaxKind.SimpleAssignmentExpression) || asg.OperatorToken.Text == "=":
+                if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol)
+                    return false;
+                {
+                    var v = Decompose(asg.Right, awaitsFollow: false);
+                    if (_planning) RecordRefs(asg.Left, _curState);
+                    EmitD($"{(_planning ? "" : TranslateExpression(asg.Left))} = {v};");
+                }
+                return true;
+
+            case ExpressionStatementSyntax es:
+            {
+                var v = Decompose(es.Expression, awaitsFollow: false);
+                EmitD($"{v};");
+                return true;
+            }
+
+            case LocalDeclarationStatementSyntax { Declaration.Variables: [{ Initializer: { } init } vd] } ld:
+            {
+                var v = Decompose(init.Value, awaitsFollow: false);
+                var sym = _model.GetDeclaredSymbol(vd);
+                if (_planning) { if (sym != null) Add(sym, _curState); return true; }
+                bool framed = sym != null && _frameLocals.Contains(sym);
+                if (framed) Emit($"f.{Slot(sym!)} = {v};");
+                else Emit($"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text} = {v};");
+                return true;
+            }
+
+            case ReturnStatementSyntax { Expression: { } re }:
+            {
+                var v = Decompose(re, awaitsFollow: false);
+                if (!_planning) Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
+                _closed = true;
+                return true;
+            }
+        }
+        return false;
     }
 
     // Branch: the awaited value is consumed directly as a branch between two states

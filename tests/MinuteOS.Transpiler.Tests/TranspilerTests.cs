@@ -2154,6 +2154,38 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_AwaitExpressionDecomposition_ShortCircuitBecomesStates()
+    {
+        // Multiple awaits inside one expression: awaits hoist into synthesized frame
+        // temps (__xN), comparisons combine the temps, and ||/&& lower to branch
+        // states so the right side's awaits run only when the left doesn't decide.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                uint n;
+                async Task<uint> X() { await Async.DelayTicks(1); return 1; }
+                async Task<uint> Y() { await Async.DelayTicks(1); return 2; }
+                async Task<bool> Z() { await Async.DelayTicks(1); return true; }
+                async Task<bool> Q() { await Async.DelayTicks(1); return false; }
+                public async Task M()
+                {
+                    for (; await X() < await Y() || await Z() && await Q(); ) { n += 1; }
+                    uint v = await X() + await Y();
+                    n = v;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("__x", cpp);                                   // synthesized frame temps
+        Assert.Matches(@"f\.__x\d+ = \(f\.__x\d+ < f\.__x\d+\);", cpp); // comparison over hoisted awaits
+        Assert.Matches(@"= f\.__x\d+ \+ f\.__x\d+;", cpp);          // arithmetic form too
+        // the || branch: left result true skips the right side's states entirely
+        Assert.Matches(@"if \(f\.__x\d+\) \{ __state = \d+; \} else \{ __state = \d+; \} continue;", cpp);
+    }
+
+    [Fact]
     public void Transpile_SplitAsyncStates_StatesAreFrameFunctions()
     {
         // --split-async-states: each state is a static member of the (befriended)
