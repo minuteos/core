@@ -16,6 +16,7 @@ class CppHeaderGenerator
     private readonly StringBuilder _body = new();
     private readonly HashSet<string> _includes = new();
     private int _indent;
+    private string _currentAccess = "public";   // section being emitted (plumbing decls restore it)
     private bool _inGenericType;   // emitting a class template: members are header-inline
     private string _outerClasses = "";   // qualification for nested types (Pipe::Iterator)
 
@@ -301,7 +302,7 @@ class CppHeaderGenerator
         {
             WriteLine("public:");
             _indent++;
-            foreach (var (m, model) in publicMembers) { UseModel(model); GenerateClassMember(m, qualifiedName); }
+            foreach (var (m, model) in publicMembers) { UseModel(model); _currentAccess = "public"; GenerateClassMember(m, qualifiedName); }
             UseModel(_fileModel);
             _indent--;
         }
@@ -316,7 +317,7 @@ class CppHeaderGenerator
             _body.AppendLine();
             WriteLine("private:");
             _indent++;
-            foreach (var (m, model) in privateMembers) { UseModel(model); GenerateClassMember(m, qualifiedName); }
+            foreach (var (m, model) in privateMembers) { UseModel(model); _currentAccess = "private"; GenerateClassMember(m, qualifiedName); }
             foreach (var (prop, model) in autoProps)
             {
                 UseModel(model);
@@ -843,9 +844,13 @@ class CppHeaderGenerator
                 }
                 else
                 {
+                    // the file-scope spec references the step - it must be public
+                    // even when the async method itself is private
                     var bodyPrefix = isStatic ? "static " : "";
+                    if (_currentAccess != "public") WriteLine("public:   // transpiler-internal resume plumbing");
                     WriteLine($"{bodyPrefix}async_res_t _{n}_body(AsyncFrame* __base, int __state);   // transpiler-internal");
                     WriteLine($"static async_res_t _{n}_step(AsyncFrame* __base);   // transpiler-internal");
+                    if (_currentAccess != "public") WriteLine($"{_currentAccess}:");
                 }
             }
         }
