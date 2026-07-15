@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -430,12 +432,6 @@ class CppImplementationGenerator : CppCodeGenerator
         // overlap share one frame slot.
         var frameDecls = ComputeFrameSlots(method);
 
-        // The reachable states, from the structural CFG (state 0 is the entry). Split
-        // mode keeps a referenced-but-empty state as an unreachable stub; captured now
-        // because the re-emit pass runs with recording off, clearing _succ.
-        var referenced = new HashSet<int> { 0 };
-        foreach (var e in _succ) referenced.UnionWith(e);
-
         // Pass 2b - re-emit with the assigned (possibly shared) slot names.
         BuildStates(method);
         _stateSink = null;
@@ -456,7 +452,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         if (_options.SplitAsyncStates)
         {
-            WriteSplitStates(className, method, frameType, isStatic, selfDecl, extra, referenced);
+            WriteSplitStates(className, method, frameType, isStatic, selfDecl, extra);
             _packedReturnType = null;
             return;
         }
@@ -538,17 +534,83 @@ class CppImplementationGenerator : CppCodeGenerator
     // macros), transitions are tail calls, and there is no step thunk and no spec
     // resume - the runtime resumes straight through cont. The frame struct lives in
     // the global namespace (uniquely named) so the class can befriend it, which
-    // keeps private-member access working from the static state bodies. The tail-call
-    // shape is emitted directly by the transition helpers (Trans/CondTrans/ContRef),
-    // so there is no post-hoc line rewriting.
+    // keeps private-member access working from the static state bodies.
+    private static readonly Regex _reSplitCondTrans = new(
+        @"^(\s*)if \((.*)\) \{ __state = (\d+); \} else \{ __state = (\d+); \} continue;( \})?$",
+        RegexOptions.Compiled);
+    private static readonly Regex _reSplitTrans = new(
+        @"^(\s*)(\{ )?__state = (\d+); continue;( \})?$", RegexOptions.Compiled);
+    private static readonly Regex _reSplitCont = new(
+        @"(?<=\.cont = )\(contptr_t\)\(intptr_t\)(\d+)", RegexOptions.Compiled);
+
+    // Replaces the contents of string/char literals with spaces (length-preserving),
+    // so textual scrapes and rewrites over emitted lines cannot match inside user
+    // literals. Escapes are consumed so an escaped quote does not end the literal.
+    private static string MaskStrings(string line)
+    {
+        if (line.IndexOf('"') < 0 && line.IndexOf('\'') < 0) return line;
+        var chars = line.ToCharArray();
+        char quote = '\0';
+        for (int i = 0; i < chars.Length; i++)
+        {
+            char c = chars[i];
+            if (quote == '\0') { if (c is '"' or '\'') quote = c; }
+            else if (c == '\\') { chars[i] = ' '; if (i + 1 < chars.Length) chars[++i] = ' '; }
+            else if (c == quote) quote = '\0';
+            else chars[i] = ' ';
+        }
+        return new string(chars);
+    }
+
+    // Matches against the masked line, replaces in the real one (masking is
+    // length-preserving, so indices coincide; a match outside literals is
+    // byte-identical in both).
+    private static string ReplaceOutsideStrings(string line, Regex re, MatchEvaluator ev)
+    {
+        var masked = MaskStrings(line);
+        if (ReferenceEquals(masked, line)) return re.Replace(line, ev);
+        var sb = new StringBuilder();
+        int pos = 0;
+        foreach (Match m in re.Matches(masked))
+        {
+            sb.Append(line, pos, m.Index - pos);
+            sb.Append(ev(m));
+            pos = m.Index + m.Length;
+        }
+        return sb.Append(line, pos, line.Length - pos).ToString();
+    }
+
+    // The state builder's transition strings are stable (the slot-coloring CFG
+    // scraper reads them); split mode rewrites them at write time only.
+    private static string RewriteSplitLine(string line)
+    {
+        var m = _reSplitCondTrans.Match(line);
+        if (m.Success)
+            return $"{m.Groups[1].Value}if ({m.Groups[2].Value}) {{ return s{m.Groups[3].Value}(__base); }} else {{ return s{m.Groups[4].Value}(__base); }}{m.Groups[5].Value}";
+        m = _reSplitTrans.Match(line);
+        if (m.Success)
+        {
+            // break/continue transitions arrive brace-wrapped: { __state = N; continue; }
+            var open = m.Groups[2].Success ? "{ " : "";
+            var close = m.Groups[4].Success ? " }" : "";
+            return $"{m.Groups[1].Value}{open}return s{m.Groups[3].Value}(__base);{close}";
+        }
+        return ReplaceOutsideStrings(line, _reSplitCont, mc => $"(contptr_t)&s{mc.Groups[1].Value}");
+    }
 
     private void WriteSplitStates(string className, MethodDeclarationSyntax method,
-        string frameType, bool isStatic, string selfDecl, string extra, HashSet<int> referenced)
+        string frameType, bool isStatic, string selfDecl, string extra)
     {
         var name = method.Identifier.Text;
-        // The state bodies are already tail-call form (Trans/CondTrans/ContRef emit
-        // split transitions directly in split mode), so no line rewrite is needed.
-        var states = _stateBodies;
+        var states = _stateBodies.Select(lines => lines.Select(RewriteSplitLine).ToList()).ToList();
+
+        // states referenced by a rewritten transition/cont (state 0 is the entry)
+        var referenced = new HashSet<int> { 0 };
+        foreach (var lines in states)
+            foreach (var line in lines)
+                foreach (Match m in
+                         Regex.Matches(MaskStrings(line), @"(?:return s|\(contptr_t\)&s)(\d+)"))
+                    referenced.Add(int.Parse(m.Groups[1].Value));
 
         // frame struct: global namespace (befriended by the class), states as statics
         WriteLine($"struct {frameType}");
@@ -954,24 +1016,12 @@ class CppImplementationGenerator : CppCodeGenerator
     private void Emit(string line) => SinkAdd(line);
     private void Close(string line) { SinkAdd(line); _closed = true; }
 
-    // Transitions are emitted in the shape the active mode needs: switch mode sets
-    // `__state` and re-loops; split mode tail-calls the target state function. The
-    // structural edge is the same either way, so there is no post-hoc text rewrite.
-    private string Trans(int t)
-        => _options.SplitAsyncStates ? $"return s{t}(__base);" : $"__state = {t}; continue;";
-    private string CondTrans(string cond, int t, int f)
-        => _options.SplitAsyncStates
-            ? $"if ({cond}) {{ return s{t}(__base); }} else {{ return s{f}(__base); }}"
-            : $"if ({cond}) {{ __state = {t}; }} else {{ __state = {f}; }} continue;";
-    private string ContRef(int t)
-        => _options.SplitAsyncStates ? $"(contptr_t)&s{t}" : $"(contptr_t)(intptr_t){t}";
-
     // An unconditional transition to `target`: records the structural successor edge
-    // and closes the state with the mode-appropriate transition.
+    // and closes the state with the goto the switch/split emitters recognise.
     private void Goto(int target)
     {
         RecordEdge(target);
-        Close(Trans(target));
+        Close($"__state = {target}; continue;");
     }
 
     private void EmitStmts(IEnumerable<StatementSyntax> stmts)
@@ -1145,7 +1195,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (stmt.Condition != null)
             EmitConditionBranch(stmt.Condition, body, after);
         else if (!_planning)
-        { RecordEdge(body); RecordEdge(after); Close(CondTrans("true", body, after)); }
+        { RecordEdge(body); RecordEdge(after); Close($"if (true) {{ __state = {body}; }} else {{ __state = {after}; }} continue;"); }
 
         SwitchTo(body);
         _loops.Push((after, inc));
@@ -1279,7 +1329,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var close = brace ? " }" : "";
         if (kind == AwaitKind.Return) { Close(Complete(value) + close); return; }
-        if (kind == AwaitKind.Branch) { RecordEdge(branch!.Value.T); RecordEdge(branch.Value.F); Close(CondTrans(value, branch.Value.T, branch.Value.F) + close); return; }
+        if (kind == AwaitKind.Branch) { RecordEdge(branch!.Value.T); RecordEdge(branch.Value.F); Close($"if ({value}) {{ __state = {branch.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;{close}"); return; }
         if (store != null)
         {
             // The awaited value flows into the target; a simple `=` kills the slot.
@@ -1300,7 +1350,7 @@ class CppImplementationGenerator : CppCodeGenerator
         RecordEdge(resume);
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return {suspend}; }}");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return {suspend}; }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
@@ -1321,7 +1371,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         RecordEdge(resume);
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
@@ -1341,7 +1391,7 @@ class CppImplementationGenerator : CppCodeGenerator
         RecordEdge(resume);
         Emit($"{{ __async_res_t __r {{ {callee}(&f.__async.callee{args}) }};");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
     }
 
@@ -1362,7 +1412,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         EmitLineDirective(inv);
         RecordEdge(after);
-        Emit($"f.__async.cont = {ContRef(after)}; f.__suspended = true;");
+        Emit($"f.__async.cont = (contptr_t)(intptr_t){after}; f.__suspended = true;");
         Close($"return _drSuspend(&f.__async, _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{kind}));");
         SwitchTo(after);
     }
@@ -1506,7 +1556,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 // && evaluates the right side only when the left is true; || only when false
                 RecordEdge(rightState); RecordEdge(done);
                 if (!_planning)
-                    Close(isAnd ? CondTrans(tmp, rightState, done) : CondTrans(tmp, done, rightState));
+                    Close(isAnd
+                        ? $"if ({tmp}) {{ __state = {rightState}; }} else {{ __state = {done}; }} continue;"
+                        : $"if ({tmp}) {{ __state = {done}; }} else {{ __state = {rightState}; }} continue;");
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
                 AssignLive(tmp, $"({r})");
@@ -1523,7 +1575,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 var c = Decompose(cond.Condition, awaitsFollow: false);
                 RecordEdge(whenTrue); RecordEdge(whenFalse);
                 if (!_planning)
-                    Close(CondTrans($"({c})", whenTrue, whenFalse));
+                    Close($"if (({c})) {{ __state = {whenTrue}; }} else {{ __state = {whenFalse}; }} continue;");
                 SwitchTo(whenTrue);
                 AssignLive(tmp, $"({Decompose(cond.WhenTrue, awaitsFollow: false)})");
                 RecordEdge(done);
@@ -1637,10 +1689,10 @@ class CppImplementationGenerator : CppCodeGenerator
         if (ExprContainsAwait(cond))
         {
             var c = Decompose(cond, awaitsFollow: false);
-            if (!_planning) Close(CondTrans($"({c})", trueState, falseState));
+            if (!_planning) Close($"if (({c})) {{ __state = {trueState}; }} else {{ __state = {falseState}; }} continue;");
         }
         else if (_planning) RecordRefs(cond, _curState);
-        else Close(CondTrans(TranslateExpression(cond), trueState, falseState));
+        else Close($"if ({TranslateExpression(cond)}) {{ __state = {trueState}; }} else {{ __state = {falseState}; }} continue;");
     }
 
     //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the
@@ -1943,7 +1995,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateBreak(BreakStatementSyntax stmt)
     {
         if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-        { RecordEdge(_loops.Peek().brk); WriteLine($"{{ {Trans(_loops.Peek().brk)} }}"); }
+        { RecordEdge(_loops.Peek().brk); WriteLine($"{{ __state = {_loops.Peek().brk}; continue; }}"); }
         else
             base.GenerateBreak(stmt);
     }
@@ -1951,7 +2003,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateContinue(ContinueStatementSyntax stmt)
     {
         if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-        { RecordEdge(_loops.Peek().cont); WriteLine($"{{ {Trans(_loops.Peek().cont)} }}"); }
+        { RecordEdge(_loops.Peek().cont); WriteLine($"{{ __state = {_loops.Peek().cont}; continue; }}"); }
         else
             base.GenerateContinue(stmt);
     }
