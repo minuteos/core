@@ -30,6 +30,9 @@ class TranspileCommand
     [Option("--ref", "-r", Description = "Reference assembly (.dll) to resolve against, e.g. the generated minuteOS reference")]
     public string[]? References { get; set; }
 
+    [Option("--base-include", Description = "Base header every generated header includes first (default base/base.h)")]
+    public string? BaseInclude { get; set; }
+
     [Option("--async-include", Description = "Header emitted async code includes for the direct-resume runtime (default kernel/async_transpiled.h)")]
     public string? AsyncInclude { get; set; }
 
@@ -98,7 +101,8 @@ class TranspileCommand
             ReferencePaths = references,
             SplitAsyncStates = SplitAsyncStates,
         };
-        // the async-runtime include defaults live on the options type
+        // the base/async include defaults live on the options type
+        if (BaseInclude != null) options.BaseInclude = BaseInclude;
         if (AsyncInclude != null) options.AsyncRuntimeInclude = AsyncInclude;
         if (AsyncAbiInclude != null) options.AsyncAbiInclude = AsyncAbiInclude;
         var transpiler = new CSharpToCppTranspiler(options);

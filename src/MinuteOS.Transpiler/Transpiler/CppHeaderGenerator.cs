@@ -98,7 +98,7 @@ class CppHeaderGenerator
         _header.Clear();
         _body.Clear();
         _includes.Clear();
-        _includes.Add("base/base.h");
+        _includes.Add(_options.BaseInclude);
 
         // Global-namespace files (the hardware ports) skip GenerateNamespace, so
         // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
