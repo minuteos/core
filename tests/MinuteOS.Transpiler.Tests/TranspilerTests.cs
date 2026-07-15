@@ -2187,6 +2187,11 @@ public class TranspilerTests
         Assert.Matches(@"= f\.\w*__x\d+ \+ \(unsigned\)f\.__async\.waitResult\.u\.value;", cpp);
         // the || branch: left result true skips the right side's states entirely
         Assert.Matches(@"if \(f\.\w*__x\d+\) \{ __state = \d+; \} else \{ __state = \d+; \} continue;", cpp);
+        // The `||` result temp is branched on (the loop condition) AND assigned from
+        // the `&&` result temp, so the two must not share a slot: a self-assignment
+        // `f.X = (f.X)` is the signature of a liveness analysis that missed the branch
+        // read and wrongly coalesced them.
+        Assert.DoesNotMatch(@"(f\.\w+) = \(\1\);", cpp);
     }
 
     [Fact]

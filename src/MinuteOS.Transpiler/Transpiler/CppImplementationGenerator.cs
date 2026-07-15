@@ -1442,8 +1442,15 @@ class CppImplementationGenerator : CppCodeGenerator
     // current state; the value flows as a bare string, so the read is recorded here.
     private string ReadTemp(string fExpr)
     {
-        if (_recording && fExpr.StartsWith("f.")) RecordRef(fExpr[2..], write: false);
+        RecordFRead(fExpr);
         return fExpr;
+    }
+
+    // Records the read of a framed target from its rendered `f.<slot>` form (a temp
+    // branched on or embedded directly, not rendered through TranslateIdentifier).
+    private void RecordFRead(string fExpr)
+    {
+        if (_recording && fExpr.StartsWith("f.")) RecordRef(fExpr[2..], write: false);
     }
 
     //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
@@ -1505,6 +1512,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 AssignLive(tmp, $"({l})");
                 // && evaluates the right side only when the left is true; || only when false
                 RecordEdge(rightState); RecordEdge(done);
+                RecordFRead(tmp);   // the short-circuit branches on the left result
                 if (!_planning)
                     Close(isAnd ? CondTrans(tmp, rightState, done) : CondTrans(tmp, done, rightState));
                 SwitchTo(rightState);
@@ -1513,7 +1521,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 RecordEdge(done);
                 if (!_planning) Goto(done);
                 SwitchTo(done);
-                return tmp;
+                return ReadTemp(tmp);
             }
 
             case ConditionalExpressionSyntax cond:
@@ -1533,7 +1541,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 RecordEdge(done);
                 if (!_planning) Goto(done);
                 SwitchTo(done);
-                return tmp;
+                return ReadTemp(tmp);
             }
 
             case BinaryExpressionSyntax bin:
