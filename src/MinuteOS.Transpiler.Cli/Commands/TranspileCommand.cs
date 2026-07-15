@@ -9,8 +9,8 @@ class TranspileCommand
 {
     private readonly ILogger<TranspileCommand> _logger;
 
-    [Argument("input", Description = "Input C# source file or directory")]
-    public string Input { get; set; } = ".";
+    [Argument("input", Description = "Input C# source files or directories; one whole-program compilation spans all of them")]
+    public string[] Inputs { get; set; } = ["."];
 
     [Option("--output-dir", "-d", Description = "Output directory for generated C++ files")]
     public string Output { get; set; } = "out";
@@ -46,31 +46,31 @@ class TranspileCommand
 
     public async Task<int> ExecuteAsync(CancellationToken cancellationToken)
     {
-        var inputPath = Path.GetFullPath(Input);
         var outputPath = Path.GetFullPath(Output);
 
-        if (!File.Exists(inputPath) && !Directory.Exists(inputPath))
+        IReadOnlyList<(string FullPath, string RelativePath)> files;
+        try
         {
-            _logger.LogError("Input path does not exist: {Path}", inputPath);
+            files = SourceRoots.Collect(Inputs);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or InvalidOperationException)
+        {
+            _logger.LogError("{Message}", ex.Message);
             return 1;
         }
 
-        var files = File.Exists(inputPath)
-            ? new[] { inputPath }
-            : Directory.GetFiles(inputPath, "*.cs", SearchOption.AllDirectories);
-
-        if (files.Length == 0)
+        if (files.Count == 0)
         {
-            _logger.LogWarning("No .cs files found in {Path}", inputPath);
+            _logger.LogWarning("No .cs files found in {Paths}", string.Join(", ", Inputs));
             return 1;
         }
 
         Directory.CreateDirectory(outputPath);
 
-        _logger.LogInformation("Transpiling {Count} file(s) to {Output}", files.Length, outputPath);
+        _logger.LogInformation("Transpiling {Count} file(s) to {Output}", files.Count, outputPath);
 
-        // Load config: project config (auto-discovered) -> CLI overrides
-        var config = ProjectConfig.FindAndLoad(inputPath);
+        // Load config: project config (auto-discovered from the first root) -> CLI overrides
+        var config = ProjectConfig.FindAndLoad(Path.GetFullPath(Inputs[0]));
         if (config != null)
             _logger.LogDebug("Using project config from minute-cs.yaml");
 
@@ -103,13 +103,11 @@ class TranspileCommand
         if (AsyncAbiInclude != null) options.AsyncAbiInclude = AsyncAbiInclude;
         var transpiler = new CSharpToCppTranspiler(options);
 
-        var inputRoot = Directory.Exists(inputPath) ? inputPath : Path.GetDirectoryName(inputPath)!;
-        var inputs = new List<SourceFile>(files.Length);
-        foreach (var file in files)
+        var inputs = new List<SourceFile>(files.Count);
+        foreach (var (fullPath, relativePath) in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var relativePath = Path.GetRelativePath(inputRoot, file);
-            var source = await File.ReadAllTextAsync(file, cancellationToken);
+            var source = await File.ReadAllTextAsync(fullPath, cancellationToken);
             inputs.Add(new SourceFile(relativePath, source));
         }
 
@@ -140,7 +138,7 @@ class TranspileCommand
             }
         }
 
-        _logger.LogInformation("Done. {Count} file(s) transpiled successfully.", files.Length);
+        _logger.LogInformation("Done. {Count} file(s) transpiled successfully.", files.Count);
         return 0;
     }
 }
