@@ -1269,6 +1269,22 @@ class CppImplementationGenerator : CppCodeGenerator
 
             case AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv }:
             {
+                // The final await of its consumption chain (nothing suspends between
+                // its resolution and its use) with a transpiled callee: the child has
+                // already written our waitResult on both the inline and resume paths,
+                // so the consumer reads it directly - no frame temp. (The "right
+                // operand" rule: only values live ACROSS a suspension earn a slot.)
+                // asyncOnce callees keep a temp - their inline-match waitResult value
+                // is a truthy frame pointer, not the exact result.
+                if (!awaitsFollow && !TryGetSuspendIntrinsic(inv, out _)
+                    && IsTranspiledCallee(inv))
+                {
+                    EmitAwaitInvocation(inv, AwaitKind.Discard, lhs: null, declLocal: null);
+                    var t = _model.GetTypeInfo(e).Type;
+                    var cast = t is { SpecialType: SpecialType.System_Boolean } ? "(bool)"
+                        : t != null ? $"({_typeMapper.MapType(t)})" : "(intptr_t)";
+                    return $"{cast}f.__async.waitResult.u.value";
+                }
                 var tmp = NewExprTemp(e);
                 EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeRaw: tmp);
                 return tmp;

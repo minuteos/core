@@ -2179,8 +2179,11 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("__x", cpp);                                   // synthesized frame temps
-        Assert.Matches(@"f\.__x\d+ = \(f\.__x\d+ < f\.__x\d+\);", cpp); // comparison over hoisted awaits
-        Assert.Matches(@"= f\.__x\d+ \+ f\.__x\d+;", cpp);          // arithmetic form too
+        // only suspension-crossing values earn a slot: the left operand is a temp,
+        // the final await's value is consumed straight from waitResult (the child
+        // already wrote it on both the inline and resume paths)
+        Assert.Matches(@"f\.__x\d+ = \(f\.__x\d+ < \(unsigned\)f\.__async\.waitResult\.u\.value\);", cpp);
+        Assert.Matches(@"= f\.__x\d+ \+ \(unsigned\)f\.__async\.waitResult\.u\.value;", cpp);
         // the || branch: left result true skips the right side's states entirely
         Assert.Matches(@"if \(f\.__x\d+\) \{ __state = \d+; \} else \{ __state = \d+; \} continue;", cpp);
     }
