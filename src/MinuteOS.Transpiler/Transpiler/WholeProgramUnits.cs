@@ -1,4 +1,3 @@
-using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -67,25 +66,23 @@ public partial class CSharpToCppTranspiler
         if (inits.Count == 0) return null;
 
         var ordered = inits.OrderBy(i => i.Order).ThenBy(i => i.Qualified, StringComparer.Ordinal).ToList();
-        var header = new StringBuilder()
-            .AppendLine("/*\n * __init.g.h\n *\n * Auto-generated from C# by minute-cs\n */")
-            .AppendLine()
-            .AppendLine("#pragma once")
-            .AppendLine()
-            .AppendLine("//! Runs every [Init] method in the program, in declared order.")
-            .AppendLine("extern \"C\" void minuteos_init();");
-        var body = new StringBuilder()
-            .AppendLine("/*\n * __init.g.cpp\n *\n * Auto-generated from C# by minute-cs\n */")
-            .AppendLine();
-        body.AppendLine($"#include <{Path.Combine(prefix, "__init.g.h").Replace('\\', '/')}>");
+
+        var header = new CodeWriter();
+        Banner(header, "__init.g.h");
+        header.Blank().Line("#pragma once").Blank()
+            .Line("//! Runs every [Init] method in the program, in declared order.")
+            .Line("extern \"C\" void minuteos_init();");
+
+        var body = new CodeWriter();
+        Banner(body, "__init.g.cpp");
+        body.Blank();
+        body.Line($"#include <{Path.Combine(prefix, "__init.g.h").Replace('\\', '/')}>");
         foreach (var inc in ordered.Select(i => i.Header).Distinct().OrderBy(h => h))
-            body.AppendLine($"#include <{inc}>");
-        body.AppendLine();
-        body.AppendLine("extern \"C\" void minuteos_init()");
-        body.AppendLine("{");
-        foreach (var (order, qualified, _) in ordered)
-            body.AppendLine($"    {qualified}();   // [Init({order})]");
-        body.AppendLine("}");
+            body.Line($"#include <{inc}>");
+        body.Blank();
+        using (body.Block("extern \"C\" void minuteos_init()"))
+            foreach (var (order, qualified, _) in ordered)
+                body.Line($"{qualified}();   // [Init({order})]");
 
         var result = new TranspileResult();
         result.OutputFiles.Add(new OutputFile
@@ -128,31 +125,31 @@ public partial class CSharpToCppTranspiler
         if (!handlers.ContainsKey(1))
             throw new TranspileException("[Handler] table has no reset handler - mark one method [Handler(1)]");
 
-        var body = new StringBuilder()
-            .AppendLine("/*\n * __vectors.g.cpp\n *\n * Auto-generated from C# by minute-cs\n */")
-            .AppendLine();
-        body.AppendLine("#include <stdint.h>");
+        var body = new CodeWriter();
+        Banner(body, "__vectors.g.cpp");
+        body.Blank();
+        body.Line("#include <stdint.h>");
         foreach (var inc in handlers.Values.Select(h => h.Header).Distinct().OrderBy(h => h))
-            body.AppendLine($"#include <{inc}>");
-        body.AppendLine();
-        body.AppendLine("extern uint32_t __stack_end;   // link.ld: initial SP");
-        body.AppendLine();
-        body.AppendLine("//! Unregistered vector slots land here.");
-        body.AppendLine("extern \"C\" void minuteos_default_handler() { for (;;) { } }");
-        body.AppendLine();
-        body.AppendLine("__attribute__((used, section(\".isr_vector\")))");
-        body.AppendLine("void* const minuteos_vectors[] =");
-        body.AppendLine("{");
-        body.AppendLine("    (void*)&__stack_end,");
-        // At least the 16 architectural Cortex-M exceptions (slots 1-15 after SP):
-        // a table ending short of a firing exception makes the core fetch whatever
-        // follows it in flash as the handler address.
-        int last = Math.Max(handlers.Keys.Max(), 15);
-        for (int s = 1; s <= last; s++)
-            body.AppendLine(handlers.TryGetValue(s, out var h)
-                ? $"    (void*)&{h.Qualified},   // {s}"
-                : $"    (void*)&minuteos_default_handler,   // {s}");
-        body.AppendLine("};");
+            body.Line($"#include <{inc}>");
+        body.Blank();
+        body.Line("extern uint32_t __stack_end;   // link.ld: initial SP");
+        body.Blank();
+        body.Line("//! Unregistered vector slots land here.");
+        body.Line("extern \"C\" void minuteos_default_handler() { for (;;) { } }");
+        body.Blank();
+        body.Line("__attribute__((used, section(\".isr_vector\")))");
+        using (body.Block("void* const minuteos_vectors[] =", close: "};"))
+        {
+            body.Line("(void*)&__stack_end,");
+            // At least the 16 architectural Cortex-M exceptions (slots 1-15 after SP):
+            // a table ending short of a firing exception makes the core fetch whatever
+            // follows it in flash as the handler address.
+            int last = Math.Max(handlers.Keys.Max(), 15);
+            for (int s = 1; s <= last; s++)
+                body.Line(handlers.TryGetValue(s, out var h)
+                    ? $"(void*)&{h.Qualified},   // {s}"
+                    : $"(void*)&minuteos_default_handler,   // {s}");
+        }
 
         var result = new TranspileResult();
         result.OutputFiles.Add(new OutputFile
@@ -162,4 +159,8 @@ public partial class CSharpToCppTranspiler
         });
         return result;
     }
+
+    // The shared auto-generated file banner.
+    private static void Banner(CodeWriter w, string fileName)
+        => w.Line($"/*\n * {fileName}\n *\n * Auto-generated from C# by minute-cs\n */");
 }
