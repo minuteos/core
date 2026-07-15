@@ -36,6 +36,9 @@ class TranspileCommand
     [Option("--async-abi-include", Description = "Header emitted async declarations include for the frame/result types (default kernel/async.h)")]
     public string? AsyncAbiInclude { get; set; }
 
+    [Option("--split-async-states", Description = "Emit each async state as its own function (cont = state fnptr; needs a cont-resuming runtime)")]
+    public bool SplitAsyncStates { get; set; }
+
     public TranspileCommand(ILogger<TranspileCommand> logger)
     {
         _logger = logger;
@@ -95,6 +98,7 @@ class TranspileCommand
             ReferencePaths = references,
             AsyncRuntimeInclude = AsyncInclude ?? "kernel/async_transpiled.h",
             AsyncAbiInclude = AsyncAbiInclude ?? "kernel/async.h",
+            SplitAsyncStates = SplitAsyncStates,
         });
 
         var inputRoot = Directory.Exists(inputPath) ? inputPath : Path.GetDirectoryName(inputPath)!;

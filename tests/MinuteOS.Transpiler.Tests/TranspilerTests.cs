@@ -2125,6 +2125,78 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ConditionAwait_LowersAsBranch()
+    {
+        // `while (await X(...))` / `for (...; await X(...); ...)`: the awaited value
+        // is consumed directly as the loop branch (no temp), and the false arm is
+        // the loop exit. Works in the default switch emission.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                uint sig; uint n;
+                public async Task M()
+                {
+                    while (await Async.WaitMask(ref sig, ~0u, 1u, Timeout.Ticks(100)))
+                    {
+                        await Async.DelayTicks(5);
+                        n += 1;
+                    }
+                    for (uint i = 0; await Async.WaitMaskNot(ref sig, ~0u, i); i++) { n += i; }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // inline-completion branch and resume-path branch both present
+        Assert.Contains("if (__r.u.value) { __state =", cpp);
+        Assert.Contains("if (f.__async.waitResult.u.value) { __state =", cpp);
+    }
+
+    [Fact]
+    public void Transpile_SplitAsyncStates_StatesAreFrameFunctions()
+    {
+        // --split-async-states: each state is a static member of the (befriended)
+        // frame struct, transitions are tail calls, cont holds the state function
+        // pointer, and there is no step thunk and no spec resume.
+        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions
+        {
+            SplitAsyncStates = true,
+            AsyncRuntimeInclude = "kernel2/async_transpiled.h",
+            AsyncAbiInclude = "kernel2/abi.h",
+        });
+        var result = transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                uint sig; uint total;
+                uint Step() { return 2; }
+                public async Task M()
+                {
+                    while (await Async.WaitMask(ref sig, ~0u, 1u, Timeout.Ticks(50)))
+                    {
+                        await Async.DelayTicks(5);
+                        total += Step();
+                    }
+                }
+            }
+            """, "W.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("friend struct __frame_W_M;", header);            // states reach privates
+        Assert.DoesNotContain("_M_step", header);                          // no thunk declared
+        Assert.Contains("static async_res_t s0(AsyncFrame* __base);", cpp);
+        Assert.Contains("async_res_t __frame_W_M::s0(AsyncFrame* __base)", cpp);
+        Assert.Contains("(contptr_t)&s", cpp);                             // cont = state fnptr
+        Assert.Matches(@"return s\d+\(__base\);", cpp);                    // tail-call transitions
+        Assert.Contains("__self->sig", cpp);                               // implicit this via __self
+        Assert.Contains("__self->total += __self->Step();", cpp);          // instance method call too
+        Assert.Contains("&_async_epilog, nullptr };", cpp);                // spec has no resume
+        Assert.DoesNotContain("switch (__state)", cpp);
+    }
+
+    [Fact]
     public void Transpile_AsyncRuntimeIncludes_AreConfigurable()
     {
         // A C#-first tree (minuteos2) supplies its own async ABI floor: the runtime

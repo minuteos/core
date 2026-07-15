@@ -360,6 +360,12 @@ class CppImplementationGenerator : CppCodeGenerator
             if (states.Count >= (sym is IParameterSymbol ? 1 : 2))
                 _frameLocals.Add(sym);
 
+        // Split-state bodies run in static frame functions - implicit-this member
+        // references render through the captured __self, and static members get
+        // class qualification (the free-function rule).
+        _asyncSelf = _options.SplitAsyncStates && !isStatic ? "__self" : null;
+        if (_options.SplitAsyncStates) _inFreeFunction = true;
+
         // Pass 2a - emit with each variable in its own named slot, to build the CFG
         // that slot coloring reads (successor edges + per-state reads/writes).
         _frameSlot = new(SymbolEqualityComparer.Default);
@@ -372,6 +378,8 @@ class CppImplementationGenerator : CppCodeGenerator
         // Pass 2b - re-emit with the assigned (possibly shared) slot names.
         BuildStates(method);
         _stateSink = null;
+        _asyncSelf = null;
+        _inFreeFunction = false;
 
         _inAsync = false;
         _bareTaskMethod = false;
@@ -383,6 +391,14 @@ class CppImplementationGenerator : CppCodeGenerator
         // to the scheduler), so it needs no word of its own.
         var selfDecl = isStatic ? "" : $" {className}* __self;";
         var extra = frameDecls.Count > 0 ? " " + string.Join(" ", frameDecls.Select(d => d + ";")) : "";
+
+        if (_options.SplitAsyncStates)
+        {
+            WriteSplitStates(className, method, frameType, isStatic, selfDecl, extra);
+            _packedReturnType = null;
+            return;
+        }
+
         WriteLine($"namespace {{ struct {frameType} {{ AsyncFrame __async; AsyncFrame* __caller; bool __suspended;{selfDecl}{extra} }}; }}");
         _sb.AppendLine();
 
@@ -449,6 +465,109 @@ class CppImplementationGenerator : CppCodeGenerator
                     WriteLine($"__f->{Slot(ps)} = {ps.Name};");
             }
         WriteLine($"return {bodyFn}(&__f->__async, 0);");
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+    }
+
+    // ===== Split-state emission (--split-async-states) =====
+    // Each state becomes a static member function of the frame struct: cont holds
+    // the *state function pointer* (a real continuation, like the 1.x native
+    // macros), transitions are tail calls, and there is no step thunk and no spec
+    // resume - the runtime resumes straight through cont. The frame struct lives in
+    // the global namespace (uniquely named) so the class can befriend it, which
+    // keeps private-member access working from the static state bodies.
+    private static readonly System.Text.RegularExpressions.Regex _reSplitCondTrans = new(
+        @"^(\s*)if \((.*)\) \{ __state = (\d+); \} else \{ __state = (\d+); \} continue;( \})?$",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _reSplitTrans = new(
+        @"^(\s*)__state = (\d+); continue;( \})?$", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly System.Text.RegularExpressions.Regex _reSplitCont = new(
+        @"\(contptr_t\)\(intptr_t\)(\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    // The state builder's transition strings are stable (the slot-coloring CFG
+    // scraper reads them); split mode rewrites them at write time only.
+    private static string RewriteSplitLine(string line)
+    {
+        var m = _reSplitCondTrans.Match(line);
+        if (m.Success)
+            return $"{m.Groups[1].Value}if ({m.Groups[2].Value}) {{ return s{m.Groups[3].Value}(__base); }} else {{ return s{m.Groups[4].Value}(__base); }}{m.Groups[5].Value}";
+        m = _reSplitTrans.Match(line);
+        if (m.Success)
+            return $"{m.Groups[1].Value}return s{m.Groups[2].Value}(__base);{m.Groups[3].Value}";
+        return _reSplitCont.Replace(line, "(contptr_t)&s$1");
+    }
+
+    private void WriteSplitStates(string className, MethodDeclarationSyntax method,
+        string frameType, bool isStatic, string selfDecl, string extra)
+    {
+        var name = method.Identifier.Text;
+        var states = _stateBodies.Select(lines => lines.Select(RewriteSplitLine).ToList()).ToList();
+
+        // states referenced by a rewritten transition/cont (state 0 is the entry)
+        var referenced = new HashSet<int> { 0 };
+        foreach (var lines in states)
+            foreach (var line in lines)
+                foreach (System.Text.RegularExpressions.Match m in
+                         System.Text.RegularExpressions.Regex.Matches(line, @"(?:return s|\(contptr_t\)&s)(\d+)"))
+                    referenced.Add(int.Parse(m.Groups[1].Value));
+
+        // frame struct: global namespace (befriended by the class), states as statics
+        WriteLine($"struct {frameType}");
+        WriteLine("{");
+        _indent++;
+        WriteLine($"AsyncFrame __async; AsyncFrame* __caller; bool __suspended;{selfDecl}{extra}");
+        for (int i = 0; i < states.Count; i++)
+            if (states[i].Count > 0 || referenced.Contains(i))
+                WriteLine($"static async_res_t s{i}(AsyncFrame* __base);");
+        _indent--;
+        WriteLine("};");
+        _sb.AppendLine();
+
+        for (int i = 0; i < states.Count; i++)
+        {
+            if (states[i].Count == 0 && !referenced.Contains(i)) continue;   // orphan (e.g. a Return-await's cont)
+            ResetLineDirective();
+            WriteLine($"async_res_t {frameType}::s{i}(AsyncFrame* __base)");
+            WriteLine("{");
+            _indent++;
+            WriteLine($"[[maybe_unused]] {frameType}& f = *({frameType}*)__base;");
+            if (!isStatic) WriteLine($"[[maybe_unused]] auto* __self = f.__self;");
+            if (states[i].Count == 0)
+                WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
+            else
+                foreach (var line in states[i])
+                    WriteLine(line);
+            _indent--;
+            WriteLine("}");
+            _sb.AppendLine();
+        }
+
+        // spec: no resume - the runtime resumes through cont (the state fnptr)
+        WriteLine($"static const AsyncSpec {frameType}_spec = {{ MemPoolGet<{frameType}>(), sizeof({frameType}), nullptr, &_async_epilog, nullptr }};");
+        _sb.AppendLine();
+
+        // public entry: seed the frame, run state 0
+        var entryParms = GenerateParameterList(method.ParameterList);
+        var entrySig = string.IsNullOrEmpty(entryParms)
+            ? "AsyncFrame& __caller"
+            : $"AsyncFrame& __caller, {entryParms}";
+        ResetLineDirective();
+        EmitLineDirective(method);
+        WriteLine($"async_res_t {className}::{name}({entrySig})");
+        WriteLine("{");
+        _indent++;
+        WriteLine($"auto* __f = ({frameType}*)_drEnter(&{frameType}_spec, &__caller);");
+        if (!isStatic) WriteLine("__f->__self = this;");
+        foreach (var p in method.ParameterList.Parameters)
+            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
+            {
+                if (_typeMapper.MapType(ps.Type) == "va_list")
+                    WriteLine($"va_copy(__f->{Slot(ps)}, {ps.Name});");
+                else
+                    WriteLine($"__f->{Slot(ps)} = {ps.Name};");
+            }
+        WriteLine($"return {frameType}::s0(&__f->__async);");
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
@@ -792,13 +911,16 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void EmitIf(IfStatementSyntax stmt)
     {
-        GuardNoAwaitInExpr(stmt.Condition);
         int thenEntry = NewState();
         int elseEntry = stmt.Else != null ? NewState() : -1;
         int join = NewState();
 
-        if (_planning) RecordRefs(stmt.Condition, _curState);
-        else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {thenEntry}; }} else {{ __state = {(elseEntry >= 0 ? elseEntry : join)}; }} continue;");
+        if (!TryEmitConditionAwait(stmt.Condition, thenEntry, elseEntry >= 0 ? elseEntry : join))
+        {
+            GuardNoAwaitInExpr(stmt.Condition);
+            if (_planning) RecordRefs(stmt.Condition, _curState);
+            else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {thenEntry}; }} else {{ __state = {(elseEntry >= 0 ? elseEntry : join)}; }} continue;");
+        }
 
         SwitchTo(thenEntry);
         EmitStatement(stmt.Statement);
@@ -816,13 +938,16 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void EmitWhile(WhileStatementSyntax stmt)
     {
-        GuardNoAwaitInExpr(stmt.Condition);
         int header = NewState(), body = NewState(), after = NewState();
         Close($"__state = {header}; continue;");
 
         SwitchTo(header);
-        if (_planning) RecordRefs(stmt.Condition, _curState);
-        else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+        if (!TryEmitConditionAwait(stmt.Condition, body, after))
+        {
+            GuardNoAwaitInExpr(stmt.Condition);
+            if (_planning) RecordRefs(stmt.Condition, _curState);
+            else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+        }
 
         SwitchTo(body);
         _loops.Push((after, header));
@@ -835,7 +960,6 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void EmitDo(DoStatementSyntax stmt)
     {
-        GuardNoAwaitInExpr(stmt.Condition);
         int body = NewState(), footer = NewState(), after = NewState();
         Close($"__state = {body}; continue;");
 
@@ -847,16 +971,18 @@ class CppImplementationGenerator : CppCodeGenerator
 
         // the condition runs after the body (continue targets it)
         SwitchTo(footer);
-        if (_planning) RecordRefs(stmt.Condition, _curState);
-        else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+        if (!TryEmitConditionAwait(stmt.Condition, body, after))
+        {
+            GuardNoAwaitInExpr(stmt.Condition);
+            if (_planning) RecordRefs(stmt.Condition, _curState);
+            else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+        }
 
         SwitchTo(after);
     }
 
     private void EmitFor(ForStatementSyntax stmt)
     {
-        if (stmt.Condition != null) GuardNoAwaitInExpr(stmt.Condition);
-
         // init runs in the current state
         if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
         foreach (var ini in stmt.Initializers)
@@ -866,11 +992,15 @@ class CppImplementationGenerator : CppCodeGenerator
         Close($"__state = {header}; continue;");
 
         SwitchTo(header);
-        if (_planning) { if (stmt.Condition != null) RecordRefs(stmt.Condition, _curState); }
-        else
+        if (stmt.Condition == null || !TryEmitConditionAwait(stmt.Condition, body, after))
         {
-            var cond = stmt.Condition != null ? TranslateExpression(stmt.Condition) : "true";
-            Close($"if ({cond}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+            if (stmt.Condition != null) GuardNoAwaitInExpr(stmt.Condition);
+            if (_planning) { if (stmt.Condition != null) RecordRefs(stmt.Condition, _curState); }
+            else
+            {
+                var cond = stmt.Condition != null ? TranslateExpression(stmt.Condition) : "true";
+                Close($"if ({cond}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+            }
         }
 
         SwitchTo(body);
@@ -913,7 +1043,7 @@ class CppImplementationGenerator : CppCodeGenerator
         EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal);
     }
 
-    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal)
+    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null)
     {
         // A suspend intrinsic (Delay/Sleep/Yield) lowers to a direct scheduler suspend,
         // not a child call. These are void (Task), so always the discard form.
@@ -951,11 +1081,11 @@ class CppImplementationGenerator : CppCodeGenerator
             : null;
 
         if (asyncOnce)
-            EmitAsyncOnceAwait(callee, args, store, kind, resume, cont);
+            EmitAsyncOnceAwait(callee, args, store, kind, resume, cont, branch);
         else if (transpiled)
-            EmitTranspiledAwait(callee, args, store, kind, resume, cont);
+            EmitTranspiledAwait(callee, args, store, kind, resume, cont, branch);
         else
-            EmitNativeAwait(callee, args, store, kind, resume, cont);
+            EmitNativeAwait(callee, args, store, kind, resume, cont, branch);
         SwitchTo(cont);
     }
 
@@ -965,17 +1095,19 @@ class CppImplementationGenerator : CppCodeGenerator
     // so the child is never re-called and its arguments are evaluated once. On
     // suspend just propagate the wait - the child registers itself as the leaf; on
     // resume read the result the child wrote into our waitResult.
-    private void EmitTranspiledAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont)
+    private void EmitTranspiledAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return __r.p; }}");
         if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
+        else if (kind == AwaitKind.Branch) { Close($"if (__r.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue; }}"); }
         else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
 
         SwitchTo(resume);
         Emit("if (f.__async.waitResult.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, f.__async.waitResult.u);");
         if (kind == AwaitKind.Return) Close(Complete("f.__async.waitResult.u.value"));
+        else if (kind == AwaitKind.Branch) Close($"if (f.__async.waitResult.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;");
         else { if (store != null) Emit($"{store} = f.__async.waitResult.u.value;"); Close($"__state = {cont}; continue;"); }
     }
 
@@ -988,15 +1120,17 @@ class CppImplementationGenerator : CppCodeGenerator
     // never yields an exception, inline or on resume - so no exception-propagation
     // check is emitted here, unlike a transpiled or native full-async child that can
     // complete-with-exception on the first call.
-    private void EmitAsyncOnceAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont)
+    private void EmitAsyncOnceAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
+        else if (kind == AwaitKind.Branch) { Close($"if (__r.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue; }}"); }
         else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
 
         SwitchTo(resume);
         if (kind == AwaitKind.Return) Close(Complete("f.__async.waitResult.u.value"));
+        else if (kind == AwaitKind.Branch) Close($"if (f.__async.waitResult.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;");
         else { if (store != null) Emit($"{store} = f.__async.waitResult.u.value;"); Close($"__state = {cont}; continue;"); }
     }
 
@@ -1004,7 +1138,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // resume, so the first-call state only clears the callee slot then jumps to the
     // shared call state (re-entered directly by the scheduler on resume). This frame
     // is the suspension leaf, so it registers its resume via _drSuspend.
-    private void EmitNativeAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont)
+    private void EmitNativeAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         Emit("f.__async.callee = NULL;");
         Close($"__state = {resume}; continue;");
@@ -1014,6 +1148,7 @@ class CppImplementationGenerator : CppCodeGenerator
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
+        else if (kind == AwaitKind.Branch) { Close($"if (__r.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue; }}"); }
         else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
     }
 
@@ -1060,7 +1195,28 @@ class CppImplementationGenerator : CppCodeGenerator
             && AsyncClassifier.IsAsync(decl, _model.Compilation.GetSemanticModel(decl.SyntaxTree));
     }
 
-    private enum AwaitKind { Discard, Assign, Return }
+    // Branch: the awaited value is consumed directly as a branch between two states
+    // (a loop/if condition) - no store, no temp slot.
+    private enum AwaitKind { Discard, Assign, Return, Branch }
+
+    //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the
+    //! await with the value branching to the given states. Returns false when the
+    //! condition has no such shape (the caller falls back to the no-await guard).
+    private bool TryEmitConditionAwait(ExpressionSyntax cond, int trueState, int falseState)
+    {
+        bool negated = false;
+        var e = cond;
+        while (e is PrefixUnaryExpressionSyntax pre && pre.IsKind(SyntaxKind.LogicalNotExpression))
+        {
+            negated = !negated;
+            e = pre.Operand;
+        }
+        if (e is not AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv })
+            return false;
+        if (negated) (trueState, falseState) = (falseState, trueState);
+        EmitAwaitInvocation(inv, AwaitKind.Branch, lhs: null, declLocal: null, branch: (trueState, falseState));
+        return true;
+    }
 
     private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal)? GetAwaitShape(StatementSyntax stmt)
     {

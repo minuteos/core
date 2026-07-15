@@ -835,9 +835,18 @@ class CppHeaderGenerator
                 // the spec's frame pool comes with the async ABI header (1.x
                 // kernel/async.h includes base/MemPool.h; kernel2/abi.h has its own)
                 _includes.Add(_options.AsyncAbiInclude);
-                var bodyPrefix = isStatic ? "static " : "";
-                WriteLine($"{bodyPrefix}async_res_t _{n}_body(AsyncFrame* __base, int __state);   // transpiler-internal");
-                WriteLine($"static async_res_t _{n}_step(AsyncFrame* __base);   // transpiler-internal");
+                if (_options.SplitAsyncStates)
+                {
+                    // split-state emission: the states are statics of the frame
+                    // struct, which must reach this class's private members
+                    WriteLine($"friend struct __frame_{className.Replace("::", "_")}_{n};");
+                }
+                else
+                {
+                    var bodyPrefix = isStatic ? "static " : "";
+                    WriteLine($"{bodyPrefix}async_res_t _{n}_body(AsyncFrame* __base, int __state);   // transpiler-internal");
+                    WriteLine($"static async_res_t _{n}_step(AsyncFrame* __base);   // transpiler-internal");
+                }
             }
         }
         else

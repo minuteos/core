@@ -81,6 +81,9 @@ class CppCodeGenerator
     /// <summary>The receiver parameter of an extension method being lowered to a
     /// subclass member: it behaves exactly like C++ `this`.</summary>
     protected IParameterSymbol? _receiver;
+    // Split-state async bodies run in static frame functions: an implicit-this
+    // member reference must go through the captured object ("__self").
+    protected string? _asyncSelf;
 
     protected bool IsReceiver(ExpressionSyntax e)
         => _receiver != null && e is IdentifierNameSyntax id
@@ -409,7 +412,9 @@ class CppCodeGenerator
             // Standalone `this` is the object (*this) - except where the declared
             // target is a nullable class type, i.e. a pointer per the T? = T*
             // contract. `this.x` never reaches here (handled in TranslateMemberAccess).
-            ThisExpressionSyntax t => ThisTargetIsPointer(t) ? "this" : "(*this)",
+            ThisExpressionSyntax t => ThisTargetIsPointer(t)
+                ? (_asyncSelf ?? "this")
+                : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
             ConditionalExpressionSyntax cond => $"{TranslateExpression(cond.Condition)} ? {TranslateExpression(cond.WhenTrue)} : {TranslateExpression(cond.WhenFalse)}",
             AssignmentExpressionSyntax assign => TranslateAssignment(assign),
             ElementAccessExpressionSyntax elem => $"{TranslateExpression(elem.Expression)}[{string.Join(", ", elem.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))}]",
@@ -565,6 +570,9 @@ class CppCodeGenerator
         // In a free friend operator, a bare static-member reference needs its type.
         if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
             return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{id.Identifier.Text}{call}";
+        // Split-state async body: implicit-this member access goes through __self.
+        if (_asyncSelf != null && sym is { IsStatic: false } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+            return $"{_asyncSelf}->{id.Identifier.Text}{call}";
         return $"{id.Identifier.Text}{call}";
     }
 
@@ -620,7 +628,7 @@ class CppCodeGenerator
         if (target is MemberAccessExpressionSyntax ma)
         {
             if (ma.Expression is ThisExpressionSyntax || IsReceiver(ma.Expression))
-                return ma.Name.Identifier.Text;
+                return (_asyncSelf != null ? _asyncSelf + "->" : "") + ma.Name.Identifier.Text;
             // Match TranslateMemberAccess: static/type uses ::, a pointer receiver
             // (T? contract or a C# pointer) uses ->, value access uses . — the write
             // path must not diverge from the read path.
@@ -629,7 +637,11 @@ class CppCodeGenerator
                 : ".";
             return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
         }
-        return target is IdentifierNameSyntax id ? id.Identifier.Text : TranslateExpression(target);
+        if (target is IdentifierNameSyntax id)
+            return _asyncSelf != null && _model.GetSymbolInfo(id).Symbol is { IsStatic: false } and IPropertySymbol
+                ? $"{_asyncSelf}->{id.Identifier.Text}"
+                : id.Identifier.Text;
+        return TranslateExpression(target);
     }
 
     protected string TranslateAwait(AwaitExpressionSyntax awaitExpr)
@@ -655,7 +667,7 @@ class CppCodeGenerator
         if (callee is MemberAccessExpressionSyntax ma)
         {
             if (ma.Expression is ThisExpressionSyntax)
-                return ma.Name.Identifier.Text;
+                return (_asyncSelf != null ? _asyncSelf + "->" : "") + ma.Name.Identifier.Text;
             // Static access through a type/namespace uses ::, a pointer receiver
             // (T? contract) uses ->, instance access uses .
             var op = _model.GetSymbolInfo(ma.Expression).Symbol is INamespaceOrTypeSymbol ? "::"
@@ -663,7 +675,11 @@ class CppCodeGenerator
                 : ".";
             return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
         }
-        return callee is IdentifierNameSyntax id ? id.Identifier.Text : TranslateExpression(callee);
+        if (callee is IdentifierNameSyntax cid)
+            return _asyncSelf != null && _model.GetSymbolInfo(cid).Symbol is { IsStatic: false } and IMethodSymbol
+                ? $"{_asyncSelf}->{cid.Identifier.Text}"
+                : cid.Identifier.Text;
+        return TranslateExpression(callee);
     }
 
     protected string TranslateMemberAccess(MemberAccessExpressionSyntax access)
@@ -714,7 +730,7 @@ class CppCodeGenerator
         // whenever a parameter OR local shadows the member. An extension receiver
         // (`self.x`) is `this`, so it takes the same path.
         if (access.Expression is ThisExpressionSyntax || IsReceiver(access.Expression))
-            return "this->" + right + call;
+            return (_asyncSelf != null ? _asyncSelf + "->" : "this->") + right + call;
 
         // Static/type/namespace access uses :: ; a pointer receiver (C# pointer
         // member access, or a nullable class per the T? = T* contract) uses -> ;
