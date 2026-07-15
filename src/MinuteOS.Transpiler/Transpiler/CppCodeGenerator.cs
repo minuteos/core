@@ -283,19 +283,8 @@ class CppCodeGenerator
                 break;
 
             case UsingStatementSyntax usingStmt:
-                WriteComment("using - resource will be stack-allocated");
-                if (usingStmt.Declaration != null)
-                {
-                    var utype = MapType(usingStmt.Declaration.Type);
-                    foreach (var v in usingStmt.Declaration.Variables)
-                    {
-                        var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-                        WriteLine($"{utype} {v.Identifier.Text}{init};");
-                    }
-                }
-                if (usingStmt.Statement != null)
-                    GenerateEmbeddedStatement(usingStmt.Statement);
-                break;
+                throw new TranspileException(
+                    $"`using` is not supported at {usingStmt.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
 
             default:
                 // Silently commenting a statement out produces code that compiles
@@ -349,6 +338,9 @@ class CppCodeGenerator
 
     protected virtual void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
     {
+        if (local.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
+            throw new TranspileException(
+                $"`using` declarations are not supported at {local.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
         var type = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
         foreach (var v in local.Declaration.Variables)
         {
@@ -398,6 +390,9 @@ class CppCodeGenerator
             ImplicitObjectCreationExpressionSyntax ioc
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(ioc).Type) is string pfx
                 => ComposeRegisterInit(ioc.Initializer, pfx).Values is { Length: > 0 } v ? v : "0",
+            ImplicitObjectCreationExpressionSyntax { Initializer: not null } ioc
+                => throw new TranspileException(
+                    $"Object initializer at {ioc.GetLocation().GetLineSpan()} is not supported - assign the members after construction"),
             // `new()`: value-init for no args, else a constructor call on the target type
             ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
                 ? "{}"
@@ -427,10 +422,29 @@ class CppCodeGenerator
             ArrayCreationExpressionSyntax ac when ac.Initializer != null => TranslateExpression(ac.Initializer),
             ImplicitArrayCreationExpressionSyntax iac => TranslateExpression(iac.Initializer),
             CollectionExpressionSyntax coll => $"{{ {string.Join(", ", coll.Elements.OfType<ExpressionElementSyntax>().Select(e => TranslateExpression(e.Expression)))} }}",
+            GenericNameSyntax gn => TranslateGenericName(gn),
             BaseExpressionSyntax => "/* base */",
             LambdaExpressionSyntax lambda => TranslateLambda(lambda),
-            _ => $"/* {expr} */",
+            // A commented-out expression can still parse as valid C++ (e.g. an
+            // invocation target becomes a parenthesized value) - fail loud instead.
+            _ => throw new TranspileException(
+                $"Unsupported expression '{expr.Kind()}' at {expr.GetLocation().GetLineSpan()}"),
         };
+    }
+
+    // An explicitly-instantiated generic reference (Log<int>): the identifier rules
+    // apply (free-function/static and split-state __self qualification), with the
+    // mapped template arguments appended.
+    protected string TranslateGenericName(GenericNameSyntax gn)
+    {
+        var sym = _model.GetSymbolInfo(gn).Symbol;
+        var targs = $"<{string.Join(", ", gn.TypeArgumentList.Arguments.Select(MapType))}>";
+        var name = MemberMarkers.CppName(sym) is string cpp ? cpp : gn.Identifier.Text;
+        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+            return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{name}{targs}";
+        if (_asyncSelf != null && sym is { IsStatic: false } and IMethodSymbol)
+            return $"{_asyncSelf}->{name}{targs}";
+        return $"{name}{targs}";
     }
 
     protected string TranslateLambda(LambdaExpressionSyntax lambda)
@@ -438,13 +452,16 @@ class CppCodeGenerator
         // A lambda parameter without a declared type must become `auto x` - C++
         // rejects a bare identifier as a parameter.
         string Param(ParameterSyntax p) => p.Type != null ? $"{MapType(p.Type)} {p.Identifier.Text}" : $"auto {p.Identifier.Text}";
+        // [&] covers locals, this, and the split-state __self alike; a hard-coded
+        // [this] fails in free functions and never captures locals.
         return lambda switch
         {
             SimpleLambdaExpressionSyntax simple =>
-                $"[this]({Param(simple.Parameter)}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
+                $"[&]({Param(simple.Parameter)}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
-                $"[this]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
-            _ => $"/* lambda */",
+                $"[&]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+            _ => throw new TranspileException(
+                $"Only expression-bodied lambdas are supported at {lambda.GetLocation().GetLineSpan()}"),
         };
     }
 
@@ -568,10 +585,10 @@ class CppCodeGenerator
         // A C# property maps to a C++ getter method, so a read is a call.
         var call = sym is IPropertySymbol ? "()" : "";
         // In a free friend operator, a bare static-member reference needs its type.
-        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
             return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{id.Identifier.Text}{call}";
         // Split-state async body: implicit-this member access goes through __self.
-        if (_asyncSelf != null && sym is { IsStatic: false } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+        if (_asyncSelf != null && sym is { IsStatic: false } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
             return $"{_asyncSelf}->{id.Identifier.Text}{call}";
         return $"{id.Identifier.Text}{call}";
     }
@@ -720,9 +737,13 @@ class CppCodeGenerator
         var call = _model.GetSymbolInfo(access).Symbol is IPropertySymbol ? "()" : "";
 
         // base.Member is a qualified access on the base class (property read keeps
-        // its getter parentheses).
+        // its getter parentheses); a split-state body reaches the object via __self.
         if (access.Expression is BaseExpressionSyntax)
-            return $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{right}{call}";
+        {
+            var qualified = $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{right}{call}";
+            return _asyncSelf != null && symbol is { IsStatic: false }
+                ? $"{_asyncSelf}->{qualified}" : qualified;
+        }
 
         var left = TranslateExpression(access.Expression);
 
@@ -844,6 +865,11 @@ class CppCodeGenerator
         // An explicit register-view creation composes like the target-typed form.
         if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
             return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
+        // No C++ equivalent in expression position - dropping the member
+        // assignments would compile and run with default-valued members.
+        if (creation.Initializer != null)
+            throw new TranspileException(
+                $"Object initializer at {creation.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
         var type = MapType(creation.Type);
         var args = creation.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
         return $"{type}({string.Join(", ", args)})";

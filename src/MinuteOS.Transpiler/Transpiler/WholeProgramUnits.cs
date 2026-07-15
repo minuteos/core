@@ -131,6 +131,7 @@ public partial class CSharpToCppTranspiler
         var body = new StringBuilder()
             .AppendLine("/*\n * __vectors.g.cpp\n *\n * Auto-generated from C# by minute-cs\n */")
             .AppendLine();
+        body.AppendLine("#include <stdint.h>");
         foreach (var inc in handlers.Values.Select(h => h.Header).Distinct().OrderBy(h => h))
             body.AppendLine($"#include <{inc}>");
         body.AppendLine();
@@ -143,7 +144,10 @@ public partial class CSharpToCppTranspiler
         body.AppendLine("void* const minuteos_vectors[] =");
         body.AppendLine("{");
         body.AppendLine("    (void*)&__stack_end,");
-        int last = handlers.Keys.Max();
+        // At least the 16 architectural Cortex-M exceptions (slots 1-15 after SP):
+        // a table ending short of a firing exception makes the core fetch whatever
+        // follows it in flash as the handler address.
+        int last = Math.Max(handlers.Keys.Max(), 15);
         for (int s = 1; s <= last; s++)
             body.AppendLine(handlers.TryGetValue(s, out var h)
                 ? $"    (void*)&{h.Qualified},   // {s}"

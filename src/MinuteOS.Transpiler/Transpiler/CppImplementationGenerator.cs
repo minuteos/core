@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -369,7 +370,10 @@ class CppImplementationGenerator : CppCodeGenerator
 
         // Pass 2a - emit with each variable in its own named slot, to build the CFG
         // that slot coloring reads (successor edges + per-state reads/writes).
+        // _tempSlot still holds the previous method's coloring; pass 2a must render
+        // raw temp names or the liveness scrape misses them.
         _frameSlot = new(SymbolEqualityComparer.Default);
+        _tempSlot.Clear();
         BuildStates(method);
 
         // Slot coloring: framed variables of the same type whose live ranges never
@@ -483,9 +487,46 @@ class CppImplementationGenerator : CppCodeGenerator
         @"^(\s*)if \((.*)\) \{ __state = (\d+); \} else \{ __state = (\d+); \} continue;( \})?$",
         RegexOptions.Compiled);
     private static readonly Regex _reSplitTrans = new(
-        @"^(\s*)__state = (\d+); continue;( \})?$", RegexOptions.Compiled);
+        @"^(\s*)(\{ )?__state = (\d+); continue;( \})?$", RegexOptions.Compiled);
     private static readonly Regex _reSplitCont = new(
-        @"\(contptr_t\)\(intptr_t\)(\d+)", RegexOptions.Compiled);
+        @"(?<=\.cont = )\(contptr_t\)\(intptr_t\)(\d+)", RegexOptions.Compiled);
+
+    // Replaces the contents of string/char literals with spaces (length-preserving),
+    // so textual scrapes and rewrites over emitted lines cannot match inside user
+    // literals. Escapes are consumed so an escaped quote does not end the literal.
+    private static string MaskStrings(string line)
+    {
+        if (line.IndexOf('"') < 0 && line.IndexOf('\'') < 0) return line;
+        var chars = line.ToCharArray();
+        char quote = '\0';
+        for (int i = 0; i < chars.Length; i++)
+        {
+            char c = chars[i];
+            if (quote == '\0') { if (c is '"' or '\'') quote = c; }
+            else if (c == '\\') { chars[i] = ' '; if (i + 1 < chars.Length) chars[++i] = ' '; }
+            else if (c == quote) quote = '\0';
+            else chars[i] = ' ';
+        }
+        return new string(chars);
+    }
+
+    // Matches against the masked line, replaces in the real one (masking is
+    // length-preserving, so indices coincide; a match outside literals is
+    // byte-identical in both).
+    private static string ReplaceOutsideStrings(string line, Regex re, MatchEvaluator ev)
+    {
+        var masked = MaskStrings(line);
+        if (ReferenceEquals(masked, line)) return re.Replace(line, ev);
+        var sb = new StringBuilder();
+        int pos = 0;
+        foreach (Match m in re.Matches(masked))
+        {
+            sb.Append(line, pos, m.Index - pos);
+            sb.Append(ev(m));
+            pos = m.Index + m.Length;
+        }
+        return sb.Append(line, pos, line.Length - pos).ToString();
+    }
 
     // The state builder's transition strings are stable (the slot-coloring CFG
     // scraper reads them); split mode rewrites them at write time only.
@@ -496,8 +537,13 @@ class CppImplementationGenerator : CppCodeGenerator
             return $"{m.Groups[1].Value}if ({m.Groups[2].Value}) {{ return s{m.Groups[3].Value}(__base); }} else {{ return s{m.Groups[4].Value}(__base); }}{m.Groups[5].Value}";
         m = _reSplitTrans.Match(line);
         if (m.Success)
-            return $"{m.Groups[1].Value}return s{m.Groups[2].Value}(__base);{m.Groups[3].Value}";
-        return _reSplitCont.Replace(line, "(contptr_t)&s$1");
+        {
+            // break/continue transitions arrive brace-wrapped: { __state = N; continue; }
+            var open = m.Groups[2].Success ? "{ " : "";
+            var close = m.Groups[4].Success ? " }" : "";
+            return $"{m.Groups[1].Value}{open}return s{m.Groups[3].Value}(__base);{close}";
+        }
+        return ReplaceOutsideStrings(line, _reSplitCont, mc => $"(contptr_t)&s{mc.Groups[1].Value}");
     }
 
     private void WriteSplitStates(string className, MethodDeclarationSyntax method,
@@ -511,7 +557,7 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var lines in states)
             foreach (var line in lines)
                 foreach (Match m in
-                         Regex.Matches(line, @"(?:return s|\(contptr_t\)&s)(\d+)"))
+                         Regex.Matches(MaskStrings(line), @"(?:return s|\(contptr_t\)&s)(\d+)"))
                     referenced.Add(int.Parse(m.Groups[1].Value));
 
         // frame struct: global namespace (befriended by the class), states as statics
@@ -678,6 +724,17 @@ class CppImplementationGenerator : CppCodeGenerator
             + "method must forward to an async method, a suspend intrinsic, or Task.FromResult/CompletedTask");
     }
 
+    // The exact transition/cont forms the state builder emits; user-code
+    // `(intptr_t)<literal>` casts must not scrape as CFG edges.
+    private static readonly Regex _reStateEdge = new(
+        @"__state = (\d+)|\(contptr_t\)\(intptr_t\)(\d+)", RegexOptions.Compiled);
+    private static readonly Regex _reFrameRef = new(
+        @"(?<![\w.])f\.(\w+)", RegexOptions.Compiled);
+    private static readonly Regex _reCondHead = new(
+        @"(?<!\w)(if|else|while|for|do|switch|case)(?!\w)", RegexOptions.Compiled);
+    private static readonly Regex _reLoopHead = new(
+        @"(?<!\w)(while|for|do)(?!\w)", RegexOptions.Compiled);
+
     // Assigns each framed variable to a frame slot, sharing a slot between same-typed
     // variables whose live ranges never overlap (interference-graph coloring over the
     // state CFG). Fills _frameSlot and returns the frame field declarations.
@@ -705,29 +762,49 @@ class CppImplementationGenerator : CppCodeGenerator
         int n = _stateBodies.Count;
 
         // Extract the CFG (successor edges) and per-state reads/writes from the state
-        // bodies emitted by pass 2a.
+        // bodies emitted by pass 2a. String literals are masked out first, and the
+        // edge pattern is the exact generator transition/cont forms, so user text
+        // cannot fake an edge; a scraped number outside the state range is user text.
         var succ = new List<HashSet<int>>();
         var reads = new List<HashSet<string>>();
         var writes = new List<HashSet<string>>();
         var refLines = new List<Dictionary<string, (int First, int Last)>>();   // line-index spans
+        var loopStates = new HashSet<int>();   // states containing await-free C++ loops
         for (int s = 0; s < n; s++)
         {
             succ.Add(new()); reads.Add(new()); writes.Add(new()); refLines.Add(new());
             int lineNo = 0;
-            foreach (var line in _stateBodies[s])
+            var condBraces = new Stack<bool>();
+            foreach (var raw in _stateBodies[s])
             {
-                if (line.StartsWith("#line")) continue;
+                if (raw.StartsWith("#line")) continue;
                 lineNo++;
-                foreach (Match m in Regex.Matches(line, @"__state = (\d+)|\(intptr_t\)(\d+)"))
-                    succ[s].Add(int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value));
-                foreach (Match m in Regex.Matches(line, @"f\.(\w+)"))
+                var line = MaskStrings(raw);
+                foreach (Match m in _reStateEdge.Matches(line))
+                {
+                    int t = int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
+                    if (t < n) succ[s].Add(t);
+                }
+                // A write is a state-level kill only when unconditional: writes on a
+                // conditional/loop header line or inside a brace it opened may not
+                // execute, so they count as refs but must not truncate liveness.
+                bool condLine = _reCondHead.IsMatch(line);
+                if (_reLoopHead.IsMatch(line)) loopStates.Add(s);
+                foreach (Match m in _reFrameRef.Matches(line))
                 {
                     var name = m.Groups[1].Value;
                     if (!names.Contains(name)) continue;
                     refLines[s][name] = refLines[s].TryGetValue(name, out var span)
                         ? (span.First, lineNo) : (lineNo, lineNo);
-                    if (line.Substring(m.Index + m.Length).StartsWith(" = ")) writes[s].Add(name);
+                    if (line.AsSpan(m.Index + m.Length).StartsWith(" = ")
+                        && !condLine && !condBraces.Contains(true))
+                        writes[s].Add(name);
                     else reads[s].Add(name);
+                }
+                foreach (var c in line)
+                {
+                    if (c == '{') condBraces.Push(condLine || condBraces.Contains(true));
+                    else if (c == '}' && condBraces.Count > 0) condBraces.Pop();
                 }
             }
         }
@@ -768,6 +845,10 @@ class CppImplementationGenerator : CppCodeGenerator
                 if (!isIn && !isOut && !hasRef) continue;
                 int start = isIn ? 0 : span.First;
                 int end = isOut ? int.MaxValue : (hasRef ? span.Last : 0);
+                // A C++ loop inside the state re-executes earlier lines after later
+                // ones, so line spans are meaningless there: anything referenced in
+                // such a state conflicts with everything live in it.
+                if (hasRef && loopStates.Contains(s)) { start = 0; end = int.MaxValue; }
                 intervals.Add((name, start, end));
             }
             for (int i = 0; i < intervals.Count; i++)
@@ -912,6 +993,9 @@ class CppImplementationGenerator : CppCodeGenerator
             EmitAwaitInvocation(awInv, AwaitKind.Return, lhs: null, declLocal: null);
             return;
         }
+        if (expr is AwaitExpressionSyntax)
+            throw new TranspileException(
+                $"only `return await <call>` is supported at {expr.GetLocation().GetLineSpan()} - a stored task cannot be awaited");
         // In a framed bare-Task method, `return <task>` is lowered like `return await`:
         // a completed-task factory completes with the value, an async child is awaited.
         if (_bareTaskMethod && expr is InvocationExpressionSyntax bi && _model.GetSymbolInfo(bi).Symbol is IMethodSymbol bm)
@@ -930,6 +1014,19 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_bareTaskMethod && _model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
         {
             if (!_planning) Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+            _closed = true;
+            return;
+        }
+        // Any other expression here is a task value, not a result value - completing
+        // with it would silently return the handle.
+        if (_bareTaskMethod)
+            throw new TranspileException(
+                $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
+                + "method must forward to an async call or Task.FromResult/CompletedTask");
+        if (ExprContainsAwait(expr))
+        {
+            var v = Decompose(expr, awaitsFollow: false);
+            if (!_planning) Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
             _closed = true;
             return;
         }
@@ -1048,10 +1145,10 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitAwait(StatementSyntax stmt)
     {
         var shape = GetAwaitShape(stmt)!.Value;
-        EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal);
+        EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal, storeOp: shape.op);
     }
 
-    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeRaw = null)
+    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeRaw = null, string storeOp = "=")
     {
         // A suspend intrinsic (Delay/Sleep/Yield) lowers to a direct scheduler suspend,
         // not a child call. These are void (Task), so always the discard form.
@@ -1084,8 +1181,10 @@ class CppImplementationGenerator : CppCodeGenerator
         var args = inv.ArgumentList.Arguments.Count > 0
             ? ", " + string.Join(", ", TranslateArguments(inv))
             : "";
+        // The store carries its assignment operator (`target =` / `target +=`), so
+        // the shared result tail just appends the value.
         string? store = kind == AwaitKind.Assign
-            ? (storeRaw ?? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!)))
+            ? (storeRaw ?? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!))) + $" {storeOp}"
             : null;
 
         if (asyncOnce)
@@ -1111,7 +1210,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var close = brace ? " }" : "";
         if (kind == AwaitKind.Return) { Close(Complete(value) + close); return; }
         if (kind == AwaitKind.Branch) { Close($"if ({value}) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;{close}"); return; }
-        if (store != null) Emit($"{store} = {value};{close}");
+        if (store != null) Emit($"{store} {value};{close}");
         else if (brace) Emit("}");
         Close($"__state = {cont}; continue;");
     }
@@ -1337,6 +1436,9 @@ class CppImplementationGenerator : CppCodeGenerator
             case InvocationExpressionSyntax call:
             {
                 // a sync call with awaits among its arguments: hoist each argument
+                if (ExprContainsAwait(call.Expression))
+                    throw new TranspileException(
+                        $"await in the callee of a call is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
                 var parts = new List<string>();
                 var args = call.ArgumentList.Arguments;
                 for (int i = 0; i < args.Count; i++)
@@ -1344,8 +1446,11 @@ class CppImplementationGenerator : CppCodeGenerator
                     bool later = awaitsFollow || args.Skip(i + 1).Any(a => ExprContainsAwait(a.Expression));
                     parts.Add(Decompose(args[i].Expression, later));
                 }
-                var callee = _planning ? "" : TranslateExpression(call.Expression);
-                return $"{callee}({string.Join(", ", parts)})";
+                // The callee renders in the final state (after all argument awaits),
+                // so a receiver local/parameter must be recorded there or it escapes
+                // framing and goes out of scope.
+                if (_planning) { RecordRefs(call.Expression, _curState); return ""; }
+                return $"{TranslateExpression(call.Expression)}({string.Join(", ", parts)})";
             }
 
             default:
@@ -1380,6 +1485,9 @@ class CppImplementationGenerator : CppCodeGenerator
 
             case LocalDeclarationStatementSyntax { Declaration.Variables: [{ Initializer: { } init } vd] } ld:
             {
+                if (ld.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
+                    throw new TranspileException(
+                        $"`using` declarations are not supported at {stmt.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
                 var v = Decompose(init.Value, awaitsFollow: false);
                 var sym = _model.GetDeclaredSymbol(vd);
                 if (_planning) { if (sym != null) Add(sym, _curState); return true; }
@@ -1438,21 +1546,29 @@ class CppImplementationGenerator : CppCodeGenerator
         return true;
     }
 
-    private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal)? GetAwaitShape(StatementSyntax stmt)
+    private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string op)? GetAwaitShape(StatementSyntax stmt)
     {
         switch (stmt)
         {
             case ExpressionStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Discard, null, null);
+                return (aw, AwaitKind.Discard, null, null, "=");
 
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw } asg }:
-                return (aw, AwaitKind.Assign, asg.Left, null);
+                // A property target translates to an accessor call, which is not
+                // assignable; the compound operators pass through as-is.
+                if (_model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol)
+                    throw new TranspileException(
+                        $"assigning an awaited value to a property is not supported at {stmt.GetLocation().GetLineSpan()} - store to a local first");
+                return (aw, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);
 
-            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } when vars[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw:
-                return (aw, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol);
+            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } ld when vars[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw:
+                if (ld.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
+                    throw new TranspileException(
+                        $"`using` declarations are not supported at {stmt.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
+                return (aw, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol, "=");
 
             case ReturnStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Return, null, null);
+                return (aw, AwaitKind.Return, null, null, "=");
 
             default:
                 return null;

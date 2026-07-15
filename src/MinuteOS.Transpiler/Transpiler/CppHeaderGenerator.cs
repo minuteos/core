@@ -308,9 +308,11 @@ class CppHeaderGenerator
         }
 
         // Auto-properties need a private backing field, declared here (not inline with
-        // the accessors, which may be public).
+        // the accessors, which may be public). A [CppName] stub property emits no
+        // accessors, so a backing field would be a dead layout-changing member.
         var autoProps = memberSets.SelectMany(s => s.decl.Members.OfType<PropertyDeclarationSyntax>()
-            .Where(IsAutoProperty).Select(p => (p, s.model))).ToList();
+            .Where(p => IsAutoProperty(p) && !MemberMarkers.IsNativeStub(p, s.model))
+            .Select(p => (p, s.model))).ToList();
 
         if (privateMembers.Count > 0 || autoProps.Count > 0)
         {
@@ -505,6 +507,16 @@ class CppHeaderGenerator
 
         foreach (var m in str.Members)
             GenerateClassMember(m, qualifiedName);
+
+        // Auto-property accessors reference their backing field; classes declare
+        // these in the private section, a struct declares them here.
+        foreach (var prop in str.Members.OfType<PropertyDeclarationSyntax>()
+                     .Where(p => IsAutoProperty(p) && !MemberMarkers.IsNativeStub(p, _model)))
+        {
+            var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static " : "";
+            var init = prop.Initializer != null ? $" = {TranslateExpression(prop.Initializer.Value)}" : "";
+            WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop)}{init};");
+        }
 
         _indent--;
         WriteLine("};");
@@ -704,6 +716,10 @@ class CppHeaderGenerator
             var decl = CppCodeGenerator.Declare(type, variable.Identifier.Text) + suffix;
             if (isConstexpr)
                 WriteLine($"static constexpr {decl}{init};");
+            else if (isStatic && _inGenericType)
+                // a class template gets no out-of-line definitions in the .cpp;
+                // C++17 inline keeps the definition (and initializer) in-class
+                WriteLine($"static inline {decl}{init};");
             else if (isStatic)
                 // initializer moves to the out-of-line definition in the .cpp
                 WriteLine($"static {decl};");

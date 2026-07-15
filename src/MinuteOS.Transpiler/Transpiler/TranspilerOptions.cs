@@ -1,7 +1,7 @@
 
 namespace MinuteOS.Transpiler;
 
-public class TranspilerOptions
+public record TranspilerOptions
 {
     public bool HeaderOnly { get; set; }
 

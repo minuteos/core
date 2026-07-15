@@ -13,17 +13,33 @@ public partial class CSharpToCppTranspiler
 
     public CSharpToCppTranspiler(TranspilerOptions options)
     {
+        // Split-state specs carry no resume entry; the default 1.x-interop runtime
+        // resumes through spec->resume unconditionally and would call through null.
+        if (options.SplitAsyncStates && options.AsyncRuntimeInclude == "kernel/async_transpiled.h")
+            throw new TranspileException(
+                "SplitAsyncStates requires a cont-resuming runtime - point AsyncRuntimeInclude "
+                + "(--async-include) at one (e.g. kernel2/async_transpiled.h); the default 1.x "
+                + "runtime resumes through spec->resume, which split mode does not emit");
         _options = options;
-        // the ABI-type include mappings (async_res_t/mono_t/AsyncFrame) follow the
-        // chosen async ABI header - a C#-first tree supplies its own floor
-        foreach (var key in options.TypeMap.Includes
-                     .Where(kv => kv.Value == "kernel/async.h").Select(kv => kv.Key).ToList())
-            options.TypeMap.Includes[key] = options.AsyncAbiInclude;
+        // The ABI-type include mappings (async_res_t/mono_t/AsyncFrame) follow the
+        // chosen async ABI header - a C#-first tree supplies its own floor. The
+        // remap is applied to the transpiler's own view only: the caller's TypeMap
+        // stays untouched (it may be shared or reused with different options).
+        if (options.AsyncAbiInclude != "kernel/async.h"
+            && options.TypeMap.Includes.Any(kv => kv.Value == "kernel/async.h"))
+        {
+            var map = options.TypeMap.Clone();
+            foreach (var key in map.Includes
+                         .Where(kv => kv.Value == "kernel/async.h").Select(kv => kv.Key).ToList())
+                map.Includes[key] = options.AsyncAbiInclude;
+            _options = options with { TypeMap = map };
+        }
     }
 
-    /// <summary>Single-file convenience used mainly by tests.</summary>
+    /// <summary>Single-file convenience used mainly by tests. Returns the file's own
+    /// result; whole-program units ([Init]/[Handler]) need the batch overload.</summary>
     public TranspileResult Transpile(string source, string relativePath)
-        => Transpile(new[] { new SourceFile(relativePath, source) }).Single();
+        => Transpile(new[] { new SourceFile(relativePath, source) })[0];
 
     /// <summary>
     /// Transpiles all input files as one compilation so cross-file symbols resolve.

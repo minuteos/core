@@ -147,6 +147,14 @@ public class TypeMap
         File.WriteAllText(path, yaml);
     }
 
+    /// <summary>Deep copy - for callers that need a private, mutable view.</summary>
+    public TypeMap Clone()
+    {
+        var copy = new TypeMap();
+        copy.MergeFrom(this);
+        return copy;
+    }
+
     /// <summary>Merge another type map on top of this one (override/extend)</summary>
     public void MergeFrom(TypeMap other)
     {

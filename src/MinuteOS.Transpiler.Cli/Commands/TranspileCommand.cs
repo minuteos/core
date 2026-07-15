@@ -57,7 +57,10 @@ class TranspileCommand
 
         var files = File.Exists(inputPath)
             ? new[] { inputPath }
-            : Directory.GetFiles(inputPath, "*.cs", SearchOption.AllDirectories);
+            : Directory.GetFiles(inputPath, "*.cs", SearchOption.AllDirectories)
+                .Where(f => !f.Split(Path.DirectorySeparatorChar, StringSplitOptions.None)
+                    .Any(seg => seg is "bin" or "obj"))
+                .ToArray();
 
         if (files.Length == 0)
         {
