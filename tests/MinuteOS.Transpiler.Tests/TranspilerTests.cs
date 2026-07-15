@@ -2195,6 +2195,37 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_AwaitExpressionDecomposition_SameTypedSiblingsKeepDistinctSlots()
+    {
+        // Sibling awaited arguments of the same type live simultaneously in the final
+        // call and must NOT share a frame slot. The read of each temp happens where the
+        // assembled call is emitted (the last state), not where its own await resolved -
+        // recording it in the resolve state gave the temps disjoint ranges, coalesced
+        // them, and passed the second value for both arguments.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<uint> A() { await Async.DelayTicks(1); return 1; }
+                async Task<uint> B() { await Async.DelayTicks(1); return 2; }
+                async Task<uint> C() { await Async.DelayTicks(1); return 3; }
+                static void Sink3(uint a, uint b, uint c) { }
+                public async Task M() => Sink3(await A(), await B(), await C());
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // Two distinct temps survive to the call; the third await is consumed straight
+        // from waitResult. The call must reference two different temp slots, never the
+        // same one twice - the signature of the sibling-coalesce corruption.
+        var call = System.Text.RegularExpressions.Regex.Match(cpp, @"Sink3\(([^;]*?)\);");
+        Assert.True(call.Success, "Sink3 call not found");
+        var temps = System.Text.RegularExpressions.Regex.Matches(call.Groups[1].Value, @"f\.\w*__x\d+");
+        Assert.Equal(2, temps.Count);
+        Assert.NotEqual(temps[0].Value, temps[1].Value);
+    }
+
+    [Fact]
     public void Transpile_SplitAsyncStates_StatesAreFrameFunctions()
     {
         // --split-async-states: each state is a static member of the (befriended)

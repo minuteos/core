@@ -1064,7 +1064,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 + "method must forward to an async call or Task.FromResult/CompletedTask");
         if (ExprContainsAwait(expr))
         {
-            var v = Decompose(expr, awaitsFollow: false);
+            var v = DecomposeTop(expr);
+            ConsumeCarried();
             if (!_planning) Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
             _closed = true;
             return;
@@ -1438,12 +1439,38 @@ class CppImplementationGenerator : CppCodeGenerator
         Emit($"{tmp} = {value};");
     }
 
-    // A temp/slot returned from Decompose is consumed (read) by the caller in the
-    // current state; the value flows as a bare string, so the read is recorded here.
+    // A temp/slot returned from Decompose flows on as a bare string and is read where
+    // the assembled line is finally emitted - not necessarily _curState now (a sibling
+    // await can switch state before the value is consumed). So the read is carried and
+    // attributed to the consuming state by ConsumeCarried/ConsumeCarriedFrom.
+    private readonly List<string> _carried = new();
+
     private string ReadTemp(string fExpr)
     {
-        RecordFRead(fExpr);
+        _carried.Add(fExpr);
         return fExpr;
+    }
+
+    // Attribute every carried temp read to the current state (which emits the
+    // consuming line), then clear. Called at each top-level statement/condition sink.
+    private void ConsumeCarried() => ConsumeCarriedFrom(0);
+
+    // Attribute the reads of temps carried out of a sub-decomposition (added at or
+    // after `mark`) to the current state - the short-circuit/ternary sub-values are
+    // consumed in their own resolve state, before the awaits that follow them.
+    private void ConsumeCarriedFrom(int mark)
+    {
+        if (_recording)
+            for (int i = mark; i < _carried.Count; i++) RecordFRead(_carried[i]);
+        _carried.RemoveRange(mark, _carried.Count - mark);
+    }
+
+    // Top-level decomposition of a statement/condition expression: starts with an
+    // empty carry so a planning-pass early-return can't leak temps into the next one.
+    private string DecomposeTop(ExpressionSyntax e)
+    {
+        _carried.Clear();
+        return Decompose(e, awaitsFollow: false);
     }
 
     // Records the read of a framed target from its rendered `f.<slot>` form (a temp
@@ -1508,7 +1535,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 bool isAnd = bin.IsKind(SyntaxKind.LogicalAndExpression);
                 var tmp = NewExprTemp(bin);
                 int rightState = NewState(), done = NewState();
+                int m0 = _carried.Count;
                 var l = Decompose(bin.Left, awaitsFollow: false);
+                ConsumeCarriedFrom(m0);   // the left result is consumed here, not later
                 AssignLive(tmp, $"({l})");
                 // && evaluates the right side only when the left is true; || only when false
                 RecordEdge(rightState); RecordEdge(done);
@@ -1516,7 +1545,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 if (!_planning)
                     Close(isAnd ? CondTrans(tmp, rightState, done) : CondTrans(tmp, done, rightState));
                 SwitchTo(rightState);
+                int m1 = _carried.Count;
                 var r = Decompose(bin.Right, awaitsFollow: false);
+                ConsumeCarriedFrom(m1);
                 AssignLive(tmp, $"({r})");
                 RecordEdge(done);
                 if (!_planning) Goto(done);
@@ -1528,16 +1559,24 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 var tmp = NewExprTemp(cond);
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
+                int mc = _carried.Count;
                 var c = Decompose(cond.Condition, awaitsFollow: false);
+                ConsumeCarriedFrom(mc);   // the condition is consumed by the branch here
                 RecordEdge(whenTrue); RecordEdge(whenFalse);
                 if (!_planning)
                     Close(CondTrans($"({c})", whenTrue, whenFalse));
                 SwitchTo(whenTrue);
-                AssignLive(tmp, $"({Decompose(cond.WhenTrue, awaitsFollow: false)})");
+                int mt = _carried.Count;
+                var tv = Decompose(cond.WhenTrue, awaitsFollow: false);
+                ConsumeCarriedFrom(mt);
+                AssignLive(tmp, $"({tv})");
                 RecordEdge(done);
                 if (!_planning) Goto(done);
                 SwitchTo(whenFalse);
-                AssignLive(tmp, $"({Decompose(cond.WhenFalse, awaitsFollow: false)})");
+                int mf = _carried.Count;
+                var fv = Decompose(cond.WhenFalse, awaitsFollow: false);
+                ConsumeCarriedFrom(mf);
+                AssignLive(tmp, $"({fv})");
                 RecordEdge(done);
                 if (!_planning) Goto(done);
                 SwitchTo(done);
@@ -1590,20 +1629,22 @@ class CppImplementationGenerator : CppCodeGenerator
                 if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     return false;
                 {
-                    var v = Decompose(asg.Right, awaitsFollow: false);
+                    var v = DecomposeTop(asg.Right);
                     if (_planning) { RecordRefs(asg.Left, _curState); return true; }
                     // A simple `=` to a framed identifier is a definite write (kill).
                     if (_model.GetSymbolInfo(asg.Left).Symbol is { } ls && _frameLocals.Contains(ls))
                         _suppressRead = ls;
                     var lhs = TranslateExpression(asg.Left);
                     _suppressRead = null;
+                    ConsumeCarried();
                     Emit($"{lhs} = {v};");
                 }
                 return true;
 
             case ExpressionStatementSyntax es:
             {
-                var v = Decompose(es.Expression, awaitsFollow: false);
+                var v = DecomposeTop(es.Expression);
+                ConsumeCarried();
                 EmitLive($"{v};");
                 return true;
             }
@@ -1611,9 +1652,10 @@ class CppImplementationGenerator : CppCodeGenerator
             case LocalDeclarationStatementSyntax { Declaration.Variables: [{ Initializer: { } init } vd] } ld:
             {
                 RejectUsingDeclaration(ld);
-                var v = Decompose(init.Value, awaitsFollow: false);
+                var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);
                 if (_planning) { if (sym != null) Add(sym, _curState); return true; }
+                ConsumeCarried();
                 bool framed = sym != null && _frameLocals.Contains(sym);
                 if (framed) { RecordFWrite($"f.{Slot(sym!)}"); Emit($"f.{Slot(sym!)} = {v};"); }
                 else Emit($"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text} = {v};");
@@ -1622,7 +1664,8 @@ class CppImplementationGenerator : CppCodeGenerator
 
             case ReturnStatementSyntax { Expression: { } re }:
             {
-                var v = Decompose(re, awaitsFollow: false);
+                var v = DecomposeTop(re);
+                ConsumeCarried();
                 if (!_planning) Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
                 _closed = true;
                 return true;
@@ -1644,7 +1687,8 @@ class CppImplementationGenerator : CppCodeGenerator
         RecordEdge(trueState); RecordEdge(falseState);
         if (ExprContainsAwait(cond))
         {
-            var c = Decompose(cond, awaitsFollow: false);
+            var c = DecomposeTop(cond);
+            ConsumeCarried();
             if (!_planning) Close(CondTrans($"({c})", trueState, falseState));
         }
         else if (_planning) RecordRefs(cond, _curState);
