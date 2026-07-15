@@ -12,7 +12,8 @@ their verdicts:
    registers. The transpiler controls both ends of every call it emits, so it
    can emit the target-correct convention directly (register-pair struct
    return on ARM, whatever the host ABI does naturally elsewhere). Removes the
-   template magic and the `base/Packed.h` dependency from the floor.
+   template magic and deletes `minuteos/packed.h` (the copied v1 `base/Packed.h`,
+   the one v1 remnant in the tree).
 
 2. **Frame pools → transpiler-managed.** The pools exist to be a super-fast
    allocator for the (varying but statically known) frame sizes. The current

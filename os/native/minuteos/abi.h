@@ -1,0 +1,193 @@
+/*
+ * minuteos/abi.h
+ *
+ * The async ABI floor for the C#-first kernel (minuteOS 2): the frame/result
+ * types the cs-transpiler's direct-resume emission compiles against, extracted
+ * from minuteOS 1.x kernel/async.h. This header is DATA ONLY - the behaviors
+ * (_dr* helpers, wait preparation, spawn) live in minuteos/async.h
+ * and forward into the C#-authored kernel.
+ *
+ * Everything here is ABI: shapes and values must match what the transpiler
+ * emits (see CppImplementationGenerator) - change them together or not at all.
+ *
+ * PROVISIONAL: this floor is emulator-proven but not final; the agreed rework
+ * (Packed and frame pools move into the transpiler, no pool pre-clearing) is
+ * tracked in docs/abi-review.md.
+ */
+
+#pragma once
+
+#include <minuteos/defs.h>
+#include <minuteos/packed.h>
+#include <new>
+
+typedef uint32_t mono_t;
+typedef int32_t mono_signed_t;
+#define MONO_SIGNED_MAX INT32_MAX
+
+typedef const void* contptr_t;
+
+// MONO_FREQUENCY comes from the platform; the emulation platform runs SysTick
+// at the emulated core clock, and the kernel currently measures in ticks only.
+#ifndef MONO_FREQUENCY
+#define MONO_FREQUENCY 1000000
+#endif
+
+//! State of asynchronous function execution (1.x kernel/async.h, verbatim)
+enum struct AsyncResult : intptr_t
+{
+    Complete,
+    SleepTimeout, SleepUntil, SleepTicks, SleepSeconds, SleepMilliseconds,
+    DelayTimeout, DelayUntil, DelayTicks, DelaySeconds, DelayMilliseconds,
+    WaitMultiple,
+
+    _WaitInvertedMask = 0x1,
+    _WaitAcquireMask = 0x2,
+    _WaitSignalMask = 0x4,
+
+    Wait = 0x10,
+    WaitInverted = Wait | _WaitInvertedMask,
+    WaitAcquire = Wait | _WaitAcquireMask,
+    WaitSignal = Wait | _WaitSignalMask | _WaitInvertedMask,
+    WaitInvertedSignal = Wait | _WaitSignalMask,
+    _WaitEnd = 0x17,
+
+    Continue = 0x18,    //!< re-call the (repointed) task fn immediately (direct-resume trampoline)
+};
+
+// the emission spells exception types as ::kernel::ExceptionType
+namespace kernel { using ExceptionType = AsyncResult; }
+
+struct _async_res_t
+{
+    intptr_t value;
+    AsyncResult type;
+    bool IsException() const { return intptr_t(type) < 0; }
+};
+
+typedef Packed<_async_res_t> async_res_t;
+union __async_res_t { async_res_t p; _async_res_t u; };
+
+constexpr static intptr_t _ASYNC_RES_VALUE(async_res_t res) { return __async_res_t({ res }).u.value; }
+constexpr static AsyncResult _ASYNC_RES_TYPE(async_res_t res) { return __async_res_t({ res }).u.type; }
+constexpr static async_res_t _ASYNC_RES(intptr_t value, AsyncResult type) { return __async_res_t({ .u = { value, type } }).p; }
+constexpr static AsyncResult operator &(AsyncResult type, AsyncResult flag)
+    { return (AsyncResult)((intptr_t)(type) & (intptr_t)(flag)); }
+constexpr static bool operator &&(AsyncResult type, AsyncResult flag)
+    { return (type & flag) != AsyncResult::Complete; }
+
+//! Timeout value semantics (1.x kernel/Timeout.h subset): 0 = infinite,
+//! <= MONO_SIGNED_MAX = relative ticks, else absolute | top bit.
+class Timeout
+{
+public:
+    constexpr Timeout() : value(0) {}
+    static constexpr Timeout Absolute(mono_t instant) { return Timeout(instant | (mono_t(MONO_SIGNED_MAX) + 1)); }
+    static constexpr Timeout Ticks(mono_t v) { return Timeout(v); }
+    static constexpr Timeout Milliseconds(mono_t v) { return Ticks(v * (MONO_FREQUENCY / 1000)); }
+    static constexpr Timeout Seconds(mono_t v) { return Ticks(v * MONO_FREQUENCY); }
+    static constexpr Timeout Infinite() { return Timeout(); }
+
+    constexpr bool IsInfinite() const { return value == 0; }
+    constexpr bool IsAbsolute() const { return value > MONO_SIGNED_MAX; }
+    constexpr bool IsRelative() const { return value <= MONO_SIGNED_MAX; }
+    ALWAYS_INLINE mono_signed_t Relative(mono_t to) const { return IsRelative() ? value : mono_signed_t((value - to) << 1) >> 1; }
+    ALWAYS_INLINE mono_t ToMono(mono_t base) const { return base + Relative(base); }
+    static constexpr mono_t __raw_value(const Timeout& timeout) { return timeout.value; }
+    constexpr Timeout(mono_t value) : value(value) {}
+    mono_t value;
+};
+
+struct AsyncFrame;
+
+//! Static definition of an asynchronous function (1.x layout; start/exit unused
+//! by the direct-resume path but kept for shape compatibility)
+struct AsyncSpec
+{
+    class MemPool* pool;
+    size_t frameSize;
+    contptr_t start;
+    async_res_t (*exit)(async_res_t res, AsyncFrame** pCallee);
+    async_res_t (*resume)(AsyncFrame* frame);   //!< direct-resume entry; NULL marks a re-walk boundary
+};
+
+//! Header of every async frame (1.x layout, verbatim)
+struct AsyncFrame
+{
+    union
+    {
+        struct
+        {
+            uintptr_t children;
+            AsyncFrame* callee;
+        };
+        struct
+        {
+            mono_t waitTimeout;     //!< raw Timeout value for the wait
+            uintptr_t* waitPtr;     //!< word being monitored
+        };
+        __async_res_t waitResult;
+    };
+    contptr_t cont;
+    const AsyncSpec* spec;
+
+    async_res_t _prepare_wait(AsyncResult type, uintptr_t mask, uintptr_t expect);
+    async_res_t _prepare_wait(AsyncResult type);
+};
+
+//! The state continuation stored in cont by the split-state emission.
+typedef async_res_t (*async_state_fn)(AsyncFrame*);
+//! Reads the continuation as a callable state function (split-state ABI).
+ALWAYS_INLINE async_state_fn _abiCont(AsyncFrame* f) { return (async_state_fn)f->cont; }
+
+//! The C# kernel writes wait results through this (no union-member syntax in C#).
+ALWAYS_INLINE void _abiSetWaitResult(AsyncFrame* f, intptr_t value, AsyncResult type)
+    { f->waitResult.u = { value, type }; }
+
+//! Reads the raw wait timeout (union member) for the C# kernel.
+ALWAYS_INLINE mono_t _abiWaitTimeout(AsyncFrame* f) { return f->waitTimeout; }
+//! Reads the wait pointer (union member) for the C# kernel.
+ALWAYS_INLINE uintptr_t* _abiWaitPtr(AsyncFrame* f) { return f->waitPtr; }
+//! Clears the wait pointer after the scheduler captured it (1.x does the same).
+ALWAYS_INLINE void _abiClearWaitPtr(AsyncFrame* f) { f->waitPtr = NULL; }
+
+//! A synthetic root spec: resume == NULL marks the re-walk boundary that
+//! completion hands back to via the task's captured return resume.
+inline const AsyncSpec _abiRootSpec = {};
+
+//! Fixed-arena freelist pool - the minimal allocator behind MemPoolGet<T>().
+//! Frames and tasks recycle constantly; the arena bounds are per-type.
+class MemPool
+{
+public:
+    constexpr MemPool(size_t itemSize, char* arena, char* end)
+        : itemSize(itemSize), freeList(NULL), bump(arena), end(end) {}
+
+    void* Alloc()
+    {
+        if (freeList) { void* p = freeList; freeList = *(void**)p; return p; }
+        if (bump + itemSize <= end) { void* p = bump; bump += itemSize; return p; }
+        for (;;) { }    // pool exhausted - hang loudly (placeholder diagnostics)
+    }
+    void Free(void* p) { *(void**)p = freeList; freeList = p; }
+
+private:
+    size_t itemSize;
+    void* freeList;
+    char* bump;
+    char* end;
+};
+
+//! Per-type pool: fixed 8 items each - a placeholder; see docs/abi-review.md.
+//! Inline variables with constexpr construction: the pool address is a constant
+//! expression, so the generated AsyncSpec statics CONST-initialize into .data -
+//! the image has no dynamic initializers and needs no .init_array walk at reset.
+template<typename T>
+inline constexpr size_t _poolItemSize = (sizeof(T) + alignof(max_align_t) - 1) & ~(alignof(max_align_t) - 1);
+template<typename T> inline char _poolArena[8 * _poolItemSize<T>] __attribute__((aligned(8)));
+template<typename T> inline MemPool _poolFor { _poolItemSize<T>, _poolArena<T>, _poolArena<T> + sizeof(_poolArena<T>) };
+template<typename T> ALWAYS_INLINE constexpr MemPool* MemPoolGet() { return &_poolFor<T>; }
+
+//! 1.x epilog hook referenced by every generated spec; the direct-resume path
+//! frees frames in _drComplete/_drPropagate, so this is never invoked.
+inline async_res_t _async_epilog(async_res_t res, AsyncFrame**) { return res; }
