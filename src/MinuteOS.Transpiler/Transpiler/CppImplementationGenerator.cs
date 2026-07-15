@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -478,13 +479,13 @@ class CppImplementationGenerator : CppCodeGenerator
     // resume - the runtime resumes straight through cont. The frame struct lives in
     // the global namespace (uniquely named) so the class can befriend it, which
     // keeps private-member access working from the static state bodies.
-    private static readonly System.Text.RegularExpressions.Regex _reSplitCondTrans = new(
+    private static readonly Regex _reSplitCondTrans = new(
         @"^(\s*)if \((.*)\) \{ __state = (\d+); \} else \{ __state = (\d+); \} continue;( \})?$",
-        System.Text.RegularExpressions.RegexOptions.Compiled);
-    private static readonly System.Text.RegularExpressions.Regex _reSplitTrans = new(
-        @"^(\s*)__state = (\d+); continue;( \})?$", System.Text.RegularExpressions.RegexOptions.Compiled);
-    private static readonly System.Text.RegularExpressions.Regex _reSplitCont = new(
-        @"\(contptr_t\)\(intptr_t\)(\d+)", System.Text.RegularExpressions.RegexOptions.Compiled);
+        RegexOptions.Compiled);
+    private static readonly Regex _reSplitTrans = new(
+        @"^(\s*)__state = (\d+); continue;( \})?$", RegexOptions.Compiled);
+    private static readonly Regex _reSplitCont = new(
+        @"\(contptr_t\)\(intptr_t\)(\d+)", RegexOptions.Compiled);
 
     // The state builder's transition strings are stable (the slot-coloring CFG
     // scraper reads them); split mode rewrites them at write time only.
@@ -509,8 +510,8 @@ class CppImplementationGenerator : CppCodeGenerator
         var referenced = new HashSet<int> { 0 };
         foreach (var lines in states)
             foreach (var line in lines)
-                foreach (System.Text.RegularExpressions.Match m in
-                         System.Text.RegularExpressions.Regex.Matches(line, @"(?:return s|\(contptr_t\)&s)(\d+)"))
+                foreach (Match m in
+                         Regex.Matches(line, @"(?:return s|\(contptr_t\)&s)(\d+)"))
                     referenced.Add(int.Parse(m.Groups[1].Value));
 
         // frame struct: global namespace (befriended by the class), states as statics
@@ -717,9 +718,9 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 if (line.StartsWith("#line")) continue;
                 lineNo++;
-                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"__state = (\d+)|\(intptr_t\)(\d+)"))
+                foreach (Match m in Regex.Matches(line, @"__state = (\d+)|\(intptr_t\)(\d+)"))
                     succ[s].Add(int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value));
-                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"f\.(\w+)"))
+                foreach (Match m in Regex.Matches(line, @"f\.(\w+)"))
                 {
                     var name = m.Groups[1].Value;
                     if (!names.Contains(name)) continue;
@@ -943,16 +944,7 @@ class CppImplementationGenerator : CppCodeGenerator
         int elseEntry = stmt.Else != null ? NewState() : -1;
         int join = NewState();
 
-        if (!TryEmitConditionAwait(stmt.Condition, thenEntry, elseEntry >= 0 ? elseEntry : join))
-        {
-            if (ExprContainsAwait(stmt.Condition))
-            {
-                var c = Decompose(stmt.Condition, awaitsFollow: false);
-                if (!_planning) Close($"if (({c})) {{ __state = {thenEntry}; }} else {{ __state = {(elseEntry >= 0 ? elseEntry : join)}; }} continue;");
-            }
-            else if (_planning) { RecordRefs(stmt.Condition, _curState); }
-            else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {thenEntry}; }} else {{ __state = {(elseEntry >= 0 ? elseEntry : join)}; }} continue;");
-        }
+        EmitConditionBranch(stmt.Condition, thenEntry, elseEntry >= 0 ? elseEntry : join);
 
         SwitchTo(thenEntry);
         EmitStatement(stmt.Statement);
@@ -974,16 +966,7 @@ class CppImplementationGenerator : CppCodeGenerator
         Close($"__state = {header}; continue;");
 
         SwitchTo(header);
-        if (!TryEmitConditionAwait(stmt.Condition, body, after))
-        {
-            if (ExprContainsAwait(stmt.Condition))
-            {
-                var c = Decompose(stmt.Condition, awaitsFollow: false);
-                if (!_planning) Close($"if (({c})) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
-            }
-            else if (_planning) { RecordRefs(stmt.Condition, _curState); }
-            else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
-        }
+        EmitConditionBranch(stmt.Condition, body, after);
 
         SwitchTo(body);
         _loops.Push((after, header));
@@ -1007,16 +990,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         // the condition runs after the body (continue targets it)
         SwitchTo(footer);
-        if (!TryEmitConditionAwait(stmt.Condition, body, after))
-        {
-            if (ExprContainsAwait(stmt.Condition))
-            {
-                var c = Decompose(stmt.Condition, awaitsFollow: false);
-                if (!_planning) Close($"if (({c})) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
-            }
-            else if (_planning) { RecordRefs(stmt.Condition, _curState); }
-            else Close($"if ({TranslateExpression(stmt.Condition)}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
-        }
+        EmitConditionBranch(stmt.Condition, body, after);
 
         SwitchTo(after);
     }
@@ -1032,20 +1006,10 @@ class CppImplementationGenerator : CppCodeGenerator
         Close($"__state = {header}; continue;");
 
         SwitchTo(header);
-        if (stmt.Condition == null || !TryEmitConditionAwait(stmt.Condition, body, after))
-        {
-            if (stmt.Condition != null && ExprContainsAwait(stmt.Condition))
-            {
-                var c = Decompose(stmt.Condition, awaitsFollow: false);
-                if (!_planning) Close($"if (({c})) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
-            }
-            else if (_planning) { if (stmt.Condition != null) RecordRefs(stmt.Condition, _curState); }
-            else
-            {
-                var cond = stmt.Condition != null ? TranslateExpression(stmt.Condition) : "true";
-                Close($"if ({cond}) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
-            }
-        }
+        if (stmt.Condition != null)
+            EmitConditionBranch(stmt.Condition, body, after);
+        else if (!_planning)
+            Close($"if (true) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
 
         SwitchTo(body);
         _loops.Push((after, inc));
@@ -1139,20 +1103,29 @@ class CppImplementationGenerator : CppCodeGenerator
     // so the child is never re-called and its arguments are evaluated once. On
     // suspend just propagate the wait - the child registers itself as the leaf; on
     // resume read the result the child wrote into our waitResult.
+    // The result-consumption tail every await shape shares: complete with the
+    // value, branch on it, or store it and continue. `brace` closes the __r
+    // block on the inline path.
+    private void EmitAwaitResult(string value, AwaitKind kind, string? store, (int T, int F)? branch, int cont, bool brace)
+    {
+        var close = brace ? " }" : "";
+        if (kind == AwaitKind.Return) { Close(Complete(value) + close); return; }
+        if (kind == AwaitKind.Branch) { Close($"if ({value}) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;{close}"); return; }
+        if (store != null) Emit($"{store} = {value};{close}");
+        else if (brace) Emit("}");
+        Close($"__state = {cont}; continue;");
+    }
+
     private void EmitTranspiledAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return __r.p; }}");
-        if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
-        else if (kind == AwaitKind.Branch) { Close($"if (__r.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue; }}"); }
-        else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
+        EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
         Emit("if (f.__async.waitResult.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, f.__async.waitResult.u);");
-        if (kind == AwaitKind.Return) Close(Complete("f.__async.waitResult.u.value"));
-        else if (kind == AwaitKind.Branch) Close($"if (f.__async.waitResult.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;");
-        else { if (store != null) Emit($"{store} = f.__async.waitResult.u.value;"); Close($"__state = {cont}; continue;"); }
+        EmitAwaitResult("f.__async.waitResult.u.value", kind, store, branch, cont, brace: false);
     }
 
     // Await of a native async_once child: called with OUR frame (it has none of its
@@ -1168,14 +1141,10 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
-        if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
-        else if (kind == AwaitKind.Branch) { Close($"if (__r.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue; }}"); }
-        else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
+        EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
-        if (kind == AwaitKind.Return) Close(Complete("f.__async.waitResult.u.value"));
-        else if (kind == AwaitKind.Branch) Close($"if (f.__async.waitResult.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;");
-        else { if (store != null) Emit($"{store} = f.__async.waitResult.u.value;"); Close($"__state = {cont}; continue;"); }
+        EmitAwaitResult("f.__async.waitResult.u.value", kind, store, branch, cont, brace: false);
     }
 
     // Await of a native child: it presents the AsyncFrame** ABI and is re-called on
@@ -1191,9 +1160,7 @@ class CppImplementationGenerator : CppCodeGenerator
         Emit($"{{ __async_res_t __r {{ {callee}(&f.__async.callee{args}) }};");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
-        if (kind == AwaitKind.Return) { Close(Complete("__r.u.value") + " }"); }
-        else if (kind == AwaitKind.Branch) { Close($"if (__r.u.value) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue; }}"); }
-        else { if (store != null) Emit($"{store} = __r.u.value; }}"); else Emit("}"); Close($"__state = {cont}; continue;"); }
+        EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
     }
 
     private bool TryGetSuspendIntrinsic(InvocationExpressionSyntax inv, out string kind)
@@ -1270,7 +1237,8 @@ class CppImplementationGenerator : CppCodeGenerator
     private static bool ExprContainsAwait(ExpressionSyntax e)
         => e.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any();
 
-    private void EmitD(string line) { if (!_planning) Emit(line); }
+    // Emit that is a no-op during the planning pass (Decompose runs in both).
+    private void EmitLive(string line) { if (!_planning) Emit(line); }
 
     //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
     //! rendered pure leaves). `awaitsFollow`: a later await exists in the enclosing
@@ -1283,7 +1251,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (_planning) { RecordRefs(e, _curState); if (!awaitsFollow) return ""; }
             if (!awaitsFollow) return _planning ? "" : $"({TranslateExpression(e)})";
             var t0 = NewExprTemp(e);
-            EmitD($"{t0} = {(_planning ? "" : TranslateExpression(e))};");
+            EmitLive($"{t0} = {(_planning ? "" : TranslateExpression(e))};");
             return t0;
         }
 
@@ -1328,7 +1296,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 var tmp = NewExprTemp(bin);
                 int rightState = NewState(), done = NewState();
                 var l = Decompose(bin.Left, awaitsFollow: false);
-                EmitD($"{tmp} = ({l});");
+                EmitLive($"{tmp} = ({l});");
                 // && evaluates the right side only when the left is true; || only when false
                 if (!_planning)
                     Close(isAnd
@@ -1336,7 +1304,7 @@ class CppImplementationGenerator : CppCodeGenerator
                         : $"if ({tmp}) {{ __state = {done}; }} else {{ __state = {rightState}; }} continue;");
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
-                EmitD($"{tmp} = ({r});");
+                EmitLive($"{tmp} = ({r});");
                 if (!_planning) Close($"__state = {done}; continue;");
                 SwitchTo(done);
                 return tmp;
@@ -1350,10 +1318,10 @@ class CppImplementationGenerator : CppCodeGenerator
                 if (!_planning)
                     Close($"if (({c})) {{ __state = {whenTrue}; }} else {{ __state = {whenFalse}; }} continue;");
                 SwitchTo(whenTrue);
-                EmitD($"{tmp} = ({Decompose(cond.WhenTrue, awaitsFollow: false)});");
+                EmitLive($"{tmp} = ({Decompose(cond.WhenTrue, awaitsFollow: false)});");
                 if (!_planning) Close($"__state = {done}; continue;");
                 SwitchTo(whenFalse);
-                EmitD($"{tmp} = ({Decompose(cond.WhenFalse, awaitsFollow: false)});");
+                EmitLive($"{tmp} = ({Decompose(cond.WhenFalse, awaitsFollow: false)});");
                 if (!_planning) Close($"__state = {done}; continue;");
                 SwitchTo(done);
                 return tmp;
@@ -1366,7 +1334,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 return $"{l} {bin.OperatorToken.Text} {r}";
             }
 
-            case InvocationExpressionSyntax call when !_planning || true:
+            case InvocationExpressionSyntax call:
             {
                 // a sync call with awaits among its arguments: hoist each argument
                 var parts = new List<string>();
@@ -1399,14 +1367,14 @@ class CppImplementationGenerator : CppCodeGenerator
                 {
                     var v = Decompose(asg.Right, awaitsFollow: false);
                     if (_planning) RecordRefs(asg.Left, _curState);
-                    EmitD($"{(_planning ? "" : TranslateExpression(asg.Left))} = {v};");
+                    EmitLive($"{(_planning ? "" : TranslateExpression(asg.Left))} = {v};");
                 }
                 return true;
 
             case ExpressionStatementSyntax es:
             {
                 var v = Decompose(es.Expression, awaitsFollow: false);
-                EmitD($"{v};");
+                EmitLive($"{v};");
                 return true;
             }
 
@@ -1435,6 +1403,21 @@ class CppImplementationGenerator : CppCodeGenerator
     // Branch: the awaited value is consumed directly as a branch between two states
     // (a loop/if condition) - no store, no temp slot.
     private enum AwaitKind { Discard, Assign, Return, Branch }
+
+    //! Lowers a loop/if condition (awaiting or not) into the branch between two
+    //! states: the single-await fast path, the general decomposition, or a plain
+    //! rendered condition.
+    private void EmitConditionBranch(ExpressionSyntax cond, int trueState, int falseState)
+    {
+        if (TryEmitConditionAwait(cond, trueState, falseState)) return;
+        if (ExprContainsAwait(cond))
+        {
+            var c = Decompose(cond, awaitsFollow: false);
+            if (!_planning) Close($"if (({c})) {{ __state = {trueState}; }} else {{ __state = {falseState}; }} continue;");
+        }
+        else if (_planning) RecordRefs(cond, _curState);
+        else Close($"if ({TranslateExpression(cond)}) {{ __state = {trueState}; }} else {{ __state = {falseState}; }} continue;");
+    }
 
     //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the
     //! await with the value branching to the given states. Returns false when the
@@ -1474,13 +1457,6 @@ class CppImplementationGenerator : CppCodeGenerator
             default:
                 return null;
         }
-    }
-
-    private void GuardNoAwaitInExpr(ExpressionSyntax expr)
-    {
-        if (expr.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any())
-            throw new TranspileException(
-                $"await in a condition/sub-expression is not supported by the frame lowering at {expr.GetLocation().GetLineSpan()}");
     }
 
     private void Add(ISymbol sym, int state)

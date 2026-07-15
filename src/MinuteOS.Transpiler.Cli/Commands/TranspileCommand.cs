@@ -89,17 +89,19 @@ class TranspileCommand
         if (References != null)
             references.AddRange(References);
 
-        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions
+        var options = new TranspilerOptions
         {
             HeaderOnly = HeaderOnly || (config?.Transpile?.HeaderOnly ?? false),
             LineDirectives = !NoLineDirectives,
             RootNamespace = RootNamespace ?? config?.Transpile?.Namespace,
             TypeMap = typeMap,
             ReferencePaths = references,
-            AsyncRuntimeInclude = AsyncInclude ?? "kernel/async_transpiled.h",
-            AsyncAbiInclude = AsyncAbiInclude ?? "kernel/async.h",
             SplitAsyncStates = SplitAsyncStates,
-        });
+        };
+        // the async-runtime include defaults live on the options type
+        if (AsyncInclude != null) options.AsyncRuntimeInclude = AsyncInclude;
+        if (AsyncAbiInclude != null) options.AsyncAbiInclude = AsyncAbiInclude;
+        var transpiler = new CSharpToCppTranspiler(options);
 
         var inputRoot = Directory.Exists(inputPath) ? inputPath : Path.GetDirectoryName(inputPath)!;
         var inputs = new List<SourceFile>(files.Length);
