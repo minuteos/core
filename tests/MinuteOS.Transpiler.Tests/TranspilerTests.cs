@@ -231,24 +231,24 @@ public class TranspilerTests
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
 
-        // 'a' is used (await argument) and 'x' crosses the await, so both are framed.
-        // The frame begins with the header, the caller frame, the suspended flag, and
-        // the object (for the static step thunk). No separate state word (in cont).
-        Assert.Contains("struct __frame_Probe_Measure { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; Probe* __self; int a; int x; };", cpp);
+        // 'a' is used (await argument) and 'x' crosses the await, so both are framed -
+        // and they share one slot: 'a' dies as the await call consumes it, 'x' is born
+        // by the store after it (interval-based intra-state interference).
+        Assert.Contains("struct __frame_Probe_Measure { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; Probe* __self; int _a_x; };", cpp);
         // Direct-resume entry presents AsyncFrame&; it seeds the frame and snapshots
         // used parameters, then runs the body state machine from state 0.
         Assert.Contains("async_res_t Probe::Measure(AsyncFrame& __caller, int a)", cpp);
         Assert.Contains("__f->__self = this;", cpp);
-        Assert.Contains("__f->a = a;", cpp);               // parameter snapshotted in the entry
+        Assert.Contains("__f->_a_x = a;", cpp);            // parameter snapshotted in the entry
         Assert.Contains("return _Measure_body(&__f->__async, 0);", cpp);
         Assert.Contains("async_res_t Probe::_Measure_body(AsyncFrame* __base, int __state)", cpp);
         Assert.Contains("switch (__state)", cpp);
         Assert.Contains("f.__async.cont = (contptr_t)(intptr_t)1;", cpp);
         // Transpiled child: bound via AsyncFrame& (args once); result read from waitResult on resume.
-        Assert.Contains("ReadRegister(f.__async, f.a)", cpp);
-        Assert.Contains("f.x = f.__async.waitResult.u.value;", cpp);
+        Assert.Contains("ReadRegister(f.__async, f._a_x)", cpp);
+        Assert.Contains("f._a_x = f.__async.waitResult.u.value;", cpp);
         // Completion trampolines via _drComplete, not _async_epilog.
-        Assert.Contains("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(f.x));", cpp);
+        Assert.Contains("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(f._a_x));", cpp);
         Assert.DoesNotContain("_async_epilog(_ASYNC_RES", cpp);
         // No macros.
         Assert.DoesNotContain("async_def", cpp);
@@ -479,10 +479,10 @@ public class TranspilerTests
         // The body runs in a separate function with no access to the entry's args, so
         // every used parameter is framed and snapshotted by the entry. 'sum' lives in a
         // single state, so it stays a plain C++ local computed from the framed params.
-        Assert.Contains("struct __frame_Probe_Mix { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; Probe* __self; int a; int b; int x; };", cpp);
-        Assert.Contains("__f->a = a;", cpp);
+        Assert.Contains("struct __frame_Probe_Mix { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; Probe* __self; int _a_x; int b; };", cpp);
+        Assert.Contains("__f->_a_x = a;", cpp);
         Assert.Contains("__f->b = b;", cpp);
-        Assert.Contains("int sum = f.a + f.b;", cpp);
+        Assert.Contains("int sum = f._a_x + f.b;", cpp);
     }
 
     [Fact]
@@ -505,12 +505,13 @@ public class TranspilerTests
             """, "P.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // 'a' (used only for the first await) and 'y' (born at the second) never overlap,
-        // so they share one frame slot; 'x' stays separate. Three framed vars -> two slots.
-        Assert.Contains("struct __frame_P_Seq { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; P* __self; int _a_y; int x; };", cpp);
-        Assert.Contains("__f->_a_y = a;", cpp);                 // 'a' seeded into the shared slot
-        Assert.Contains("f._a_y = __r.u.value;", cpp);          // 'y' reuses it
-        Assert.Contains("(intptr_t)(f._a_y + 2)", cpp);         // return reads 'y' from it
+        // interval-based interference: 'a' dies as the first call consumes it, 'x' is
+        // born by the store after it and dies computing use1, 'y' is born at the
+        // second store. Three framed vars, disjoint live ranges -> ONE slot.
+        Assert.Contains("struct __frame_P_Seq { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; P* __self; int _a_x_y; };", cpp);
+        Assert.Contains("__f->_a_x_y = a;", cpp);               // 'a' seeded into the shared slot
+        Assert.Contains("f._a_x_y = __r.u.value;", cpp);        // 'x'/'y' reuse it
+        Assert.Contains("(intptr_t)(f._a_x_y + 2)", cpp);       // return reads 'y' from it
     }
 
     [Fact]
@@ -2182,10 +2183,10 @@ public class TranspilerTests
         // only suspension-crossing values earn a slot: the left operand is a temp,
         // the final await's value is consumed straight from waitResult (the child
         // already wrote it on both the inline and resume paths)
-        Assert.Matches(@"f\.__x\d+ = \(f\.__x\d+ < \(unsigned\)f\.__async\.waitResult\.u\.value\);", cpp);
-        Assert.Matches(@"= f\.__x\d+ \+ \(unsigned\)f\.__async\.waitResult\.u\.value;", cpp);
+        Assert.Matches(@"f\.\w*__x\d+ = \(f\.\w*__x\d+ < \(unsigned\)f\.__async\.waitResult\.u\.value\);", cpp);
+        Assert.Matches(@"= f\.\w*__x\d+ \+ \(unsigned\)f\.__async\.waitResult\.u\.value;", cpp);
         // the || branch: left result true skips the right side's states entirely
-        Assert.Matches(@"if \(f\.__x\d+\) \{ __state = \d+; \} else \{ __state = \d+; \} continue;", cpp);
+        Assert.Matches(@"if \(f\.\w*__x\d+\) \{ __state = \d+; \} else \{ __state = \d+; \} continue;", cpp);
     }
 
     [Fact]

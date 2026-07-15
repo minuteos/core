@@ -381,8 +381,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _asyncSelf = null;
         _inFreeFunction = false;
 
-        // synthesized decomposition temps (awaits inside expressions) join the frame
-        frameDecls.AddRange(_exprTempDecls);
 
         _inAsync = false;
         _bareTaskMethod = false;
@@ -685,7 +683,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private List<string> ComputeFrameSlots(MethodDeclarationSyntax method)
     {
         // Framed variables in declaration order (params, then locals), with C++ type.
-        var vars = new List<(ISymbol sym, string name, string type)>();
+        var vars = new List<(ISymbol? sym, string name, string type)>();
         foreach (var p in method.ParameterList.Parameters)
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
                 vars.Add((ps, ps.Name, MemberMarkers.CppTypeOf(p, _model) ?? _typeMapper.MapType(ps.Type)));
@@ -693,8 +691,13 @@ class CppImplementationGenerator : CppCodeGenerator
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l))
                     vars.Add((l, l.Name, _typeMapper.MapType(l.Type)));
+        // decomposition temps (from pass 2a) color exactly like locals: they appear
+        // in the scraped state bodies as f.__xN reads/writes
+        foreach (var (name, type) in _exprTempDecls)
+            vars.Add((null, name, type));
 
         _frameSlot = new(SymbolEqualityComparer.Default);
+        _tempSlot.Clear();
         if (vars.Count == 0) return new();
 
         var names = vars.Select(v => v.name).ToHashSet();
@@ -705,20 +708,23 @@ class CppImplementationGenerator : CppCodeGenerator
         var succ = new List<HashSet<int>>();
         var reads = new List<HashSet<string>>();
         var writes = new List<HashSet<string>>();
-        var refs = new List<HashSet<string>>();
+        var refLines = new List<Dictionary<string, (int First, int Last)>>();   // line-index spans
         for (int s = 0; s < n; s++)
         {
-            succ.Add(new()); reads.Add(new()); writes.Add(new()); refs.Add(new());
+            succ.Add(new()); reads.Add(new()); writes.Add(new()); refLines.Add(new());
+            int lineNo = 0;
             foreach (var line in _stateBodies[s])
             {
                 if (line.StartsWith("#line")) continue;
+                lineNo++;
                 foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"__state = (\d+)|\(intptr_t\)(\d+)"))
                     succ[s].Add(int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value));
                 foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"f\.(\w+)"))
                 {
                     var name = m.Groups[1].Value;
                     if (!names.Contains(name)) continue;
-                    refs[s].Add(name);
+                    refLines[s][name] = refLines[s].TryGetValue(name, out var span)
+                        ? (span.First, lineNo) : (lineNo, lineNo);
                     if (line.Substring(m.Index + m.Length).StartsWith(" = ")) writes[s].Add(name);
                     else reads[s].Add(name);
                 }
@@ -744,18 +750,30 @@ class CppImplementationGenerator : CppCodeGenerator
             }
         }
 
-        // Interference: two variables conflict if simultaneously live at a state
-        // boundary, or both referenced in a state (a conservative catch for overlap
-        // within a multi-statement state).
+        // Interference: per state, each variable occupies a line-index interval -
+        // from the state entry when live-in (or its first reference), to the state
+        // exit when live-out (or its last reference). Two variables conflict when
+        // their intervals overlap in any state. This lets a value that dies mid-state
+        // share a slot with one born later in the same state (sequential decomposed
+        // expressions), while boundary-live pairs still conflict as before.
         var conflict = names.ToDictionary(x => x, _ => new HashSet<string>());
-        void Mark(IEnumerable<string> set)
+        for (int s = 0; s < n; s++)
         {
-            var list = set.ToList();
-            for (int i = 0; i < list.Count; i++)
-                for (int j = i + 1; j < list.Count; j++)
-                { conflict[list[i]].Add(list[j]); conflict[list[j]].Add(list[i]); }
+            var intervals = new List<(string name, int start, int end)>();
+            foreach (var name in names)
+            {
+                bool isIn = liveIn[s].Contains(name), isOut = liveOut[s].Contains(name);
+                bool hasRef = refLines[s].TryGetValue(name, out var span);
+                if (!isIn && !isOut && !hasRef) continue;
+                int start = isIn ? 0 : span.First;
+                int end = isOut ? int.MaxValue : (hasRef ? span.Last : 0);
+                intervals.Add((name, start, end));
+            }
+            for (int i = 0; i < intervals.Count; i++)
+                for (int j = i + 1; j < intervals.Count; j++)
+                    if (intervals[i].start <= intervals[j].end && intervals[j].start <= intervals[i].end)
+                    { conflict[intervals[i].name].Add(intervals[j].name); conflict[intervals[j].name].Add(intervals[i].name); }
         }
-        for (int s = 0; s < n; s++) { Mark(liveIn[s]); Mark(liveOut[s]); Mark(refs[s]); }
 
         // Greedy coloring: reuse the first same-typed slot with no conflicting member.
         var slots = new List<(string type, List<string> members)>();
@@ -776,7 +794,11 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var (type, members) in slots)
         {
             var field = members.Count == 1 ? members[0] : "_" + string.Join("_", members);
-            foreach (var mem in members) _frameSlot[nameToSym[mem]] = field;
+            foreach (var mem in members)
+            {
+                if (nameToSym[mem] is ISymbol sym) _frameSlot[sym] = field;
+                else _tempSlot[mem] = field;
+            }
             decls.Add($"{type} {field}");
         }
         return decls;
@@ -1226,7 +1248,8 @@ class CppImplementationGenerator : CppCodeGenerator
     // separate state only when the left side does not decide. Both emission modes
     // share this: the temps are ordinary frame slots and the branches are the
     // standard transition strings.
-    private readonly List<string> _exprTempDecls = new();
+    private readonly List<(string Name, string Type)> _exprTempDecls = new();
+    private readonly Dictionary<string, string> _tempSlot = new();   // colored by ComputeFrameSlots
     private int _exprTempN;
 
     private string NewExprTemp(ExpressionSyntax e)
@@ -1237,9 +1260,11 @@ class CppImplementationGenerator : CppCodeGenerator
             var t = _model.GetTypeInfo(e).Type;
             var cpp = t == null || t.SpecialType == SpecialType.System_Boolean ? "bool"
                 : _typeMapper.MapType(t);
-            _exprTempDecls.Add($"{cpp} {name}");
+            _exprTempDecls.Add((name, cpp));
         }
-        return $"f.{name}";
+        // pass 2a renders raw names (the liveness scrape reads them); pass 2b
+        // renders the colored slot - the same discipline as framed locals
+        return _tempSlot.TryGetValue(name, out var slot) ? $"f.{slot}" : $"f.{name}";
     }
 
     private static bool ExprContainsAwait(ExpressionSyntax e)
