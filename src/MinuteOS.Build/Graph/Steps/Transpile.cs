@@ -43,8 +43,13 @@ public sealed class CsScanStep : IGraphStep
 /// always runs; write-if-changed keeps downstream compiles incremental, and
 /// the recorded produced set drives orphan cleanup when a .cs is removed.
 ///
-/// Step config (all optional): <c>namespace</c>, <c>base-include</c>,
-/// <c>async-include</c>, <c>async-abi-include</c>, <c>split-async-states</c>.
+/// Part of the default bundle: C# is the primary language, so the step is
+/// always present and simply plans nothing when the project has no <c>.cs</c>
+/// sources. Options come from the settings bag (<c>transpile.namespace</c>,
+/// <c>transpile.base-include</c>, <c>transpile.async-include</c>,
+/// <c>transpile.async-abi-include</c>, <c>transpile.split-async-states</c>);
+/// an explicitly configured step's config keys (same names, unprefixed)
+/// override the settings.
 /// </summary>
 public sealed class TranspileStep : IGraphStep
 {
@@ -71,12 +76,15 @@ public sealed class TranspileStep : IGraphStep
 
         yield return new BuildAction("transpile", inputs, [], async actx =>
         {
+            string? Opt(string key) =>
+                _config.TryGetValue(key, out var v) ? v : ctx.Settings.Scalar("transpile." + key);
+
             var options = new TranspilerOptions();
-            if (_config.TryGetValue("namespace", out var ns)) options.RootNamespace = ns;
-            if (_config.TryGetValue("base-include", out var bi)) options.BaseInclude = bi;
-            if (_config.TryGetValue("async-include", out var ai)) options.AsyncRuntimeInclude = ai;
-            if (_config.TryGetValue("async-abi-include", out var aai)) options.AsyncAbiInclude = aai;
-            if (_config.TryGetValue("split-async-states", out var split)) options.SplitAsyncStates = split == "true";
+            if (Opt("namespace") is { } ns) options.RootNamespace = ns;
+            if (Opt("base-include") is { } bi) options.BaseInclude = bi;
+            if (Opt("async-include") is { } ai) options.AsyncRuntimeInclude = ai;
+            if (Opt("async-abi-include") is { } aai) options.AsyncAbiInclude = aai;
+            if (Opt("split-async-states") is { } split) options.SplitAsyncStates = split == "true";
 
             // Relative paths are per source dir (the same contract as the minute-cs
             // CLI's multiple input roots), so the generated include path of

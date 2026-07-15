@@ -61,6 +61,12 @@ public static class GraphRunner
             new GccLinkStep(),
         };
 
+        // C# is the primary language: transpilation is part of the default bundle
+        // (plans nothing without .cs sources). An explicitly configured transpile
+        // step replaces the default so its config dict can override settings.
+        if (!config.StepRefs.Any(s => s.Name.Equals("transpile", StringComparison.OrdinalIgnoreCase)))
+            steps.Add(new TranspileStep());
+
         foreach (var stepRef in config.StepRefs)
         {
             var cfg = stepRef.Config ?? new Dictionary<string, string>();

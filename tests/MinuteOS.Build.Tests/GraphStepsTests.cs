@@ -19,7 +19,8 @@ public class GraphStepsTests : IDisposable
         _root = Path.Combine(Path.GetTempPath(), $"minuteos-graphstep-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_root);
         File.WriteAllText(Path.Combine(_root, "minuteos.yaml"),
-            "name: d\nconfigurations:\n  c:\n    target: host\n    components: []\n");
+            "name: d\nconfigurations:\n  c:\n    target: host\n    components: []\n" +
+            "    settings:\n      transpile.namespace: sns\n");
     }
 
     public void Dispose()
@@ -92,6 +93,30 @@ public class GraphStepsTests : IDisposable
     public void Transpile_NoInputs_PlansNothing()
     {
         Assert.Empty(new TranspileStep().Plan(Ctx([])));
+    }
+
+    [Fact]
+    public async Task Transpile_DefaultStep_ReadsSettingsBag()
+    {
+        var csPath = Path.Combine(_root, "src", "s.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(csPath)!);
+        File.WriteAllText(csPath, "public static class S { public static int F() { int x = 1; x++; return x; } }");
+        var cs = Artifact.File(csPath, ("kind", "source"), ("lang", "cs"));
+
+        // no step config: namespace comes from the yaml settings (transpile.namespace: sns)
+        var action = Assert.Single(new TranspileStep().Plan(Ctx([cs])));
+        var result = await action.Run(ActionCtx());
+        Assert.True(result.Success, result.Message);
+        var cpp = Assert.Single(result.ProducedArtifacts!, a => a.Properties.GetValueOrDefault("lang") == "cpp");
+        Assert.Contains($"{Path.DirectorySeparatorChar}sns{Path.DirectorySeparatorChar}", cpp.Id);
+    }
+
+    [Fact]
+    public void Transpile_IsInDefaultBundle_NotDuplicatedWhenConfigured()
+    {
+        var config = BuildConfiguration.Create(ProjectConfig.Load(_root), "c", _root);
+        var steps = GraphRunner.AssembleSteps(config, NullLogger.Instance);
+        Assert.Single(steps, s => s is TranspileStep);
     }
 
     [Fact]
