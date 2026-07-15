@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MinuteOS.Build.Abstractions\MinuteOS.Build.Abstractions.csproj" />
+    <ProjectReference Include="..\MinuteOS.Transpiler\MinuteOS.Transpiler.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Logging;
+using MinuteOS.Transpiler;
+using CsSourceFile = MinuteOS.Transpiler.SourceFile;
 
 namespace MinuteOS.Build.Graph.Steps;
 
@@ -33,15 +35,24 @@ public sealed class CsScanStep : IGraphStep
 }
 
 /// <summary>
-/// In-process C#→C++ transpile step (currently a stub), as a graph step. Consumes
-/// the whole-program <c>cs-source</c> set and produces generated <c>cpp-source</c>
-/// + a <c>header-dir</c> via <see cref="ActionResult.ProducedArtifacts"/> (dynamic
-/// outputs - the produced set is unknown until it runs). Write-if-changed keeps
-/// unchanged units' timestamps so downstream compiles skip; the action always runs
-/// (until the fingerprint cache lands) since any .cs change forces the pass.
+/// In-process C#→C++ transpilation as a graph step. Consumes the whole-program
+/// <c>cs-source</c> set in one <see cref="CSharpToCppTranspiler"/> pass (the
+/// [Init]/[Handler] collection and init ordering are whole-program by design)
+/// and produces the generated <c>cpp-source</c> units + a <c>header-dir</c> via
+/// <see cref="ActionResult.ProducedArtifacts"/> (dynamic outputs). The action
+/// always runs; write-if-changed keeps downstream compiles incremental, and
+/// the recorded produced set drives orphan cleanup when a .cs is removed.
+///
+/// Step config (all optional): <c>namespace</c>, <c>base-include</c>,
+/// <c>async-include</c>, <c>async-abi-include</c>, <c>split-async-states</c>.
 /// </summary>
 public sealed class TranspileStep : IGraphStep
 {
+    private readonly IReadOnlyDictionary<string, string> _config;
+
+    public TranspileStep(IReadOnlyDictionary<string, string>? config = null)
+        => _config = config ?? new Dictionary<string, string>();
+
     public string Name => "transpile";
 
     public StepSignature Signature => StepSignature.Source(
@@ -58,35 +69,49 @@ public sealed class TranspileStep : IGraphStep
         var generatedDir = Path.Combine(ctx.Config.OutputRoot, "generated", "cs");
         var projectRoot = ctx.Config.ProjectRoot;
 
-        // Whole-program: always runs (its produced set isn't known until it runs);
-        // write-if-changed keeps downstream compiles incremental, and the recorded
-        // produced set drives orphan cleanup when a .cs is removed.
         yield return new BuildAction("transpile", inputs, [], async actx =>
         {
+            var options = new TranspilerOptions();
+            if (_config.TryGetValue("namespace", out var ns)) options.RootNamespace = ns;
+            if (_config.TryGetValue("base-include", out var bi)) options.BaseInclude = bi;
+            if (_config.TryGetValue("async-include", out var ai)) options.AsyncRuntimeInclude = ai;
+            if (_config.TryGetValue("async-abi-include", out var aai)) options.AsyncAbiInclude = aai;
+            if (_config.TryGetValue("split-async-states", out var split)) options.SplitAsyncStates = split == "true";
+
+            // Relative paths are per source dir (the same contract as the minute-cs
+            // CLI's multiple input roots), so the generated include path of
+            // src/Greeting.cs is <ns>/Greeting.h, not <ns>/src/Greeting.h.
+            var roots = ctx.Config.SourceDirs.Select(Path.GetFullPath)
+                .OrderByDescending(d => d.Length).ToList();
+            var sources = new List<CsSourceFile>(inputs.Count);
+            foreach (var input in inputs)
+            {
+                var root = roots.FirstOrDefault(r => input.Id.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+                var rel = root != null ? Path.GetRelativePath(root, input.Id) : Path.GetFileName(input.Id);
+                sources.Add(new CsSourceFile(rel, await File.ReadAllTextAsync(input.Id)));
+            }
+
+            IReadOnlyList<TranspileResult> results;
+            try
+            {
+                results = new CSharpToCppTranspiler(options).Transpile(sources);
+            }
+            catch (TranspileException ex)
+            {
+                return ActionResult.Fail(ex.Message);
+            }
+
             Directory.CreateDirectory(generatedDir);
             var produced = new List<Artifact>();
             var changed = 0;
 
-            foreach (var input in inputs)
+            foreach (var output in results.SelectMany(r => r.OutputFiles))
             {
-                var rel = Path.GetRelativePath(projectRoot, input.Id);
-                var stem = SafeStem(rel);
-                var headerPath = Path.Combine(generatedDir, stem + ".g.h");
-                var sourcePath = Path.Combine(generatedDir, stem + ".g.cpp");
-
-                // --- STUB transpilation (real translation replaces this) ---
-                var header =
-                    $"#pragma once\n" +
-                    $"// Auto-generated from {rel} by the (stub) C#->C++ transpile step.\n" +
-                    $"namespace cs_stub {{ const char* {stem}_origin(); }}\n";
-                var source =
-                    $"#include \"{Path.GetFileName(headerPath)}\"\n" +
-                    $"namespace cs_stub {{ const char* {stem}_origin() {{ return \"{rel}\"; }} }}\n";
-
-                if (WriteIfChanged(headerPath, header)) changed++;
-                if (WriteIfChanged(sourcePath, source)) changed++;
-
-                produced.Add(Artifact.File(sourcePath, ("kind", "source"), ("lang", "cpp")));
+                var path = Path.Combine(generatedDir, output.RelativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (WriteIfChanged(path, output.Content)) changed++;
+                if (path.EndsWith(".cpp", StringComparison.OrdinalIgnoreCase))
+                    produced.Add(Artifact.File(path, ("kind", "source"), ("lang", "cpp")));
             }
 
             produced.Add(Artifact.File(generatedDir, ("kind", "header-dir")));
@@ -108,15 +133,5 @@ public sealed class TranspileStep : IGraphStep
             return false;
         File.WriteAllText(path, content);
         return true;
-    }
-
-    private static string SafeStem(string relativePath)
-    {
-        var withoutExt = Path.ChangeExtension(relativePath, null) ?? relativePath;
-        var chars = withoutExt.Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray();
-        var stem = new string(chars).Trim('_');
-        if (stem.Length == 0 || char.IsDigit(stem[0]))
-            stem = "_" + stem;
-        return stem;
     }
 }

@@ -91,7 +91,7 @@ public static class GraphRunner
             "gcc:objcopy" or "binary-output" => new GccObjcopyStep(cfg),
             "disassembly" => new DisassemblyStep(),
             "size" or "size-report" => new SizeStep(),
-            "transpile" => new TranspileStep(),
+            "transpile" => new TranspileStep(cfg),
             "transform" => new TransformStep(cfg),
             "sub-build" => new SubBuildStep(cfg),
             "git-version" => new GitVersionStep(cfg),

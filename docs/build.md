@@ -37,6 +37,25 @@ distribution — we keep anyway:
   component model (see `components.md`); the MVP uses submodules/direct
   checkouts and the driver's existing restore machinery.
 
+## In-process transpilation
+
+The transpiler is referenced directly by the driver — it is the coremost
+component of minuteOS 2, and the build loop owns it in-process (the `transpile`
+graph step runs `CSharpToCppTranspiler` directly; no `minute-cs` process spawn
+per build). Two consequences, both measured:
+
+- **NativeAOT size:** the `mn` single binary grows from ~15.7 MB to ~43 MB
+  (linux-x64) — essentially Roslyn. Accepted: a developer-machine tool, startup
+  stays instant.
+- **Reference resolution is host-independent:** the BCL reference assemblies
+  the dialect compiles against (measured surface: `System.Runtime` alone) are
+  embedded in MinuteOS.Transpiler, so transpilation behaves identically under
+  `dotnet`, NativeAOT, and tests — no dependency on the host's
+  TRUSTED_PLATFORM_ASSEMBLIES.
+
+The `minute-cs` CLI remains as the standalone/scripting front-end
+(`eng/check-boot.sh` uses it); both front-ends share the library.
+
 ## What the driver inherits
 
 `src/MinuteOS.Build*`, `src/MinuteOS.Cli` and `src/MinuteOS.Debug` carry the

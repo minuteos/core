@@ -52,20 +52,40 @@ public class GraphStepsTests : IDisposable
     [Fact]
     public async Task Transpile_ProducesGeneratedCppAndHeaderDir()
     {
-        var cs = Artifact.File(Path.Combine(_root, "src", "a.cs"), ("kind", "source"), ("lang", "cs"));
+        var csPath = Path.Combine(_root, "src", "a.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(csPath)!);
+        // statement body: expression bodies emit header-only (no .cpp unit)
+        File.WriteAllText(csPath, "public static class Greeting { public static int Answer() { int x = 40; x += 2; return x; } }");
+        var cs = Artifact.File(csPath, ("kind", "source"), ("lang", "cs"));
 
-        var actions = new TranspileStep().Plan(Ctx([cs])).ToList();
+        var actions = new TranspileStep(new Dictionary<string, string> { ["namespace"] = "app" })
+            .Plan(Ctx([cs])).ToList();
         var action = Assert.Single(actions);
         Assert.True(action.AlwaysRun); // whole-program; dynamic outputs
 
         var result = await action.Run(ActionCtx());
-        Assert.True(result.Success);
+        Assert.True(result.Success, result.Message);
         Assert.NotNull(result.ProducedArtifacts);
 
         var produced = result.ProducedArtifacts!;
-        Assert.Contains(produced, a => a.Kind == "source" && a.Properties.GetValueOrDefault("lang") == "cpp"
-            && a.Id.EndsWith(".g.cpp"));
+        var cpp = Assert.Single(produced, a => a.Kind == "source" && a.Properties.GetValueOrDefault("lang") == "cpp");
+        Assert.EndsWith(".cpp", cpp.Id);
+        Assert.Contains("Greeting::Answer", File.ReadAllText(cpp.Id));
         Assert.Contains(produced, a => a.Kind == "header-dir");
+    }
+
+    [Fact]
+    public async Task Transpile_InvalidSource_FailsWithMessage()
+    {
+        var csPath = Path.Combine(_root, "src", "bad.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(csPath)!);
+        File.WriteAllText(csPath, "public static class Bad { public static UnknownType F() => null; }");
+        var cs = Artifact.File(csPath, ("kind", "source"), ("lang", "cs"));
+
+        var action = Assert.Single(new TranspileStep().Plan(Ctx([cs])));
+        var result = await action.Run(ActionCtx());
+        Assert.False(result.Success);
+        Assert.NotNull(result.Message);
     }
 
     [Fact]
