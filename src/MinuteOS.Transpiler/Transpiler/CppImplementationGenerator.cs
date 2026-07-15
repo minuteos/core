@@ -30,24 +30,11 @@ class CppImplementationGenerator : CppCodeGenerator
     private bool _planning;                 // pass 1: assign states + record refs, no emit
     private bool _closed;                   // current state ended in a return/transition
     private List<List<string>> _stateBodies = new();
+    private List<List<bool>> _stateCond = new();   // per line: emitted under await-free conditional control flow
     private List<string>? _stateSink;       // when set, WriteLine routes here
+    private List<bool>? _stateCondSink;     // parallel conditional flags for the current sink
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
     private int _curState;
-
-    // ---- Structural liveness analysis (pass 2a) ----
-    // The frame-slot analysis reads roles and control-flow directly from the state
-    // walk instead of regex-scraping the emitted C++: as each state line is appended
-    // its framed reads/writes are captured (grouped per line, like the old line
-    // spans), and every transition records a successor edge. `_recording` is on only
-    // during the analysis pass.
-    private bool _recording;
-    private List<HashSet<int>> _succ = new();                            // per state: successor edges
-    private List<List<FrameRef[]>> _stateRefs = new();                   // per state: per-line framed refs
-    private readonly List<FrameRef> _pendingRefs = new();               // refs of the line being assembled
-    private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
-    private string? _awaitStoreSlot;  // framed slot an await result stores into (recorded per emit site)
-    private bool _awaitStoreKill;     // the await store is a simple `=` (a kill), not a compound op
-    private readonly record struct FrameRef(string Name, bool Write, bool Cond);
     private Dictionary<ISymbol, HashSet<int>> _localStates = new(SymbolEqualityComparer.Default);
     private readonly Stack<(int brk, int cont)> _loops = new();
     private ExpressionSyntax? _exprBodyReturn;
@@ -417,16 +404,13 @@ class CppImplementationGenerator : CppCodeGenerator
         _asyncSelf = _options.SplitAsyncStates && !isStatic ? "__self" : null;
         if (_options.SplitAsyncStates) _inFreeFunction = true;
 
-        // Pass 2a - the analysis pass: walk the states recording the CFG structurally
-        // (successor edges + per-state framed reads/writes with roles) as the walk
-        // runs, instead of scraping the emitted C++. Each variable is in its own named
-        // slot here; _tempSlot still holds the previous method's coloring, so it is
-        // cleared for the raw temp names the analysis keys on.
+        // Pass 2a - emit with each variable in its own named slot, to build the CFG
+        // that slot coloring reads (successor edges + per-state reads/writes).
+        // _tempSlot still holds the previous method's coloring; pass 2a must render
+        // raw temp names or the liveness scrape misses them.
         _frameSlot = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
-        _recording = true;
         BuildStates(method);
-        _recording = false;
 
         // Slot coloring: framed variables of the same type whose live ranges never
         // overlap share one frame slot.
@@ -780,6 +764,13 @@ class CppImplementationGenerator : CppCodeGenerator
             + "method must forward to an async method, a suspend intrinsic, or Task.FromResult/CompletedTask");
     }
 
+    // The exact transition/cont forms the state builder emits; user-code
+    // `(intptr_t)<literal>` casts must not scrape as CFG edges.
+    private static readonly Regex _reStateEdge = new(
+        @"__state = (\d+)|\(contptr_t\)\(intptr_t\)(\d+)", RegexOptions.Compiled);
+    private static readonly Regex _reFrameRef = new(
+        @"(?<![\w.])f\.(\w+)", RegexOptions.Compiled);
+
     // Assigns each framed variable to a frame slot, sharing a slot between same-typed
     // variables whose live ranges never overlap (interference-graph coloring over the
     // state CFG). Fills _frameSlot and returns the frame field declarations.
@@ -794,8 +785,8 @@ class CppImplementationGenerator : CppCodeGenerator
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l))
                     vars.Add((l, l.Name, _typeMapper.MapType(l.Type)));
-        // decomposition temps color exactly like locals: the analysis pass records
-        // their reads (ReadTemp) and writes (AssignLive) as `__xN` refs.
+        // decomposition temps (from pass 2a) color exactly like locals: they appear
+        // in the scraped state bodies as f.__xN reads/writes
         foreach (var (name, type) in _exprTempDecls)
             vars.Add((null, name, type));
 
@@ -804,33 +795,45 @@ class CppImplementationGenerator : CppCodeGenerator
         if (vars.Count == 0) return new();
 
         var names = vars.Select(v => v.name).ToHashSet();
-        int n = _succ.Count;
+        int n = _stateBodies.Count;
 
-        // The CFG (successor edges) and per-state framed reads/writes were captured
-        // structurally by the analysis pass (2a) as it walked - edges at each
-        // transition, roles at each reference. A write is a state-level kill only when
-        // it definitely executes; a reference under await-free conditional control
-        // flow counts as a ref but never truncates liveness. Refs stay grouped per
-        // emitted line so a value that dies mid-state can share a slot with one born
-        // later in the same state.
-        var succ = _succ;
+        // Extract the CFG (successor edges) and per-state reads/writes from the state
+        // bodies emitted by pass 2a. String literals are masked out first, and the
+        // edge pattern is the exact generator transition/cont forms, so user text
+        // cannot fake an edge; a scraped number outside the state range is user text.
+        var succ = new List<HashSet<int>>();
         var reads = new List<HashSet<string>>();
         var writes = new List<HashSet<string>>();
-        var refLines = new List<Dictionary<string, (int First, int Last)>>();
+        var refLines = new List<Dictionary<string, (int First, int Last)>>();   // line-index spans
         for (int s = 0; s < n; s++)
         {
-            reads.Add(new()); writes.Add(new()); refLines.Add(new());
-            var lines = _stateRefs[s];
-            for (int li = 0; li < lines.Count; li++)
+            succ.Add(new()); reads.Add(new()); writes.Add(new()); refLines.Add(new());
+            int lineNo = 0;
+            for (int li = 0; li < _stateBodies[s].Count; li++)
             {
-                int lineNo = li + 1;
-                foreach (var r in lines[li])
+                var raw = _stateBodies[s][li];
+                if (raw.StartsWith("#line")) continue;
+                lineNo++;
+                var line = MaskStrings(raw);
+                foreach (Match m in _reStateEdge.Matches(line))
                 {
-                    if (!names.Contains(r.Name)) continue;
-                    refLines[s][r.Name] = refLines[s].TryGetValue(r.Name, out var span)
+                    int t = int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
+                    if (t < n) succ[s].Add(t);
+                }
+                // A write is a state-level kill only when it definitely executes:
+                // _stateCond records (at emit time) whether the line sat under
+                // await-free conditional control flow, so a may-not-run write counts
+                // as a ref but never truncates liveness.
+                bool conditional = _stateCond[s][li];
+                foreach (Match m in _reFrameRef.Matches(line))
+                {
+                    var name = m.Groups[1].Value;
+                    if (!names.Contains(name)) continue;
+                    refLines[s][name] = refLines[s].TryGetValue(name, out var span)
                         ? (span.First, lineNo) : (lineNo, lineNo);
-                    if (r.Write && !r.Cond) writes[s].Add(r.Name);
-                    else reads[s].Add(r.Name);
+                    if (line.AsSpan(m.Index + m.Length).StartsWith(" = ") && !conditional)
+                        writes[s].Add(name);
+                    else reads[s].Add(name);
                 }
             }
         }
@@ -920,9 +923,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void BuildStates(MethodDeclarationSyntax method)
     {
         _stateBodies = new();
-        _succ = new();
-        _stateRefs = new();
-        _pendingRefs.Clear();
+        _stateCond = new();
         _backedgeStates.Clear();
         _condDepth = 0;
         _loops.Clear();
@@ -941,7 +942,6 @@ class CppImplementationGenerator : CppCodeGenerator
 
         if (!_closed)
             Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
-        FlushRefLine();
     }
 
     // Expression-bodied async: handle its single expression as a return.
@@ -956,54 +956,26 @@ class CppImplementationGenerator : CppCodeGenerator
     private int NewState()
     {
         _stateBodies.Add(new List<string>());
-        _succ.Add(new());
-        _stateRefs.Add(new());
+        _stateCond.Add(new List<bool>());
         return _stateBodies.Count - 1;
     }
 
     private void SwitchTo(int state)
     {
-        FlushRefLine();   // a state boundary ends the pending line
         _curState = state;
         _stateSink = _stateBodies[state];
+        _stateCondSink = _stateCond[state];
         _closed = false;
         ResetLineDirective();
     }
 
-    // Each emitted state line closes the pending group of framed refs, grouping them
-    // exactly as the old per-line span scrape did (a #line directive is not a line).
+    // Every state-body append records whether it was emitted under await-free
+    // conditional control flow (_condDepth > 0), so the liveness scrape knows a
+    // write may not execute without re-parsing the emitted C++.
     private void SinkAdd(string line)
     {
         _stateSink!.Add(line);
-        if (!line.TrimStart().StartsWith("#line")) FlushRefLine();
-    }
-
-    // A structural successor edge: recorded when a transition to `target` is built,
-    // so the CFG comes from the walk, not from scraping `__state = N` out of text.
-    private void RecordEdge(int target)
-    {
-        if (_recording) _succ[_curState].Add(target);
-    }
-
-    // A framed read/write produced while assembling the current line.
-    private void RecordRef(string name, bool write)
-    {
-        if (_recording) _pendingRefs.Add(new FrameRef(name, write, _condDepth > 0));
-    }
-
-    // Records the write of a framed target given its rendered `f.<slot>` form; the
-    // lowering builds these directly (not through TranslateIdentifier), and some are
-    // emitted into more than one state, so the write is recorded at each emit site.
-    private void RecordFWrite(string fExpr)
-    {
-        if (_recording && fExpr.StartsWith("f.")) RecordRef(fExpr[2..], write: true);
-    }
-
-    private void FlushRefLine()
-    {
-        if (!_recording || _pendingRefs.Count == 0) return;
-        _stateRefs[_curState].Add(_pendingRefs.ToArray());
-        _pendingRefs.Clear();
+        _stateCondSink!.Add(_condDepth > 0);
     }
 
     // The base generator emits an await-free loop/goto into the current state: its
@@ -1015,14 +987,6 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void Emit(string line) => SinkAdd(line);
     private void Close(string line) { SinkAdd(line); _closed = true; }
-
-    // An unconditional transition to `target`: records the structural successor edge
-    // and closes the state with the goto the switch/split emitters recognise.
-    private void Goto(int target)
-    {
-        RecordEdge(target);
-        Close($"__state = {target}; continue;");
-    }
 
     private void EmitStmts(IEnumerable<StatementSyntax> stmts)
     {
@@ -1134,13 +1098,13 @@ class CppImplementationGenerator : CppCodeGenerator
 
         SwitchTo(thenEntry);
         EmitStatement(stmt.Statement);
-        if (!_closed) Goto(join);
+        if (!_closed) Close($"__state = {join}; continue;");
 
         if (elseEntry >= 0)
         {
             SwitchTo(elseEntry);
             EmitStatement(stmt.Else!.Statement);
-            if (!_closed) Goto(join);
+            if (!_closed) Close($"__state = {join}; continue;");
         }
 
         SwitchTo(join);
@@ -1149,7 +1113,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitWhile(WhileStatementSyntax stmt)
     {
         int header = NewState(), body = NewState(), after = NewState();
-        Goto(header);
+        Close($"__state = {header}; continue;");
 
         SwitchTo(header);
         EmitConditionBranch(stmt.Condition, body, after);
@@ -1158,7 +1122,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _loops.Push((after, header));
         EmitStatement(stmt.Statement);
         _loops.Pop();
-        if (!_closed) Goto(header);
+        if (!_closed) Close($"__state = {header}; continue;");
 
         SwitchTo(after);
     }
@@ -1166,13 +1130,13 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitDo(DoStatementSyntax stmt)
     {
         int body = NewState(), footer = NewState(), after = NewState();
-        Goto(body);
+        Close($"__state = {body}; continue;");
 
         SwitchTo(body);
         _loops.Push((after, footer));
         EmitStatement(stmt.Statement);
         _loops.Pop();
-        if (!_closed) Goto(footer);
+        if (!_closed) Close($"__state = {footer}; continue;");
 
         // the condition runs after the body (continue targets it)
         SwitchTo(footer);
@@ -1189,24 +1153,24 @@ class CppImplementationGenerator : CppCodeGenerator
             if (_planning) RecordRefs(ini, _curState); else Emit($"{TranslateExpression(ini)};");
 
         int header = NewState(), body = NewState(), inc = NewState(), after = NewState();
-        Goto(header);
+        Close($"__state = {header}; continue;");
 
         SwitchTo(header);
         if (stmt.Condition != null)
             EmitConditionBranch(stmt.Condition, body, after);
         else if (!_planning)
-        { RecordEdge(body); RecordEdge(after); Close($"if (true) {{ __state = {body}; }} else {{ __state = {after}; }} continue;"); }
+            Close($"if (true) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
 
         SwitchTo(body);
         _loops.Push((after, inc));
         EmitStatement(stmt.Statement);
         _loops.Pop();
-        if (!_closed) Goto(inc);
+        if (!_closed) Close($"__state = {inc}; continue;");
 
         SwitchTo(inc);
         foreach (var incr in stmt.Incrementors)
             if (_planning) RecordRefs(incr, _curState); else Emit($"{TranslateExpression(incr)};");
-        Goto(header);
+        Close($"__state = {header}; continue;");
 
         SwitchTo(after);
     }
@@ -1221,7 +1185,7 @@ class CppImplementationGenerator : CppCodeGenerator
             var init = v.Initializer != null ? TranslateExpression(v.Initializer.Value) : null;
             if (framed)
             {
-                if (init != null) { RecordFWrite($"f.{Slot(sym!)}"); Emit($"f.{Slot(sym!)} = {init};"); }
+                if (init != null) Emit($"f.{Slot(sym!)} = {init};");
             }
             else
             {
@@ -1285,21 +1249,10 @@ class CppImplementationGenerator : CppCodeGenerator
             ? ", " + string.Join(", ", TranslateArguments(inv))
             : "";
         // The store carries its assignment operator (`target =` / `target +=`), so
-        // the shared result tail just appends the value. The store is emitted into
-        // both the inline and resume states, so its framed write is recorded at the
-        // emit site (EmitAwaitResult), not here - the target slot is captured now.
-        _awaitStoreSlot = null;
-        _awaitStoreKill = storeOp == "=";
-        string? store = null;
-        if (kind == AwaitKind.Assign)
-        {
-            var wasRecording = _recording;
-            _recording = false;   // the target's framed write is recorded per emit, not at build
-            var target = storeRaw ?? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!));
-            _recording = wasRecording;
-            store = target + $" {storeOp}";
-            if (target.StartsWith("f.")) _awaitStoreSlot = target[2..];
-        }
+        // the shared result tail just appends the value.
+        string? store = kind == AwaitKind.Assign
+            ? (storeRaw ?? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!))) + $" {storeOp}"
+            : null;
 
         if (asyncOnce)
             EmitAsyncOnceAwait(callee, args, store, kind, resume, cont, branch);
@@ -1329,17 +1282,10 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var close = brace ? " }" : "";
         if (kind == AwaitKind.Return) { Close(Complete(value) + close); return; }
-        if (kind == AwaitKind.Branch) { RecordEdge(branch!.Value.T); RecordEdge(branch.Value.F); Close($"if ({value}) {{ __state = {branch.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;{close}"); return; }
-        if (store != null)
-        {
-            // The awaited value flows into the target; a simple `=` kills the slot.
-            if (_awaitStoreSlot != null && _awaitStoreKill) RecordRef(_awaitStoreSlot, write: true);
-            else if (_awaitStoreSlot != null) RecordRef(_awaitStoreSlot, write: false);
-            Emit($"{store} {value};{close}");
-        }
+        if (kind == AwaitKind.Branch) { Close($"if ({value}) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;{close}"); return; }
+        if (store != null) Emit($"{store} {value};{close}");
         else if (brace) Emit("}");
-        RecordEdge(cont);
-        Goto(cont);
+        Close($"__state = {cont}; continue;");
     }
 
     private void EmitTranspiledAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
@@ -1347,7 +1293,6 @@ class CppImplementationGenerator : CppCodeGenerator
         // A framed child self-registers its leaf, so we just propagate the wait; a
         // frameless-suspending child does not, so we register our own frame as leaf.
         var suspend = childSelfRegisters ? "__r.p" : "_drSuspend(&f.__async, __r.p)";
-        RecordEdge(resume);
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return {suspend}; }}");
@@ -1369,7 +1314,6 @@ class CppImplementationGenerator : CppCodeGenerator
     // complete-with-exception on the first call.
     private void EmitAsyncOnceAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
-        RecordEdge(resume);
         Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
@@ -1385,10 +1329,9 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitNativeAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         Emit("f.__async.callee = NULL;");
-        Goto(resume);
+        Close($"__state = {resume}; continue;");
 
         SwitchTo(resume);
-        RecordEdge(resume);
         Emit($"{{ __async_res_t __r {{ {callee}(&f.__async.callee{args}) }};");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
@@ -1411,7 +1354,6 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_planning) { RecordRefs(inv, _curState); SwitchTo(after); return; }
 
         EmitLineDirective(inv);
-        RecordEdge(after);
         Emit($"f.__async.cont = (contptr_t)(intptr_t){after}; f.__suspended = true;");
         Close($"return _drSuspend(&f.__async, _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{kind}));");
         SwitchTo(after);
@@ -1480,22 +1422,6 @@ class CppImplementationGenerator : CppCodeGenerator
     // Emit that is a no-op during the planning pass (Decompose runs in both).
     private void EmitLive(string line) { if (!_planning) Emit(line); }
 
-    // Emit `tmp = value;` for a synthesized frame temp, recording the temp's write.
-    private void AssignLive(string tmp, string value)
-    {
-        if (_planning) return;
-        RecordFWrite(tmp);
-        Emit($"{tmp} = {value};");
-    }
-
-    // A temp/slot returned from Decompose is consumed (read) by the caller in the
-    // current state; the value flows as a bare string, so the read is recorded here.
-    private string ReadTemp(string fExpr)
-    {
-        if (_recording && fExpr.StartsWith("f.")) RecordRef(fExpr[2..], write: false);
-        return fExpr;
-    }
-
     //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
     //! rendered pure leaves). `awaitsFollow`: a later await exists in the enclosing
     //! decomposition, so an await-free operand must be hoisted to preserve its
@@ -1507,8 +1433,8 @@ class CppImplementationGenerator : CppCodeGenerator
             if (_planning) { RecordRefs(e, _curState); if (!awaitsFollow) return ""; }
             if (!awaitsFollow) return _planning ? "" : $"({TranslateExpression(e)})";
             var t0 = NewExprTemp(e);
-            if (!_planning) AssignLive(t0, TranslateExpression(e));
-            return ReadTemp(t0);
+            EmitLive($"{t0} = {(_planning ? "" : TranslateExpression(e))};");
+            return t0;
         }
 
         switch (e)
@@ -1536,7 +1462,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 }
                 var tmp = NewExprTemp(e);
                 EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeRaw: tmp);
-                return ReadTemp(tmp);
+                return tmp;
             }
 
             case PrefixUnaryExpressionSyntax pre:
@@ -1552,18 +1478,16 @@ class CppImplementationGenerator : CppCodeGenerator
                 var tmp = NewExprTemp(bin);
                 int rightState = NewState(), done = NewState();
                 var l = Decompose(bin.Left, awaitsFollow: false);
-                AssignLive(tmp, $"({l})");
+                EmitLive($"{tmp} = ({l});");
                 // && evaluates the right side only when the left is true; || only when false
-                RecordEdge(rightState); RecordEdge(done);
                 if (!_planning)
                     Close(isAnd
                         ? $"if ({tmp}) {{ __state = {rightState}; }} else {{ __state = {done}; }} continue;"
                         : $"if ({tmp}) {{ __state = {done}; }} else {{ __state = {rightState}; }} continue;");
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
-                AssignLive(tmp, $"({r})");
-                RecordEdge(done);
-                if (!_planning) Goto(done);
+                EmitLive($"{tmp} = ({r});");
+                if (!_planning) Close($"__state = {done}; continue;");
                 SwitchTo(done);
                 return tmp;
             }
@@ -1573,17 +1497,14 @@ class CppImplementationGenerator : CppCodeGenerator
                 var tmp = NewExprTemp(cond);
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
                 var c = Decompose(cond.Condition, awaitsFollow: false);
-                RecordEdge(whenTrue); RecordEdge(whenFalse);
                 if (!_planning)
                     Close($"if (({c})) {{ __state = {whenTrue}; }} else {{ __state = {whenFalse}; }} continue;");
                 SwitchTo(whenTrue);
-                AssignLive(tmp, $"({Decompose(cond.WhenTrue, awaitsFollow: false)})");
-                RecordEdge(done);
-                if (!_planning) Goto(done);
+                EmitLive($"{tmp} = ({Decompose(cond.WhenTrue, awaitsFollow: false)});");
+                if (!_planning) Close($"__state = {done}; continue;");
                 SwitchTo(whenFalse);
-                AssignLive(tmp, $"({Decompose(cond.WhenFalse, awaitsFollow: false)})");
-                RecordEdge(done);
-                if (!_planning) Goto(done);
+                EmitLive($"{tmp} = ({Decompose(cond.WhenFalse, awaitsFollow: false)});");
+                if (!_planning) Close($"__state = {done}; continue;");
                 SwitchTo(done);
                 return tmp;
             }
@@ -1635,13 +1556,8 @@ class CppImplementationGenerator : CppCodeGenerator
                     return false;
                 {
                     var v = Decompose(asg.Right, awaitsFollow: false);
-                    if (_planning) { RecordRefs(asg.Left, _curState); return true; }
-                    // A simple `=` to a framed identifier is a definite write (kill).
-                    if (_model.GetSymbolInfo(asg.Left).Symbol is { } ls && _frameLocals.Contains(ls))
-                        _suppressRead = ls;
-                    var lhs = TranslateExpression(asg.Left);
-                    _suppressRead = null;
-                    Emit($"{lhs} = {v};");
+                    if (_planning) RecordRefs(asg.Left, _curState);
+                    EmitLive($"{(_planning ? "" : TranslateExpression(asg.Left))} = {v};");
                 }
                 return true;
 
@@ -1659,7 +1575,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 var sym = _model.GetDeclaredSymbol(vd);
                 if (_planning) { if (sym != null) Add(sym, _curState); return true; }
                 bool framed = sym != null && _frameLocals.Contains(sym);
-                if (framed) { RecordFWrite($"f.{Slot(sym!)}"); Emit($"f.{Slot(sym!)} = {v};"); }
+                if (framed) Emit($"f.{Slot(sym!)} = {v};");
                 else Emit($"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text} = {v};");
                 return true;
             }
@@ -1685,7 +1601,6 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitConditionBranch(ExpressionSyntax cond, int trueState, int falseState)
     {
         if (TryEmitConditionAwait(cond, trueState, falseState)) return;
-        RecordEdge(trueState); RecordEdge(falseState);
         if (ExprContainsAwait(cond))
         {
             var c = Decompose(cond, awaitsFollow: false);
@@ -1917,48 +1832,16 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // ===== async-specific overrides of the shared code generator =====
 
-    // Inside an async body, references to framed locals go through the frame. Each
-    // such reference is recorded (during the analysis pass) as a read - or, when this
-    // is the target of a simple assignment, the write we record explicitly instead.
+    // Inside an async body, references to framed locals go through the frame.
     protected override string TranslateIdentifier(IdentifierNameSyntax id)
     {
         if (_inAsync && _frameLocals.Count > 0)
         {
             var symbol = _model.GetSymbolInfo(id).Symbol;
             if (symbol != null && _frameLocals.Contains(symbol))
-            {
-                var slot = Slot(symbol);
-                // The assignment target renders first; consume the one-shot suppress
-                // so a same-symbol read on the RHS still records as a read.
-                if (SymbolEqualityComparer.Default.Equals(symbol, _suppressRead))
-                {
-                    _suppressRead = null;
-                    RecordRef(slot, write: true);
-                }
-                else
-                    RecordRef(slot, write: false);
-                return $"f.{slot}";
-            }
+                return $"f.{Slot(symbol)}";
         }
         return base.TranslateIdentifier(id);
-    }
-
-    // A simple `x = ...` assignment to a framed local: its target is a definite write
-    // (a kill). Compound and non-identifier targets stay reads via the base path.
-    protected override string TranslateAssignment(AssignmentExpressionSyntax assign)
-    {
-        if (_recording && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken)
-            && assign.Left is IdentifierNameSyntax
-            && _model.GetSymbolInfo(assign.Left).Symbol is { } lsym
-            && _frameLocals.Contains(lsym))
-        {
-            var prev = _suppressRead;
-            _suppressRead = lsym;
-            var s = base.TranslateAssignment(assign);   // LHS render records the write
-            _suppressRead = prev;
-            return s;
-        }
-        return base.TranslateAssignment(assign);
     }
 
     // In an async body a return completes the frame via the direct-resume trampoline;
@@ -1995,7 +1878,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateBreak(BreakStatementSyntax stmt)
     {
         if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-        { RecordEdge(_loops.Peek().brk); WriteLine($"{{ __state = {_loops.Peek().brk}; continue; }}"); }
+            WriteLine($"{{ __state = {_loops.Peek().brk}; continue; }}");
         else
             base.GenerateBreak(stmt);
     }
@@ -2003,7 +1886,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateContinue(ContinueStatementSyntax stmt)
     {
         if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-        { RecordEdge(_loops.Peek().cont); WriteLine($"{{ __state = {_loops.Peek().cont}; continue; }}"); }
+            WriteLine($"{{ __state = {_loops.Peek().cont}; continue; }}");
         else
             base.GenerateContinue(stmt);
     }
@@ -2053,11 +1936,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (declared != null && _frameLocals.Contains(declared))
             {
                 if (v.Initializer != null)
-                {
-                    var init = TranslateExpression(v.Initializer.Value);
-                    RecordFWrite($"f.{Slot(declared)}");
-                    WriteLine($"f.{Slot(declared)} = {init};");
-                }
+                    WriteLine($"f.{Slot(declared)} = {TranslateExpression(v.Initializer.Value)};");
             }
             else
             {
@@ -2084,12 +1963,9 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 var sym = _model.GetDeclaredSymbol(v);
                 var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-                if (sym != null && _frameLocals.Contains(sym))
-                {
-                    if (v.Initializer != null) RecordFWrite($"f.{Slot(sym)}");
-                    return $"f.{Slot(sym)}{init}";
-                }
-                return $"{type} {v.Identifier.Text}{init}";
+                return sym != null && _frameLocals.Contains(sym)
+                    ? $"f.{Slot(sym)}{init}"
+                    : $"{type} {v.Identifier.Text}{init}";
             }));
         }
         return base.ForInit(forStmt);

@@ -656,7 +656,7 @@ class CppCodeGenerator
 
     // C# property writes/compound-assignments become setter/getter calls; everything
     // else is a plain C++ assignment.
-    protected virtual string TranslateAssignment(AssignmentExpressionSyntax assign)
+    private string TranslateAssignment(AssignmentExpressionSyntax assign)
     {
         // Register-field write (X.R.F = v): one MODMASK over the field's Pos/Msk.
         // Compound ops are rejected - they would hide a second volatile read; the
