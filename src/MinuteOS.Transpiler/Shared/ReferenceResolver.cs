@@ -36,9 +36,14 @@ public static class ReferenceResolver
 
     private static IReadOnlyList<MetadataReference> LoadBaseClassLibrary()
     {
-        var refs = new List<MetadataReference>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Embedded BCL reference assemblies first (see the csproj): deterministic
+        // across hosts, and the only option under NativeAOT where there are no
+        // file-backed assemblies and no TRUSTED_PLATFORM_ASSEMBLIES.
+        var refs = LoadEmbedded();
+        if (refs.Count > 0)
+            return refs;
 
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
         if (!string.IsNullOrEmpty(tpa))
         {
@@ -53,12 +58,20 @@ public static class ReferenceResolver
             }
         }
 
-        if (refs.Count == 0)
-        {
-            // Fallback for trimmed/unusual hosts: at least reference the core assembly.
-            refs.Add(MetadataReference.CreateFromFile(typeof(object).Assembly.Location));
-        }
+        return refs;
+    }
 
+    private static List<MetadataReference> LoadEmbedded()
+    {
+        var refs = new List<MetadataReference>();
+        var assembly = typeof(ReferenceResolver).Assembly;
+        foreach (var name in assembly.GetManifestResourceNames())
+        {
+            if (!name.StartsWith("bclref/", StringComparison.Ordinal))
+                continue;
+            using var stream = assembly.GetManifestResourceStream(name)!;
+            refs.Add(MetadataReference.CreateFromStream(stream, filePath: name));
+        }
         return refs;
     }
 }
