@@ -325,6 +325,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // [Operator("op")] escape hatch: a free friend operator, not a Class::method.
         if (MemberMarkers.OperatorToken(method, _model) is string op)
         {
+            BeginDebugBody(method.Body);
             ResetLineDirective();
             EmitLineDirective(method);
             WriteLine($"{MapType(method.ReturnType)} operator{op}({GenerateParameterList(method.ParameterList)})");
@@ -350,7 +351,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnType = packedWords is int ? ret : null;
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;
-        _debugTempN = 0;
+        BeginDebugBody(method.Body);
         ResetLineDirective();
         EmitLineDirective(method);
         WriteLine($"{MemberMarkers.Placement(method, _model)}{retDecl} {className}::{name}({parms}){constSuffix}");
@@ -1872,6 +1873,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var simple = SimpleName(className);
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
 
+        BeginDebugBody(ctor.Body);
         ResetLineDirective();
         EmitLineDirective(ctor);
         WriteLine($"{className}::{simple}({parms}){init}");
@@ -1889,6 +1891,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var ret = MapType(op.ReturnType);
         var parms = GenerateParameterList(op.ParameterList);
+        BeginDebugBody(op.Body);
         ResetLineDirective();
         EmitLineDirective(op);
         WriteLine($"{ret} operator{op.OperatorToken.Text}({parms})");

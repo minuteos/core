@@ -39,6 +39,76 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_DebugLines_SplitsStatementsButNeverLoopConditionsOrLambdas()
+    {
+        // Statement-level splitting: assignment RHS and by-value call arguments become
+        // stepping temps. It must never hoist out of a loop condition (re-evaluated
+        // per iteration), a lambda body (runs at call time), or a ref argument.
+        var debug = new CSharpToCppTranspiler(new TranspilerOptions { DebugLines = true });
+        var result = debug.Transpile("""
+            public class W
+            {
+                int x;
+                static void Sink(int a, int b) { }
+                static void Take(ref int r, int v) { }
+                static void Run(System.Action f) { }
+                public void M(int a, int b)
+                {
+                    x = a * b + 1;
+                    Sink(a * b, b + 1);
+                    int r = 0;
+                    Take(ref r, a * b);
+                    Run(() => Sink(a * b, b));
+                    while (a * b > x) { x++; }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // assignment RHS and call args split
+        Assert.Matches(@"x = __d\d+;", cpp);
+        Assert.Matches(@"Sink\(__d\d+, __d\d+\);", cpp);
+        // ref argument keeps the lvalue; the value argument splits
+        Assert.Matches(@"Take\(r, __d\d+\);", cpp);
+        // nothing hoists out of the lambda body or the while condition
+        Assert.Contains("return Sink(a * b, b);", cpp);
+        Assert.Contains("while (a * b > x)", cpp);
+    }
+
+    [Fact]
+    public void Transpile_DebugLines_BracesSingleStatementPositions_AndSkipsJumpScopes()
+    {
+        // A split statement is several statements: an unbraced if body must gain braces
+        // (or only the first temp binds to the condition). Splitting is suppressed where
+        // C++ forbids jumping over a declaration: switch sections (case labels would
+        // cross the temp; braces would break C#'s shared section scope) and native-mapped
+        // callees (a macro like release-ASSERT may not evaluate its argument at all).
+        var debug = new CSharpToCppTranspiler(new TranspilerOptions { DebugLines = true });
+        var result = debug.Transpile("""
+            public class W
+            {
+                int x;
+                public void M(int a, int b)
+                {
+                    if (a > b) x = a * b;
+                    switch (a)
+                    {
+                        case 1: x = a * b; break;
+                        default: break;
+                    }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the unbraced if body is braced around temp + assignment
+        Assert.Matches(@"if \(a > b\)\s*\{", cpp);
+        Assert.Matches(@"auto&& __d0 = a \* b;", cpp);
+        // inside the switch section: folded, no temp declaration to cross
+        var switchPart = cpp[cpp.IndexOf("switch (a)")..];
+        Assert.DoesNotContain("auto&&", switchPart);
+        Assert.Contains("x = a * b;", switchPart);
+    }
+
+    [Fact]
     public void Transpile_UnresolvedType_FailsHard()
     {
         // References a type that exists in no assembly - must fail, not guess.
