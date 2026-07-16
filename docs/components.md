@@ -1,54 +1,133 @@
-# Components & targets — v2 model (design sketch)
+# Components & targets — v2 model
 
-v1's model (directory-as-component under `targets/<target>/`, `TARGETS +=`
-chains in `Include.mk`, `-DC<name>`/`-DT<name>` feature defines, platform
-contract via `#include_next`) was shaped by what GNU Make and separate C++
-compilation could express. v2 owns the build driver and sees the whole program
-at transpile time, so the model is redesigned rather than re-implemented.
+v1 crossed two concerns into one directory grid: a component's code was sharded
+across target dirs (`targets/all/kernel`, `targets/host/kernel`,
+`targets/cortex-m/kernel`) and merged most-specific-first, because C++ had no
+other way to specialize a component per platform. v2 owns the driver and the
+language, so the two concerns become two independent axes.
 
-## Concepts
+## The two kinds (distinct, by design)
 
-- **Component** — a named C# source tree (plus optional native floor
-  fragments: headers, linker fragments) with a manifest declaring its
-  dependencies and the targets it supports. The whole-program transpile sees
-  all selected components at once, so cross-component `[Init]`/`[Handler]`
-  collection, dead-code elimination and frame-pool layout are global — no
-  linker-section registries.
-- **Conditional compilation** — the build's `C<name>` (component) and
-  `T<name>` (target) markers, plus `DEBUG`/`TRACE`, are fed to the C#
-  preprocessor as well as the native compiler, so `#if Ckernel` /
-  `#if Tcortex_m3` select code in the dialect exactly as in v1 C++. Kept
-  because the cases are real: a lower-order component conditionally supporting
-  (and referencing) an optional higher-order one needs `#if C<higher>`, and
-  target-specific code needs `#if T<target>`. Whole-program transpilation
-  removes the registry machinery, not the need to conditionally include code.
-- **Target** — a composition layer (board → MCU → core family → architecture)
-  contributing: toolchain/arch flags, linker script fragments, the native
-  floor headers, and *platform components* (C# implementations of platform
-  contracts such as `Platform.Mono/Sleep`). Targets chain by naming a parent;
-  resolution is in the driver (`mn`), declarative data, not make/XML logic.
-  `os/targets/qemu-lm3s6965` → (implicit) `cortex-m3` → `cortex-m` is the
-  first chain.
-- **Platform contracts** — v1's `#include_next` platform headers become
-  ordinary C# interfaces/static contracts that a target's platform component
-  implements; unimplemented contract = transpile error, not a link surprise.
+- **Component** — a code tree. The unit that actually contributes C# (and any
+  residual native floor fragments). Declares which *other components* it needs.
+  Emits a `C<name>` preprocessor marker when active.
+- **Target** — a codeless composition node: a named set of dependencies (parent
+  targets + components to activate) plus the toolchain/machine settings (arch
+  flags, toolchain prefix, linker script). Emits a `T<name>` marker when active.
+  A target carries no `.cs` of its own — its platform code lives in components.
+
+Both project their marker into the C# preprocessor *and* the native compiler
+(see `#if C…`/`#if T…` below), which is the only coupling between the axes.
+
+## Directory layout
+
+A **lib root** (a repo/package; `core` itself is one, a project may add more) has:
+
+```
+components/
+  base/
+    component.yaml            # requires: []
+    *.cs
+  kernel/
+    component.yaml            # requires: [base]
+    Kernel.cs                 # target-independent
+    targets/                  # by-convention target-specific code (see below)
+      cortex-m/Platform.cs    #   compiled only when cortex-m is active
+      host/Platform.cs
+targets/
+  cortex-m/
+    target.yaml               # settings: arch flags, toolchain prefix
+    ld_symbols.h, *.ld        # native/machine assets (not .cs)
+  cortex-m3/  target.yaml     # requires: [cortex-m]
+  qemu-lm3s6965/ target.yaml  # requires: [cortex-m3], ld-script
+```
+
+Two independent trees: `components/` (code) and `targets/` (machines). No more
+(target × component) cross-product; no `all/` pseudo-target — always-on code is
+just a component everything requires (e.g. `base`).
+
+## One tree per component, with a target-subtree convention
+
+A component is **one tree**; target variation is normally expressed in C#
+(`#if Tcortex_m3`). But a component heavy in target-specific code can instead put
+that code under `<component>/targets/<target_name>/`, and the driver includes a
+`targets/<t>/` subtree **only when `<t>` is an active target**. Everything under
+`<component>/targets/` whose directory name is not an active target is excluded.
+
+This keeps target-heavy components (a HAL, the platform layer) from becoming a
+sea of `#if` files, while the default — flat `.cs` with occasional `#if` — stays
+simple. The convention is purely a **driver source-collection rule**; the
+transpiler still just receives a file list and is target-agnostic.
+
+## Manifests (YAML)
+
+`component.yaml` — name is the directory:
+```yaml
+requires: [base, io]          # other components (transitive)
+settings:                     # optional bag contributions (toolchain-agnostic)
+  gcc.cxx-flags: [-fno-threadsafe-statics]
+native: [native]              # optional: dirs added to the C++ include path
+                              #   (the residual floor + generated tree)
+```
+
+`target.yaml` — name is the directory:
+```yaml
+requires: [cortex-m]          # parent targets (chain)
+components: [cortex-hal]      # components this target activates
+settings:
+  gcc.toolchain-prefix: arm-none-eabi-
+  gcc.arch-flags: [-mcpu=cortex-m3, -mthumb]
+  gcc.ld-script: link.ld      # resolved against the target dir
+```
+
+Dropped from v1: `include-dirs`/`source-dirs`/`pch` (per-TU C++ notions the
+whole-program transpile doesn't need — `native:` covers the floor); per-component
+`steps` (the pipeline is fixed; a codegen-bundling escape hatch can return
+later). `MakeImport` (Include.mk back-compat) is deleted outright.
+
+## Resolution (what the driver computes)
+
+1. **Target chain**: resolve `target` → parents transitively (parents-first).
+   No `all` special-case.
+2. **Components**: the union of each active target's `components:` and the
+   project's, resolved transitively over `requires`. One component name → one
+   directory (first lib root wins; project overrides libs).
+3. **Sources**: for each active component dir, all `*.cs` recursively, minus any
+   `targets/<t>/` subtree whose `<t>` is not active.
+4. **Markers**: `C<name>` per resolved component, `T<name>` per resolved target
+   (+ `DEBUG`/`TRACE`), fed to both the transpiler (`#if`) and the native
+   compiler.
+5. **Settings**: target-chain then component then project maps merged into the
+   bag (scalars most-specific-wins, lists accumulate) — as today.
+6. **Native include path**: component `native:` dirs + target machine assets.
+
+This replaces the `ProjectLayout`/`ComponentResolver`/`BuildConfiguration`
+cross-product logic; the target-chain and settings-bag mechanics survive largely
+intact.
 
 ## Distribution
 
-Designed package-first, shipped submodule-first:
+Manifest-first, submodule-first, NuGet-later:
 
-- Every component/target manifest carries package-ready metadata (id, version,
-  dependency ranges) from day one, so publishing later is additive.
-- **MVP:** components resolve from the local tree and git
-  submodules/checkouts, using the driver's existing restore/lock machinery
-  (content-addressed cache, `minuteos.lock` — see `driver/dependencies.md`).
-- **Later:** a registry feed (NuGet-compatible transport is the working
-  assumption, since components are C# source packages); the resolver swaps
-  fetch backends, the model doesn't change.
+- Manifests carry package-ready identity from the start (name; version/deps
+  ranges when publishing matters), so distribution is additive.
+- **MVP:** lib roots resolve from the local tree, git submodules, and the
+  tarball cache + `minuteos.lock` (see `driver/dependencies.md`).
+- **Future:** components are C# source packages, so a NuGet-style source package
+  (the driver already generates csproj projections) is a natural transport — the
+  resolver swaps fetch backends, the model does not change.
+
+## Deferred
+
+- **Platform contracts** — how a target *guarantees* it provides the platform
+  surface a component needs (v1's `#include_next platform.h` + `config.h`
+  `#error`). The v2 answer (a C# contract a platform component implements,
+  transpile-time enforced) needs its own pass and depends on unfinished
+  transpiler work. Until then, a missing platform component surfaces as an
+  ordinary unresolved-symbol transpile error.
 
 ## Status
 
-Sketch only — this document constrains the driver rework (`build.md`); the
-first concrete manifest format lands with the `mn` driver work. The seed's
-`os/` tree deliberately keeps the eventual shape (kernel/, boot/, targets/)
-without a manifest format committed yet.
+Design agreed (this document); not yet implemented. The seed's `os/` tree still
+uses the interim layout and migrates to `components/` + codeless `targets/` when
+the `mn` driver rework lands.
