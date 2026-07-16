@@ -32,11 +32,11 @@ public class DependencyTests : IDisposable
     }
 
     [Fact]
-    public void Dependencies_NamesAndSources_ParseFromYaml()
+    public void Packages_NamesAndSources_ParseFromYaml()
     {
         var project = Load("""
             name: p
-            dependencies: [core, lib]
+            packages: [core, lib]
             sources:
               core: github:minuteos/core@main
             configurations:
@@ -44,8 +44,48 @@ public class DependencyTests : IDisposable
                 targets: [host]
             """);
 
-        Assert.Equal(["core", "lib"], project.Dependencies);
+        Assert.Equal(["core", "lib"], project.Packages);
         Assert.Equal("github:minuteos/core@main", project.Sources!["core"]);
+    }
+
+    [Fact]
+    public void EffectivePackages_CoreIsImplicit_FirstAndNotDuplicated()
+    {
+        var project = Load("name: p\npackages: [lib]\nconfigurations:\n  host:\n    targets: [host]\n");
+        Assert.Equal(["core", "lib"], project.EffectivePackages(_root));
+
+        // explicitly declared core keeps its declared position, no duplicate
+        var declared = Load("name: p\npackages: [lib, core]\nconfigurations:\n  host:\n    targets: [host]\n");
+        Assert.Equal(["lib", "core"], declared.EffectivePackages(_root));
+    }
+
+    [Fact]
+    public void EffectivePackages_CoreOptOut_ViaSourcesNone()
+    {
+        var project = Load("name: p\nsources:\n  core: none\nconfigurations:\n  host:\n    targets: [host]\n");
+        Assert.Empty(project.EffectivePackages(_root));
+    }
+
+    [Fact]
+    public void EffectivePackages_SelfPackage_IsSkipped()
+    {
+        // a project that IS the core package (its package.yaml claims the name)
+        File.WriteAllText(Path.Combine(_root, "package.yaml"), "name: core\n");
+        var project = Load("name: p\nconfigurations:\n  host:\n    targets: [host]\n");
+        Assert.Empty(project.EffectivePackages(_root));
+    }
+
+    [Fact]
+    public void DefaultSources_ResolveCoreToGitHub()
+    {
+        var dep = DependencySource.Resolve("core", null);
+        Assert.Equal(DependencyKind.Git, dep.Kind);
+        Assert.Equal("https://github.com/minuteos/core", dep.Url);
+        Assert.Null(dep.Ref);   // HEAD -> default branch, pinned by the lock
+
+        // the project sources map overrides the built-in default
+        var local = DependencySource.Resolve("core", new Dictionary<string, string> { ["core"] = "../core" });
+        Assert.Equal(DependencyKind.Path, local.Kind);
     }
 
     [Theory]
@@ -119,8 +159,9 @@ public class DependencyTests : IDisposable
         Environment.SetEnvironmentVariable("MINUTEOS_CACHE", cache);
         var project = Load("""
             name: p
-            dependencies: [lib]
+            packages: [lib]
             sources:
+              core: none
               lib: git:https://example.invalid/lib@main
             configurations:
               host:
@@ -169,8 +210,9 @@ public class DependencyTests : IDisposable
         Environment.SetEnvironmentVariable("MINUTEOS_CACHE", cache);
         var project = Load($"""
             name: p
-            dependencies: [pkg]
+            packages: [pkg]
             sources:
+              core: none
               pkg: git:file://{repo.Replace('\\', '/')}@main
             configurations:
               host:

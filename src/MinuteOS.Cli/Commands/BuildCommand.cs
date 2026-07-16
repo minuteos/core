@@ -64,7 +64,7 @@ public class BuildCommand : LoggingCommand
 
         var missing = DependencyRestorer.MissingDependencies(projectConfig, projectRoot);
         if (missing.Count > 0)
-            Logger.LogWarning("Missing dependencies: {Deps}. Run 'minuteos restore'.", string.Join(", ", missing));
+            Logger.LogWarning("Missing packages: {Deps}. Run 'mn restore'.", string.Join(", ", missing));
 
         var configNames = Configuration != ""
             ? [Configuration]

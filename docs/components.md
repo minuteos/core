@@ -107,9 +107,9 @@ intact.
 
 ## Distribution
 
-Dependencies are declared by **name**; the `sources:` map locates them
+Packages are declared by **name** (`core` is implicit in every project); the `sources:` map locates them
 (`github:owner/repo[@ref]`, `git:url[@ref]`, or a directory — see
-`driver/dependencies.md`). Because the package lives at a **well-defined root**
+`driver/packages.md`). Because the package lives at a **well-defined root**
 (`components/` + `targets/` at the repo root, manifest-ready root files beside
 them), a git dependency is fetched by SHA-pinned **sparse partial clone**: only
 the package root is downloaded, never the rest of the repository. Referencing
@@ -135,7 +135,7 @@ platform-emu; the cortex-m → cortex-m3 → qemu-lm3s6965 chain) and the `mn`
 driver resolves it: manifest loading, target chains, component activation,
 `targets/<t>/` subtree filtering, marker derivation, native include dirs, and
 component-prefixed emit paths. The v1 grid resolver and `MakeImport`/`migrate`
-are deleted. A project consisting of a `minuteos.yaml` (core as a dependency,
+are deleted. A project consisting of a `minuteos.yaml` (core implicit,
 `target: qemu-lm3s6965`, `components: [kernel]`) and the app sources builds
 with `mn build` into the QEMU-bootable image — the kernel's `component.yaml`
 carries the transpile settings, the target chain carries the toolchain.

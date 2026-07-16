@@ -65,7 +65,7 @@ public static class DependencyRestorer
                 logger.LogWarning("git submodule update failed: {Error}", err.Trim());
         }
 
-        foreach (var name in project.Dependencies ?? [])
+        foreach (var name in project.EffectivePackages(projectRoot))
         {
             var dep = DependencySource.Resolve(name, project.Sources);
             try
@@ -142,9 +142,9 @@ public static class DependencyRestorer
         return new(name, Join("fetched", note), true);
     }
 
-    /// <summary>Declared dependencies whose resolved directory is absent or empty.</summary>
+    /// <summary>Effective packages whose resolved directory is absent or empty.</summary>
     public static IReadOnlyList<string> MissingDependencies(ProjectConfig project, string projectRoot) =>
-        (project.Dependencies ?? [])
+        project.EffectivePackages(projectRoot)
             .Where(n => !IsPopulated(ResolveDir(DependencySource.Resolve(n, project.Sources), projectRoot)))
             .ToList();
 

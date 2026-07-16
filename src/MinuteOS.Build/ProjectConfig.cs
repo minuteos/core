@@ -15,20 +15,50 @@ public class ProjectConfig
     public string? Name { get; set; }
 
     /// <summary>
-    /// External dependencies providing lib roots, declared by NAME only
-    /// (versions later). Where a name comes from is the <see cref="Sources"/>
-    /// map's concern; an unmapped name is an implicit ./&lt;name&gt; directory
-    /// (the submodule convention). Restored by <c>mn restore</c>; a lib dir
-    /// already present on disk is used whether or not it is declared here.
+    /// Packages providing lib roots, declared by NAME only (versions later).
+    /// Where a name comes from is the <see cref="Sources"/> map's concern.
+    /// Restored by <c>mn restore</c>; a lib dir already present on disk is
+    /// used whether or not it is declared here. The <c>core</c> package is
+    /// implicit in every project (see <see cref="EffectivePackages"/>).
     /// </summary>
-    public List<string>? Dependencies { get; set; }
+    public List<string>? Packages { get; set; }
 
     /// <summary>
-    /// Locates declared dependencies: name -> locator
-    /// (<c>github:owner/repo[@ref]</c>, <c>git:url[@ref]</c>, or a directory).
-    /// A future user-level sources file / registry layers under this map.
+    /// Locates packages: name -> locator (<c>github:owner/repo[@ref]</c>,
+    /// <c>git:url[@ref]</c>, a directory, or <c>none</c> to drop an implicit
+    /// package). Unmapped names fall back to built-in defaults
+    /// (<c>core</c> -> github:minuteos/core), then to an implicit ./&lt;name&gt;
+    /// directory (the submodule convention). A future user-level sources file
+    /// / registry layers between the project map and the built-ins.
     /// </summary>
     public Dictionary<string, string>? Sources { get; set; }
+
+    /// <summary>Packages every project gets without declaring them.</summary>
+    public static readonly string[] ImplicitPackages = ["core"];
+
+    /// <summary>
+    /// The effective package list: implicit packages first (core - the OS),
+    /// then declared ones. An implicit package is skipped when mapped to
+    /// <c>none</c> in <see cref="Sources"/>, or when the project itself IS that
+    /// package (its package.yaml claims the name - e.g. core building its own
+    /// samples).
+    /// </summary>
+    public IReadOnlyList<string> EffectivePackages(string projectRoot)
+    {
+        var declared = Packages ?? [];
+        var self = PackageManifest.TryLoad(projectRoot)?.Name;
+        var result = new List<string>();
+        foreach (var name in ImplicitPackages)
+        {
+            if (declared.Contains(name) || name == self)
+                continue;
+            if (Sources?.GetValueOrDefault(name) == "none")
+                continue;
+            result.Add(name);
+        }
+        result.AddRange(declared.Where(d => !result.Contains(d)));
+        return result;
+    }
 
     /// <summary>
     /// Components that are always part of the build, in every configuration.

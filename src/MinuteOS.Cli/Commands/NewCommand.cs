@@ -27,13 +27,14 @@ public class NewCommand : LoggingCommand
             $$"""
             name: {{Name}}
 
-            # OS components and targets come from lib roots: lib* directories
-            # (typically git submodules) and dependencies declared by name,
-            # located via sources (fetched sparsely - only the package root):
+            # OS components and targets come from packages. The 'core' package is
+            # implicit in every project (fetched sparsely from github:minuteos/core;
+            # run 'mn restore'). Add more with 'packages:', relocate with 'sources:':
             #
-            # dependencies: [core]
+            # packages: [lib-vendor]
             # sources:
-            #   core: github:minuteos/core@main
+            #   lib-vendor: git:https://git.example.com/x/lib-vendor@v1.2
+            #   core: ../core           # e.g. use a local checkout instead
             #
             # Root-level components are always part of the build - targets and
             # configurations only ever add to them. 'defaults' holds any profile

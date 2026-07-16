@@ -1,15 +1,21 @@
-# External dependencies
+# Packages
 
 A project pulls in library code — minuteOS `core` and any other package — as
 **lib roots**: directories with the well-defined package root (`components/`
-and `targets/` — see `../components.md`).
+and `targets/`, plus `package.yaml` — see `../components.md`).
 
-Dependencies are declared by **name** (versions later); *where* a name comes
-from is a separate concern — the `sources:` map. A future user-level sources
-file and a registry layer under the project map without changing declarations.
+Packages are declared by **name** (versions later); *where* a name comes from
+is a separate concern — the `sources:` map. Resolution order: the project
+`sources:` map → built-in defaults (`core` → `github:minuteos/core`) → an
+implicit `./<name>` directory. A future user-level sources file and a registry
+layer between the project map and the built-ins without changing declarations.
+
+**The `core` package is implicit in every project** — no declaration needed;
+it is skipped only when the project itself *is* core (its `package.yaml`
+claims the name) or when mapped to `none`.
 
 ```yaml
-dependencies: [core, lib-vendor, lib]
+packages: [lib-vendor, lib]   # core is implicit
 
 sources:
   # sparse fetch from GitHub: ONLY the package root (components/, targets/,
@@ -23,6 +29,10 @@ sources:
   # lib has no entry at all: an unmapped name is the implicit ./lib directory
   # (the submodule convention)
   lib-shared: ../shared/lib-shared
+
+  # opt out of an implicit package / relocate it:
+  # core: none                 # a project that truly wants no core
+  # core: ../core              # develop against a local checkout
 ```
 
 ## How the builder finds them

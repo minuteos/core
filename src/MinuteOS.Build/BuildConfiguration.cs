@@ -75,7 +75,7 @@ public class BuildConfiguration : IBuildConfiguration
         ProjectConfig projectConfig, string configName, string projectRoot, BuildOverrides? overrides = null)
     {
         var profile = projectConfig.Resolve(configName);
-        var depRoots = (projectConfig.Dependencies ?? [])
+        var depRoots = projectConfig.EffectivePackages(projectRoot)
             .Select(n => DependencyRestorer.ResolveDir(DependencySource.Resolve(n, projectConfig.Sources), projectRoot));
         var layout = new ProjectLayout(projectRoot, projectConfig.Name, depRoots);
 

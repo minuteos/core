@@ -18,7 +18,7 @@ name: my-project
 # (typically a submodule; `path` defaults to `name`), or a remote fetched as a
 # commit tarball into a shared cache (never cloned). `ref` = commit | branch |
 # tag; mutable refs are locked in minuteos.lock at restore time.
-# See docs/dependencies.md; restored by `minuteos restore`.
+# See docs/driver/packages.md; restored by `mn restore`.
 dependencies:
   - name: lib                           # submodule at ./lib
   - name: lib-arm

@@ -1,0 +1,4 @@
+# The package manifest at the well-defined root (beside components/ and
+# targets/) - fetched with the package by the sparse partial clone. Names the
+# package; version/publishing metadata lands here.
+name: core

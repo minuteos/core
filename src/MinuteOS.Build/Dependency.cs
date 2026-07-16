@@ -36,10 +36,18 @@ public sealed class DependencySource
     public bool RefIsCommit =>
         Ref is { Length: >= 7 and <= 40 } r && r.All(Uri.IsHexDigit);
 
-    /// <summary>Resolves a declared dependency name through the sources map.</summary>
+    /// <summary>Built-in default locators for well-known packages; a project's
+    /// sources map (and, later, a user-level sources file) overrides them.</summary>
+    public static readonly IReadOnlyDictionary<string, string> DefaultSources =
+        new Dictionary<string, string> { ["core"] = "github:minuteos/core" };
+
+    /// <summary>Resolves a declared package name: project sources map, then the
+    /// built-in defaults, then an implicit ./&lt;name&gt; directory.</summary>
     public static DependencySource Resolve(string name, IReadOnlyDictionary<string, string>? sources)
     {
-        var locator = sources?.GetValueOrDefault(name) ?? name;
+        var locator = sources?.GetValueOrDefault(name)
+            ?? DefaultSources.GetValueOrDefault(name)
+            ?? name;
 
         if (locator.StartsWith("github:", StringComparison.Ordinal))
         {
