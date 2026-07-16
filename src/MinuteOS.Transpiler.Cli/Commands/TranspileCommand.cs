@@ -33,9 +33,6 @@ class TranspileCommand
     [Option("--define", "-D", Description = "C# preprocessor symbol for #if selection (e.g. Ckernel, Tcortex_m3, DEBUG); repeatable")]
     public string[]? Defines { get; set; }
 
-    [Option("--base-include", Description = "Base header every generated header includes first (default base/base.h)")]
-    public string? BaseInclude { get; set; }
-
     [Option("--async-include", Description = "Header emitted async code includes for the direct-resume runtime (default kernel/async_transpiled.h)")]
     public string? AsyncInclude { get; set; }
 
@@ -105,8 +102,8 @@ class TranspileCommand
             SplitAsyncStates = SplitAsyncStates,
             PreprocessorSymbols = Defines?.ToList() ?? [],
         };
-        // the base/async include defaults live on the options type
-        if (BaseInclude != null) options.BaseInclude = BaseInclude;
+        // the async include defaults live on the options type
+
         if (AsyncInclude != null) options.AsyncRuntimeInclude = AsyncInclude;
         if (AsyncAbiInclude != null) options.AsyncAbiInclude = AsyncAbiInclude;
         var transpiler = new CSharpToCppTranspiler(options);

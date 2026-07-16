@@ -46,10 +46,9 @@ public sealed class CsScanStep : IGraphStep
 /// Part of the default bundle: C# is the primary language, so the step is
 /// always present and simply plans nothing when the project has no <c>.cs</c>
 /// sources. Options come from the settings bag (<c>transpile.namespace</c>,
-/// <c>transpile.base-include</c>, <c>transpile.async-include</c>,
-/// <c>transpile.async-abi-include</c>, <c>transpile.split-async-states</c>);
-/// an explicitly configured step's config keys (same names, unprefixed)
-/// override the settings.
+/// <c>transpile.async-include</c>, <c>transpile.async-abi-include</c>,
+/// <c>transpile.split-async-states</c>); an explicitly configured step's
+/// config keys (same names, unprefixed) override the settings.
 /// </summary>
 public sealed class TranspileStep : IGraphStep
 {
@@ -81,7 +80,6 @@ public sealed class TranspileStep : IGraphStep
 
             var options = new TranspilerOptions();
             if (Opt("namespace") is { } ns) options.RootNamespace = ns;
-            if (Opt("base-include") is { } bi) options.BaseInclude = bi;
             if (Opt("async-include") is { } ai) options.AsyncRuntimeInclude = ai;
             if (Opt("async-abi-include") is { } aai) options.AsyncAbiInclude = aai;
             if (Opt("split-async-states") is { } split) options.SplitAsyncStates = split == "true";

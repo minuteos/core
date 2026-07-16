@@ -1217,7 +1217,7 @@ public class TranspilerTests
         Assert.Contains("constexpr bool IsInfinite() { return value == 0; }", header);
         Assert.Contains("static constexpr unsigned Clamp(unsigned v)", header);
         Assert.Contains("if (v > 100)", header);                 // statement body rendered in header
-        Assert.Contains("ALWAYS_INLINE unsigned Hot()", header);
+        Assert.Contains("__attribute__((always_inline, artificial)) inline unsigned Hot()", header);
         // The attribute marker is consumed, not emitted as C++.
         Assert.DoesNotContain("Constexpr", header);
         Assert.DoesNotContain("MethodImpl", header);
@@ -1372,9 +1372,9 @@ public class TranspilerTests
         // a private impl returning Packed<T, N> (explicit size - works on the
         // incomplete type), and the unpack wrapper deferred to the end of the
         // namespace where T is complete.
-        Assert.Contains("ALWAYS_INLINE Handle Get(size_t offset);", header);
+        Assert.Contains("__attribute__((always_inline, artificial)) inline Handle Get(size_t offset);", header);
         Assert.Contains("Packed<Handle, 2 * sizeof(intptr_t)> _Get_impl(size_t offset);", header);
-        Assert.Contains("ALWAYS_INLINE Handle Pool::Get(size_t offset) { return unpack<Handle>(_Get_impl(offset)); }", header);
+        Assert.Contains("__attribute__((always_inline, artificial)) inline Handle Pool::Get(size_t offset) { return unpack<Handle>(_Get_impl(offset)); }", header);
         Assert.Contains("#include <base/Packed.h>", header);
         // The impl packs every return - field-decomposed via pack_from_words, which
         // composes the words in registers (the union-based pack() spills to stack).
@@ -1927,7 +1927,7 @@ public class TranspilerTests
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("#define RTC\tCM_PERIPHERAL(_RTC, RTC_BASE)", header);
         Assert.Contains("class _RTC : public RTC_TypeDef", header);
-        Assert.Contains("ALWAYS_INLINE void Unlock()", header);   // receiver dropped from params
+        Assert.Contains("__attribute__((always_inline, artificial)) inline void Unlock()", header);   // receiver dropped from params
         Assert.Contains("this->WPR = 0xCA;", header);              // receiver -> this
         Assert.DoesNotContain("class Rtc", header);                // the holder is not emitted
         Assert.DoesNotContain("self", header);                     // receiver fully lowered
@@ -2425,13 +2425,13 @@ public class TranspilerTests
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("class Pin;", header);                       // fwd-decl in a global-namespace file
         Assert.Contains("void Set() const;", header);                // declared in-class
-        Assert.Contains("ALWAYS_INLINE void Pin::Set() const", header); // defined after Port
+        Assert.Contains("__attribute__((always_inline, artificial)) inline void Pin::Set() const", header); // defined after Port
         Assert.Contains("port->BSRR = mask;", header);
         Assert.Contains("#if GPIOA_BASE", header);
         Assert.Contains("#endif", header);
         Assert.Contains("#if GPIOA_BASE\n#define PA\tGPIOPort::A\n#endif", header.Replace("\r\n", "\n"));
         // the DeferInline definition sits after the Port class, not before Pin
-        Assert.True(header.IndexOf("class Port") < header.IndexOf("ALWAYS_INLINE void Pin::Set"));
+        Assert.True(header.IndexOf("class Port") < header.IndexOf("__attribute__((always_inline, artificial)) inline void Pin::Set"));
     }
 
     [Fact]

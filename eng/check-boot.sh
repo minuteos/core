@@ -12,13 +12,12 @@ BIN=$(find "$ROOT/src/MinuteOS.Transpiler.Cli/bin" -name minute-cs.dll 2>/dev/nu
 [ -n "$BIN" ] || { echo "build the CLI first: dotnet build" >&2; exit 1; }
 OUT=${OUT:-$(mktemp -d)}
 dotnet "$BIN" transpile os samples/boot -d "$OUT" -n os -q \
-  --base-include minuteos/defs.h \
   --async-include minuteos/async.h --async-abi-include minuteos/abi.h \
   --split-async-states
 
 command -v qemu-system-arm >/dev/null || { echo "note: qemu-system-arm not found - skipping boot" >&2; exit 0; }
 
-M3="-mcpu=cortex-m3 -mthumb -std=gnu++17 -include minuteos/defs.h"
+M3="-mcpu=cortex-m3 -mthumb -std=gnu++17"
 INC="-I $OUT -I $ROOT/os/native -I $ROOT/os/targets/cortex-m -I $ROOT/eng/harness"
 LINK="-nostartfiles --specs=nosys.specs -O3 -Os -fno-exceptions -fno-rtti -Wl,--gc-sections -T $ROOT/os/targets/qemu-lm3s6965/link.ld"
 
@@ -36,7 +35,7 @@ if command -v clang++ >/dev/null; then
       clang++ --target=armv7m-none-eabi -fsyntax-only -std=gnu++17 -O2 -fno-exceptions -fno-rtti \
         -nostdinc -isystem "${GCCDIR}include" -isystem /usr/lib/arm-none-eabi/include \
         -isystem "$CXXDIR" -isystem "${CXXDIR}arm-none-eabi" \
-        -include minuteos/defs.h $INC "$f" 2>&1 | grep -q "error:" && { echo "FAIL clang: $(basename "$f")"; CFAIL=1; }
+        $INC "$f" 2>&1 | grep -q "error:" && { echo "FAIL clang: $(basename "$f")"; CFAIL=1; }
     done
     [ $CFAIL = 0 ] && echo "OK   entire tree compiles under clang (armv7m syntax pass)" || exit 1
   else

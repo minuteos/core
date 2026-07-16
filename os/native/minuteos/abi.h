@@ -17,9 +17,17 @@
 
 #pragma once
 
-#include <minuteos/defs.h>
-#include <minuteos/packed.h>
+#include <cstdint>
+#include <cstddef>
 #include <new>
+
+// Attribute shorthands for the hand-written floor (generated code spells these
+// directly). Defined here, the floor root, so packed.h/async.h inherit them.
+#define ALWAYS_INLINE   __attribute__((always_inline, artificial)) inline
+#define NO_INLINE       __attribute__((noinline))
+#define OPTIMIZE        __attribute__((optimize("-O3"), optimize("-Os")))
+
+#include <minuteos/packed.h>
 
 typedef uint32_t mono_t;
 typedef int32_t mono_signed_t;

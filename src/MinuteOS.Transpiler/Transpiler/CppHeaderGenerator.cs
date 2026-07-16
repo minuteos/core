@@ -7,6 +7,10 @@ namespace MinuteOS.Transpiler;
 
 class CppHeaderGenerator
 {
+    // [Inline] lowers to the always-inline attribute directly (not a macro), so
+    // generated headers need no prelude to define it - they are self-contained.
+    private const string AlwaysInline = "__attribute__((always_inline, artificial)) inline ";
+
     private readonly TranspilerOptions _options;
     private readonly CppTypeMapper _typeMapper;
     private SemanticModel _model;              // current tree's model (swapped when merging partials)
@@ -98,7 +102,8 @@ class CppHeaderGenerator
         _header.Clear();
         _body.Clear();
         _includes.Clear();
-        _includes.Add(_options.BaseInclude);
+        _includes.Add("cstdint");
+        _includes.Add("cstddef");
 
         // Global-namespace files (the hardware ports) skip GenerateNamespace, so
         // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
@@ -393,7 +398,7 @@ class CppHeaderGenerator
         var ret = MapType(method.ReturnType);
         TrackInclude(ret);
         var parms = GenerateParameterList(method.ParameterList);
-        var inlineKw = MemberMarkers.IsInline(method, _model) ? "ALWAYS_INLINE " : "";
+        var inlineKw = MemberMarkers.IsInline(method, _model) ? AlwaysInline : "";
         var constexprKw = MemberMarkers.IsConstexpr(method, _model) ? "constexpr " : "";
         var constSuffix = MemberMarkers.IsConst(method, _model) ? " const" : "";
         var head = $"{inlineKw}{constexprKw}{ret} {method.Identifier.Text}({parms}){constSuffix}";
@@ -858,14 +863,14 @@ class CppHeaderGenerator
         {
             // [Inline]/[Constexpr] add a marker; a generic method gets a template
             // prefix. Both force the definition (with body) into the header.
-            var inlineKw = MemberMarkers.IsInline(method, _model) ? "ALWAYS_INLINE " : "";
+            var inlineKw = MemberMarkers.IsInline(method, _model) ? AlwaysInline : "";
             var constexprKw = MemberMarkers.IsConstexpr(method, _model) ? "constexpr " : "";
             var tmpl = TemplatePrefix(method.TypeParameterList);
             var head = $"{tmpl}{inlineKw}{prefix}{constexprKw}{ret} {method.Identifier.Text}({parms}){suffix}";
             bool isGeneric = method.TypeParameterList != null;
 
             // [DeferInline]: declare in-class, define below every type (a later sibling
-            // it dereferences is complete only there). Always ALWAYS_INLINE.
+            // it dereferences is complete only there). Always always-inline.
             if (MemberMarkers.IsDeferInline(method, _model))
             {
                 WriteLine($"{prefix}{ret} {method.Identifier.Text}({parms}){suffix};");
@@ -874,7 +879,7 @@ class CppHeaderGenerator
                         ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
                         : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
                     : "\n{\n" + new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives).RenderBody(method.Body!, 0) + "}";
-                _deferredInline.Add($"ALWAYS_INLINE {ret} {className}::{method.Identifier.Text}({parms}){suffix} {body}");
+                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{method.Identifier.Text}({parms}){suffix} {body}");
                 return;
             }
 
@@ -907,9 +912,9 @@ class CppHeaderGenerator
                 var constPart = MemberMarkers.IsConst(method, _model) ? " const" : "";
                 var staticKw = isStatic ? "static " : "";
                 var argNames = string.Join(", ", method.ParameterList.Parameters.Select(p => p.Identifier.Text));
-                WriteLine($"{staticKw}ALWAYS_INLINE {ret} {n}({parms}){constPart};");
+                WriteLine($"{staticKw}{AlwaysInline}{ret} {n}({parms}){constPart};");
                 WriteLine($"{staticKw}Packed<{ret}, {words} * sizeof(intptr_t)> _{n}_impl({parms}){constPart};   // transpiler-internal");
-                _deferredInline.Add($"ALWAYS_INLINE {ret} {className}::{n}({parms}){constPart} {{ return unpack<{ret}>(_{n}_impl({argNames})); }}");
+                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{n}({parms}){constPart} {{ return unpack<{ret}>(_{n}_impl({argNames})); }}");
             }
             else if (MemberMarkers.IsInlinableBody(method, _model))
             {
@@ -964,7 +969,7 @@ class CppHeaderGenerator
     {
         var parms = GenerateParameterList(ctor.ParameterList);
         // [Inline]/[Constexpr] add a marker and force the body into the header.
-        var inlineKw = MemberMarkers.IsInline(ctor, _model) ? "ALWAYS_INLINE " : "";
+        var inlineKw = MemberMarkers.IsInline(ctor, _model) ? AlwaysInline : "";
         var constexprKw = MemberMarkers.IsConstexpr(ctor, _model) ? "constexpr " : "";
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
         var sig = $"{inlineKw}{constexprKw}{SimpleName(className)}({parms})";

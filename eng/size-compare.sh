@@ -41,9 +41,8 @@ done
 BIN=$(find "$ROOT/src/MinuteOS.Transpiler.Cli/bin" -name minute-cs.dll 2>/dev/null | head -1)
 [ -n "$BIN" ] || { echo "build the CLI first: dotnet build" >&2; exit 1; }
 dotnet "$BIN" transpile os samples/boot -d "$WORK/out" -n os -q \
-  --base-include minuteos/defs.h \
   --async-include minuteos/async.h --async-abi-include minuteos/abi.h
-FLAGS2="-mcpu=cortex-m3 -mthumb -std=gnu++17 $OPT -fno-exceptions -fno-rtti -include minuteos/defs.h"
+FLAGS2="-mcpu=cortex-m3 -mthumb -std=gnu++17 $OPT -fno-exceptions -fno-rtti"
 INC2="-I $WORK/out -I $ROOT/os/native -I $ROOT/os/targets/cortex-m -I $ROOT/eng/harness"
 arm-none-eabi-g++ $FLAGS2 $INC2 -c "$WORK/out/os/kernel/Kernel.cpp" -o "$WORK/2x_Kernel.o"
 arm-none-eabi-g++ $FLAGS2 $INC2 -c "$WORK/out/os/kernel/Platform.cpp" -o "$WORK/2x_Platform.o"

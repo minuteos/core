@@ -17,7 +17,7 @@
 
 #pragma once
 
-#include <minuteos/defs.h>
+#include <cstdint>
 
 template<size_t size> struct _packed_t
 {

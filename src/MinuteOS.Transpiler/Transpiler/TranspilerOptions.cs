@@ -11,11 +11,6 @@ public class TranspilerOptions
     public string? RootNamespace { get; set; }
     public TypeMap TypeMap { get; set; } = TypeMap.CreateDefault();
 
-    /// <summary>The base header every generated header includes first (the native
-    /// prelude). Default is the 1.x-interop base; a C#-first tree points this at its
-    /// own prelude (minuteos/defs.h).</summary>
-    public string BaseInclude { get; set; } = "base/base.h";
-
     /// <summary>The header emitted async code includes for the direct-resume runtime
     /// (frames, _dr* helpers, spawn). Default is the 1.x-interop runtime; a C#-first
     /// tree (minuteos2) points this at its own ABI floor.</summary>
