@@ -27,20 +27,22 @@ class CppImplementationGenerator : CppCodeGenerator
     // Async CFG lowering state (see BuildStates).
     private bool _planning;                 // pass 1: assign states + record refs, no emit
     private bool _closed;                   // current state ended in a return/transition
-    private List<List<string>> _stateBodies = new();
-    private List<string>? _stateSink;       // when set, WriteLine routes here
+    // A state-body instruction: the emitted C++ line plus the framed reads/writes it
+    // carries. A null Text is a refs-only entry (a state-boundary ref group with no
+    // line); emission skips it, the liveness analysis reads its Refs like any other.
+    private readonly record struct Instr(string? Text, FrameRef[] Refs);
+    private List<List<Instr>> _stateBodies = new();
+    private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
     private int _curState;
 
     // ---- Structural liveness analysis (pass 2a) ----
     // The frame-slot analysis reads roles and control-flow directly from the state
     // walk instead of regex-scraping the emitted C++: as each state line is appended
-    // its framed reads/writes are captured (grouped per line, like the old line
-    // spans), and every transition records a successor edge. `_recording` is on only
-    // during the analysis pass.
+    // its framed reads/writes are captured onto the instruction, and every transition
+    // records a successor edge. `_recording` is on only during the analysis pass.
     private bool _recording;
     private List<HashSet<int>> _succ = new();                            // per state: successor edges
-    private List<List<FrameRef[]>> _stateRefs = new();                   // per state: per-line framed refs
     private readonly List<FrameRef> _pendingRefs = new();               // refs of the line being assembled
     private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
     private string? _awaitStoreSlot;  // framed slot an await result stores into (recorded per emit site)
@@ -485,8 +487,8 @@ class CppImplementationGenerator : CppCodeGenerator
             WriteLine($"case {i}:");
             WriteLine("{");
             _indent++;
-            foreach (var line in _stateBodies[i])
-                WriteLine(line);
+            foreach (var instr in _stateBodies[i])
+                if (instr.Text != null) WriteLine(instr.Text);
             _indent--;
             WriteLine("}");
         }
@@ -577,8 +579,8 @@ class CppImplementationGenerator : CppCodeGenerator
             if (states[i].Count == 0)
                 WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
             else
-                foreach (var line in states[i])
-                    WriteLine(line);
+                foreach (var instr in states[i])
+                    if (instr.Text != null) WriteLine(instr.Text);
             _indent--;
             WriteLine("}");
             _sb.AppendLine();
@@ -786,7 +788,9 @@ class CppImplementationGenerator : CppCodeGenerator
         for (int s = 0; s < n; s++)
         {
             reads.Add(new()); writes.Add(new()); refLines.Add(new());
-            var lines = _stateRefs[s];
+            // The per-line ref groups are the instructions that carry any refs, in
+            // order - the same grouping the old parallel per-line scrape produced.
+            var lines = _stateBodies[s].Where(i => i.Refs.Length > 0).Select(i => i.Refs).ToList();
             for (int li = 0; li < lines.Count; li++)
             {
                 int lineNo = li + 1;
@@ -887,7 +891,6 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         _stateBodies = new();
         _succ = new();
-        _stateRefs = new();
         _pendingRefs.Clear();
         _backedgeStates.Clear();
         _condDepth = 0;
@@ -921,9 +924,8 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private int NewState()
     {
-        _stateBodies.Add(new List<string>());
+        _stateBodies.Add(new List<Instr>());
         _succ.Add(new());
-        _stateRefs.Add(new());
         return _stateBodies.Count - 1;
     }
 
@@ -936,12 +938,18 @@ class CppImplementationGenerator : CppCodeGenerator
         ResetLineDirective();
     }
 
-    // Each emitted state line closes the pending group of framed refs, grouping them
-    // exactly as the old per-line span scrape did (a #line directive is not a line).
+    // Appends an emitted line as an instruction, draining the pending framed refs onto
+    // it. A `#line` directive is not a line, so it carries no refs and does not drain -
+    // the pending refs belong to the code line that follows it.
     private void SinkAdd(string line)
     {
-        _stateSink!.Add(line);
-        if (!line.TrimStart().StartsWith("#line")) FlushRefLine();
+        FrameRef[] refs = Array.Empty<FrameRef>();
+        if (_recording && _pendingRefs.Count > 0 && !line.TrimStart().StartsWith("#line"))
+        {
+            refs = _pendingRefs.ToArray();
+            _pendingRefs.Clear();
+        }
+        _stateSink!.Add(new Instr(line, refs));
     }
 
     // A structural successor edge: recorded when a transition to `target` is built,
@@ -965,10 +973,13 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_recording && fExpr.StartsWith("f.")) RecordRef(fExpr[2..], write: true);
     }
 
+    // A state boundary with refs still pending (recorded but not yet drained onto a
+    // line) parks them as a refs-only instruction. In practice a record is always
+    // followed by the line that consumes it, so this only guards the edge case.
     private void FlushRefLine()
     {
         if (!_recording || _pendingRefs.Count == 0) return;
-        _stateRefs[_curState].Add(_pendingRefs.ToArray());
+        _stateSink!.Add(new Instr(null, _pendingRefs.ToArray()));
         _pendingRefs.Clear();
     }
 
