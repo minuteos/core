@@ -187,10 +187,10 @@ constexpr size_t _poolSizeClass(size_t size)
     { return (size + MEMPOOL_GRANULARITY - 1) & ~size_t(MEMPOOL_GRANULARITY - 1); }
 
 //! One pool per size class. Inline variables with constexpr construction: the
-//! pool address is a constant expression, so the generated AsyncSpec statics
-//! CONST-initialize into .data - the image has no dynamic initializers and
-//! needs no .init_array walk at reset. Keyed by the rounded size, so the
-//! linker dedupes same-class pools across types and translation units.
+//! pool address is a constant expression usable in constant initializers -
+//! the image has no dynamic initializers and needs no .init_array walk at
+//! reset. Keyed by the rounded size, so the linker dedupes same-class pools
+//! across types and translation units.
 template<size_t sizeClass> inline MemPool _poolFor { sizeClass };
 template<typename T> ALWAYS_INLINE constexpr MemPool* MemPoolGet()
     { return &_poolFor<_poolSizeClass(sizeof(T))>; }
