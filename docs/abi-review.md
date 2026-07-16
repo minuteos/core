@@ -18,11 +18,18 @@ their verdicts:
    (64-bit branch), kernel text unchanged at 850 B.
 
 2. **Frame pools → transpiler-managed.** The pools exist to be a super-fast
-   allocator for the (varying but statically known) frame sizes. The current
-   fixed 8-items-per-frame-type constexpr guess is nonsense; the transpiler
+   allocator for the (varying but statically known) frame sizes. The transpiler
    knows every frame size in the whole program and can lay out the pools
    itself, choosing pool sizes by heuristics (overridable where the developer
    knows better).
+
+   *Interim step DONE:* the fixed 8-items-per-frame-type arenas are gone. The
+   floor now pools by **size class** exactly like v1 — allocation sizes round
+   up to `MEMPOOL_GRANULARITY` (`#ifndef`-overridable, default
+   `4*sizeof(intptr_t)`), one shared pool per rounded size — and pools grow on
+   demand from a shared watermark over the linker-provided
+   `__heap_start`/`__heap_end` region. Only the granularity is configurable
+   for now; transpiler-chosen layout/sizing remains the end state.
 
 3. **No pre-clearing of pool memory.** Zeroing frames on allocation wastes
    cycles in most cases and has repeatedly bred code that silently relied on

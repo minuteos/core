@@ -10,9 +10,8 @@
  * Everything here is ABI: shapes and values must match what the transpiler
  * emits (see CppImplementationGenerator) - change them together or not at all.
  *
- * PROVISIONAL: this floor is emulator-proven but not final; the agreed rework
- * (Packed and frame pools move into the transpiler, no pool pre-clearing) is
- * tracked in docs/abi-review.md.
+ * PROVISIONAL: this floor is emulator-proven but not final; the remaining
+ * rework (transpiler-managed pool layout) is tracked in docs/abi-review.md.
  */
 
 #pragma once
@@ -176,38 +175,62 @@ ALWAYS_INLINE void _abiClearWaitPtr(AsyncFrame* f) { f->waitPtr = NULL; }
 //! completion hands back to via the task's captured return resume.
 inline const AsyncSpec _abiRootSpec = {};
 
-//! Fixed-arena freelist pool - the minimal allocator behind MemPoolGet<T>().
-//! Frames and tasks recycle constantly; the arena bounds are per-type.
+//! Pool size classes round up to this (v1 MEMPOOL_GRANULARITY semantics);
+//! types whose rounded sizes match share one pool, and freed blocks of one
+//! type recycle into any other of the same class.
+#ifndef MEMPOOL_GRANULARITY
+#define MEMPOOL_GRANULARITY     (4 * sizeof(intptr_t))
+#endif
+
+// power-of-two >= 8: keeps the rounding a mask and every carved block
+// 8-aligned (frames hold 64-bit results; __heap_start is 8-aligned)
+static_assert(MEMPOOL_GRANULARITY >= 8 && (MEMPOOL_GRANULARITY & (MEMPOOL_GRANULARITY - 1)) == 0,
+    "MEMPOOL_GRANULARITY must be a power of two >= 8");
+
+// heap bounds come from the target's linker script (see targets/*/link.ld)
+extern char __heap_start, __heap_end;
+//! Shared heap watermark: pools grow on demand by carving from the heap and
+//! never shrink - freed blocks stay on their size class's freelist.
+inline char* _poolBrk = &__heap_start;
+
+//! Size-class freelist pool - the minimal allocator behind MemPoolGet<T>().
+//! Frames and tasks recycle constantly; Alloc never clears the block (the
+//! dialect guarantees no read-before-write of frame slots instead).
 class MemPool
 {
 public:
-    constexpr MemPool(size_t itemSize, char* arena, char* end)
-        : itemSize(itemSize), freeList(NULL), bump(arena), end(end) {}
+    constexpr MemPool(size_t itemSize) : itemSize(itemSize), freeList(NULL) {}
 
     void* Alloc()
     {
-        if (freeList) { void* p = freeList; freeList = *(void**)p; return p; }
-        if (bump + itemSize <= end) { void* p = bump; bump += itemSize; return p; }
-        for (;;) { }    // pool exhausted - hang loudly (placeholder diagnostics)
+        if (void* p = freeList) { freeList = *(void**)p; return p; }
+        return AllocNew();
     }
     void Free(void* p) { *(void**)p = freeList; freeList = p; }
 
 private:
+    NO_INLINE void* AllocNew()
+    {
+        char* p = _poolBrk;
+        if (size_t(&__heap_end - p) >= itemSize) { _poolBrk = p + itemSize; return p; }
+        for (;;) { }    // heap exhausted - hang loudly (placeholder diagnostics)
+    }
+
     size_t itemSize;
     void* freeList;
-    char* bump;
-    char* end;
 };
 
-//! Per-type pool: fixed 8 items each - a placeholder; see docs/abi-review.md.
-//! Inline variables with constexpr construction: the pool address is a constant
-//! expression, so the generated AsyncSpec statics CONST-initialize into .data -
-//! the image has no dynamic initializers and needs no .init_array walk at reset.
-template<typename T>
-inline constexpr size_t _poolItemSize = (sizeof(T) + alignof(max_align_t) - 1) & ~(alignof(max_align_t) - 1);
-template<typename T> inline char _poolArena[8 * _poolItemSize<T>] __attribute__((aligned(8)));
-template<typename T> inline MemPool _poolFor { _poolItemSize<T>, _poolArena<T>, _poolArena<T> + sizeof(_poolArena<T>) };
-template<typename T> ALWAYS_INLINE constexpr MemPool* MemPoolGet() { return &_poolFor<T>; }
+constexpr size_t _poolSizeClass(size_t size)
+    { return (size + MEMPOOL_GRANULARITY - 1) & ~size_t(MEMPOOL_GRANULARITY - 1); }
+
+//! One pool per size class. Inline variables with constexpr construction: the
+//! pool address is a constant expression, so the generated AsyncSpec statics
+//! CONST-initialize into .data - the image has no dynamic initializers and
+//! needs no .init_array walk at reset. Keyed by the rounded size, so the
+//! linker dedupes same-class pools across types and translation units.
+template<size_t sizeClass> inline MemPool _poolFor { sizeClass };
+template<typename T> ALWAYS_INLINE constexpr MemPool* MemPoolGet()
+    { return &_poolFor<_poolSizeClass(sizeof(T))>; }
 
 //! 1.x epilog hook referenced by every generated spec; the direct-resume path
 //! frees frames in _drComplete/_drPropagate, so this is never invoked.

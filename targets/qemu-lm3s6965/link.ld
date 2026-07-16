@@ -13,5 +13,9 @@ SECTIONS
   __data_load = LOADADDR(.data);
   .data : { __data_start = .; *(.data*); __data_end = .; } > RAM AT> FLASH
   .bss  : { __bss_start = .; *(.bss*) *(COMMON); __bss_end = .; } > RAM
+  /* pool heap: everything between .bss and the reserved stack at the top of RAM */
+  __heap_start = ALIGN(8);
   __stack_end = ORIGIN(RAM) + LENGTH(RAM);
+  __heap_end = __stack_end - 4K;
+  ASSERT(__heap_start <= __heap_end, "RAM overflow: no room for the heap")
 }
