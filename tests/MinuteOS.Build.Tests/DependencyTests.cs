@@ -1,10 +1,12 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using MinuteOS.Build;
 
 namespace MinuteOS.Build.Tests;
 
 /// <summary>
-/// Covers dependency declaration parsing and the missing-dependency check that
-/// drives build-time guidance / `minuteos restore`.
+/// Covers name+sources dependency declaration, locator parsing, cache-dir
+/// resolution, the frozen/lock flow, and the sparse partial fetch (only the
+/// package root of a repository is downloaded).
 /// </summary>
 public class DependencyTests : IDisposable
 {
@@ -18,6 +20,7 @@ public class DependencyTests : IDisposable
 
     public void Dispose()
     {
+        Environment.SetEnvironmentVariable("MINUTEOS_CACHE", null);
         if (Directory.Exists(_root))
             Directory.Delete(_root, true);
     }
@@ -29,70 +32,84 @@ public class DependencyTests : IDisposable
     }
 
     [Fact]
-    public void Dependencies_Parse_FromYaml()
+    public void Dependencies_NamesAndSources_ParseFromYaml()
     {
-        var project = Load(
-            "name: p\n" +
-            "dependencies:\n" +
-            "  - name: lib\n" +
-            "    git: https://example.com/lib\n" +
-            "  - name: lib-arm\n" +
-            "    git: https://example.com/lib-arm\n" +
-            "    ref: main\n" +
-            "configurations:\n  host:\n    target: host\n    components: []\n");
+        var project = Load("""
+            name: p
+            dependencies: [core, lib]
+            sources:
+              core: github:minuteos/core@main
+            configurations:
+              host:
+                targets: [host]
+            """);
 
-        Assert.NotNull(project.Dependencies);
-        Assert.Equal(2, project.Dependencies!.Count);
-        Assert.Equal("lib", project.Dependencies[0].Directory);
-        Assert.Equal("main", project.Dependencies[1].Ref);
+        Assert.Equal(["core", "lib"], project.Dependencies);
+        Assert.Equal("github:minuteos/core@main", project.Sources!["core"]);
     }
 
     [Theory]
-    [InlineData(null, null, "d", null, DependencyKind.Path)]      // explicit path
-    [InlineData(null, null, null, null, DependencyKind.Path)]     // name only (submodule dir)
-    [InlineData("x", "main", null, null, DependencyKind.Remote)]  // git + branch
-    [InlineData("x", null, null, null, DependencyKind.Remote)]    // git, default HEAD
-    [InlineData(null, null, null, "t.tgz", DependencyKind.Remote)] // explicit tarball
-    public void Kind_IsInferredFromFields(string? git, string? @ref, string? path, string? tar, DependencyKind expected)
+    [InlineData("github:minuteos/core@main", DependencyKind.Git, "https://github.com/minuteos/core", "main")]
+    [InlineData("github:minuteos/core", DependencyKind.Git, "https://github.com/minuteos/core", null)]
+    [InlineData("github:minuteos/core@0a1b2c3d", DependencyKind.Git, "https://github.com/minuteos/core", "0a1b2c3d")]
+    [InlineData("git:https://host/x/lib@v1.2", DependencyKind.Git, "https://host/x/lib", "v1.2")]
+    [InlineData("git:git@host:x/lib.git@main", DependencyKind.Git, "git@host:x/lib.git", "main")]  // ssh @ survives
+    [InlineData("git:git@host:x/lib.git", DependencyKind.Git, "git@host:x/lib.git", null)]
+    [InlineData("../shared/lib", DependencyKind.Path, null, null)]
+    public void Locators_Parse(string locator, DependencyKind kind, string? url, string? @ref)
     {
-        var dep = new Dependency { Name = "lib", Git = git, Ref = @ref, Tar = tar, Path = path };
-        Assert.Equal(expected, dep.Kind);
+        var dep = DependencySource.Resolve("d", new Dictionary<string, string> { ["d"] = locator });
+        Assert.Equal(kind, dep.Kind);
+        Assert.Equal(url, dep.Url);
+        Assert.Equal(@ref, dep.Ref);
+        if (kind == DependencyKind.Path)
+            Assert.Equal(locator, dep.Path);
+    }
+
+    [Fact]
+    public void UnmappedName_IsImplicitPathDependency()
+    {
+        var dep = DependencySource.Resolve("lib", null);
+        Assert.Equal(DependencyKind.Path, dep.Kind);
+        Assert.Equal("lib", dep.Path);
     }
 
     [Theory]
-    [InlineData("0a1b2c3d", true)]                             // short sha
+    [InlineData("0a1b2c3d", true)]                                 // short sha
     [InlineData("0123456789abcdef0123456789abcdef01234567", true)] // full sha
     [InlineData("main", false)]
     [InlineData("v1.2.3", false)]
-    [InlineData(null, false)]                                  // default HEAD
+    [InlineData(null, false)]                                      // default HEAD
     public void RefIsCommit_ClassifiesRefs(string? @ref, bool isCommit)
     {
-        Assert.Equal(isCommit, new Dependency { Name = "l", Git = "u", Ref = @ref }.RefIsCommit);
+        var dep = new DependencySource { Name = "l", Kind = DependencyKind.Git, Url = "u", Ref = @ref };
+        Assert.Equal(isCommit, dep.RefIsCommit);
     }
 
     [Fact]
     public void ResolveDir_ByKind()
     {
-        // path: explicit dir, or name as the dir (a submodule).
+        // path: explicit dir, or the name as the dir (a submodule).
         Assert.Equal(Path.GetFullPath("/proj/../shared/lib"),
-            DependencyRestorer.ResolveDir(new Dependency { Name = "lib", Path = "../shared/lib" }, "/proj"));
+            DependencyRestorer.ResolveDir(DependencySource.Resolve("lib",
+                new Dictionary<string, string> { ["lib"] = "../shared/lib" }), "/proj"));
         Assert.Equal(Path.Combine(Path.GetFullPath("/proj"), "lib"),
-            DependencyRestorer.ResolveDir(new Dependency { Name = "lib" }, "/proj"));
+            DependencyRestorer.ResolveDir(DependencySource.Resolve("lib", null), "/proj"));
 
-        // remote pinned to a commit: cache keyed by the commit, no lock needed.
-        var pinned = DependencyRestorer.ResolveDir(
-            new Dependency { Name = "lib", Git = "u", Ref = "abc1234" }, _root);
+        // git pinned to a commit: cache keyed by the commit, no lock needed.
+        var srcs = new Dictionary<string, string> { ["lib"] = "github:x/lib@abc1234" };
+        var pinned = DependencyRestorer.ResolveDir(DependencySource.Resolve("lib", srcs), _root);
         Assert.StartsWith(DependencyRestorer.CacheRoot, pinned);
         Assert.EndsWith(Path.Combine("lib", "abc1234"), pinned);
 
-        // remote on a branch: unresolved until restore writes the lock...
-        var dep = new Dependency { Name = "lib", Git = "u", Ref = "main" };
-        Assert.EndsWith("_unresolved_", DependencyRestorer.ResolveDir(dep, _root));
+        // git on a branch: unresolved until restore writes the lock...
+        srcs["lib"] = "github:x/lib@main";
+        Assert.EndsWith("_unresolved_", DependencyRestorer.ResolveDir(DependencySource.Resolve("lib", srcs), _root));
 
         // ...then resolves through the locked commit.
         File.WriteAllText(Path.Combine(_root, DependencyLock.FileName), "lib: fedcba9876543210\n");
         Assert.EndsWith(Path.Combine("lib", "fedcba9876543210"),
-            DependencyRestorer.ResolveDir(dep, _root));
+            DependencyRestorer.ResolveDir(DependencySource.Resolve("lib", srcs), _root));
     }
 
     [Fact]
@@ -100,54 +117,96 @@ public class DependencyTests : IDisposable
     {
         var cache = Path.Combine(_root, "cache");
         Environment.SetEnvironmentVariable("MINUTEOS_CACHE", cache);
-        try
-        {
-            var project = Load(
-                "name: p\n" +
-                "dependencies:\n  - name: lib\n    git: https://example.invalid/lib\n    ref: main\n" +
-                "configurations:\n  host:\n    target: host\n    components: []\n");
-            var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        var project = Load("""
+            name: p
+            dependencies: [lib]
+            sources:
+              lib: git:https://example.invalid/lib@main
+            configurations:
+              host:
+                targets: [host]
+            """);
 
-            // No lock entry: frozen restore must fail without touching the network.
-            var results = await DependencyRestorer.RestoreAsync(project, _root, logger, CancellationToken.None, frozen: true);
-            var r = Assert.Single(results);
-            Assert.False(r.Ok);
-            Assert.Contains("not locked", r.Status);
+        // No lock entry: frozen restore must fail without touching the network.
+        var results = await DependencyRestorer.RestoreAsync(project, _root, NullLogger.Instance, CancellationToken.None, frozen: true);
+        var r = Assert.Single(results);
+        Assert.False(r.Ok);
+        Assert.Contains("not locked", r.Status);
 
-            // Locked + cached: frozen restore succeeds offline.
-            File.WriteAllText(Path.Combine(_root, DependencyLock.FileName), "lib: abc1234def5678\n");
-            var dir = Path.Combine(cache, "lib", "abc1234def5678");
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, "x"), "");
+        // Locked + cached: frozen restore succeeds offline.
+        File.WriteAllText(Path.Combine(_root, DependencyLock.FileName), "lib: abc1234def5678\n");
+        var dir = Path.Combine(cache, "lib", "abc1234def5678");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "marker"), "");
 
-            results = await DependencyRestorer.RestoreAsync(project, _root, logger, CancellationToken.None, frozen: true);
-            r = Assert.Single(results);
-            Assert.True(r.Ok, r.Status);
-            Assert.StartsWith("cached", r.Status);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("MINUTEOS_CACHE", null);
-        }
+        results = await DependencyRestorer.RestoreAsync(project, _root, NullLogger.Instance, CancellationToken.None, frozen: true);
+        r = Assert.Single(results);
+        Assert.True(r.Ok, r.Status);
+        Assert.Contains("frozen", r.Status);
     }
 
     [Fact]
-    public void MissingDependencies_ReportsAbsentAndEmptyDirs()
+    public async Task Restore_Git_SparseFetchesOnlyThePackageRoot()
     {
-        var project = Load(
-            "name: p\n" +
-            "dependencies:\n  - name: present\n  - name: absent\n  - name: empty\n" +
-            "configurations:\n  host:\n    target: host\n    components: []\n");
+        // A local "package repo": components/ + targets/ (the package root) plus
+        // a big src/ tree that must NOT be fetched.
+        var repo = Path.Combine(_root, "repo");
+        Directory.CreateDirectory(Path.Combine(repo, "components", "kernel"));
+        Directory.CreateDirectory(Path.Combine(repo, "targets", "host"));
+        Directory.CreateDirectory(Path.Combine(repo, "src", "tool"));
+        File.WriteAllText(Path.Combine(repo, "components", "kernel", "Kernel.cs"), "// k\n");
+        File.WriteAllText(Path.Combine(repo, "targets", "host", "target.yaml"), "");
+        File.WriteAllText(Path.Combine(repo, "src", "tool", "Big.cs"), new string('x', 256 * 1024));
 
-        // 'present' has content, 'empty' exists but is empty, 'absent' is missing.
-        Directory.CreateDirectory(Path.Combine(_root, "present"));
-        File.WriteAllText(Path.Combine(_root, "present", "x"), "");
-        Directory.CreateDirectory(Path.Combine(_root, "empty"));
+        await Git(repo, "init", "-q", "-b", "main");
+        await Git(repo, "config", "user.email", "t@t");
+        await Git(repo, "config", "user.name", "t");
+        await Git(repo, "config", "uploadpack.allowFilter", "true");
+        await Git(repo, "add", "-A");
+        await Git(repo, "commit", "-q", "-m", "pkg");
 
-        var missing = DependencyRestorer.MissingDependencies(project, _root);
+        var cache = Path.Combine(_root, "cache");
+        Environment.SetEnvironmentVariable("MINUTEOS_CACHE", cache);
+        var project = Load($"""
+            name: p
+            dependencies: [pkg]
+            sources:
+              pkg: git:file://{repo.Replace('\\', '/')}@main
+            configurations:
+              host:
+                targets: [host]
+            """);
 
-        Assert.Contains("absent", missing);
-        Assert.Contains("empty", missing);
-        Assert.DoesNotContain("present", missing);
+        var results = await DependencyRestorer.RestoreAsync(project, _root, NullLogger.Instance, CancellationToken.None);
+        var r = Assert.Single(results);
+        Assert.True(r.Ok, r.Status);
+
+        var dir = DependencyRestorer.ResolveDir(DependencySource.Resolve("pkg", project.Sources), _root);
+        // the package root is present and usable as a lib root...
+        Assert.True(File.Exists(Path.Combine(dir, "components", "kernel", "Kernel.cs")));
+        Assert.True(File.Exists(Path.Combine(dir, "targets", "host", "target.yaml")));
+        // ...and the non-package tree was neither checked out nor its blob fetched
+        Assert.False(Directory.Exists(Path.Combine(dir, "src")));
+        var packSize = new DirectoryInfo(Path.Combine(dir, ".git")).EnumerateFiles("*", SearchOption.AllDirectories)
+            .Sum(f => f.Length);
+        Assert.True(packSize < 128 * 1024, $"object store too big ({packSize} B) - the src/ blob leaked in");
+
+        // second restore: cached, offline
+        results = await DependencyRestorer.RestoreAsync(project, _root, NullLogger.Instance, CancellationToken.None);
+        Assert.Contains("cached", Assert.Single(results).Status);
+    }
+
+    private static async Task Git(string cwd, params string[] args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("git")
+        {
+            WorkingDirectory = cwd,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        await p.WaitForExitAsync();
+        Assert.Equal(0, p.ExitCode);
     }
 }

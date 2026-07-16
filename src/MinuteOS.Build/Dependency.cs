@@ -1,46 +1,32 @@
 namespace MinuteOS.Build;
 
 /// <summary>
-/// An external dependency providing a lib root (e.g. <c>lib</c>, <c>lib-arm</c>).
-/// Two kinds:
+/// A resolved dependency source: a dependency is declared by NAME (versions
+/// later); WHERE it comes from is a separate concern - the project's
+/// <c>sources:</c> map (a future user-level sources file / registry layers
+/// under it). Locator forms:
 ///
-///   # 1. path - an existing directory, typically a git submodule. Git pins the
-///   #    version; `restore` initializes submodules. `path` defaults to `name`.
-///   - name: lib
-///   - name: lib-shared
-///     path: ../shared/lib
+///   sources:
+///     core: github:minuteos/core@main       # sparse fetch of the package root
+///     lib-x: git:https://host/lib-x@v1.2    # any git URL
+///     lib-y: ../shared/lib-y                # a directory (submodule/checkout)
 ///
-///   # 2. remote - fetched as a commit tarball into a shared cache (never a full
-///   #    clone). `ref` is a commit SHA, branch, or tag (default: HEAD). Mutable
-///   #    refs are resolved to a commit at restore time and recorded in
-///   #    minuteos.lock; builds are offline.
-///   - name: lib-arm
-///     git: https://github.com/minuteos/lib-arm
-///     ref: main
+/// A name with no locator is an implicit path dependency at ./&lt;name&gt;
+/// (the submodule convention: `dependencies: [lib]` with a lib/ submodule).
 /// </summary>
-[YamlDotNet.Serialization.YamlSerializable]
-public class Dependency
+public sealed class DependencySource
 {
-    /// <summary>Dependency identity; also the default directory for path deps.</summary>
-    public string? Name { get; set; }
+    public required string Name { get; init; }
+    public required DependencyKind Kind { get; init; }
 
-    /// <summary>Path kind: the directory (relative to the project root, or absolute). Defaults to <see cref="Name"/>.</summary>
-    public string? Path { get; set; }
+    /// <summary>Path kind: the directory (relative to the project root, or absolute).</summary>
+    public string? Path { get; init; }
 
-    /// <summary>Remote kind: the repository URL (fetched as a tarball, never cloned).</summary>
-    public string? Git { get; set; }
+    /// <summary>Git kind: the repository URL.</summary>
+    public string? Url { get; init; }
 
-    /// <summary>Remote kind: commit SHA, branch, or tag (default: HEAD).</summary>
-    public string? Ref { get; set; }
-
-    /// <summary>Remote kind (explicit): a tarball URL or local <c>.tar.gz</c> path.</summary>
-    public string? Tar { get; set; }
-
-    /// <summary>The dependency's identity (for cache keys, the lock file, and messages).</summary>
-    public string Directory => Name ?? Path ?? throw new InvalidOperationException("dependency has no name or path");
-
-    public DependencyKind Kind =>
-        !string.IsNullOrEmpty(Git) || !string.IsNullOrEmpty(Tar) ? DependencyKind.Remote : DependencyKind.Path;
+    /// <summary>Git kind: commit SHA, branch, or tag (null = HEAD).</summary>
+    public string? Ref { get; init; }
 
     /// <summary>
     /// True when <see cref="Ref"/> is an (abbreviated) commit SHA - immutable, so it
@@ -49,6 +35,38 @@ public class Dependency
     /// </summary>
     public bool RefIsCommit =>
         Ref is { Length: >= 7 and <= 40 } r && r.All(Uri.IsHexDigit);
+
+    /// <summary>Resolves a declared dependency name through the sources map.</summary>
+    public static DependencySource Resolve(string name, IReadOnlyDictionary<string, string>? sources)
+    {
+        var locator = sources?.GetValueOrDefault(name) ?? name;
+
+        if (locator.StartsWith("github:", StringComparison.Ordinal))
+        {
+            var (spec, @ref) = SplitRef(locator["github:".Length..]);
+            return new()
+            {
+                Name = name, Kind = DependencyKind.Git,
+                Url = $"https://github.com/{spec}", Ref = @ref,
+            };
+        }
+
+        if (locator.StartsWith("git:", StringComparison.Ordinal))
+        {
+            var (url, @ref) = SplitRef(locator["git:".Length..]);
+            return new() { Name = name, Kind = DependencyKind.Git, Url = url, Ref = @ref };
+        }
+
+        return new() { Name = name, Kind = DependencyKind.Path, Path = locator };
+    }
+
+    /// <summary>Splits a trailing <c>@ref</c>. Only an '@' after the last '/' counts,
+    /// so ssh-style URLs (git@host:...) survive intact.</summary>
+    private static (string Spec, string? Ref) SplitRef(string spec)
+    {
+        var at = spec.LastIndexOf('@');
+        return at > spec.LastIndexOf('/') ? (spec[..at], spec[(at + 1)..]) : (spec, null);
+    }
 }
 
 public enum DependencyKind
@@ -56,6 +74,7 @@ public enum DependencyKind
     /// <summary>An existing directory (typically a submodule).</summary>
     Path,
 
-    /// <summary>Fetched as a commit tarball into the shared cache.</summary>
-    Remote,
+    /// <summary>Fetched by sparse partial clone into the shared cache: only the
+    /// package root (components/, targets/, root files) is downloaded.</summary>
+    Git,
 }

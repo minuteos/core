@@ -107,15 +107,17 @@ intact.
 
 ## Distribution
 
-Manifest-first, submodule-first, NuGet-later:
-
-- Manifests carry package-ready identity from the start (name; version/deps
-  ranges when publishing matters), so distribution is additive.
-- **MVP:** lib roots resolve from the local tree, git submodules, and the
-  tarball cache + `minuteos.lock` (see `driver/dependencies.md`).
-- **Future:** components are C# source packages, so a NuGet-style source package
-  (the driver already generates csproj projections) is a natural transport — the
-  resolver swaps fetch backends, the model does not change.
+Dependencies are declared by **name**; the `sources:` map locates them
+(`github:owner/repo[@ref]`, `git:url[@ref]`, or a directory — see
+`driver/dependencies.md`). Because the package lives at a **well-defined root**
+(`components/` + `targets/` at the repo root, manifest-ready root files beside
+them), a git dependency is fetched by SHA-pinned **sparse partial clone**: only
+the package root is downloaded, never the rest of the repository. Referencing
+`github:minuteos/core@main` pulls the OS components (~35 KiB) without the
+transpiler/driver source that shares the monorepo (~500 KiB+). A future
+user-level sources file and registry layer under the project map without
+changing declarations; NuGet-style source packages remain a possible later
+transport.
 
 ## Deferred
 

@@ -76,7 +76,7 @@ public class BuildConfiguration : IBuildConfiguration
     {
         var profile = projectConfig.Resolve(configName);
         var depRoots = (projectConfig.Dependencies ?? [])
-            .Select(d => DependencyRestorer.ResolveDir(d, projectRoot));
+            .Select(n => DependencyRestorer.ResolveDir(DependencySource.Resolve(n, projectConfig.Sources), projectRoot));
         var layout = new ProjectLayout(projectRoot, projectConfig.Name, depRoots);
 
         var primaryTargets = profile.EffectiveTargets is { Count: > 0 } pt ? pt : ["host"];

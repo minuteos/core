@@ -15,11 +15,20 @@ public class ProjectConfig
     public string? Name { get; set; }
 
     /// <summary>
-    /// External dependencies (typically git submodules) providing lib roots such
-    /// as <c>lib</c> / <c>lib-arm</c>. Restored by <c>minuteos restore</c>; a lib
-    /// dir already present on disk is used whether or not it is declared here.
+    /// External dependencies providing lib roots, declared by NAME only
+    /// (versions later). Where a name comes from is the <see cref="Sources"/>
+    /// map's concern; an unmapped name is an implicit ./&lt;name&gt; directory
+    /// (the submodule convention). Restored by <c>mn restore</c>; a lib dir
+    /// already present on disk is used whether or not it is declared here.
     /// </summary>
-    public List<Dependency>? Dependencies { get; set; }
+    public List<string>? Dependencies { get; set; }
+
+    /// <summary>
+    /// Locates declared dependencies: name -> locator
+    /// (<c>github:owner/repo[@ref]</c>, <c>git:url[@ref]</c>, or a directory).
+    /// A future user-level sources file / registry layers under this map.
+    /// </summary>
+    public Dictionary<string, string>? Sources { get; set; }
 
     /// <summary>
     /// Components that are always part of the build, in every configuration.
