@@ -52,12 +52,16 @@ public class CodeWriterTests
     }
 
     [Fact]
-    public void Indented_AddsLevelWithoutBraces()
+    public void Line_Empty_IsIndented_LikeBaseWriteLine()
     {
+        // Line indents even an empty string, matching the base generator's WriteLine,
+        // so a migrated generator stays byte-identical; Blank() is the unindented form.
         var w = new CodeWriter();
-        w.Line("case 1:");
-        using (w.Indented())
-            w.Line("break;");
-        Assert.Equal(N("case 1:\n    break;\n"), N(w.ToString()));
+        using (w.Block("x"))
+        {
+            w.Line("a;");
+            w.Line("");
+        }
+        Assert.Equal(N("x\n{\n    a;\n    \n}\n"), N(w.ToString()));
     }
 }

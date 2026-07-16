@@ -5,27 +5,27 @@ namespace MinuteOS.Transpiler;
 /// <summary>
 /// A small indentation-aware sink for the code generators: one indent discipline,
 /// scoped brace blocks, and blank-line control, instead of every emitter hand-rolling
-/// a StringBuilder plus baked-in spaces. Output is produced through
-/// <see cref="StringBuilder.AppendLine(string)"/> with a four-space indent, so a
-/// generator migrated to it stays byte-identical to the hand-written form.
+/// a StringBuilder plus baked-in spaces. <see cref="Line"/> prepends the current indent
+/// exactly like the base generator's WriteLine (an empty line included), so a generator
+/// migrated to it stays byte-identical to the hand-written form.
 ///
-/// It is deliberately not <c>System.CodeDom.Compiler.IndentedTextWriter</c>: the async
-/// state machine writes into per-state buffers out of order, which needs a sink the
-/// caller can redirect (see <see cref="Retarget"/>), and exact whitespace control.
+/// It is deliberately not <c>System.CodeDom.Compiler.IndentedTextWriter</c>: that writer
+/// tracks indentation lazily and normalizes whitespace, whereas the generators need exact
+/// control - a blank line carries no indentation (<see cref="Blank"/>), and brace blocks
+/// always balance via <c>using</c>.
 /// </summary>
 public sealed class CodeWriter
 {
-    private StringBuilder _sb;
+    private readonly StringBuilder _sb;
     private int _indent;
 
     public CodeWriter(StringBuilder? target = null) => _sb = target ?? new StringBuilder();
 
-    public int Indent => _indent;
-
-    /// <summary>An indented line. An empty line carries no indentation.</summary>
+    /// <summary>An indented line (indented even when empty, matching the base
+    /// generator's WriteLine); use <see cref="Blank"/> for an unindented blank line.</summary>
     public CodeWriter Line(string text)
     {
-        if (text.Length > 0 && _indent > 0) _sb.Append(new string(' ', _indent * 4));
+        if (_indent > 0) _sb.Append(new string(' ', _indent * 4));
         _sb.AppendLine(text);
         return this;
     }
@@ -49,32 +49,14 @@ public sealed class CodeWriter
         return new Scope(this, close);
     }
 
-    /// <summary>Indents one level for the lifetime of the returned scope, with no
-    /// braces (a bare indented run, e.g. a switch section).</summary>
-    public IDisposable Indented()
-    {
-        _indent++;
-        return new Scope(this, null);
-    }
-
-    /// <summary>Redirects subsequent output to another buffer (and returns the
-    /// previous one), for emitters that fill several buffers - the async state
-    /// machine routes each state's lines this way.</summary>
-    public StringBuilder Retarget(StringBuilder target)
-    {
-        var prev = _sb;
-        _sb = target;
-        return prev;
-    }
-
     public override string ToString() => _sb.ToString();
 
-    private sealed class Scope(CodeWriter w, string? close) : IDisposable
+    private sealed class Scope(CodeWriter w, string close) : IDisposable
     {
         public void Dispose()
         {
             w._indent--;
-            if (close != null) w.Line(close);
+            w.Line(close);
         }
     }
 }
