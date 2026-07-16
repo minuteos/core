@@ -21,8 +21,12 @@ public static class SourceRoots
                 throw new FileNotFoundException($"Input path does not exist: {rootPath}");
 
             var baseDir = Directory.Exists(rootPath) ? rootPath : Path.GetDirectoryName(rootPath)!;
+            // bin/obj are build outputs (e.g. IDE csproj projections inside a
+            // component tree), never transpiler input.
             IEnumerable<string> files = Directory.Exists(rootPath)
-                ? Directory.GetFiles(rootPath, "*.cs", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal)
+                ? Directory.GetFiles(rootPath, "*.cs", SearchOption.AllDirectories)
+                    .Where(f => !f.Split(Path.DirectorySeparatorChar).Any(seg => seg is "bin" or "obj"))
+                    .OrderBy(f => f, StringComparer.Ordinal)
                 : [rootPath];
 
             foreach (var file in files)

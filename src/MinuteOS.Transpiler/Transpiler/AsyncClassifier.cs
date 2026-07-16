@@ -34,7 +34,10 @@ static class AsyncClassifier
 
     public static AsyncShape Classify(MethodDeclarationSyntax method, SemanticModel model, TranspilerOptions options)
     {
-        var awaits = method.DescendantNodes().OfType<AwaitExpressionSyntax>().ToList();
+        // Awaits inside a nested lambda or local function belong to that body, not
+        // to this method, so the walk must not descend into them.
+        var awaits = method.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+            .OfType<AwaitExpressionSyntax>().ToList();
         if (awaits.Count == 0)
         {
             // Marked async with no await runs synchronously.
@@ -128,6 +131,33 @@ static class AsyncClassifier
         var fwdModel = model.Compilation.GetSemanticModel(decl.SyntaxTree);
         if (!IsAsync(decl, fwdModel)) return false;
         return IsAsyncOnceMethod(fwdModel.GetSymbolInfo(fwd).Symbol as IMethodSymbol, fwdModel, depth + 1);
+    }
+
+    // A transpiled child that suspends without a frame of its own (a TailSuspend
+    // `=> await Delay(...)`, or a bare-Task forward to a suspend intrinsic) does NOT
+    // call _drSuspend itself - so the framed awaiter must register the leaf, exactly
+    // as for an async_once. A Framed child allocates its own frame and self-registers,
+    // so it returns false. Follows forward chains.
+    public static bool SuspendsFrameless(IMethodSymbol? m, SemanticModel model, TranspilerOptions options, int depth = 0)
+    {
+        if (m == null || depth > 4 || m.DeclaringSyntaxReferences.Length == 0) return false;
+        if (MemberMarkers.CppName(m) != null || IsAsyncOnce(m)) return false;
+        if (m.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax decl) return false;
+        var dm = model.Compilation.GetSemanticModel(decl.SyntaxTree);
+        switch (Classify(decl, dm, options))
+        {
+            case AsyncShape.TailSuspend:
+                return true;
+            case AsyncShape.Forward:
+                foreach (var e in ForwardedExpressions(decl))
+                    if (e is InvocationExpressionSyntax inv
+                        && (IsSuspendIntrinsic(inv, dm, options)
+                            || SuspendsFrameless(dm.GetSymbolInfo(inv).Symbol as IMethodSymbol, dm, options, depth + 1)))
+                        return true;
+                return false;
+            default:
+                return false;   // Framed self-registers; NoSuspend never suspends
+        }
     }
 
     /// <summary>True if the method itself is a registered suspend intrinsic - a native

@@ -7,6 +7,98 @@ public class TranspilerTests
     private readonly CSharpToCppTranspiler _transpiler = new(new TranspilerOptions());
 
     [Fact]
+    public void Transpile_Tac_SplitsCompoundExpressionButNotShortCircuit()
+    {
+        // Expressions lower to TAC: one-primitive-per-statement plain-local temps
+        // (left-deep, matching evaluation order), which the optimizer folds back
+        // (verified -Os-behaviorally-identical). Short-circuit operators must NOT be
+        // split - that would evaluate the right side unconditionally.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static int Arith(int a, int b, int c) { int x = a * b + c; return x; }
+                static bool Guard(bool a, bool b) { bool y = a && b; return y; }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // arithmetic split into left-deep temps; auto&& holds the result without copying
+        Assert.Contains("auto&& __t0 = a * b;", cpp);
+        Assert.Contains("auto&& __t1 = __t0 + c;", cpp);
+        Assert.Contains("int x = __t1;", cpp);
+        // short-circuit stays folded (an opaque root, rendered exactly as before) - not split
+        Assert.Contains("bool y = a && b;", cpp);
+        Assert.DoesNotMatch(@"auto&& __t\d+ = a;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Tac_SplitsStatementsButNeverLoopConditionsOrLambdas()
+    {
+        // Statement-level splitting: assignment RHS and by-value call arguments become
+        // stepping temps. It must never hoist out of a loop condition (re-evaluated
+        // per iteration), a lambda body (runs at call time), or a ref argument.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                int x;
+                static void Sink(int a, int b) { }
+                static void Take(ref int r, int v) { }
+                static void Run(System.Action f) { }
+                public void M(int a, int b)
+                {
+                    x = a * b + 1;
+                    Sink(a * b, b + 1);
+                    int r = 0;
+                    Take(ref r, a * b);
+                    Run(() => Sink(a * b, b));
+                    while (a * b > x) { x++; }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // assignment RHS and call args split
+        Assert.Matches(@"x = __t\d+;", cpp);
+        Assert.Matches(@"Sink\(__t\d+, __t\d+\);", cpp);
+        // ref argument keeps the lvalue; the value argument splits
+        Assert.Matches(@"Take\(r, __t\d+\);", cpp);
+        // nothing hoists out of the lambda body or the while condition
+        Assert.Contains("return Sink(a * b, b);", cpp);
+        Assert.Contains("while (a * b > x)", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Tac_BracesSingleStatementPositions_AndSkipsJumpScopes()
+    {
+        // A split statement is several statements: an unbraced if body must gain braces
+        // (or only the first temp binds to the condition). Splitting is suppressed where
+        // C++ forbids jumping over a declaration: switch sections (case labels would
+        // cross the temp; braces would break C#'s shared section scope) and native-mapped
+        // callees (a macro like release-ASSERT may not evaluate its argument at all).
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                int x;
+                public void M(int a, int b)
+                {
+                    if (a > b) x = a * b;
+                    switch (a)
+                    {
+                        case 1: x = a * b; break;
+                        default: break;
+                    }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the unbraced if body is braced around temp + assignment
+        Assert.Matches(@"if \(a > b\)\s*\{", cpp);
+        Assert.Matches(@"auto&& __t0 = a \* b;", cpp);
+        // inside the switch section: folded, no temp declaration to cross
+        var switchPart = cpp[cpp.IndexOf("switch (a)")..];
+        Assert.DoesNotContain("auto&&", switchPart);
+        Assert.Contains("x = a * b;", switchPart);
+    }
+
+    [Fact]
     public void Transpile_UnresolvedType_FailsHard()
     {
         // References a type that exists in no assembly - must fail, not guess.
@@ -511,7 +603,8 @@ public class TranspilerTests
         Assert.Contains("struct __frame_P_Seq { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; P* __self; int _a_x_y; };", cpp);
         Assert.Contains("__f->_a_x_y = a;", cpp);               // 'a' seeded into the shared slot
         Assert.Contains("f._a_x_y = __r.u.value;", cpp);        // 'x'/'y' reuse it
-        Assert.Contains("(intptr_t)(f._a_x_y + 2)", cpp);       // return reads 'y' from it
+        Assert.Contains("auto&& __t0 = f._a_x_y + 2;", cpp);    // return reads 'y' from it (TAC temp)
+        Assert.Contains("(intptr_t)(__t0)", cpp);
     }
 
     [Fact]
@@ -733,7 +826,8 @@ public class TranspilerTests
         Assert.Contains("friend bool operator<(Timeout a, Timeout b);", header);
         Assert.DoesNotContain("operator< {", header);
         Assert.Contains("bool operator<(Timeout a, Timeout b)", cpp);
-        Assert.Contains("return a.value < b.value;", cpp);
+        Assert.Contains("auto&& __t0 = a.value < b.value;", cpp);
+        Assert.Contains("return __t0;", cpp);
     }
 
     [Fact]
@@ -1110,7 +1204,8 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // A friend operator is a free function, so a bare static-member reference is
         // qualified with its type (member lookup does not apply there).
-        Assert.Contains("return kernel::Timeout::Raw(a) == kernel::Timeout::Raw(b);", cpp);
+        Assert.Contains("auto&& __t0 = kernel::Timeout::Raw(a) == kernel::Timeout::Raw(b);", cpp);
+        Assert.Contains("return __t0;", cpp);
     }
 
     [Fact]
@@ -1161,7 +1256,8 @@ public class TranspilerTests
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // Reads become getter calls; writes become setter calls; static property too.
-        Assert.Contains("Level(Level() + Base());", cpp);   // Level = Level + Base
+        Assert.Contains("auto&& __t0 = Level() + Base();", cpp);   // Level = Level + Base (TAC temp)
+        Assert.Contains("Level(__t0);", cpp);
         Assert.Contains("Level(Level() + 1);", cpp);        // Level += 1
         Assert.Contains("unsigned x = Level();", cpp);      // read in a local init
     }
@@ -2187,6 +2283,142 @@ public class TranspilerTests
         Assert.Matches(@"= f\.\w*__x\d+ \+ \(unsigned\)f\.__async\.waitResult\.u\.value;", cpp);
         // the || branch: left result true skips the right side's states entirely
         Assert.Matches(@"if \(f\.\w*__x\d+\) \{ __state = \d+; \} else \{ __state = \d+; \} continue;", cpp);
+        // The `||` result temp is branched on (the loop condition) AND assigned from
+        // the `&&` result temp, so the two must not share a slot: a self-assignment
+        // `f.X = (f.X)` is the signature of a liveness analysis that missed the branch
+        // read and wrongly coalesced them.
+        Assert.DoesNotMatch(@"(f\.\w+) = \(\1\);", cpp);
+    }
+
+    [Fact]
+    public void Transpile_AwaitExpressionDecomposition_SameTypedSiblingsKeepDistinctSlots()
+    {
+        // Sibling awaited arguments of the same type live simultaneously in the final
+        // call and must NOT share a frame slot. The read of each temp happens where the
+        // assembled call is emitted (the last state), not where its own await resolved -
+        // recording it in the resolve state gave the temps disjoint ranges, coalesced
+        // them, and passed the second value for both arguments.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<uint> A() { await Async.DelayTicks(1); return 1; }
+                async Task<uint> B() { await Async.DelayTicks(1); return 2; }
+                async Task<uint> C() { await Async.DelayTicks(1); return 3; }
+                static void Sink3(uint a, uint b, uint c) { }
+                public async Task M() => Sink3(await A(), await B(), await C());
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // Two distinct temps survive to the call; the third await is consumed straight
+        // from waitResult. The call must reference two different temp slots, never the
+        // same one twice - the signature of the sibling-coalesce corruption.
+        var call = System.Text.RegularExpressions.Regex.Match(cpp, @"Sink3\(([^;]*?)\);");
+        Assert.True(call.Success, "Sink3 call not found");
+        var temps = System.Text.RegularExpressions.Regex.Matches(call.Groups[1].Value, @"f\.\w*__x\d+");
+        Assert.Equal(2, temps.Count);
+        Assert.NotEqual(temps[0].Value, temps[1].Value);
+    }
+
+    [Fact]
+    public void Transpile_FramedLocals_SameNameInDisjointScopes_DoNotCollide()
+    {
+        // Two locals both named `x` in disjoint sibling scopes are distinct symbols;
+        // keying the frame analysis on the bare name conflated them and crashed the
+        // vars->symbol map. Each gets its own disambiguated raw slot (and may coalesce
+        // since the scopes don't overlap) - the transpile must not throw.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<int> A() { await Async.DelayTicks(1); return 1; }
+                static void Use(int v) { }
+                public async Task M()
+                {
+                    { int x = await A(); Use(x); await A(); Use(x); }
+                    { int x = await A(); Use(x); await A(); Use(x); }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("__frame_W_M", cpp);   // framed without crashing
+    }
+
+    [Fact]
+    public void Transpile_AwaitInForIncrementor_IsRejected()
+    {
+        // The initializer/incrementor are emitted inline (not state-lowered), so an
+        // await there would reach the sync translator as raw `await(...)` macro text -
+        // reject with a clear diagnostic instead of emitting non-compiling C++.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<int> Next(int i) { await Async.DelayTicks(1); return i + 1; }
+                static void Use(int i) { }
+                public async Task M()
+                {
+                    for (int i = 0; i < 3; i = await Next(i)) { Use(i); }
+                }
+            }
+            """, "W.cs"));
+        Assert.Contains("for-loop", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_DirectConsumeFinalAwait_WritesWaitResultOnInlinePath()
+    {
+        // A final await consumed straight from waitResult: on synchronous (inline)
+        // completion the result is in __r, not waitResult, so the inline path must copy
+        // it there - otherwise the consumer reads a stale waitResult.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                Task<int> Gsync() => Task.FromResult(41);
+                static void Use(int v) { }
+                public async Task M()
+                {
+                    int y = await Gsync() + 1;
+                    Use(y);
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("f.__async.waitResult.u.value = __r.u.value;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_ComplexLvalueAwaitStore_KeepsIndexLiveAcrossAwait()
+    {
+        // `arr[i] = await F()` reads `i` as the index in the store, emitted after the
+        // await. That read must be recorded or `i`'s slot is considered free across the
+        // await and coalesces with a same-typed value live there - corrupting the index.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                int[] arr;
+                async Task<int> F() { await Async.DelayTicks(1); return 5; }
+                static int Sync() => 9;
+                static void Use(int v) { }
+                public async Task M(int i)
+                {
+                    int k = Sync();
+                    arr[i] = await F();
+                    Use(k);
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // i and k must occupy distinct slots (no shared `_i_k` merge).
+        Assert.DoesNotContain("_i_k", cpp);
+        Assert.Matches(@"int i; int k;|int k; int i;", cpp);
     }
 
     [Fact]
@@ -2526,4 +2758,748 @@ public class TranspilerTests
             .Transpile(src, "Feature.cs");
         Assert.Contains("return 0;", Emitted(without));
     }
+
+    // ===== review regressions: async lowering =====
+
+    [Fact]
+    public void Transpile_CompoundAssignAwait_KeepsOperator()
+    {
+        // `x += await F()` must not lower as plain `=` (silent overwrite).
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                async Task<uint> R() { await Async.DelayTicks(1); return 1; }
+                public async Task M()
+                {
+                    uint total = 0;
+                    total += await R();
+                    await Async.DelayTicks(1);
+                    total += await R();
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("f.total += ", cpp);
+        Assert.DoesNotContain("f.total = __r", cpp);
+        Assert.DoesNotContain("f.total = f.__async", cpp);
+    }
+
+    [Fact]
+    public void Transpile_PropertyAssignAwait_Throws()
+    {
+        // A property target is an accessor call, not an lvalue.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                public uint Speed { get; set; }
+                async Task<uint> R() { await Async.DelayTicks(1); return 1; }
+                public async Task M() { Speed = await R(); }
+            }
+            """, "C.cs"));
+        Assert.Contains("property", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_UsingDeclaration_Throws()
+    {
+        // The dialect has no dispose semantics - silence would leak.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class Res : System.IDisposable { public void Dispose() { } }
+            public class C
+            {
+                Res Open() => new Res();
+                public void M() { using var r = Open(); }
+            }
+            """, "C.cs"));
+        Assert.Contains("using", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_ReturnAwaitNonInvocation_Throws()
+    {
+        // `return await <stored task>` cannot be lowered; it used to emit raw
+        // `await(...)` text into _drComplete.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                Task<int> stash = default!;
+                public async Task<int> M()
+                {
+                    await Async.DelayTicks(1);
+                    return await stash;
+                }
+            }
+            """, "C.cs"));
+        Assert.Contains("return await", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_AwaitCallReceiver_IsFramed()
+    {
+        // A local read only as the receiver of a call with awaited arguments still
+        // crosses the suspension - it must be framed, not left a dead C++ local.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C2 { public void Push(int x) { } }
+            public class C
+            {
+                C2? Get() => null;
+                async Task<int> F() { await Async.DelayTicks(1); return 1; }
+                public async Task M()
+                {
+                    var obj = Get();
+                    obj.Push(await F());
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("f.obj->Push(", cpp);
+    }
+
+    [Fact]
+    public void Transpile_AwaitInCallee_Throws()
+    {
+        // The receiver expression is rendered after the arguments; an await inside
+        // it would emit raw `await(...)` text.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C2 { public void Push(int x) { } }
+            public class C
+            {
+                async Task<C2?> GetAsync() { await Async.DelayTicks(1); return null; }
+                public async Task M() { (await GetAsync()).Push(1); }
+            }
+            """, "C.cs"));
+        Assert.Contains("callee", ex.Message);
+    }
+
+    // ===== review regressions: frame-slot liveness =====
+
+    [Fact]
+    public void Transpile_UserIntPtrCast_DoesNotFakeCfgEdge()
+    {
+        // `(nint)1234` renders as `(intptr_t)1234`; the CFG scrape used to read it
+        // as an edge to state 1234 and crash indexing the liveness tables.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                void Use(nint x) { }
+                public async Task M()
+                {
+                    nint addr = (nint)1234;
+                    await Async.DelayTicks(1);
+                    addr = (nint)5678;
+                    await Async.DelayTicks(1);
+                    Use(addr);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("(intptr_t)1234", cpp);
+    }
+
+    [Fact]
+    public void Transpile_StringLiteral_DoesNotFakeFrameWrite()
+    {
+        // A literal containing `f.count = ` used to scrape as a kill of the framed
+        // `count`, truncating its live range so `other` could steal its slot.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                void Log(string s) { }
+                void Use(int x) { }
+                int Seed() => 1;
+                public async Task M()
+                {
+                    int count = Seed();
+                    await Async.DelayTicks(1);
+                    Log("f.count = ");
+                    int other = Seed();
+                    await Async.DelayTicks(1);
+                    Use(count); Use(other);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int count;", cpp);
+        Assert.Contains("int other;", cpp);
+        Assert.Contains("\"f.count = \"", cpp);   // the literal itself is untouched
+    }
+
+    [Fact]
+    public void Transpile_AwaitFreeLoopInState_BlocksSlotSharing()
+    {
+        // Inside one state a C++ loop re-executes early lines after later ones, so
+        // textually disjoint intervals are not proof of non-interference: x is read
+        // on every iteration after z was written on the previous one.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                bool Cond() => false;
+                void Use(int v) { }
+                int Seed() => 1;
+                public async Task M()
+                {
+                    int x = Seed();
+                    await Async.DelayTicks(1);
+                    int z;
+                    do { Use(x); z = Seed(); } while (Cond());
+                    await Async.DelayTicks(1);
+                    Use(z);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int x;", cpp);
+        Assert.Contains("int z;", cpp);
+        Assert.DoesNotContain("_x_z", cpp);
+    }
+
+    [Fact]
+    public void Transpile_ExprTemps_DoNotLeakAcrossMethods()
+    {
+        // _tempSlot survives into the next method's CFG pass unless cleared: the
+        // second method's temps would render under the first method's colored
+        // names, escaping its own liveness scrape. Every slot the body references
+        // must exist in that method's frame struct.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                async Task<uint> R() { await Async.DelayTicks(1); return 1; }
+                public async Task A()
+                {
+                    if (await R() < await R() || await R() > 2) { await Async.DelayTicks(1); }
+                }
+                public async Task B()
+                {
+                    if (await R() + await R() > 1) { await Async.DelayTicks(1); }
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        foreach (var frame in new[] { "__frame_C_A", "__frame_C_B" })
+        {
+            var start = cpp.IndexOf($"struct {frame}");
+            Assert.True(start >= 0, $"{frame} missing");
+            var decl = cpp.Substring(start, cpp.IndexOf('}', start) - start);
+            var body = cpp.Substring(start);
+            var end = cpp.IndexOf("struct __frame_", start + 1);
+            if (end > start) body = cpp.Substring(start, end - start);
+            foreach (System.Text.RegularExpressions.Match m in
+                     System.Text.RegularExpressions.Regex.Matches(body, @"f\.(_*\w*__x\w*)"))
+                Assert.Contains($" {m.Groups[1].Value};", decl);
+        }
+    }
+
+    // ===== review regressions: split-state emission =====
+
+    private static CSharpToCppTranspiler SplitTranspiler() => new(new TranspilerOptions
+    {
+        SplitAsyncStates = true,
+        AsyncRuntimeInclude = "kernel2/async_transpiled.h",
+        AsyncAbiInclude = "kernel2/abi.h",
+    });
+
+    [Fact]
+    public void Transpile_SplitAsyncStates_BreakBecomesTailCall()
+    {
+        // break/continue transitions arrive brace-wrapped ({ __state = N; continue; })
+        // and used to slip through the split rewrite verbatim.
+        var result = SplitTranspiler().Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                bool Cond() => false;
+                public async Task M()
+                {
+                    while (true)
+                    {
+                        await Async.DelayTicks(1);
+                        if (Cond()) break;
+                    }
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.DoesNotContain("__state", cpp);
+        Assert.Matches(@"\{ return s\d+\(__base\); \}", cpp);
+    }
+
+    [Fact]
+    public void Transpile_SplitAsyncStates_StringLiteralNotRewritten()
+    {
+        // The cont rewrite is anchored to the generator's `.cont = ` form and skips
+        // string literals - user text must survive byte-identical.
+        var result = SplitTranspiler().Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                void Log(string s) { }
+                public async Task M()
+                {
+                    await Async.DelayTicks(1);
+                    Log("(contptr_t)(intptr_t)3");
+                    await Async.DelayTicks(1);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("\"(contptr_t)(intptr_t)3\"", cpp);
+        Assert.DoesNotContain("\"(contptr_t)&s3\"", cpp);
+    }
+
+    [Fact]
+    public void Transpile_SplitAsyncStates_BaseCallGoesThroughSelf()
+    {
+        // Split states are static frame functions: base.M() needs the __self object.
+        var result = SplitTranspiler().Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class B0 { protected void Configure(int x) { } }
+            public class C : B0
+            {
+                public async Task M()
+                {
+                    await Async.DelayTicks(1);
+                    base.Configure(2);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("__self->B0::Configure(2);", cpp);
+    }
+
+    [Fact]
+    public void Transpile_SplitAsyncStates_RequiresContResumingRuntime()
+    {
+        // Split specs carry no resume entry; the 1.x default runtime would call
+        // through the null pointer on the first resume.
+        var ex = Assert.Throws<TranspileException>(() =>
+            new CSharpToCppTranspiler(new TranspilerOptions { SplitAsyncStates = true }));
+        Assert.Contains("cont-resuming", ex.Message);
+    }
+
+    // ===== review regressions: code/header generation =====
+
+    [Fact]
+    public void Transpile_ObjectInitializer_Throws()
+    {
+        // Dropping the member assignments compiles clean and runs with defaults.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class Config { public int Timeout; }
+            public class C
+            {
+                public void M() { var c = new Config { Timeout = 5 }; }
+            }
+            """, "C.cs"));
+        Assert.Contains("initializer", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_GenericCall_EmitsTemplateArguments()
+    {
+        // An explicitly-instantiated generic call used to fall into the expression
+        // comment fallback - valid C++ that silently discarded the call.
+        var result = _transpiler.Transpile("""
+            public class C
+            {
+                static T Get<T>() => default!;
+                public int M() { return Get<int>(); }
+            }
+            """, "C.cs");
+        var all = string.Concat(result.OutputFiles.Select(f => f.Content));
+        Assert.Contains("Get<int>()", all);
+        Assert.DoesNotContain("/* Get<int> */", all);
+    }
+
+    [Fact]
+    public void Transpile_GenericClassStaticField_DefinedInline()
+    {
+        // A class template gets no .cpp definitions; a plain static declaration
+        // would silently drop the initializer and never link.
+        var result = _transpiler.Transpile("""
+            public class Pool<T>
+            {
+                static int _count = 5;
+                public int Count() { return _count; }
+            }
+            """, "Pool.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("static inline int _count = 5;", header);
+    }
+
+    [Fact]
+    public void Transpile_StructAutoProperty_HasBackingField()
+    {
+        var result = _transpiler.Transpile("""
+            public struct S
+            {
+                public int V { get; set; }
+            }
+            """, "S.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("_prop_V;", header);
+    }
+
+    [Fact]
+    public void Transpile_NativeStubAutoProperty_NoBackingField()
+    {
+        // A [CppName] property is a duck-typed native member: a backing field would
+        // be dead weight that changes the class layout.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public class C
+            {
+                [CppName("CNT")] public uint Count { get; set; }
+                public uint x;
+            }
+            """, "C.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.DoesNotContain("_prop_Count", header);
+    }
+
+    // ===== review regressions: whole-program units and API surface =====
+
+    [Fact]
+    public void Transpile_VectorTable_CoversArchitecturalExceptions()
+    {
+        // A table ending at the highest registered slot leaves HardFault fetching
+        // arbitrary flash; slots 1-15 must always exist.
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("S.cs", """
+                using MinuteOS.Attributes;
+                public static class S { [Handler(1)] public static void Reset() { for (;;) { } } }
+                """),
+        });
+        var vectors = results[^1].OutputFiles.First(f => f.RelativePath.EndsWith("__vectors.g.cpp")).Content;
+        Assert.Contains("&minuteos_default_handler,   // 15", vectors);
+    }
+
+    [Fact]
+    public void Transpile_SingleFileWithInit_ReturnsFileResult()
+    {
+        // The convenience overload used to .Single() over a batch that had grown a
+        // generated init unit - InvalidOperationException instead of a result.
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public static class B { [Init] public static void Setup() { } }
+            """, "B.cs");
+        Assert.Contains(result.OutputFiles, f => f.RelativePath.EndsWith("B.h"));
+    }
+
+    [Fact]
+    public void Transpiler_DoesNotMutateCallerTypeMap()
+    {
+        // The ABI include remap must act on a private copy: a shared TypeMap (or
+        // options reused with a different AsyncAbiInclude) must stay pristine.
+        var map = TypeMap.CreateDefault();
+        int before = map.Includes.Values.Count(v => v == "kernel/async.h");
+        Assert.True(before > 0);
+        _ = new CSharpToCppTranspiler(new TranspilerOptions
+        {
+            TypeMap = map,
+            AsyncAbiInclude = "custom/abi.h",
+        });
+        Assert.Equal(before, map.Includes.Values.Count(v => v == "kernel/async.h"));
+    }
+
+    // ===== round-two regressions =====
+
+    [Fact]
+    public void Transpile_ConditionalWriteInAllmanBody_DoesNotKillLiveness()
+    {
+        // A framed write inside an await-free `if` body (emitted Allman-style, the
+        // brace on its own line) must NOT be treated as an unconditional kill - z's
+        // value must survive when the branch is not taken, so it cannot share y's slot.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                bool Cond() => false;
+                int Seed() => 1;
+                void Use(int v) { }
+                public async Task M()
+                {
+                    int z = Seed();
+                    int y = Seed();
+                    await Async.DelayTicks(1);
+                    Use(y);
+                    if (Cond()) { z = Seed(); }
+                    await Async.DelayTicks(1);
+                    Use(z);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int z;", cpp);
+        Assert.Contains("int y;", cpp);
+        Assert.DoesNotContain("_z_y", cpp);   // z and y must not be merged
+    }
+
+    [Fact]
+    public void Transpile_IndexerStoreAwait_IsAllowed()
+    {
+        // `buf[i] = await F()` targets an indexer (assignable operator[]), not a
+        // property setter - it must lower to a store, not throw.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public unsafe class Buf { int* p; public ref int this[int i] => ref p[i]; }
+            public class C
+            {
+                Buf buf;
+                async Task<int> F() { await Async.DelayTicks(1); return 1; }
+                public async Task M() { int i = 0; buf[i] = await F(); }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("[f.i] = ", cpp);
+    }
+
+    [Fact]
+    public void Transpile_StructStaticAutoProperty_IsInline()
+    {
+        var result = _transpiler.Transpile("""
+            public struct S { public static int V { get; set; } = 1; }
+            """, "S.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("static inline int _prop_V = 1;", header);
+    }
+
+    [Fact]
+    public void Transpile_NestedAwaitInArgument_Throws()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                async Task<int> Inner() { await Async.DelayTicks(1); return 1; }
+                async Task<int> Outer(int x) { await Async.DelayTicks(1); return x; }
+                public async Task M() { var v = await Outer(await Inner()); }
+            }
+            """, "C.cs"));
+        Assert.Contains("awaited argument", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_BareTaskNestedReturn_LowersAsReturnAwait()
+    {
+        // A `return <task>` wrapped in await-free control flow must be state-lowered
+        // (return-await), not handed to the plain generator with the wrong ABI.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                async Task Child() { await Async.DelayTicks(1); }
+                bool Cond() => false;
+                public Task M() { if (Cond()) return Child(); return Child(); }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.DoesNotContain("_drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(Child", cpp);
+    }
+
+    [Fact]
+    public void Transpile_FramelessTailSuspendChild_ParentRegistersLeaf()
+    {
+        // A framed parent awaiting a frameless TailSuspend child must register its
+        // own frame as the suspension leaf (the child does not call _drSuspend).
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                async Task Child() => await Async.DelayTicks(10);
+                void Work() { }
+                public async Task Parent() { await Child(); Work(); }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the Parent await of Child suspends through _drSuspend, not a bare `return __r.p`
+        Assert.Contains("_drSuspend(&f.__async, __r.p)", cpp);
+    }
+
+    [Fact]
+    public void Transpile_FramelessTimeout_RawEncoded()
+    {
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                public Task M(Timeout t) => Async.DelayTimeout(t);
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("::Timeout::__raw_value(", cpp);
+    }
+
+    [Fact]
+    public void Transpile_NullableObject_IsSinglePointer()
+    {
+        var result = _transpiler.Transpile("""
+            public class C { public void M(object? ctx) { } }
+            """, "C.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("void* ctx", header);
+        Assert.DoesNotContain("void** ctx", header);
+    }
+
+    [Fact]
+    public void Transpile_ActionOfOne_SubstitutesTypeArgument()
+    {
+        var result = _transpiler.Transpile("""
+            using System;
+            public class C { public Action<int> cb; }
+            """, "C.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("Delegate<void, int>", header);
+        Assert.DoesNotContain("TArgs", header);
+    }
+
+    [Fact]
+    public void Transpile_FuncOfResultOnly_HasNoTrailingComma()
+    {
+        var result = _transpiler.Transpile("""
+            using System;
+            public class C { public Func<bool> poll; }
+            """, "C.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("Delegate<bool>", header);
+        Assert.DoesNotContain("TResult", header);
+        Assert.DoesNotContain("Delegate<bool, >", header);
+    }
+
+    [Fact]
+    public void Transpile_RegisterFieldIncrement_Throws()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [RegisterFields("TIM_CCMR1")] public struct Ccmr1 { public uint OC1M { get; set; } }
+            public class C
+            {
+                Ccmr1 r;
+                public void M() { r.OC1M++; }
+            }
+            """, "C.cs"));
+        Assert.Contains("register field", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_NullCoalescing_BecomesTernary()
+    {
+        var result = _transpiler.Transpile("""
+            public class Node { public Node? next; public Node? M(Node? fallback) => next ?? fallback; }
+            """, "Node.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("? ", header);   // ternary form
+        Assert.DoesNotContain("??", header);
+    }
+
+    [Fact]
+    public void Transpile_IsExpression_Throws()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class T { }
+            public class C { public bool M(object o) => o is T; }
+            """, "C.cs"));
+        Assert.Contains("RTTI", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_Nameof_BecomesStringConstant()
+    {
+        var result = _transpiler.Transpile("""
+            public class C { int state; public void Log(string s) { } public void M() { Log(nameof(state)); } }
+            """, "C.cs");
+        var all = string.Concat(result.OutputFiles.Select(f => f.Content));
+        Assert.Contains("\"state\"", all);
+        Assert.DoesNotContain("nameof", all);
+    }
+
+    [Fact]
+    public void Transpile_DigitSeparators_Stripped()
+    {
+        var result = _transpiler.Transpile("""
+            public class C { public const uint Mask = 0xF0F0_F0F0; public const int Big = 1_000_000; }
+            """, "C.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("0xF0F0F0F0", header);
+        Assert.Contains("1000000", header);
+        Assert.DoesNotContain("_000", header);
+    }
+
+    [Fact]
+    public void Transpile_VoidExpressionBodiedAsync_RunsThenCompletes()
+    {
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public class C
+            {
+                void Toggle() { }
+                public async Task Kick() => Toggle();
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("Toggle();", cpp);
+        Assert.DoesNotContain("(intptr_t)(Toggle())", cpp);
+    }
+
+    [Fact]
+    public void Transpile_NestedStructMethod_IsDefinedOutOfLine()
+    {
+        var result = _transpiler.Transpile("""
+            public class Outer
+            {
+                public struct Inner { public int Compute(int x) { int y = x + 1; return y; } }
+            }
+            """, "Outer.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("Outer::Inner::Compute", cpp);
+    }
+
+    [Fact]
+    public void Transpile_PartialBaseCtorInOtherHalf_KeepsInitializer()
+    {
+        // The base clause is on the primary half; the ctor with `: base(...)` is on
+        // the other half. The initializer must survive (resolved via the symbol).
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("Driver.cs", "public class Base { public Base(int ch) { } } public partial class Motor : Base { }"),
+            new SourceFile("Motor.Io.cs", "public partial class Motor { public Motor(int ch) : base(ch) { int x = ch; } }"),
+        });
+        var all = string.Concat(results.SelectMany(r => r.OutputFiles).Select(f => f.Content));
+        Assert.Contains(": Base(ch)", all);
+    }
+
+    [Fact]
+    public void Transpile_Dictionary_Throws()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Collections.Generic;
+            public class C { public Dictionary<int, int> map; }
+            """, "C.cs"));
+        Assert.Contains("Dictionary", ex.Message);    }
 }

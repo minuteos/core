@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -26,15 +25,58 @@ class CppImplementationGenerator : CppCodeGenerator
     private string Slot(ISymbol sym) => _frameSlot.TryGetValue(sym, out var n) ? n : sym.Name;
 
     // Async CFG lowering state (see BuildStates).
-    private bool _planning;                 // pass 1: assign states + record refs, no emit
     private bool _closed;                   // current state ended in a return/transition
-    private List<List<string>> _stateBodies = new();
-    private List<string>? _stateSink;       // when set, WriteLine routes here
+    // A state-body instruction: either a rendered line (Text) or a deferred await-free
+    // statement (Stmt) that the backend renders after analysis. A text instruction's
+    // refs are parsed out of the rendered text itself (see Ref/ScanRefs); a deferred
+    // statement's refs come from a syntax walk (WalkRefs) - rendering happens once,
+    // at emission, when the slot coloring is final. Loop carries the enclosing lowered
+    // loop's transition targets for break/continue rendered inside the statement.
+    private readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null,
+        (int brk, int cont)? Loop = null, object[]? Line = null);
+
+    // A deferred-line part: a raw frame-slot access (rendered as its colored slot) or
+    // an expression rendered by the backend in the given mode. Strings pass verbatim.
+    private readonly record struct SlotPart(string Raw, bool Write);
+    // A declaration target whose shape depends on the (post-walk) framing decision:
+    // a framed local renders as its slot access, an unframed one as a typed local.
+    private readonly record struct DeclPart(ISymbol Sym, string Unframed);
+    // A bare declaration (no initializer): a framed local needs no statement at all
+    // (the slot lives in the frame), an unframed one declares the typed local.
+    private readonly record struct BareDeclPart(ISymbol Sym, string Unframed);
+    private readonly record struct ExprPart(SyntaxNode Node, PartMode Mode);
+    private enum PartMode
+    {
+        Operand,      // SplitOperand: TAC-lowered, parenthesized if non-primary
+        Root,         // SplitExpr: TAC-lowered, unparenthesized root
+        Plain,        // TranslateExpression as-is
+        AwaitCallee,  // TranslateAwaitCallee
+        AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
+    }
+    private List<List<Instr>> _stateBodies = new();
+    private List<Instr>? _stateSink;        // when set, WriteLine routes here
+    private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
     private int _curState;
+
+    // ---- Structural liveness analysis (pass 2a) ----
+    // The frame-slot analysis reads roles and control-flow directly from the state
+    // walk instead of regex-scraping the emitted C++: as each state line is appended
+    // its framed reads/writes are captured onto the instruction, and every transition
+    // records a successor edge. `_recording` is on only during the analysis pass.
+    private bool _recording;
+    private List<HashSet<int>> _succ = new();                            // per state: successor edges
+    private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
+    private bool _discardToWaitResult;  // a discarded final await whose inline result must land in waitResult
+    private readonly record struct FrameRef(string Name, bool Write, bool Cond);
     private Dictionary<ISymbol, HashSet<int>> _localStates = new(SymbolEqualityComparer.Default);
     private readonly Stack<(int brk, int cont)> _loops = new();
     private ExpressionSyntax? _exprBodyReturn;
     private readonly StatementSyntax _exprBodyMarker = SyntaxFactory.EmptyStatement();
+
+    // Maps each source file's relative path to its generated header path, so a
+    // non-primary partial's .cpp can include the header that declares the class.
+    public IReadOnlyDictionary<string, string>? SourceHeaders { get; init; }
+    private readonly SortedSet<string> _extraIncludes = new();
 
     public CppImplementationGenerator(TranspilerOptions options, CppTypeMapper typeMapper, SemanticModel model)
         : base(typeMapper, model, options.LineDirectives)
@@ -66,6 +108,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _sb.AppendLine(" */");
         _sb.AppendLine();
         _sb.AppendLine($"#include <{headerPath ?? baseName + ".h"}>");
+        foreach (var inc in _extraIncludes.Where(i => i != headerPath))
+            _sb.AppendLine($"#include <{inc}>");
         if (methods.Any(m => AsyncClassifier.IsAsync(m.Method, _model)))
             _sb.AppendLine($"#include <{_options.AsyncRuntimeInclude}>");
         _sb.AppendLine();
@@ -158,20 +202,13 @@ class CppImplementationGenerator : CppCodeGenerator
                     break;
 
                 case StructDeclarationSyntax str:
-                    if (MemberMarkers.IsNativeStub(str, _model)) break;
                     if (MemberMarkers.IsException(str, _model))
                     {
-                        exceptions.Add((ns, str.Identifier.Text));
+                        if (!MemberMarkers.IsNativeStub(str, _model))
+                            exceptions.Add((ns, str.Identifier.Text));
                         break;
                     }
-                    var structName = prefix + str.Identifier.Text;
-                    foreach (var m in str.Members)
-                    {
-                        if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && !MemberMarkers.IsInlinableBody(method, _model) && !MemberMarkers.IsDeferInline(method, _model))
-                            methods.Add((ns, structName, method));
-                        else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
-                            ctors.Add((ns, structName, ctor));
-                    }
+                    CollectStruct(str, ns, prefix, methods, ctors);
                     break;
             }
         }
@@ -195,11 +232,22 @@ class CppImplementationGenerator : CppCodeGenerator
         // A static [Peripheral] extension holder is lowered entirely in the header
         // (synthesized subclass); its extension methods have no .cpp of their own.
         if (cls.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))
-            && MemberMarkers.Peripheral(cls, _model) != null) return;
+            && MemberMarkers.Peripherals(cls, _model).Any()) return;
         if (MemberMarkers.IsException(cls, _model))
         {
             exceptions.Add((ns, cls.Identifier.Text));
             return;
+        }
+        // A partial class is declared in full only in its primary header (the half
+        // with the base clause). If this file is a different half, its .cpp must
+        // include that primary header or the emitted definitions see no declaration.
+        if (SourceHeaders != null && _model.GetDeclaredSymbol(cls) is { } sym
+            && sym.DeclaringSyntaxReferences.Length > 1)
+        {
+            var decls = sym.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<ClassDeclarationSyntax>().ToList();
+            var primary = decls.FirstOrDefault(d => d.BaseList != null) ?? decls[0];
+            if (primary != cls && SourceHeaders.TryGetValue(primary.SyntaxTree.FilePath, out var ph))
+                _extraIncludes.Add(ph);
         }
         var className = prefix + cls.Identifier.Text;
         foreach (var m in cls.Members)
@@ -252,8 +300,30 @@ class CppImplementationGenerator : CppCodeGenerator
                             case ClassDeclarationSyntax nested:
                                 CollectClass(nested, ns, className + "::", methods, ctors, properties, operators, fields, exceptions);
                                 break;
+
+                            // A nested struct's statement-bodied members also need
+                            // out-of-line definitions; reuse the top-level struct path.
+                            case StructDeclarationSyntax nestedStruct:
+                                CollectStruct(nestedStruct, ns, className + "::", methods, ctors);
+                                break;
                         }
                     }
+    }
+
+    private void CollectStruct(
+        StructDeclarationSyntax str, string ns, string prefix,
+        List<(string, string, MethodDeclarationSyntax)> methods,
+        List<(string, string, ConstructorDeclarationSyntax)> ctors)
+    {
+        if (MemberMarkers.IsNativeStub(str, _model) || str.TypeParameterList != null) return;
+        var structName = prefix + str.Identifier.Text;
+        foreach (var m in str.Members)
+        {
+            if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && !MemberMarkers.IsInlinableBody(method, _model) && !MemberMarkers.IsDeferInline(method, _model))
+                methods.Add((ns, structName, method));
+            else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
+                ctors.Add((ns, structName, ctor));
+        }
     }
 
     // Accumulates a C++ namespace path, mapping C# dotted names to ::.
@@ -274,6 +344,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // [Operator("op")] escape hatch: a free friend operator, not a Class::method.
         if (MemberMarkers.OperatorToken(method, _model) is string op)
         {
+            BeginBody(method.Body);
             ResetLineDirective();
             EmitLineDirective(method);
             WriteLine($"{MapType(method.ReturnType)} operator{op}({GenerateParameterList(method.ParameterList)})");
@@ -299,6 +370,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnType = packedWords is int ? ret : null;
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;
+        BeginBody(method.Body);
         ResetLineDirective();
         EmitLineDirective(method);
         var mp = MemberMarkers.PlacementParts(method, _model);
@@ -346,47 +418,43 @@ class CppImplementationGenerator : CppCodeGenerator
         // statements are lowered as return-awaits.
         _bareTaskMethod = !HasModifier(method, SyntaxKind.AsyncKeyword);
 
-        // Pass 1 - plan: walk the control-flow into states and record, per local,
-        // which states reference it. A local referenced in >= 2 states cannot live
-        // in a single case scope, so it must be framed; one confined to a single
-        // state stays a plain C++ local. A parameter is framed whenever it is used
-        // at all: the body state machine runs in a separate function with no access
-        // to the entry's arguments, so any used parameter is snapshotted into the
-        // frame by the entry.
-        _planning = true;
-        _localStates = new(SymbolEqualityComparer.Default);
-        BuildStates(method);
-        _planning = false;
-
-        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        foreach (var (sym, states) in _localStates)
-            if (states.Count >= (sym is IParameterSymbol ? 1 : 2))
-                _frameLocals.Add(sym);
-
         // Split-state bodies run in static frame functions - implicit-this member
         // references render through the captured __self, and static members get
         // class qualification (the free-function rule).
         _asyncSelf = _options.SplitAsyncStates && !isStatic ? "__self" : null;
         if (_options.SplitAsyncStates) _inFreeFunction = true;
 
-        // Pass 2a - emit with each variable in its own named slot, to build the CFG
-        // that slot coloring reads (successor edges + per-state reads/writes).
-        _frameSlot = new(SymbolEqualityComparer.Default);
+        // The build walk: lower the statements into state-body instructions - deferred
+        // syntax plus parts lines keyed on unique raw slot names (PopulateRawSlots
+        // keeps two same-named locals in disjoint scopes distinct) - recording the CFG
+        // structurally (successor edges, backedges) and, per local, the states that
+        // reference it (_localStates) as it runs.
+        _localStates = new(SymbolEqualityComparer.Default);
+        PopulateRawSlots(method);
+        _tempSlot.Clear();
+        _recording = true;
         BuildStates(method);
+        _recording = false;
+        _stateSink = null;
 
-        // Slot coloring: framed variables of the same type whose live ranges never
-        // overlap share one frame slot.
+        // The framing decision falls out of the walk: a local referenced in >= 2
+        // states cannot live in a single case scope; a used parameter is always framed
+        // (the body runs in a separate function, so the entry snapshots it).
+        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var (sym, states) in _localStates)
+            if (states.Count >= (sym is IParameterSymbol ? 1 : 2))
+                _frameLocals.Add(sym);
+        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
+
+        // Analyze: liveness over the recorded refs (filtered to the framed set), then
+        // slot coloring - framed variables of the same type whose live ranges never
+        // overlap share one slot. Emission renders each instruction post-coloring.
         var frameDecls = ComputeFrameSlots(method);
 
-        // Pass 2b - re-emit with the assigned (possibly shared) slot names.
-        BuildStates(method);
-        _stateSink = null;
-        _asyncSelf = null;
-        _inFreeFunction = false;
-
-
-        _inAsync = false;
-        _bareTaskMethod = false;
+        // The reachable states, from the structural CFG (state 0 is the entry). Split
+        // mode keeps a referenced-but-empty state as an unreachable stub.
+        var referenced = new HashSet<int> { 0 };
+        foreach (var e in _succ) referenced.UnionWith(e);
 
         // Frame struct (file-local to the .cpp). Header, then the caller frame and
         // the suspended flag (used by the completion trampoline), then - for an
@@ -398,7 +466,8 @@ class CppImplementationGenerator : CppCodeGenerator
 
         if (_options.SplitAsyncStates)
         {
-            WriteSplitStates(className, method, frameType, isStatic, selfDecl, extra);
+            WriteSplitStates(className, method, frameType, isStatic, selfDecl, extra, referenced);
+            EndAsyncContext();
             _packedReturnType = null;
             return;
         }
@@ -424,8 +493,10 @@ class CppImplementationGenerator : CppCodeGenerator
             WriteLine($"case {i}:");
             WriteLine("{");
             _indent++;
-            foreach (var line in _stateBodies[i])
-                WriteLine(line);
+            foreach (var instr in _stateBodies[i])
+                if (instr.Stmt != null) RenderDeferred(instr);
+                else if (instr.Line != null) RenderLine(instr.Line);
+                else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
         }
@@ -435,6 +506,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent--;
         WriteLine("}");   // body
         _sb.AppendLine();
+        EndAsyncContext();
 
         // Step thunk: the spec's resume entry. Recovers the state from cont and (for
         // instance methods) the object from the frame, then runs the body.
@@ -480,41 +552,17 @@ class CppImplementationGenerator : CppCodeGenerator
     // macros), transitions are tail calls, and there is no step thunk and no spec
     // resume - the runtime resumes straight through cont. The frame struct lives in
     // the global namespace (uniquely named) so the class can befriend it, which
-    // keeps private-member access working from the static state bodies.
-    private static readonly Regex _reSplitCondTrans = new(
-        @"^(\s*)if \((.*)\) \{ __state = (\d+); \} else \{ __state = (\d+); \} continue;( \})?$",
-        RegexOptions.Compiled);
-    private static readonly Regex _reSplitTrans = new(
-        @"^(\s*)__state = (\d+); continue;( \})?$", RegexOptions.Compiled);
-    private static readonly Regex _reSplitCont = new(
-        @"\(contptr_t\)\(intptr_t\)(\d+)", RegexOptions.Compiled);
-
-    // The state builder's transition strings are stable (the slot-coloring CFG
-    // scraper reads them); split mode rewrites them at write time only.
-    private static string RewriteSplitLine(string line)
-    {
-        var m = _reSplitCondTrans.Match(line);
-        if (m.Success)
-            return $"{m.Groups[1].Value}if ({m.Groups[2].Value}) {{ return s{m.Groups[3].Value}(__base); }} else {{ return s{m.Groups[4].Value}(__base); }}{m.Groups[5].Value}";
-        m = _reSplitTrans.Match(line);
-        if (m.Success)
-            return $"{m.Groups[1].Value}return s{m.Groups[2].Value}(__base);{m.Groups[3].Value}";
-        return _reSplitCont.Replace(line, "(contptr_t)&s$1");
-    }
+    // keeps private-member access working from the static state bodies. The tail-call
+    // shape is emitted directly by the transition helpers (Trans/CondTrans/ContRef),
+    // so there is no post-hoc line rewriting.
 
     private void WriteSplitStates(string className, MethodDeclarationSyntax method,
-        string frameType, bool isStatic, string selfDecl, string extra)
+        string frameType, bool isStatic, string selfDecl, string extra, HashSet<int> referenced)
     {
         var name = method.Identifier.Text;
-        var states = _stateBodies.Select(lines => lines.Select(RewriteSplitLine).ToList()).ToList();
-
-        // states referenced by a rewritten transition/cont (state 0 is the entry)
-        var referenced = new HashSet<int> { 0 };
-        foreach (var lines in states)
-            foreach (var line in lines)
-                foreach (Match m in
-                         Regex.Matches(line, @"(?:return s|\(contptr_t\)&s)(\d+)"))
-                    referenced.Add(int.Parse(m.Groups[1].Value));
+        // The state bodies are already tail-call form (Trans/CondTrans/ContRef emit
+        // split transitions directly in split mode), so no line rewrite is needed.
+        var states = _stateBodies;
 
         // frame struct: global namespace (befriended by the class), states as statics
         WriteLine($"struct {frameType}");
@@ -540,8 +588,10 @@ class CppImplementationGenerator : CppCodeGenerator
             if (states[i].Count == 0)
                 WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
             else
-                foreach (var line in states[i])
-                    WriteLine(line);
+                foreach (var instr in states[i])
+                    if (instr.Stmt != null) RenderDeferred(instr);
+                    else if (instr.Line != null) RenderLine(instr.Line);
+                    else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
             _sb.AppendLine();
@@ -622,14 +672,20 @@ class CppImplementationGenerator : CppCodeGenerator
                 inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)method.ExpressionBody!.Expression).Expression;
             }
             var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-            var arg = inv.ArgumentList.Arguments.Count > 0
-                ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression)
-                : "0";
-            WriteLine($"return _ASYNC_RES({arg}, AsyncResult::{kind});");
+            WriteLine($"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{kind});");
         }
         else if (method.ExpressionBody != null)
         {
-            WriteLine($"return _ASYNC_RES((intptr_t)({TranslateExpression(method.ExpressionBody.Expression)}), AsyncResult::Complete);");
+            // A void-typed body expression (e.g. `=> Toggle();`) can't be cast to the
+            // result word; run it as a statement, then complete with 0.
+            var bodyExpr = method.ExpressionBody.Expression;
+            if (_model.GetTypeInfo(bodyExpr).Type is { SpecialType: SpecialType.System_Void })
+            {
+                WriteLine($"{TranslateExpression(bodyExpr)};");
+                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
+            }
+            else
+                WriteLine($"return _ASYNC_RES((intptr_t)({TranslateExpression(bodyExpr)}), AsyncResult::Complete);");
         }
         else
         {
@@ -655,9 +711,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (AsyncClassifier.IsSuspendIntrinsic(inv, _model, _options))
             {
                 var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-                var a = inv.ArgumentList.Arguments.Count > 0
-                    ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression) : "0";
-                return $"return _ASYNC_RES({a}, AsyncResult::{kind});";
+                return $"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{kind});";
             }
             if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
                 return $"return _ASYNC_RES((intptr_t)({TranslateExpression(inv.ArgumentList.Arguments[0].Expression)}), AsyncResult::Complete);";
@@ -683,53 +737,82 @@ class CppImplementationGenerator : CppCodeGenerator
     // Assigns each framed variable to a frame slot, sharing a slot between same-typed
     // variables whose live ranges never overlap (interference-graph coloring over the
     // state CFG). Fills _frameSlot and returns the frame field declarations.
+    // Gives each framed variable a unique raw slot name (its C# name, suffixed on a
+    // collision) into _frameSlot before the analysis pass. Two locals of the same name
+    // in disjoint scopes are distinct symbols but share a name, so keying the liveness
+    // on the bare name would conflate them (and crash the vars->symbol map); the raw
+    // name disambiguates them. Same declaration order as ComputeFrameSlots.
+    private void PopulateRawSlots(MethodDeclarationSyntax method)
+    {
+        _frameSlot = new(SymbolEqualityComparer.Default);
+        var used = new HashSet<string>();
+        void Assign(ISymbol sym)
+        {
+            var name = sym.Name;
+            for (int i = 2; !used.Add(name); i++) name = $"{sym.Name}_{i}";
+            _frameSlot[sym] = name;
+        }
+        foreach (var p in method.ParameterList.Parameters)
+            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps) Assign(ps);
+        if (method.Body != null)
+            foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+                if (_model.GetDeclaredSymbol(d) is ILocalSymbol l) Assign(l);
+    }
+
     private List<string> ComputeFrameSlots(MethodDeclarationSyntax method)
     {
         // Framed variables in declaration order (params, then locals), with C++ type.
+        // The analysis keyed each ref on Slot(sym) - the disambiguated raw name from
+        // PopulateRawSlots - so vars key on the same, letting two same-named locals in
+        // disjoint scopes get their own slots instead of colliding.
         var vars = new List<(ISymbol? sym, string name, string type)>();
         foreach (var p in method.ParameterList.Parameters)
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
-                vars.Add((ps, ps.Name, MemberMarkers.CppTypeOf(p, _model) ?? _typeMapper.MapType(ps.Type)));
+                vars.Add((ps, Slot(ps), MemberMarkers.CppTypeOf(p, _model) ?? _typeMapper.MapType(ps.Type)));
         if (method.Body != null)
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l))
-                    vars.Add((l, l.Name, _typeMapper.MapType(l.Type)));
-        // decomposition temps (from pass 2a) color exactly like locals: they appear
-        // in the scraped state bodies as f.__xN reads/writes
+                    vars.Add((l, Slot(l), _typeMapper.MapType(l.Type)));
+        // decomposition temps color exactly like locals: their reads and writes are
+        // parsed out of the instruction text as `__xN` refs like any other slot.
         foreach (var (name, type) in _exprTempDecls)
             vars.Add((null, name, type));
 
         _frameSlot = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
+        _slotByRaw.Clear();
         if (vars.Count == 0) return new();
 
         var names = vars.Select(v => v.name).ToHashSet();
-        int n = _stateBodies.Count;
+        int n = _succ.Count;
 
-        // Extract the CFG (successor edges) and per-state reads/writes from the state
-        // bodies emitted by pass 2a.
-        var succ = new List<HashSet<int>>();
+        // The CFG (successor edges) and per-state framed reads/writes were captured
+        // structurally by the analysis pass (2a) as it walked - edges at each
+        // transition, roles at each reference. A write is a state-level kill only when
+        // it definitely executes; a reference under await-free conditional control
+        // flow counts as a ref but never truncates liveness. Refs stay grouped per
+        // emitted line so a value that dies mid-state can share a slot with one born
+        // later in the same state.
+        var succ = _succ;
         var reads = new List<HashSet<string>>();
         var writes = new List<HashSet<string>>();
-        var refLines = new List<Dictionary<string, (int First, int Last)>>();   // line-index spans
+        var refLines = new List<Dictionary<string, (int First, int Last)>>();
         for (int s = 0; s < n; s++)
         {
-            succ.Add(new()); reads.Add(new()); writes.Add(new()); refLines.Add(new());
-            int lineNo = 0;
-            foreach (var line in _stateBodies[s])
+            reads.Add(new()); writes.Add(new()); refLines.Add(new());
+            // The per-line ref groups are the instructions that carry any refs, in
+            // order - the same grouping the old parallel per-line scrape produced.
+            var lines = _stateBodies[s].Where(i => i.Refs.Length > 0).Select(i => i.Refs).ToList();
+            for (int li = 0; li < lines.Count; li++)
             {
-                if (line.StartsWith("#line")) continue;
-                lineNo++;
-                foreach (Match m in Regex.Matches(line, @"__state = (\d+)|\(intptr_t\)(\d+)"))
-                    succ[s].Add(int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value));
-                foreach (Match m in Regex.Matches(line, @"f\.(\w+)"))
+                int lineNo = li + 1;
+                foreach (var r in lines[li])
                 {
-                    var name = m.Groups[1].Value;
-                    if (!names.Contains(name)) continue;
-                    refLines[s][name] = refLines[s].TryGetValue(name, out var span)
+                    if (!names.Contains(r.Name)) continue;
+                    refLines[s][r.Name] = refLines[s].TryGetValue(r.Name, out var span)
                         ? (span.First, lineNo) : (lineNo, lineNo);
-                    if (line.Substring(m.Index + m.Length).StartsWith(" = ")) writes[s].Add(name);
-                    else reads[s].Add(name);
+                    if (r.Write && !r.Cond) writes[s].Add(r.Name);
+                    else reads[s].Add(r.Name);
                 }
             }
         }
@@ -770,6 +853,10 @@ class CppImplementationGenerator : CppCodeGenerator
                 if (!isIn && !isOut && !hasRef) continue;
                 int start = isIn ? 0 : span.First;
                 int end = isOut ? int.MaxValue : (hasRef ? span.Last : 0);
+                // An await-free loop or goto inside the state re-executes earlier
+                // lines after later ones, so line spans are meaningless there:
+                // anything referenced in such a state conflicts with everything live.
+                if (hasRef && _backedgeStates.Contains(s)) { start = 0; end = int.MaxValue; }
                 intervals.Add((name, start, end));
             }
             for (int i = 0; i < intervals.Count; i++)
@@ -799,6 +886,7 @@ class CppImplementationGenerator : CppCodeGenerator
             var field = members.Count == 1 ? members[0] : "_" + string.Join("_", members);
             foreach (var mem in members)
             {
+                _slotByRaw[mem] = field;
                 if (nameToSym[mem] is ISymbol sym) _frameSlot[sym] = field;
                 else _tempSlot[mem] = field;
             }
@@ -808,13 +896,17 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     // ===== Async control-flow lowering (CFG -> states) =====
-    // The same walk runs twice: once with _planning=true to allocate states and
+    // One walk builds the states; the framing decision and slot coloring run over
     // record which states each local is referenced in, then again to emit. Both
     // passes allocate states in the same order, so state numbers match.
 
     private void BuildStates(MethodDeclarationSyntax method)
     {
         _stateBodies = new();
+        _succ = new();
+        _backedgeStates.Clear();
+        BeginBody(method.Body);   // per pass, so 2a and 2b emit identical temp names
+        _condDepth = 0;
         _loops.Clear();
         _exprTempDecls.Clear();
         _exprTempN = 0;
@@ -844,7 +936,8 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private int NewState()
     {
-        _stateBodies.Add(new List<string>());
+        _stateBodies.Add(new List<Instr>());
+        _succ.Add(new());
         return _stateBodies.Count - 1;
     }
 
@@ -856,8 +949,334 @@ class CppImplementationGenerator : CppCodeGenerator
         ResetLineDirective();
     }
 
-    private void Emit(string line) => _stateSink!.Add(line);
-    private void Close(string line) { _stateSink!.Add(line); _closed = true; }
+    // Appends an emitted line as an instruction, parsing the refs it carries out of
+    // its own text. The text keeps its ref sentinels - the analysis colors the slots,
+    // then emission expands each sentinel to its final slot (ExpandRefs).
+    private void SinkAdd(string line) => _stateSink!.Add(new Instr(line, ScanRefs(line)));
+
+    // Defers an await-free statement as an instruction the backend renders after
+    // analysis. Its analysis-relevant facts are captured now, from the syntax: the
+    // framed refs (WalkRefs), the transition edges of break/continue statements that
+    // bind to a lowered loop, and the backedge flag when it contains an intra-state
+    // loop or jump (mirroring the base generator's NoteBackedge sites).
+    private void DeferStatement(StatementSyntax stmt)
+    {
+        foreach (var j in stmt.DescendantNodesAndSelf().OfType<StatementSyntax>())
+        {
+            if (_loops.Count == 0) break;
+            if (j is BreakStatementSyntax && BindsToLoweredLoop(j)) RecordEdge(_loops.Peek().brk);
+            else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j)) RecordEdge(_loops.Peek().cont);
+        }
+        if (stmt.DescendantNodesAndSelf().Any(n => n is WhileStatementSyntax or DoStatementSyntax
+                or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
+            NoteBackedge();
+        RecordRefs(stmt, _curState);   // per-local state counts for the framing decision
+        _stateSink!.Add(new Instr(null, WalkRefs(stmt), stmt, _loops.Count > 0 ? _loops.Peek() : null));
+    }
+
+    // The framed refs a statement will render, derived from its syntax. The write
+    // role mirrors the render rules: a framed identifier that is the target of a
+    // simple `=`, or a framed declarator with an initializer, is a write; everything
+    // else (compound targets, ++/--, ref args) reads. The conditional flag mirrors
+    // GenerateEmbeddedStatement: a ref inside the embedded body of an if/loop or a
+    // switch section may not execute. nameof arguments never render, so no refs.
+    private FrameRef[] WalkRefs(SyntaxNode stmt)
+    {
+        // Unfiltered: framing is decided after the walk, and the coloring filters the
+        // refs to the framed names anyway. Ref names are the unique raw slot names.
+        bool outerCond = _condDepth > 0;
+        var refs = new List<FrameRef>();
+        foreach (var node in stmt.DescendantNodesAndSelf(n => !IsNameofCall(n)))
+        {
+            if (node is IdentifierNameSyntax id)
+            {
+                if (_model.GetSymbolInfo(id).Symbol is not { } sym
+                    || sym is not (ILocalSymbol or IParameterSymbol)) continue;
+                bool write = id.Parent is AssignmentExpressionSyntax a && a.Left == id
+                    && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
+                refs.Add(new FrameRef(Slot(sym), write, outerCond || UnderConditional(id, stmt)));
+            }
+            else if (node is VariableDeclaratorSyntax { Initializer: not null } d
+                && _model.GetDeclaredSymbol(d) is ILocalSymbol ds)
+                refs.Add(new FrameRef(Slot(ds), true, outerCond || UnderConditional(d, stmt)));
+        }
+        return refs.ToArray();
+    }
+
+    private bool IsNameofCall(SyntaxNode n)
+        => n is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } inv
+        && _model.GetConstantValue(inv).HasValue;
+
+    // Whether `node` sits in a conditionally-executed position within `root`: the
+    // embedded body of an if/else/loop, or a switch section.
+    private static bool UnderConditional(SyntaxNode node, SyntaxNode root)
+    {
+        for (var n = node; n != root && n != null; n = n.Parent)
+        {
+            bool embedded = n.Parent switch
+            {
+                IfStatementSyntax i => n == i.Statement,
+                ElseClauseSyntax => true,
+                WhileStatementSyntax w => n == w.Statement,
+                DoStatementSyntax d => n == d.Statement,
+                ForStatementSyntax f => n == f.Statement,
+                ForEachStatementSyntax fe => n == fe.Statement,
+                SwitchSectionSyntax => true,
+                _ => false,
+            };
+            if (embedded) return true;
+        }
+        return false;
+    }
+
+    // A structural successor edge: recorded when a transition to `target` is built,
+    // so the CFG comes from the walk, not from scraping `__state = N` out of text.
+    private void RecordEdge(int target)
+    {
+        if (_recording) _succ[_curState].Add(target);
+    }
+
+    private const char RefOpen = '\x01', RefClose = '\x02';
+
+    // Renders a framed-slot access. At emission (recording off) it is the plain
+    // colored slot access. During the build walk it renders a sentinel carrying the
+    // ref - which, after the parts conversion, only happens inside the CHECK_REFS
+    // scratch renders, where ScanRefs compares the rendered refs against the walked
+    // ones. The sentinel is a validation harness, not a carrier.
+    private string Ref(string slot, bool write)
+        => _recording
+            ? $"{RefOpen}{(write ? (_condDepth > 0 ? 'W' : 'w') : (_condDepth > 0 ? 'R' : 'r'))}{slot}{RefClose}"
+            : $"f.{slot}";
+
+    // The refs a rendered line carries (parsed from its sentinels).
+    private static FrameRef[] ScanRefs(string line)
+    {
+        if (!line.Contains(RefOpen)) return Array.Empty<FrameRef>();
+        var refs = new List<FrameRef>();
+        for (int i = 0; i < line.Length; i++)
+        {
+            int end;
+            if (line[i] != RefOpen || (end = line.IndexOf(RefClose, i + 1)) < 0) continue;
+            char role = line[i + 1];
+            refs.Add(new FrameRef(line[(i + 2)..end], role is 'w' or 'W', role is 'W' or 'R'));
+            i = end;
+        }
+        return refs.ToArray();
+    }
+
+    // The refs a deferred line carries: its slot parts, plus a syntax walk of each
+    // deferred expression part.
+    private FrameRef[] PartsRefs(IReadOnlyList<object> parts)
+    {
+        var refs = new List<FrameRef>();
+        foreach (var p in parts)
+        {
+            if (p is SlotPart sp) refs.Add(new FrameRef(sp.Raw, sp.Write, _condDepth > 0));
+            else if (p is DeclPart dp) refs.Add(new FrameRef(Slot(dp.Sym), true, _condDepth > 0));
+            // a bare declaration renders no access, so it carries no ref
+            else if (p is ExprPart ep) refs.AddRange(WalkRefs(ep.Node));
+        }
+        return refs.ToArray();
+    }
+
+    // Builds a parts list, splicing nested lists (the Decompose compositions).
+    private static List<object> P(params object?[] xs)
+    {
+        var l = new List<object>();
+        foreach (var x in xs)
+        {
+            if (x is List<object> inner) l.AddRange(inner);
+            else if (x != null) l.Add(x);
+        }
+        return l;
+    }
+
+    // The mode-aware conditional transition around a deferred condition.
+    private List<object> CondTransParts(List<object> cond, int t, int f)
+        => _options.SplitAsyncStates
+            ? P("if (", cond, $") {{ return s{t}(__base); }} else {{ return s{f}(__base); }}")
+            : P("if (", cond, $") {{ __state = {t}; }} else {{ __state = {f}; }} continue;");
+
+    // Appends a deferred line (rendered at emission, post-coloring).
+    private void EmitParts(List<object> parts)
+        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray()));
+
+    private void CloseParts(List<object> parts) { EmitParts(parts); _closed = true; }
+
+    // Renders a deferred line: expression parts may first flush TAC temp lines of
+    // their own, then the composed line is written.
+    private void RenderLine(object[] parts)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var p in parts)
+            sb.Append(p switch
+            {
+                string t => t,
+                SlotPart sp => SlotText(sp.Raw),
+                DeclPart dp => _frameLocals.Contains(dp.Sym) ? $"f.{Slot(dp.Sym)}" : dp.Unframed,
+                BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
+                ExprPart ep => RenderPart(ep),
+                _ => throw new InvalidOperationException(),
+            });
+        if (sb.Length > 0) WriteLine(sb.ToString());
+    }
+
+    private string SlotText(string raw)
+        => "f." + (_slotByRaw.TryGetValue(raw, out var slot) ? slot : raw);
+
+    private string RenderPart(ExprPart ep) => ep.Mode switch
+    {
+        PartMode.Operand => SplitOperand((ExpressionSyntax)ep.Node),
+        PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node),
+        PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
+        PartMode.AwaitCallee => TranslateAwaitCallee((ExpressionSyntax)ep.Node),
+        PartMode.AwaitArgs => ((InvocationExpressionSyntax)ep.Node).ArgumentList.Arguments.Count > 0
+            ? ", " + string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node))
+            : "",
+        _ => throw new InvalidOperationException(),
+    };
+
+    // Renders a parts line to a string in build context (slot parts as sentinels),
+    // for the CHECK_REFS comparison.
+    private string RenderScratch(List<object> parts)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var p in parts)
+            sb.Append(p switch
+            {
+                string t => t,
+                SlotPart sp => Ref(sp.Raw, sp.Write),
+                DeclPart dp => _frameLocals.Contains(dp.Sym) ? Ref(Slot(dp.Sym), write: true) : dp.Unframed,
+                BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
+                ExprPart ep => RenderPart(ep),
+                _ => "",
+            });
+        return sb.ToString();
+    }
+
+    // CHECK_REFS=1: after the walk and the framing decision (slots still raw),
+    // scratch-renders every instruction with ref sentinels and asserts the refs the
+    // instruction carries match what rendering produces. Compared by name+role,
+    // filtered to the framed names (only those render as slot accesses); the
+    // conditional flag is a build-context fact the scratch render cannot reproduce
+    // here, so it is not compared.
+    private void ValidateRefs()
+    {
+        var framed = new HashSet<string>(_frameLocals.Select(Slot));
+        var succSnap = _succ.Select(x => new HashSet<int>(x)).ToList();
+        var backSnap = new HashSet<int>(_backedgeStates);
+        var prevTemp = _tempN;
+        _recording = true;
+        foreach (var state in _stateBodies)
+            foreach (var instr in state)
+            {
+                if (instr.Stmt == null && instr.Line == null) continue;
+                var scratch = new List<Instr>();
+                var prevSink = _stateSink;
+                _stateSink = scratch;
+                string line = "";
+                if (instr.Stmt != null)
+                {
+                    if (instr.Loop is { } l) _loops.Push(l);
+                    GenerateStatement(instr.Stmt);
+                    if (instr.Loop != null) _loops.Pop();
+                }
+                else
+                    line = RenderScratch(new List<object>(instr.Line!));
+                _stateSink = prevSink;
+                static string Key(FrameRef r) => $"{r.Name}|{(r.Write ? 'w' : 'r')}";
+                var walked = instr.Refs.Where(r => framed.Contains(r.Name))
+                    .Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                var rendered = scratch.SelectMany(i => i.Refs).Concat(ScanRefs(line))
+                    .Where(r => framed.Contains(r.Name))
+                    .Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                if (!walked.SequenceEqual(rendered))
+                    throw new TranspileException(
+                        $"ref mismatch: walked=[{string.Join(",", walked)}] rendered=[{string.Join(",", rendered)}]");
+            }
+        _recording = false;
+        _tempN = prevTemp;
+        _succ = succSnap;
+        _backedgeStates.Clear();
+        _backedgeStates.UnionWith(backSnap);
+        ResetLineDirective();
+    }
+
+    // Renders a deferred statement through the ordinary generator, now that the
+    // slot coloring is final: a framed identifier expands directly to its colored
+    // slot (Slot() post-analysis), so no sentinels are produced. The enclosing
+    // lowered loop's transition targets are restored for break/continue.
+    private void RenderDeferred(Instr instr)
+    {
+        if (instr.Loop is { } l)
+        {
+            _loops.Push(l);
+            GenerateStatement(instr.Stmt!);
+            _loops.Pop();
+        }
+        else
+            GenerateStatement(instr.Stmt!);
+    }
+
+    // The async render context stays live through body emission (deferred statements
+    // render then); reset only afterwards.
+    private void EndAsyncContext()
+    {
+        _asyncSelf = null;
+        _inFreeFunction = false;
+        _inAsync = false;
+        _bareTaskMethod = false;
+    }
+
+    // Renders an instruction for emission: each ref sentinel becomes the final
+    // (colored) slot access.
+    private string ExpandRefs(string line)
+    {
+        if (!line.Contains(RefOpen)) return line;
+        var sb = new System.Text.StringBuilder(line.Length);
+        for (int i = 0; i < line.Length; i++)
+        {
+            int end;
+            if (line[i] != RefOpen || (end = line.IndexOf(RefClose, i + 1)) < 0) { sb.Append(line[i]); continue; }
+            var name = line[(i + 2)..end];
+            sb.Append("f.").Append(_slotByRaw.TryGetValue(name, out var slot) ? slot : name);
+            i = end;
+        }
+        return sb.ToString();
+    }
+
+    // Raw (analysis) slot name -> final colored slot, filled by ComputeFrameSlots.
+    private readonly Dictionary<string, string> _slotByRaw = new();
+
+    // The base generator emits an await-free loop/goto into the current state: its
+    // backedge re-executes earlier lines, so line-interval reasoning is unsound there.
+    protected override void NoteBackedge()
+    {
+        if (_stateSink != null) _backedgeStates.Add(_curState);
+    }
+
+    private void Emit(string line) => SinkAdd(line);
+    private void Close(string line) { SinkAdd(line); _closed = true; }
+
+    // Transitions are emitted in the shape the active mode needs: switch mode sets
+    // `__state` and re-loops; split mode tail-calls the target state function. The
+    // structural edge is the same either way, so there is no post-hoc text rewrite.
+    private string Trans(int t)
+        => _options.SplitAsyncStates ? $"return s{t}(__base);" : $"__state = {t}; continue;";
+    private string CondTrans(string cond, int t, int f)
+        => _options.SplitAsyncStates
+            ? $"if ({cond}) {{ return s{t}(__base); }} else {{ return s{f}(__base); }}"
+            : $"if ({cond}) {{ __state = {t}; }} else {{ __state = {f}; }} continue;";
+    private string ContRef(int t)
+        => _options.SplitAsyncStates ? $"(contptr_t)&s{t}" : $"(contptr_t)(intptr_t){t}";
+
+    // An unconditional transition to `target`: records the structural successor edge
+    // and closes the state with the mode-appropriate transition.
+    private void Goto(int target)
+    {
+        RecordEdge(target);
+        Close(Trans(target));
+    }
 
     private void EmitStmts(IEnumerable<StatementSyntax> stmts)
     {
@@ -882,11 +1301,13 @@ class CppImplementationGenerator : CppCodeGenerator
         }
 
         // Await-free statements (including await-free control flow) are emitted as
-        // ordinary C++ within the current state.
-        if (!StatementContainsAwait(stmt))
+        // ordinary C++ within the current state. In a bare-Task method a `return
+        // <task>` is a return-await (a suspend point), so a statement wrapping one
+        // must be state-lowered, not emitted whole - otherwise the nested return
+        // reaches the plain generator and mis-calls the child with the wrong ABI.
+        if (!StatementContainsAwait(stmt) && !(_bareTaskMethod && ContainsReturnStatement(stmt)))
         {
-            if (_planning) RecordRefs(stmt, _curState);
-            else GenerateStatement(stmt);
+            DeferStatement(stmt);
             if (stmt is ReturnStatementSyntax or ThrowStatementSyntax) _closed = true;
             return;
         }
@@ -914,6 +1335,9 @@ class CppImplementationGenerator : CppCodeGenerator
             EmitAwaitInvocation(awInv, AwaitKind.Return, lhs: null, declLocal: null);
             return;
         }
+        if (expr is AwaitExpressionSyntax)
+            throw new TranspileException(
+                $"only `return await <call>` is supported at {expr.GetLocation().GetLineSpan()} - a stored task cannot be awaited");
         // In a framed bare-Task method, `return <task>` is lowered like `return await`:
         // a completed-task factory completes with the value, an async child is awaited.
         if (_bareTaskMethod && expr is InvocationExpressionSyntax bi && _model.GetSymbolInfo(bi).Symbol is IMethodSymbol bm)
@@ -921,9 +1345,8 @@ class CppImplementationGenerator : CppCodeGenerator
             if (bm is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
             {
                 var v = bi.ArgumentList.Arguments[0].Expression;
-                if (_planning) RecordRefs(v, _curState);
-                else Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(v)}));");
-                _closed = true;
+                RecordRefs(v, _curState);
+                CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", new ExprPart(v, PartMode.Plain), "));"));
                 return;
             }
             EmitAwaitInvocation(bi, AwaitKind.Return, lhs: null, declLocal: null);
@@ -931,13 +1354,23 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         if (_bareTaskMethod && _model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
         {
-            if (!_planning) Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
-            _closed = true;
+            Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
             return;
         }
-        if (_planning) RecordRefs(expr, _curState);
-        else Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(expr)}));");
-        _closed = true;
+        // Any other expression here is a task value, not a result value - completing
+        // with it would silently return the handle.
+        if (_bareTaskMethod)
+            throw new TranspileException(
+                $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
+                + "method must forward to an async call or Task.FromResult/CompletedTask");
+        if (ExprContainsAwait(expr))
+        {
+            var v = DecomposeTop(expr);
+            CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
+            return;
+        }
+        RecordRefs(expr, _curState);
+        CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", new ExprPart(expr, PartMode.Plain), "));"));
     }
 
     private void EmitIf(IfStatementSyntax stmt)
@@ -950,13 +1383,13 @@ class CppImplementationGenerator : CppCodeGenerator
 
         SwitchTo(thenEntry);
         EmitStatement(stmt.Statement);
-        if (!_closed) Close($"__state = {join}; continue;");
+        if (!_closed) Goto(join);
 
         if (elseEntry >= 0)
         {
             SwitchTo(elseEntry);
             EmitStatement(stmt.Else!.Statement);
-            if (!_closed) Close($"__state = {join}; continue;");
+            if (!_closed) Goto(join);
         }
 
         SwitchTo(join);
@@ -965,7 +1398,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitWhile(WhileStatementSyntax stmt)
     {
         int header = NewState(), body = NewState(), after = NewState();
-        Close($"__state = {header}; continue;");
+        Goto(header);
 
         SwitchTo(header);
         EmitConditionBranch(stmt.Condition, body, after);
@@ -974,7 +1407,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _loops.Push((after, header));
         EmitStatement(stmt.Statement);
         _loops.Pop();
-        if (!_closed) Close($"__state = {header}; continue;");
+        if (!_closed) Goto(header);
 
         SwitchTo(after);
     }
@@ -982,13 +1415,13 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitDo(DoStatementSyntax stmt)
     {
         int body = NewState(), footer = NewState(), after = NewState();
-        Close($"__state = {body}; continue;");
+        Goto(body);
 
         SwitchTo(body);
         _loops.Push((after, footer));
         EmitStatement(stmt.Statement);
         _loops.Pop();
-        if (!_closed) Close($"__state = {footer}; continue;");
+        if (!_closed) Goto(footer);
 
         // the condition runs after the body (continue targets it)
         SwitchTo(footer);
@@ -999,30 +1432,51 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void EmitFor(ForStatementSyntax stmt)
     {
+        // The initializer and incrementors are emitted inline (not state-lowered), so an
+        // await in them would reach the sync translator as raw `await(...)` macro text.
+        // The condition IS lowered (EmitConditionBranch), so awaits there are fine.
+        foreach (var e in stmt.Initializers.Concat(stmt.Incrementors))
+            if (ExprContainsAwait(e))
+                throw new TranspileException(
+                    $"await in a for-loop initializer/incrementor is not supported at "
+                    + $"{e.GetLocation().GetLineSpan()} - move it into the loop body");
+        if (stmt.Declaration != null)
+            foreach (var v in stmt.Declaration.Variables)
+                if (v.Initializer != null && ExprContainsAwait(v.Initializer.Value))
+                    throw new TranspileException(
+                        $"await in a for-loop initializer is not supported at "
+                        + $"{v.GetLocation().GetLineSpan()} - declare the variable before the loop");
+
         // init runs in the current state
         if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
         foreach (var ini in stmt.Initializers)
-            if (_planning) RecordRefs(ini, _curState); else Emit($"{TranslateExpression(ini)};");
+        {
+            RecordRefs(ini, _curState);
+            EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
+        }
 
         int header = NewState(), body = NewState(), inc = NewState(), after = NewState();
-        Close($"__state = {header}; continue;");
+        Goto(header);
 
         SwitchTo(header);
         if (stmt.Condition != null)
             EmitConditionBranch(stmt.Condition, body, after);
-        else if (!_planning)
-            Close($"if (true) {{ __state = {body}; }} else {{ __state = {after}; }} continue;");
+        else
+        { RecordEdge(body); RecordEdge(after); Close(CondTrans("true", body, after)); }
 
         SwitchTo(body);
         _loops.Push((after, inc));
         EmitStatement(stmt.Statement);
         _loops.Pop();
-        if (!_closed) Close($"__state = {inc}; continue;");
+        if (!_closed) Goto(inc);
 
         SwitchTo(inc);
         foreach (var incr in stmt.Incrementors)
-            if (_planning) RecordRefs(incr, _curState); else Emit($"{TranslateExpression(incr)};");
-        Close($"__state = {header}; continue;");
+        {
+            RecordRefs(incr, _curState);
+            EmitParts(P(new ExprPart(incr, PartMode.Plain), ";"));
+        }
+        Goto(header);
 
         SwitchTo(after);
     }
@@ -1031,35 +1485,45 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         foreach (var v in decl.Variables)
         {
-            if (_planning) { RecordRefs(v, _curState); continue; }
+            RecordRefs(v, _curState);
             var sym = _model.GetDeclaredSymbol(v);
-            bool framed = sym != null && _frameLocals.Contains(sym);
-            var init = v.Initializer != null ? TranslateExpression(v.Initializer.Value) : null;
-            if (framed)
-            {
-                if (init != null) Emit($"f.{Slot(sym!)} = {init};");
-            }
+            var t = decl.Type.IsVar ? "auto" : MapType(decl.Type);
+            var unframed = $"{t} {v.Identifier.Text}";
+            if (v.Initializer != null)
+                EmitParts(sym != null
+                    ? P(new DeclPart(sym, unframed), " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";")
+                    : P(unframed, " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
+            else if (sym != null)
+                EmitParts(P(new BareDeclPart(sym, unframed + ";")));
             else
-            {
-                var t = decl.Type.IsVar ? "auto" : MapType(decl.Type);
-                Emit($"{t} {v.Identifier.Text}{(init != null ? $" = {init}" : "")};");
-            }
+                Emit($"{unframed};");
         }
     }
 
     private void EmitAwait(StatementSyntax stmt)
     {
         var shape = GetAwaitShape(stmt)!.Value;
-        EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal);
+        EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal, storeOp: shape.op);
     }
 
-    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeRaw = null)
+    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeTemp = null, string storeOp = "=")
     {
+        // An awaited argument to an awaited call has no lowering (the arguments are
+        // rendered by the sync translator, which emits raw `await(...)` macro text) -
+        // fail loud instead of miscompiling.
+        if (inv.ArgumentList.Arguments.Any(a => ExprContainsAwait(a.Expression)))
+            throw new TranspileException(
+                $"an awaited argument to an awaited call is not supported at {inv.GetLocation().GetLineSpan()} - hoist it to a local first");
+
         // A suspend intrinsic (Delay/Sleep/Yield) lowers to a direct scheduler suspend,
-        // not a child call. These are void (Task), so always the discard form.
+        // not a child call. These are void (Task); a bare-Task `return Delay(...)`
+        // (AwaitKind.Return) has no continuation, so its resume completes the frame
+        // rather than falling through into the after-state.
         if (TryGetSuspendIntrinsic(inv, out var suspendKind))
         {
             EmitIntrinsicSuspend(inv, suspendKind);
+            if (kind == AwaitKind.Return)
+                Close(Complete("0"));
             return;
         }
 
@@ -1067,35 +1531,38 @@ class CppImplementationGenerator : CppCodeGenerator
         bool transpiled = !asyncOnce && IsTranspiledCallee(inv);
         int resume = NewState(), cont = NewState();
 
-        if (_planning)
-        {
-            // Transpiled/async_once child: arguments are evaluated once (first-call
-            // state only), the result arrives in our waitResult on resume. Full-frame
-            // native child: it is re-called on resume, so its arguments are evaluated
-            // in the resume state. Either way the assigned target is written on both paths.
-            RecordRefs(inv, transpiled || asyncOnce ? _curState : resume);
-            if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
-            if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
-            SwitchTo(resume);
-            SwitchTo(cont);
-            return;
-        }
+        // Per-local state counts: a transpiled/async_once child evaluates its
+        // arguments once (first-call state only), the result arrives in our waitResult
+        // on resume; a full-frame native child is re-called on resume, so its
+        // arguments are evaluated there. The assigned target is written on both paths.
+        RecordRefs(inv, transpiled || asyncOnce ? _curState : resume);
+        if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
+        if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
 
         EmitLineDirective(inv);
-        var callee = TranslateAwaitCallee(inv.Expression);
-        var args = inv.ArgumentList.Arguments.Count > 0
-            ? ", " + string.Join(", ", TranslateArguments(inv))
-            : "";
-        string? store = kind == AwaitKind.Assign
-            ? (storeRaw ?? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!)))
-            : null;
+        // The store carries its assignment operator (`target =` / `target +=`), so
+        // the shared result tail just appends the value. It is a deferred parts list,
+        // so each state the store is emitted into (inline and resume) carries its refs.
+        // The role comes from the walk: a framed identifier under a simple `=` is the
+        // write (kill); a compound op or a complex lvalue reads its framed parts.
+        List<object>? store = null;
+        if (kind == AwaitKind.Assign)
+            store = storeTemp != null ? P(new SlotPart(storeTemp, true), $" {storeOp}")
+                : declLocal != null ? P(new SlotPart(Slot(declLocal), true), $" {storeOp}")
+                : P(new ExprPart(lhs!, PartMode.Plain), $" {storeOp}");
 
         if (asyncOnce)
-            EmitAsyncOnceAwait(callee, args, store, kind, resume, cont, branch);
+            EmitAsyncOnceAwait(inv, store, kind, resume, cont, branch);
         else if (transpiled)
-            EmitTranspiledAwait(callee, args, store, kind, resume, cont, branch);
+        {
+            // A transpiled child that suspends without its own frame (TailSuspend /
+            // forward-to-intrinsic) does not call _drSuspend, so we register the leaf.
+            bool childSelfRegisters = !AsyncClassifier.SuspendsFrameless(
+                _model.GetSymbolInfo(inv).Symbol as IMethodSymbol, _model, _options);
+            EmitTranspiledAwait(inv, store, kind, resume, cont, branch, childSelfRegisters);
+        }
         else
-            EmitNativeAwait(callee, args, store, kind, resume, cont, branch);
+            EmitNativeAwait(inv, store, kind, resume, cont, branch);
         SwitchTo(cont);
     }
 
@@ -1108,21 +1575,36 @@ class CppImplementationGenerator : CppCodeGenerator
     // The result-consumption tail every await shape shares: complete with the
     // value, branch on it, or store it and continue. `brace` closes the __r
     // block on the inline path.
-    private void EmitAwaitResult(string value, AwaitKind kind, string? store, (int T, int F)? branch, int cont, bool brace)
+    private void EmitAwaitResult(string value, AwaitKind kind, List<object>? store, (int T, int F)? branch, int cont, bool brace)
     {
         var close = brace ? " }" : "";
         if (kind == AwaitKind.Return) { Close(Complete(value) + close); return; }
-        if (kind == AwaitKind.Branch) { Close($"if ({value}) {{ __state = {branch!.Value.T}; }} else {{ __state = {branch.Value.F}; }} continue;{close}"); return; }
-        if (store != null) Emit($"{store} = {value};{close}");
+        if (kind == AwaitKind.Branch) { RecordEdge(branch!.Value.T); RecordEdge(branch.Value.F); Close(CondTrans(value, branch.Value.T, branch.Value.F) + close); return; }
+        if (store != null)
+            EmitParts(P(store, $" {value};{close}"));
+        // A discarded final await consumed straight from waitResult: the inline path
+        // must copy the synchronous result there too (see the direct-consume branch).
+        else if (_discardToWaitResult && brace) Emit($"f.__async.waitResult.u.value = {value}; }}");
         else if (brace) Emit("}");
-        Close($"__state = {cont}; continue;");
+        RecordEdge(cont);
+        Goto(cont);
     }
 
-    private void EmitTranspiledAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
+    // The awaited call line: callee and arguments stay deferred syntax, rendered by
+    // the backend (their refs, receiver included, ride on this instruction).
+    private void EmitAwaitCall(InvocationExpressionSyntax inv, string frameArg)
+        => EmitParts(P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
+            $"({frameArg}", new ExprPart(inv, PartMode.AwaitArgs), ") };"));
+
+    private void EmitTranspiledAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
     {
-        Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
+        // A framed child self-registers its leaf, so we just propagate the wait; a
+        // frameless-suspending child does not, so we register our own frame as leaf.
+        var suspend = childSelfRegisters ? "__r.p" : "_drSuspend(&f.__async, __r.p)";
+        RecordEdge(resume);
+        EmitAwaitCall(inv, "f.__async");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return __r.p; }}");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return {suspend}; }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
@@ -1139,10 +1621,11 @@ class CppImplementationGenerator : CppCodeGenerator
     // never yields an exception, inline or on resume - so no exception-propagation
     // check is emitted here, unlike a transpiled or native full-async child that can
     // complete-with-exception on the first call.
-    private void EmitAsyncOnceAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
+    private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
-        Emit($"{{ __async_res_t __r {{ {callee}(f.__async{args}) }};");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
+        RecordEdge(resume);
+        EmitAwaitCall(inv, "f.__async");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
@@ -1153,15 +1636,16 @@ class CppImplementationGenerator : CppCodeGenerator
     // resume, so the first-call state only clears the callee slot then jumps to the
     // shared call state (re-entered directly by the scheduler on resume). This frame
     // is the suspension leaf, so it registers its resume via _drSuspend.
-    private void EmitNativeAwait(string callee, string args, string? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
+    private void EmitNativeAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         Emit("f.__async.callee = NULL;");
-        Close($"__state = {resume}; continue;");
+        Goto(resume);
 
         SwitchTo(resume);
-        Emit($"{{ __async_res_t __r {{ {callee}(&f.__async.callee{args}) }};");
+        RecordEdge(resume);
+        EmitAwaitCall(inv, "&f.__async.callee");
         Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = (contptr_t)(intptr_t){resume}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
     }
 
@@ -1178,16 +1662,27 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitIntrinsicSuspend(InvocationExpressionSyntax inv, string kind)
     {
         int after = NewState();
-        if (_planning) { RecordRefs(inv, _curState); SwitchTo(after); return; }
+        RecordRefs(inv, _curState);
 
         EmitLineDirective(inv);
+        RecordEdge(after);
+        Emit($"f.__async.cont = {ContRef(after)}; f.__suspended = true;");
+        var argNode = inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null;
+        List<object> arg = argNode == null ? P("0")
+            : kind.EndsWith("Timeout") ? P("::Timeout::__raw_value(", new ExprPart(argNode, PartMode.Plain), ")")
+            : P(new ExprPart(argNode, PartMode.Plain));
+        CloseParts(P("return _drSuspend(&f.__async, _ASYNC_RES(", arg, $", AsyncResult::{kind}));"));
+        SwitchTo(after);
+    }
+
+    // The single argument of a suspend intrinsic, raw-encoded for a Timeout kind
+    // (the frameless entry paths must apply the same encoding as the framed one).
+    private string IntrinsicArg(InvocationExpressionSyntax inv, string kind)
+    {
         var arg = inv.ArgumentList.Arguments.Count > 0
             ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression)
             : "0";
-        if (kind.EndsWith("Timeout")) arg = $"::Timeout::__raw_value({arg})";
-        Emit($"f.__async.cont = (contptr_t)(intptr_t){after}; f.__suspended = true;");
-        Close($"return _drSuspend(&f.__async, _ASYNC_RES({arg}, AsyncResult::{kind}));");
-        SwitchTo(after);
+        return kind.EndsWith("Timeout") ? $"::Timeout::__raw_value({arg})" : arg;
     }
 
     // A callee is "transpiled" if it is an async method defined in the source we are
@@ -1231,30 +1726,40 @@ class CppImplementationGenerator : CppCodeGenerator
                 : _typeMapper.MapType(t);
             _exprTempDecls.Add((name, cpp));
         }
-        // pass 2a renders raw names (the liveness scrape reads them); pass 2b
-        // renders the colored slot - the same discipline as framed locals
-        return _tempSlot.TryGetValue(name, out var slot) ? $"f.{slot}" : $"f.{name}";
+        // the recording pass uses raw names, the re-emit pass the colored slot -
+        // the same discipline as framed locals; callers wrap the name via Ref().
+        return _tempSlot.TryGetValue(name, out var slot) ? slot : name;
     }
 
     private static bool ExprContainsAwait(ExpressionSyntax e)
-        => e.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any();
+        => e is AwaitExpressionSyntax
+        || e.DescendantNodes(DescendInto).OfType<AwaitExpressionSyntax>().Any();
 
-    // Emit that is a no-op during the planning pass (Decompose runs in both).
-    private void EmitLive(string line) { if (!_planning) Emit(line); }
+    // Emit `tmp = rhs;` for a synthesized frame temp as a deferred line: the temp
+    // write and the rhs refs are carried structurally.
+    private void AssignLive(string tmp, List<object> rhs)
+        => EmitParts(P(new SlotPart(tmp, true), " = ", rhs, ";"));
+
+    // Top-level decomposition of a statement/condition expression.
+    private List<object> DecomposeTop(ExpressionSyntax e) => Decompose(e, awaitsFollow: false);
 
     //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
     //! rendered pure leaves). `awaitsFollow`: a later await exists in the enclosing
     //! decomposition, so an await-free operand must be hoisted to preserve its
     //! pre-suspension value and C#'s left-to-right side-effect order.
-    private string Decompose(ExpressionSyntax e, bool awaitsFollow)
+    private List<object> Decompose(ExpressionSyntax e, bool awaitsFollow)
     {
         if (!ExprContainsAwait(e))
         {
-            if (_planning) { RecordRefs(e, _curState); if (!awaitsFollow) return ""; }
-            if (!awaitsFollow) return _planning ? "" : $"({TranslateExpression(e)})";
+            // A pure subexpression stays a deferred leaf, TAC-lowered by the backend:
+            // state-local temps when its value is consumed in this state, or - when a
+            // later await means the value must survive a suspension - a computation in
+            // local temps capped by a store into the frame temp.
+            RecordRefs(e, _curState);
+            if (!awaitsFollow) return P(new ExprPart(e, PartMode.Operand));
             var t0 = NewExprTemp(e);
-            EmitLive($"{t0} = {(_planning ? "" : TranslateExpression(e))};");
-            return t0;
+            AssignLive(t0, P(new ExprPart(e, PartMode.Root)));
+            return P(new SlotPart(t0, false));
         }
 
         switch (e)
@@ -1265,31 +1770,36 @@ class CppImplementationGenerator : CppCodeGenerator
             case AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv }:
             {
                 // The final await of its consumption chain (nothing suspends between
-                // its resolution and its use) with a transpiled callee: the child has
-                // already written our waitResult on both the inline and resume paths,
-                // so the consumer reads it directly - no frame temp. (The "right
-                // operand" rule: only values live ACROSS a suspension earn a slot.)
+                // its resolution and its use) with a transpiled callee: the consumer
+                // reads the result straight from our waitResult - no frame temp. (The
+                // "right operand" rule: only values live ACROSS a suspension earn a
+                // slot.) The resume path already has the child's result in waitResult;
+                // the inline (synchronous-completion) path holds it in __r, so
+                // _discardToWaitResult makes that path copy __r into waitResult too -
+                // without it, a synchronously-completing child leaves waitResult stale.
                 // asyncOnce callees keep a temp - their inline-match waitResult value
                 // is a truthy frame pointer, not the exact result.
                 if (!awaitsFollow && !TryGetSuspendIntrinsic(inv, out _)
                     && IsTranspiledCallee(inv))
                 {
+                    _discardToWaitResult = true;
                     EmitAwaitInvocation(inv, AwaitKind.Discard, lhs: null, declLocal: null);
+                    _discardToWaitResult = false;
                     var t = _model.GetTypeInfo(e).Type;
                     var cast = t is { SpecialType: SpecialType.System_Boolean } ? "(bool)"
                         : t != null ? $"({_typeMapper.MapType(t)})" : "(intptr_t)";
-                    return $"{cast}f.__async.waitResult.u.value";
+                    return P($"{cast}f.__async.waitResult.u.value");
                 }
                 var tmp = NewExprTemp(e);
-                EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeRaw: tmp);
-                return tmp;
+                EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeTemp: tmp);
+                return P(new SlotPart(tmp, false));
             }
 
             case PrefixUnaryExpressionSyntax pre:
-                return $"{pre.OperatorToken.Text}({Decompose(pre.Operand, awaitsFollow)})";
+                return P(pre.OperatorToken.Text, "(", Decompose(pre.Operand, awaitsFollow), ")");
 
             case CastExpressionSyntax cast:
-                return $"({MapType(cast.Type)})({Decompose(cast.Expression, awaitsFollow)})";
+                return P($"({MapType(cast.Type)})(", Decompose(cast.Expression, awaitsFollow), ")");
 
             case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
                                               || bin.IsKind(SyntaxKind.LogicalOrExpression):
@@ -1298,18 +1808,19 @@ class CppImplementationGenerator : CppCodeGenerator
                 var tmp = NewExprTemp(bin);
                 int rightState = NewState(), done = NewState();
                 var l = Decompose(bin.Left, awaitsFollow: false);
-                EmitLive($"{tmp} = ({l});");
+                AssignLive(tmp, P("(", l, ")"));   // the left result is consumed here
                 // && evaluates the right side only when the left is true; || only when false
-                if (!_planning)
-                    Close(isAnd
-                        ? $"if ({tmp}) {{ __state = {rightState}; }} else {{ __state = {done}; }} continue;"
-                        : $"if ({tmp}) {{ __state = {done}; }} else {{ __state = {rightState}; }} continue;");
+                RecordEdge(rightState); RecordEdge(done);
+                // the short-circuit branches on the left result (a read of the temp)
+                CloseParts(isAnd ? CondTransParts(P(new SlotPart(tmp, false)), rightState, done)
+                    : CondTransParts(P(new SlotPart(tmp, false)), done, rightState));
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
-                EmitLive($"{tmp} = ({r});");
-                if (!_planning) Close($"__state = {done}; continue;");
+                AssignLive(tmp, P("(", r, ")"));
+                RecordEdge(done);
+                Goto(done);
                 SwitchTo(done);
-                return tmp;
+                return P(new SlotPart(tmp, false));
             }
 
             case ConditionalExpressionSyntax cond:
@@ -1317,37 +1828,52 @@ class CppImplementationGenerator : CppCodeGenerator
                 var tmp = NewExprTemp(cond);
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
                 var c = Decompose(cond.Condition, awaitsFollow: false);
-                if (!_planning)
-                    Close($"if (({c})) {{ __state = {whenTrue}; }} else {{ __state = {whenFalse}; }} continue;");
+                RecordEdge(whenTrue); RecordEdge(whenFalse);
+                CloseParts(CondTransParts(P("(", c, ")"), whenTrue, whenFalse));
                 SwitchTo(whenTrue);
-                EmitLive($"{tmp} = ({Decompose(cond.WhenTrue, awaitsFollow: false)});");
-                if (!_planning) Close($"__state = {done}; continue;");
+                AssignLive(tmp, P("(", Decompose(cond.WhenTrue, awaitsFollow: false), ")"));
+                RecordEdge(done);
+                Goto(done);
                 SwitchTo(whenFalse);
-                EmitLive($"{tmp} = ({Decompose(cond.WhenFalse, awaitsFollow: false)});");
-                if (!_planning) Close($"__state = {done}; continue;");
+                AssignLive(tmp, P("(", Decompose(cond.WhenFalse, awaitsFollow: false), ")"));
+                RecordEdge(done);
+                Goto(done);
                 SwitchTo(done);
-                return tmp;
+                return P(new SlotPart(tmp, false));
             }
 
             case BinaryExpressionSyntax bin:
             {
                 var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
                 var r = Decompose(bin.Right, awaitsFollow);
-                return $"{l} {bin.OperatorToken.Text} {r}";
+                return P(l, $" {bin.OperatorToken.Text} ", r);
             }
 
             case InvocationExpressionSyntax call:
             {
                 // a sync call with awaits among its arguments: hoist each argument
-                var parts = new List<string>();
+                if (ExprContainsAwait(call.Expression))
+                    throw new TranspileException(
+                        $"await in the callee of a call is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
+                var parts = new List<List<object>>();
                 var args = call.ArgumentList.Arguments;
                 for (int i = 0; i < args.Count; i++)
                 {
                     bool later = awaitsFollow || args.Skip(i + 1).Any(a => ExprContainsAwait(a.Expression));
                     parts.Add(Decompose(args[i].Expression, later));
                 }
-                var callee = _planning ? "" : TranslateExpression(call.Expression);
-                return $"{callee}({string.Join(", ", parts)})";
+                // The callee renders in the final state (after all argument awaits),
+                // so a receiver local/parameter must be recorded there or it escapes
+                // framing and goes out of scope.
+                RecordRefs(call.Expression, _curState);
+                var composed = P(new ExprPart(call.Expression, PartMode.Plain), "(");
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    if (i > 0) composed.Add(", ");
+                    composed.AddRange(parts[i]);
+                }
+                composed.Add(")");
+                return composed;
             }
 
             default:
@@ -1364,38 +1890,43 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
                 when asg.OperatorToken.IsKind(SyntaxKind.SimpleAssignmentExpression) || asg.OperatorToken.Text == "=":
-                if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol)
+                // A property setter is a method call, not an lvalue; an indexer maps
+                // to an assignable operator[], so it stays on the store path.
+                if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     return false;
                 {
-                    var v = Decompose(asg.Right, awaitsFollow: false);
-                    if (_planning) RecordRefs(asg.Left, _curState);
-                    EmitLive($"{(_planning ? "" : TranslateExpression(asg.Left))} = {v};");
+                    var v = DecomposeTop(asg.Right);
+                    RecordRefs(asg.Left, _curState);
+                    // The lhs's role comes from the walk: a framed identifier under a
+                    // simple `=` is the write (kill), anything else reads its parts.
+                    EmitParts(P(new ExprPart(asg.Left, PartMode.Plain), " = ", v, ";"));
                 }
                 return true;
 
             case ExpressionStatementSyntax es:
             {
-                var v = Decompose(es.Expression, awaitsFollow: false);
-                EmitLive($"{v};");
+                var v = DecomposeTop(es.Expression);
+                EmitParts(P(v, ";"));
                 return true;
             }
 
             case LocalDeclarationStatementSyntax { Declaration.Variables: [{ Initializer: { } init } vd] } ld:
             {
-                var v = Decompose(init.Value, awaitsFollow: false);
+                RejectUsingDeclaration(ld);
+                var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);
-                if (_planning) { if (sym != null) Add(sym, _curState); return true; }
-                bool framed = sym != null && _frameLocals.Contains(sym);
-                if (framed) Emit($"f.{Slot(sym!)} = {v};");
-                else Emit($"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text} = {v};");
+                if (sym != null) Add(sym, _curState);
+                var unframed = $"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text}";
+                EmitParts(sym != null
+                    ? P(new DeclPart(sym, unframed), " = ", v, ";")
+                    : P(unframed, " = ", v, ";"));
                 return true;
             }
 
             case ReturnStatementSyntax { Expression: { } re }:
             {
-                var v = Decompose(re, awaitsFollow: false);
-                if (!_planning) Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
-                _closed = true;
+                var v = DecomposeTop(re);
+                CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
                 return true;
             }
         }
@@ -1412,13 +1943,17 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitConditionBranch(ExpressionSyntax cond, int trueState, int falseState)
     {
         if (TryEmitConditionAwait(cond, trueState, falseState)) return;
+        RecordEdge(trueState); RecordEdge(falseState);
         if (ExprContainsAwait(cond))
         {
-            var c = Decompose(cond, awaitsFollow: false);
-            if (!_planning) Close($"if (({c})) {{ __state = {trueState}; }} else {{ __state = {falseState}; }} continue;");
+            var c = DecomposeTop(cond);
+            CloseParts(CondTransParts(P("(", c, ")"), trueState, falseState));
         }
-        else if (_planning) RecordRefs(cond, _curState);
-        else Close($"if ({TranslateExpression(cond)}) {{ __state = {trueState}; }} else {{ __state = {falseState}; }} continue;");
+        else
+        {
+            RecordRefs(cond, _curState);
+            CloseParts(CondTransParts(P(new ExprPart(cond, PartMode.Plain)), trueState, falseState));
+        }
     }
 
     //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the
@@ -1440,21 +1975,31 @@ class CppImplementationGenerator : CppCodeGenerator
         return true;
     }
 
-    private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal)? GetAwaitShape(StatementSyntax stmt)
+    private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string op)? GetAwaitShape(StatementSyntax stmt)
     {
         switch (stmt)
         {
             case ExpressionStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Discard, null, null);
+                return (aw, AwaitKind.Discard, null, null, "=");
 
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw } asg }:
-                return (aw, AwaitKind.Assign, asg.Left, null);
+                // An awaited value can't be stored into a target that itself awaits;
+                // let the general decomposition path handle (and reject) it.
+                if (ExprContainsAwait(asg.Left)) return null;
+                // A property setter is a method call, not an lvalue; an indexer maps
+                // to an assignable operator[], so it is allowed. Compound operators
+                // pass through as-is.
+                if (_model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
+                    throw new TranspileException(
+                        $"assigning an awaited value to a property is not supported at {stmt.GetLocation().GetLineSpan()} - store to a local first");
+                return (aw, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);
 
-            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } when vars[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw:
-                return (aw, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol);
+            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } ld when vars[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw:
+                RejectUsingDeclaration(ld);
+                return (aw, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol, "=");
 
             case ReturnStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Return, null, null);
+                return (aw, AwaitKind.Return, null, null, "=");
 
             default:
                 return null;
@@ -1481,8 +2026,17 @@ class CppImplementationGenerator : CppCodeGenerator
                 Add(ds, state);
     }
 
+    // Awaits/returns inside a nested lambda or local function belong to that body,
+    // not to the enclosing async method - the walk must stop at those boundaries.
+    private static bool DescendInto(SyntaxNode n)
+        => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+
     private static bool StatementContainsAwait(StatementSyntax stmt)
-        => stmt.DescendantNodes().OfType<AwaitExpressionSyntax>().Any();
+        => stmt.DescendantNodes(DescendInto).OfType<AwaitExpressionSyntax>().Any();
+
+    private static bool ContainsReturnStatement(StatementSyntax stmt)
+        => stmt is ReturnStatementSyntax
+        || stmt.DescendantNodes(DescendInto).OfType<ReturnStatementSyntax>().Any();
 
     private void GenerateConstructorImpl(string className, ConstructorDeclarationSyntax ctor)
     {
@@ -1490,6 +2044,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var simple = SimpleName(className);
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
 
+        BeginBody(ctor.Body);
         ResetLineDirective();
         EmitLineDirective(ctor);
         WriteLine($"{className}::{simple}({parms}){init}");
@@ -1507,6 +2062,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var ret = MapType(op.ReturnType);
         var parms = GenerateParameterList(op.ParameterList);
+        BeginBody(op.Body);
         ResetLineDirective();
         EmitLineDirective(op);
         WriteLine($"{ret} operator{op.OperatorToken.Text}({parms})");
@@ -1535,12 +2091,13 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private string? BaseClassName(SyntaxNode init)
     {
-        var cls = init.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault();
-        if (cls?.BaseList == null) return null;
-        foreach (var bt in cls.BaseList.Types)
-            if (_model.GetSymbolInfo(bt.Type).Symbol is INamedTypeSymbol { TypeKind: TypeKind.Class })
-                return MapType(bt.Type);
-        return null;
+        // Resolve the base through the constructor's SYMBOL, not its syntactic
+        // ancestor: a partial class's base clause may live in another file's half.
+        if (init.Ancestors().OfType<ConstructorDeclarationSyntax>().FirstOrDefault() is not { } ctor
+            || _model.GetDeclaredSymbol(ctor) is not IMethodSymbol m)
+            return null;
+        return m.ContainingType.BaseType is { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } bt
+            ? _typeMapper.MapType(bt) : null;
     }
 
     private void GeneratePropertyImpl(string className, PropertyDeclarationSyntax prop)
@@ -1623,16 +2180,57 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // ===== async-specific overrides of the shared code generator =====
 
-    // Inside an async body, references to framed locals go through the frame.
+    // TAC stepping temps are plain locals; in an async body they land in the current
+    // state's sink like any other instruction. A temp line carries the refs rendered
+    // into it - the framed reads it consumes are attributed to the line where they
+    // physically occur. (An await-free statement renders entirely within one state,
+    // so a plain-local temp can never cross a suspension point.)
+    protected override void WriteRaw(string line)
+    {
+        if (_stateSink != null) SinkAdd(line);
+        else base.WriteRaw(line);
+    }
+
+    // Inside an async body, references to framed locals go through the frame. Each
+    // such reference is recorded (during the analysis pass) as a read - or, when this
+    // is the target of a simple assignment, the write we record explicitly instead.
     protected override string TranslateIdentifier(IdentifierNameSyntax id)
     {
         if (_inAsync && _frameLocals.Count > 0)
         {
             var symbol = _model.GetSymbolInfo(id).Symbol;
             if (symbol != null && _frameLocals.Contains(symbol))
-                return $"f.{Slot(symbol)}";
+            {
+                var slot = Slot(symbol);
+                // The assignment target renders first; consume the one-shot suppress
+                // so a same-symbol read on the RHS still renders as a read.
+                if (SymbolEqualityComparer.Default.Equals(symbol, _suppressRead))
+                {
+                    _suppressRead = null;
+                    return Ref(slot, write: true);
+                }
+                return Ref(slot, write: false);
+            }
         }
         return base.TranslateIdentifier(id);
+    }
+
+    // A simple `x = ...` assignment to a framed local: its target is a definite write
+    // (a kill). Compound and non-identifier targets stay reads via the base path.
+    protected override string TranslateAssignment(AssignmentExpressionSyntax assign)
+    {
+        if (_recording && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken)
+            && assign.Left is IdentifierNameSyntax
+            && _model.GetSymbolInfo(assign.Left).Symbol is { } lsym
+            && _frameLocals.Contains(lsym))
+        {
+            var prev = _suppressRead;
+            _suppressRead = lsym;
+            var s = base.TranslateAssignment(assign);   // LHS render records the write
+            _suppressRead = prev;
+            return s;
+        }
+        return base.TranslateAssignment(assign);
     }
 
     // In an async body a return completes the frame via the direct-resume trampoline;
@@ -1657,9 +2255,15 @@ class CppImplementationGenerator : CppCodeGenerator
                 : "return _ASYNC_RES(0, AsyncResult::Complete);");
             return;
         }
-        WriteLine(ret.Expression != null
-            ? $"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(ret.Expression)}));"
-            : "return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+        if (ret.Expression == null)
+        {
+            WriteLine("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+            return;
+        }
+        int n0 = _tempN;
+        var v = SplitExpr(ret.Expression);   // may emit stepping temps into this state
+        if (_tempN != n0) EmitLineDirective(ret, force: true);
+        WriteLine($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
     }
 
     // break/continue that bind to a *state-lowered* loop must jump between
@@ -1668,16 +2272,16 @@ class CppImplementationGenerator : CppCodeGenerator
     // awaits is emitted as real C++, where the plain forms are correct.
     protected override void GenerateBreak(BreakStatementSyntax stmt)
     {
-        if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-            WriteLine($"{{ __state = {_loops.Peek().brk}; continue; }}");
+        if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        { RecordEdge(_loops.Peek().brk); WriteLine($"{{ {Trans(_loops.Peek().brk)} }}"); }
         else
             base.GenerateBreak(stmt);
     }
 
     protected override void GenerateContinue(ContinueStatementSyntax stmt)
     {
-        if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-            WriteLine($"{{ __state = {_loops.Peek().cont}; continue; }}");
+        if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        { RecordEdge(_loops.Peek().cont); WriteLine($"{{ {Trans(_loops.Peek().cont)} }}"); }
         else
             base.GenerateContinue(stmt);
     }
@@ -1727,7 +2331,10 @@ class CppImplementationGenerator : CppCodeGenerator
             if (declared != null && _frameLocals.Contains(declared))
             {
                 if (v.Initializer != null)
-                    WriteLine($"f.{Slot(declared)} = {TranslateExpression(v.Initializer.Value)};");
+                {
+                    var init = TranslateExpression(v.Initializer.Value);
+                    WriteLine($"{Ref(Slot(declared), write: true)} = {init};");
+                }
             }
             else
             {
@@ -1754,9 +2361,9 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 var sym = _model.GetDeclaredSymbol(v);
                 var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-                return sym != null && _frameLocals.Contains(sym)
-                    ? $"f.{Slot(sym)}{init}"
-                    : $"{type} {v.Identifier.Text}{init}";
+                if (sym != null && _frameLocals.Contains(sym))
+                    return v.Initializer != null ? $"{Ref(Slot(sym), write: true)}{init}" : $"f.{Slot(sym)}{init}";
+                return $"{type} {v.Identifier.Text}{init}";
             }));
         }
         return base.ForInit(forStmt);
@@ -1766,7 +2373,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void WriteLine(string line)
     {
         if (_stateSink != null)
-            _stateSink.Add($"{new string(' ', _indent * 4)}{line}");
+            SinkAdd($"{new string(' ', _indent * 4)}{line}");
         else
             base.WriteLine(line);
     }
@@ -1774,7 +2381,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void WriteDirective(string line)
     {
         if (_stateSink != null)
-            _stateSink.Add(line);
+            SinkAdd(line);
         else
             base.WriteDirective(line);
     }

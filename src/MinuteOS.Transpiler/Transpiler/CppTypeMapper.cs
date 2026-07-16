@@ -64,9 +64,13 @@ class CppTypeMapper
                 return $"{MapType(sig.ReturnType)} (*)({fpParams})";
 
             case INamedTypeSymbol named:
-                // The reference-semantics contract: a nullable class type (T?) is a
-                // pointer; a non-nullable class type is a by-value C++ class.
-                return named.NullableAnnotation == NullableAnnotation.Annotated && named.IsReferenceType
+                // The reference-semantics contract: a nullable user class type (T?) is
+                // a pointer; a non-nullable one is a by-value C++ class. Primitives
+                // with a fixed mapping (object -> void*, string -> Span) carry their
+                // own null representation, so the nullable annotation adds no pointer.
+                return named.NullableAnnotation == NullableAnnotation.Annotated
+                    && named.IsReferenceType
+                    && !s_specialKeywords.ContainsKey(named.SpecialType)
                     ? MapNamed(named) + "*"
                     : MapNamed(named);
 
@@ -103,7 +107,8 @@ class CppTypeMapper
 
             return name switch
             {
-                "Dictionary" => $"/* TODO: Dictionary<{string.Join(", ", args)}> */",
+                "Dictionary" => throw new TranspileException(
+                    $"Dictionary<{string.Join(", ", args)}> has no minuteOS mapping - a comment in type position would compile to broken C++"),
                 "Action" => $"Delegate<void, {string.Join(", ", args)}>",
                 "Func" => $"Delegate<{args.Last()}{(args.Length > 1 ? ", " + string.Join(", ", args.Take(args.Length - 1)) : "")}>",
                 // qualify a nested generic with its containers, like the non-generic path
@@ -166,12 +171,29 @@ class CppTypeMapper
     private static string ReplacePlaceholders(string text, string[] args)
     {
         var result = text;
-        if (args.Length > 1)
+        // TResult (Func) consumes the last type argument; TArgs is the remaining
+        // list (all args when there is no TResult, as for Action). Both must work
+        // for a single type argument - Action<int> and Func<bool> included.
+        if (result.Contains("TResult"))
         {
-            result = result.Replace("TResult", args.Last());
-            result = result.Replace("TArgs", string.Join(", ", args.Take(args.Length - 1)));
+            result = result.Replace("TResult", args.Length > 0 ? args[^1] : "void");
+            result = SubstituteTArgs(result, args.Take(args.Length - 1));
+        }
+        else if (result.Contains("TArgs"))
+        {
+            result = SubstituteTArgs(result, args);
         }
         result = System.Text.RegularExpressions.Regex.Replace(result, @"\bT\b", args[0]);
         return result;
+    }
+
+    // Replaces TArgs with the comma-joined list, dropping a preceding ", " when the
+    // list is empty so `Delegate<TResult, TArgs>` collapses to `Delegate<R>`.
+    private static string SubstituteTArgs(string text, IEnumerable<string> items)
+    {
+        var joined = string.Join(", ", items);
+        return joined.Length == 0
+            ? text.Replace(", TArgs", "").Replace("TArgs", "")
+            : text.Replace("TArgs", joined);
     }
 }

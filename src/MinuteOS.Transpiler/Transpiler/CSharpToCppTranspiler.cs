@@ -13,17 +13,29 @@ public partial class CSharpToCppTranspiler
 
     public CSharpToCppTranspiler(TranspilerOptions options)
     {
-        _options = options;
-        // the ABI-type include mappings (async_res_t/mono_t/AsyncFrame) follow the
-        // chosen async ABI header - a C#-first tree supplies its own floor
-        foreach (var key in options.TypeMap.Includes
+        // Split-state specs carry no resume entry; the default 1.x-interop runtime
+        // resumes through spec->resume unconditionally and would call through null.
+        if (options.SplitAsyncStates && options.AsyncRuntimeInclude == "kernel/async_transpiled.h")
+            throw new TranspileException(
+                "SplitAsyncStates requires a cont-resuming runtime - point AsyncRuntimeInclude "
+                + "(--async-include) at one (e.g. kernel2/async_transpiled.h); the default 1.x "
+                + "runtime resumes through spec->resume, which split mode does not emit");
+        // Options are snapshotted at construction over a PRIVATE deep copy of the
+        // TypeMap: the caller's map is never mutated (it may be shared or reused),
+        // and later mutations to the caller's options are consistently not seen.
+        var map = options.TypeMap.Clone();
+        // The ABI-type include mappings (async_res_t/mono_t/AsyncFrame) follow the
+        // chosen async ABI header - a C#-first tree supplies its own floor.
+        foreach (var key in map.Includes
                      .Where(kv => kv.Value == "kernel/async.h").Select(kv => kv.Key).ToList())
-            options.TypeMap.Includes[key] = options.AsyncAbiInclude;
+            map.Includes[key] = options.AsyncAbiInclude;
+        _options = options with { TypeMap = map };
     }
 
-    /// <summary>Single-file convenience used mainly by tests.</summary>
+    /// <summary>Single-file convenience used mainly by tests. Returns the file's own
+    /// result; whole-program units ([Init]/[Handler]) need the batch overload.</summary>
     public TranspileResult Transpile(string source, string relativePath)
-        => Transpile(new[] { new SourceFile(relativePath, source) }).Single();
+        => Transpile(new[] { new SourceFile(relativePath, source) })[0];
 
     /// <summary>
     /// Transpiles all input files as one compilation so cross-file symbols resolve.
@@ -328,7 +340,7 @@ public partial class CSharpToCppTranspiler
 
             if (!_options.HeaderOnly)
             {
-                var implGen = new CppImplementationGenerator(_options, typeMapper, model);
+                var implGen = new CppImplementationGenerator(_options, typeMapper, model) { SourceHeaders = sourceHeaders };
                 var implContent = implGen.Generate(root, baseName, headerPath);
                 if (!string.IsNullOrWhiteSpace(implContent))
                 {

@@ -147,6 +147,19 @@ public class TypeMap
         File.WriteAllText(path, yaml);
     }
 
+    /// <summary>Deep copy - for callers that need a private, mutable view. The
+    /// dictionaries and the mutable list elements are all copied, so mutating the
+    /// clone (or its entries) never reaches the original.</summary>
+    public TypeMap Clone() => new()
+    {
+        Primitives = new(Primitives),
+        Includes = new(Includes),
+        SuspendIntrinsics = new(SuspendIntrinsics),
+        Functions = new(Functions),
+        Generics = Generics.Select(g => new GenericTypeMapping { CSharp = g.CSharp, Cpp = g.Cpp, Description = g.Description }).ToList(),
+        Types = Types.Select(t => new NamedTypeMapping { CSharp = t.CSharp, Cpp = t.Cpp, CppIsSource = t.CppIsSource, Description = t.Description }).ToList(),
+    };
+
     /// <summary>Merge another type map on top of this one (override/extend)</summary>
     public void MergeFrom(TypeMap other)
     {

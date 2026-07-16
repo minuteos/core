@@ -86,7 +86,9 @@ class CppHeaderGenerator
     /// A nullable class type (T?) maps to a pointer (T*).</summary>
     private string MapType(TypeSyntax syntax)
     {
-        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true })
+        // T? on a user class is a pointer (T*); object/string carry their own null
+        // representation (void*/Span), so the annotation adds no extra pointer.
+        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None })
             return MapType(n.ElementType) + "*";
         if (syntax is RefTypeSyntax r)
             return MapType(r.Type) + "&";
@@ -209,7 +211,7 @@ class CppHeaderGenerator
         // layout-compatible subclass (the `_RTC : RTC_TypeDef` idiom, now implicit),
         // plus the accessor macro. The underscore type survives only as this emission.
         if (cls.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword))
-            && MemberMarkers.Peripheral(cls, _model) != null)
+            && MemberMarkers.Peripherals(cls, _model).Any())
         {
             GenerateExtensionPeripheral(cls);
             return;
@@ -313,9 +315,11 @@ class CppHeaderGenerator
         }
 
         // Auto-properties need a private backing field, declared here (not inline with
-        // the accessors, which may be public).
+        // the accessors, which may be public). A [CppName] stub property emits no
+        // accessors, so a backing field would be a dead layout-changing member.
         var autoProps = memberSets.SelectMany(s => s.decl.Members.OfType<PropertyDeclarationSyntax>()
-            .Where(IsAutoProperty).Select(p => (p, s.model))).ToList();
+            .Where(p => IsAutoProperty(p) && !MemberMarkers.IsNativeStub(p, s.model))
+            .Select(p => (p, s.model))).ToList();
 
         if (privateMembers.Count > 0 || autoProps.Count > 0)
         {
@@ -326,9 +330,7 @@ class CppHeaderGenerator
             foreach (var (prop, model) in autoProps)
             {
                 UseModel(model);
-                var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static " : "";
-                var init = prop.Initializer != null ? $" = {TranslateExpression(prop.Initializer.Value)}" : "";
-                WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop)}{init};");
+                EmitAutoPropBackingField(prop);
             }
             UseModel(_fileModel);
             _indent--;
@@ -511,6 +513,12 @@ class CppHeaderGenerator
         foreach (var m in str.Members)
             GenerateClassMember(m, qualifiedName);
 
+        // Auto-property accessors reference their backing field; classes declare
+        // these in the private section, a struct declares them here.
+        foreach (var prop in str.Members.OfType<PropertyDeclarationSyntax>()
+                     .Where(p => IsAutoProperty(p) && !MemberMarkers.IsNativeStub(p, _model)))
+            EmitAutoPropBackingField(prop);
+
         _indent--;
         WriteLine("};");
         _body.AppendLine();
@@ -649,9 +657,27 @@ class CppHeaderGenerator
                 GenerateEnum(nested);
                 break;
 
+            // A field-like event (`event Action Changed;`) is a delegate-typed field.
+            case EventFieldDeclarationSyntax evtField:
+                if (!MemberMarkers.IsNativeStub(evtField, _model))
+                {
+                    _includes.Add("base/Delegate.h");
+                    var evtType = MapType(evtField.Declaration.Type);
+                    foreach (var v in evtField.Declaration.Variables)
+                        WriteLine($"{evtType} {v.Identifier.Text};");
+                }
+                break;
+
             case EventDeclarationSyntax evt:
                 GenerateEvent(evt);
                 break;
+
+            // Delegate declarations, destructors, and anything else have no minuteOS
+            // lowering; fail loud rather than silently emitting nothing.
+            case DelegateDeclarationSyntax:
+            case DestructorDeclarationSyntax:
+                throw new TranspileException(
+                    $"member kind '{member.Kind()}' is not supported at {member.GetLocation().GetLineSpan()}");
         }
     }
 
@@ -709,6 +735,10 @@ class CppHeaderGenerator
             var decl = CppCodeGenerator.Declare(type, variable.Identifier.Text) + suffix;
             if (isConstexpr)
                 WriteLine($"static constexpr {decl}{init};");
+            else if (isStatic && _inGenericType)
+                // a class template gets no out-of-line definitions in the .cpp;
+                // C++17 inline keeps the definition (and initializer) in-class
+                WriteLine($"static inline {decl}{init};");
             else if (isStatic)
                 // initializer moves to the out-of-line definition in the .cpp
                 WriteLine($"static {decl};");
@@ -1102,9 +1132,11 @@ class CppHeaderGenerator
 
     private void GenerateEvent(EventDeclarationSyntax evt)
     {
-        _includes.Add("base/Delegate.h");
-        var type = MapType(evt.Type);
-        WriteLine($"Delegate<void> {evt.Identifier.Text};");
+        // A custom add/remove event needs its accessor bodies translated - there is
+        // no minuteOS lowering for that yet, so fail loud rather than dropping them.
+        throw new TranspileException(
+            $"custom add/remove event '{evt.Identifier.Text}' is not supported at {evt.GetLocation().GetLineSpan()}"
+            + " - use a field-like event (Delegate) instead");
     }
 
     private string GenerateParameterList(ParameterListSyntax paramList)
@@ -1153,15 +1185,26 @@ class CppHeaderGenerator
     private static string AutoPropBackingName(PropertyDeclarationSyntax prop)
         => $"_prop_{prop.Identifier.Text}";
 
+    // The private backing field an auto-property's accessors read/write. A static
+    // one uses `static inline` so its definition (and initializer) stays in-class -
+    // there is no out-of-line static-field sweep for property backings.
+    private void EmitAutoPropBackingField(PropertyDeclarationSyntax prop)
+    {
+        var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static inline " : "";
+        var init = prop.Initializer != null ? $" = {TranslateExpression(prop.Initializer.Value)}" : "";
+        WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop)}{init};");
+    }
+
     // The C++ name of the (single) base class of the type the initializer belongs to.
+    // Resolved through the constructor's symbol so a partial class's base clause in
+    // another file's half is still found.
     private string? BaseClassName(SyntaxNode init)
     {
-        var cls = init.Ancestors().OfType<ClassDeclarationSyntax>().FirstOrDefault();
-        if (cls?.BaseList == null) return null;
-        foreach (var bt in cls.BaseList.Types)
-            if (_model.GetSymbolInfo(bt.Type).Symbol is INamedTypeSymbol { TypeKind: TypeKind.Class })
-                return MapType(bt.Type);
-        return null;
+        if (init.Ancestors().OfType<ConstructorDeclarationSyntax>().FirstOrDefault() is not { } ctor
+            || _model.GetDeclaredSymbol(ctor) is not IMethodSymbol m)
+            return null;
+        return m.ContainingType.BaseType is { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } bt
+            ? _typeMapper.MapType(bt) : null;
     }
 
     // All expression translation delegates to the shared renderer - the header used

@@ -28,6 +28,7 @@ class CppCodeGenerator
     // original C# source. Consecutive duplicates are suppressed.
     protected readonly bool _lineDirectives;
     private (string file, int line) _lastDirective;
+    protected int _tempN;   // TAC plain-local temp counter, reset per body
 
     public CppCodeGenerator(CppTypeMapper typeMapper, SemanticModel model, bool lineDirectives = true)
     {
@@ -36,14 +37,17 @@ class CppCodeGenerator
         _lineDirectives = lineDirectives;
     }
 
-    /// <summary>Emits a #line directive pointing at the C# node's source position.</summary>
-    protected void EmitLineDirective(SyntaxNode node)
+    /// <summary>Emits a #line directive pointing at the C# node's source position.
+    /// Consecutive duplicates are suppressed unless <paramref name="force"/> is set -
+    /// debug-line splitting puts several primitives on one C# line, and the compiler
+    /// auto-increments the line per physical line, so each primitive must re-assert it.</summary>
+    protected void EmitLineDirective(SyntaxNode node, bool force = false)
     {
         if (!_lineDirectives) return;
         var span = node.GetLocation().GetLineSpan();
         if (span.Path is not { Length: > 0 } file) return;
         var line = span.StartLinePosition.Line + 1;
-        if ((file, line) == _lastDirective) return;
+        if (!force && (file, line) == _lastDirective) return;
         _lastDirective = (file, line);
         WriteDirective($"#line {line} \"{file.Replace("\\", "/")}\"");
     }
@@ -96,6 +100,7 @@ class CppCodeGenerator
         _sb.Clear();
         _indent = indent;
         ResetLineDirective();
+        BeginBody(statements.FirstOrDefault()?.Parent);
         foreach (var s in statements)
             GenerateStatement(s);
         return _sb.ToString();
@@ -114,7 +119,9 @@ class CppCodeGenerator
     /// A nullable class type (T?) maps to a pointer (T*).</summary>
     protected string MapType(TypeSyntax syntax)
     {
-        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true })
+        // T? on a user class is a pointer (T*); object/string carry their own null
+        // representation (void*/Span), so the annotation adds no extra pointer.
+        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None })
             return MapType(n.ElementType) + "*";
         if (syntax is RefTypeSyntax r)
             return MapType(r.Type) + "&";
@@ -143,8 +150,17 @@ class CppCodeGenerator
                 break;
 
             case ExpressionStatementSyntax expr:
-                WriteLine($"{TranslateExpression(expr.Expression)};");
+            {
+                // The statement's assignment RHS / call arguments lower to TAC temps;
+                // re-assert the statement's #line afterwards (each temp carried its own).
+                int n0 = _tempN;
+                _stmtSplit = true;
+                var s = TranslateExpression(expr.Expression);
+                _stmtSplit = false;
+                if (_tempN != n0) EmitLineDirective(expr, force: true);
+                WriteLine($"{s};");
                 break;
+            }
 
             case LocalDeclarationStatementSyntax local:
                 GenerateLocalDeclaration(local);
@@ -161,17 +177,20 @@ class CppCodeGenerator
                 break;
 
             case WhileStatementSyntax whileStmt:
+                NoteBackedge();
                 WriteLine($"while ({TranslateExpression(whileStmt.Condition)})");
                 GenerateEmbeddedStatement(whileStmt.Statement);
                 break;
 
             case DoStatementSyntax doStmt:
+                NoteBackedge();
                 WriteLine("do");
                 GenerateEmbeddedStatement(doStmt.Statement);
                 WriteLine($"while ({TranslateExpression(doStmt.Condition)});");
                 break;
 
             case ForStatementSyntax forStmt:
+                NoteBackedge();
                 var forCond = forStmt.Condition != null ? TranslateExpression(forStmt.Condition) : "";
                 var forInc = string.Join(", ", forStmt.Incrementors.Select(TranslateExpression));
                 WriteLine($"for ({ForInit(forStmt)}; {forCond}; {forInc})");
@@ -179,6 +198,7 @@ class CppCodeGenerator
                 break;
 
             case ForEachStatementSyntax forEach:
+                NoteBackedge();
                 WriteLine($"for (auto {forEach.Identifier.Text} : {TranslateExpression(forEach.Expression)})");
                 GenerateEmbeddedStatement(forEach.Statement);
                 break;
@@ -222,8 +242,16 @@ class CppCodeGenerator
                         }
                     }
                     _indent++;
+                    _condDepth++;   // only the matched section runs
+                    // No splitting here: a temp declaration would be crossed by
+                    // the later case labels, and braces would break C#'s shared
+                    // declaration space across sections.
+                    var noSplit = _noSplit;
+                    _noSplit = true;
                     foreach (var s in section.Statements)
                         GenerateStatement(s);
+                    _noSplit = noSplit;
+                    _condDepth--;
                     _indent--;
                 }
                 _indent--;
@@ -231,19 +259,23 @@ class CppCodeGenerator
                 break;
 
             case LabeledStatementSyntax labeled:
+                NoteBackedge();
                 WriteLine($"{labeled.Identifier.Text}:;");
                 GenerateStatement(labeled.Statement);
                 break;
 
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoCaseStatement):
+                NoteBackedge();
                 WriteLine($"goto {CaseLabelName(TranslateExpression(g.Expression!))};");
                 break;
 
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoDefaultStatement):
+                NoteBackedge();
                 WriteLine("goto __case_default;");
                 break;
 
             case GotoStatementSyntax g:
+                NoteBackedge();
                 WriteLine($"goto {TranslateExpression(g.Expression!)};");
                 break;
 
@@ -283,19 +315,8 @@ class CppCodeGenerator
                 break;
 
             case UsingStatementSyntax usingStmt:
-                WriteComment("using - resource will be stack-allocated");
-                if (usingStmt.Declaration != null)
-                {
-                    var utype = MapType(usingStmt.Declaration.Type);
-                    foreach (var v in usingStmt.Declaration.Variables)
-                    {
-                        var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-                        WriteLine($"{utype} {v.Identifier.Text}{init};");
-                    }
-                }
-                if (usingStmt.Statement != null)
-                    GenerateEmbeddedStatement(usingStmt.Statement);
-                break;
+                throw new TranspileException(
+                    $"`using` is not supported at {usingStmt.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
 
             default:
                 // Silently commenting a statement out produces code that compiles
@@ -305,8 +326,18 @@ class CppCodeGenerator
         }
     }
 
+    // The body of a conditional/loop statement may not execute; the async lowering
+    // reads this depth so a frame write emitted here is not treated as a definite
+    // kill (which would truncate liveness and let coloring clobber a live value).
+    protected int _condDepth;
+
+    // Called when an await-free loop or goto/label is emitted; the async lowering
+    // overrides it to flag the current state as containing an intra-state backedge.
+    protected virtual void NoteBackedge() { }
+
     protected void GenerateEmbeddedStatement(StatementSyntax stmt)
     {
+        _condDepth++;
         if (stmt is BlockSyntax block)
         {
             WriteLine("{");
@@ -317,16 +348,28 @@ class CppCodeGenerator
         }
         else
         {
+            // A split statement is several statements - a single-statement position
+            // (unbraced if/else/loop body) must brace them or only the first temp
+            // would bind to the condition.
+            WriteLine("{");
             _indent++;
             GenerateStatement(stmt);
             _indent--;
+            WriteLine("}");
         }
+        _condDepth--;
     }
 
     // Hooks the async lowering overrides; the base behavior is ordinary C++.
 
     protected virtual void GenerateReturn(ReturnStatementSyntax ret)
-        => WriteLine(ret.Expression != null ? $"return {TranslateExpression(ret.Expression)};" : "return;");
+    {
+        if (ret.Expression == null) { WriteLine("return;"); return; }
+        int n0 = _tempN;
+        var rhs = SplitExpr(ret.Expression);   // may emit debug primitives + their #lines
+        if (_tempN != n0) EmitLineDirective(ret, force: true);
+        WriteLine($"return {rhs};");
+    }
 
     protected virtual void GenerateBreak(BreakStatementSyntax stmt) => WriteLine("break;");
     protected virtual void GenerateContinue(ContinueStatementSyntax stmt) => WriteLine("continue;");
@@ -347,8 +390,18 @@ class CppCodeGenerator
         return null;
     }
 
+    // The dialect has no dispose semantics, so a `using` declaration would silently
+    // leak; reject it everywhere a local declaration is lowered.
+    protected static void RejectUsingDeclaration(LocalDeclarationStatementSyntax local)
+    {
+        if (local.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
+            throw new TranspileException(
+                $"`using` declarations are not supported at {local.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
+    }
+
     protected virtual void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
     {
+        RejectUsingDeclaration(local);
         var type = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
         foreach (var v in local.Declaration.Variables)
         {
@@ -361,8 +414,10 @@ class CppCodeGenerator
                 WriteLine($"{MapType(saArr.ElementType)} {v.Identifier.Text}[{size}];");
                 continue;
             }
-            var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-            WriteLine($"{Declare(type, v.Identifier.Text)}{init};");
+            int n0 = _tempN;
+            var rhs = v.Initializer != null ? SplitExpr(v.Initializer.Value) : null;   // may emit debug primitives
+            if (_tempN != n0) EmitLineDirective(v, force: true);
+            WriteLine($"{Declare(type, v.Identifier.Text)}{(rhs != null ? $" = {rhs}" : "")};");
         }
     }
 
@@ -378,17 +433,140 @@ class CppCodeGenerator
 
     // ===== expressions =====
 
+    // TAC lowering of an expression: split into one-primitive-per-statement plain-local
+    // temps (`auto&& __tN = ...;`), left-deep so evaluation order and value match the
+    // folded form - the optimizer folds them straight back (verified -Os-identical).
+    // Only pure, order-neutral node kinds split; anything with control flow or side
+    // effects (calls, &&/||/??, ?:, ++/--, assignments) stays an opaque leaf emitted folded.
+    // Returns a safe-to-embed atom: a temp name, or a leaf rendering - parenthesized
+    // only in operand position (a root atom lands in an assignment/argument/return
+    // slot, where parens would be pure churn against the folded form).
+    protected string SplitExpr(ExpressionSyntax e) => SplitExpr(e, operand: false);
+
+    /// <summary>Operand-position TAC lowering: the returned atom re-embeds into a
+    /// parent operator, so an opaque leaf is parenthesized unless primary. Used by the
+    /// async decomposition for its pure sub-lowerings.</summary>
+    protected string SplitOperand(ExpressionSyntax e) => SplitExpr(e, operand: true);
+
+    private string SplitExpr(ExpressionSyntax e, bool operand)
+    {
+        if (_noSplit) return Wrap(e, TranslateExpression(e), operand);
+        // A compile-time-constant subexpression has no runtime step to observe, and
+        // splitting it only perturbs the backend - fold it whole.
+        if (_model.GetConstantValue(e).HasValue) return Wrap(e, TranslateExpression(e), operand);
+        switch (e)
+        {
+            case ParenthesizedExpressionSyntax p:
+                return SplitExpr(p.Expression, operand);
+            case BinaryExpressionSyntax b when IsSplittableBinary(b):
+            {
+                var l = SplitExpr(b.Left, operand: true);
+                var r = SplitExpr(b.Right, operand: true);
+                return EmitTemp(b, $"{l} {b.OperatorToken.Text} {r}");
+            }
+            case PrefixUnaryExpressionSyntax u when u.Kind() is SyntaxKind.UnaryMinusExpression
+                    or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
+                    or SyntaxKind.LogicalNotExpression:
+                return EmitTemp(u, $"{u.OperatorToken.Text}{SplitExpr(u.Operand, operand: true)}");
+            case CastExpressionSyntax c:
+                return EmitTemp(c, $"({MapType(c.Type)}){SplitExpr(c.Expression, operand: true)}");
+            default:
+            {
+                // Opaque leaf: fold it. Statement-level splitting propagates only into an
+                // invocation (its arguments may split - SplitExpr is statement-level by
+                // contract); any other leaf renders with splitting off, so a lambda body
+                // can never have computation hoisted out to statement scope.
+                var save = _stmtSplit;
+                _stmtSplit = e is InvocationExpressionSyntax;
+                var r0 = TranslateExpression(e);
+                _stmtSplit = save;
+                return Wrap(e, r0, operand);
+            }
+        }
+    }
+
+    // In operand position, parenthesize unless the expression is primary, so
+    // re-embedding in a parent operator can't change precedence.
+    private static string Wrap(ExpressionSyntax e, string rendered, bool operand)
+        => !operand || e is IdentifierNameSyntax or LiteralExpressionSyntax
+            or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax
+            or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
+            or ThisExpressionSyntax or ParenthesizedExpressionSyntax
+            ? rendered : $"({rendered})";
+
+    // Statement-level splitting is active for the expression being rendered: set around
+    // an expression-statement's root render, consumed by TranslateAssignment (simple-`=`
+    // RHS) and TranslateArguments (by-value args), and switched off wherever rendering
+    // descends into a context that must stay folded (lambda bodies, callees, register
+    // RMWs, unsafe intrinsics).
+    protected bool _stmtSplit;
+
+    // Splitting introduces declarations, which C++ forbids jumping over: inside a
+    // switch section (case labels cross them; braces would break C#'s shared section
+    // scope) and in any body containing a plain goto/label, splitting is suppressed.
+    protected bool _noSplit;
+
+    // Marks the start of a member body for the TAC lowering: temp numbering restarts
+    // and jump-carrying bodies suppress splitting entirely.
+    protected void BeginBody(SyntaxNode? body)
+    {
+        _tempN = 0;
+        _noSplit = body != null && body.DescendantNodes().Any(n =>
+            (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
+    }
+
+    // Binaries that evaluate both sides unconditionally, so splitting preserves order and
+    // value. &&, ||, ?? short-circuit and ?: is conditional - those stay folded.
+    private static bool IsSplittableBinary(BinaryExpressionSyntax b)
+        => b.Kind() is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression
+            or SyntaxKind.MultiplyExpression or SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression
+            or SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or SyntaxKind.ExclusiveOrExpression
+            or SyntaxKind.LeftShiftExpression or SyntaxKind.RightShiftExpression
+            or SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression
+            or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression
+            or SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression;
+
+    private string EmitTemp(ExpressionSyntax node, string rhs)
+    {
+        // auto&& binds to the (lifetime-extended) result without copying or decaying it -
+        // for a user-defined operator returning a class type, plain `auto` would add a
+        // copy the folded form never made. The temp only feeds arithmetic or an
+        // assignment, so its becoming a named lvalue can't change overload resolution.
+        var name = $"__t{_tempN++}";
+        // Re-assert the sub-expression's line (the compiler auto-increments per physical
+        // line, so several primitives from one C# line would otherwise drift), then
+        // indent so the first token sits at the sub-expression's C# column: GCC records
+        // that physical column into the DWARF line table, so a debugger steps to the
+        // exact C# line:column. Whitespace + #line are invisible to codegen (-Os unchanged).
+        EmitLineDirective(node, force: true);
+        int col = node.GetLocation().GetLineSpan().StartLinePosition.Character;
+        WriteRaw($"{new string(' ', col)}auto&& {name} = {rhs};");
+        return name;
+    }
+
+    // Emits a line verbatim (no structural indent) - used for TAC primitives whose
+    // leading whitespace encodes the C# source column. The async lowering redirects
+    // this into the current state's sink.
+    protected virtual void WriteRaw(string line) => _sb.AppendLine(line);
+
     protected string TranslateExpression(ExpressionSyntax expr)
     {
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
+            // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick.
+            // `is`/`as` are RTTI type tests with no minuteOS equivalent - fail loud.
+            BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression)
+                => $"({TranslateExpression(coalesce.Left)} ? {TranslateExpression(coalesce.Left)} : {TranslateExpression(coalesce.Right)})",
+            BinaryExpressionSyntax typeTest when typeTest.IsKind(SyntaxKind.IsExpression) || typeTest.IsKind(SyntaxKind.AsExpression)
+                => throw new TranspileException(
+                    $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI"),
             BinaryExpressionSyntax bin => $"{TranslateExpression(bin.Left)} {bin.OperatorToken.Text} {TranslateExpression(bin.Right)}",
-            PrefixUnaryExpressionSyntax pre => $"{pre.OperatorToken.Text}{TranslateExpression(pre.Operand)}",
+            PrefixUnaryExpressionSyntax pre => $"{RejectRegisterFieldMutation(pre.Operand, pre.OperatorToken)}{pre.OperatorToken.Text}{TranslateExpression(pre.Operand)}",
             // the null-suppression operator is a C#-side annotation only
             PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression)
                 => TranslateExpression(post.Operand),
-            PostfixUnaryExpressionSyntax post => $"{TranslateExpression(post.Operand)}{post.OperatorToken.Text}",
+            PostfixUnaryExpressionSyntax post => $"{RejectRegisterFieldMutation(post.Operand, post.OperatorToken)}{TranslateExpression(post.Operand)}{post.OperatorToken.Text}",
             ParenthesizedExpressionSyntax paren => $"({TranslateExpression(paren.Expression)})",
             MemberAccessExpressionSyntax access => TranslateMemberAccess(access),
             InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
@@ -398,6 +576,9 @@ class CppCodeGenerator
             ImplicitObjectCreationExpressionSyntax ioc
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(ioc).Type) is string pfx
                 => ComposeRegisterInit(ioc.Initializer, pfx).Values is { Length: > 0 } v ? v : "0",
+            ImplicitObjectCreationExpressionSyntax { Initializer: not null } ioc
+                => throw new TranspileException(
+                    $"Object initializer at {ioc.GetLocation().GetLineSpan()} is not supported - assign the members after construction"),
             // `new()`: value-init for no args, else a constructor call on the target type
             ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
                 ? "{}"
@@ -427,25 +608,53 @@ class CppCodeGenerator
             ArrayCreationExpressionSyntax ac when ac.Initializer != null => TranslateExpression(ac.Initializer),
             ImplicitArrayCreationExpressionSyntax iac => TranslateExpression(iac.Initializer),
             CollectionExpressionSyntax coll => $"{{ {string.Join(", ", coll.Elements.OfType<ExpressionElementSyntax>().Select(e => TranslateExpression(e.Expression)))} }}",
+            GenericNameSyntax gn => TranslateGenericName(gn),
             BaseExpressionSyntax => "/* base */",
             LambdaExpressionSyntax lambda => TranslateLambda(lambda),
-            _ => $"/* {expr} */",
+            // A commented-out expression can still parse as valid C++ (e.g. an
+            // invocation target becomes a parenthesized value) - fail loud instead.
+            _ => throw new TranspileException(
+                $"Unsupported expression '{expr.Kind()}' at {expr.GetLocation().GetLineSpan()}"),
         };
+    }
+
+    // An explicitly-instantiated generic reference (Log<int>): the identifier rules
+    // apply (free-function/static and split-state __self qualification), with the
+    // mapped template arguments appended.
+    protected string TranslateGenericName(GenericNameSyntax gn)
+    {
+        var sym = _model.GetSymbolInfo(gn).Symbol;
+        var targs = $"<{string.Join(", ", gn.TypeArgumentList.Arguments.Select(MapType))}>";
+        var name = MemberMarkers.CppName(sym) is string cpp ? cpp : gn.Identifier.Text;
+        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+            return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{name}{targs}";
+        if (_asyncSelf != null && sym is { IsStatic: false } and IMethodSymbol)
+            return $"{_asyncSelf}->{name}{targs}";
+        return $"{name}{targs}";
     }
 
     protected string TranslateLambda(LambdaExpressionSyntax lambda)
     {
+        // The body runs at call time, not statement time - splitting must never
+        // hoist a computation out of it (captured values may change in between).
+        var save = _stmtSplit;
+        _stmtSplit = false;
         // A lambda parameter without a declared type must become `auto x` - C++
         // rejects a bare identifier as a parameter.
         string Param(ParameterSyntax p) => p.Type != null ? $"{MapType(p.Type)} {p.Identifier.Text}" : $"auto {p.Identifier.Text}";
-        return lambda switch
+        // [&] covers locals, this, and the split-state __self alike; a hard-coded
+        // [this] fails in free functions and never captures locals.
+        var result = lambda switch
         {
             SimpleLambdaExpressionSyntax simple =>
-                $"[this]({Param(simple.Parameter)}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
+                $"[&]({Param(simple.Parameter)}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
-                $"[this]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
-            _ => $"/* lambda */",
+                $"[&]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+            _ => throw new TranspileException(
+                $"Only expression-bodied lambdas are supported at {lambda.GetLocation().GetLineSpan()}"),
         };
+        _stmtSplit = save;
+        return result;
     }
 
     protected string TranslateLiteral(LiteralExpressionSyntax lit)
@@ -462,10 +671,17 @@ class CppCodeGenerator
     }
 
     // C# long/ulong are always 64-bit; C++ long is 32-bit on the MCU targets,
-    // so an L suffix must become LL.
+    // so an L suffix must become LL. C# digit separators (_) are not valid C++,
+    // and the d/m real suffixes have no C++ spelling.
     private static string TranslateNumericLiteral(SyntaxToken token)
     {
-        var text = token.Text;
+        var text = token.Text.Replace("_", "");   // 1_000 / 0b1111_0000 -> C++ has no separators
+        // C#-only real suffixes: decimal has no C++ type; double is the default, so
+        // its suffix is simply dropped (an `f` float suffix is valid C++, kept).
+        if (text.EndsWith("m", StringComparison.OrdinalIgnoreCase))
+            throw new TranspileException($"decimal literal '{token.Text}' has no C++ equivalent");
+        if (text.EndsWith("d", StringComparison.OrdinalIgnoreCase) && !text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            text = text[..^1];
         if (text.EndsWith("UL", StringComparison.OrdinalIgnoreCase)
             && !text.EndsWith("LU", StringComparison.OrdinalIgnoreCase))
             return text[..^2] + "ULL";
@@ -521,11 +737,11 @@ class CppCodeGenerator
                     _ => null,
                 });
 
-            // return: the enclosing method's declared return type
+            // return: the enclosing member's declared return type (a method, a
+            // property/indexer accessor, or a local function - not the outer method).
             case ReturnStatementSyntax:
             case ArrowExpressionClauseSyntax:
-                return t.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault()
-                    ?.ReturnType is NullableTypeSyntax;
+                return EnclosingReturnType(t) is NullableTypeSyntax;
 
             // initializer: the declared type of the local
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
@@ -534,6 +750,23 @@ class CppCodeGenerator
             default:
                 return false;
         }
+    }
+
+    // The declared return type of the member a node returns from: a method, a
+    // property/indexer accessor (the property's type), or a local function. Stops at
+    // lambda boundaries (their return type is inferred, so pointer-ness is unknown).
+    private static TypeSyntax? EnclosingReturnType(SyntaxNode n)
+    {
+        foreach (var a in n.Ancestors())
+            switch (a)
+            {
+                case AnonymousFunctionExpressionSyntax: return null;
+                case LocalFunctionStatementSyntax lf: return lf.ReturnType;
+                case MethodDeclarationSyntax m: return m.ReturnType;
+                case PropertyDeclarationSyntax p: return p.Type;
+                case IndexerDeclarationSyntax ix: return ix.Type;
+            }
+        return null;
     }
 
     // A field emitted as a C-style array (`T x[]`): an array-typed field with an
@@ -568,18 +801,24 @@ class CppCodeGenerator
         // A C# property maps to a C++ getter method, so a read is a call.
         var call = sym is IPropertySymbol ? "()" : "";
         // In a free friend operator, a bare static-member reference needs its type.
-        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
             return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{id.Identifier.Text}{call}";
         // Split-state async body: implicit-this member access goes through __self.
-        if (_asyncSelf != null && sym is { IsStatic: false } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+        if (_asyncSelf != null && sym is { IsStatic: false } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
             return $"{_asyncSelf}->{id.Identifier.Text}{call}";
         return $"{id.Identifier.Text}{call}";
     }
 
     // C# property writes/compound-assignments become setter/getter calls; everything
     // else is a plain C++ assignment.
-    private string TranslateAssignment(AssignmentExpressionSyntax assign)
+    protected virtual string TranslateAssignment(AssignmentExpressionSyntax assign)
     {
+        // Statement-level splitting applies to a simple-`=` RHS only, and is
+        // consumed here so nothing nested (LHS, register operands) splits: a register
+        // RMW is volatile and must stay a single folded MODMASK.
+        var split = _stmtSplit && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken);
+        _stmtSplit = false;
+
         // Register-field write (X.R.F = v): one MODMASK over the field's Pos/Msk.
         // Compound ops are rejected - they would hide a second volatile read; the
         // whole-register `reg = reg with { ... }` form makes the RMW explicit.
@@ -612,14 +851,31 @@ class CppCodeGenerator
             && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
         {
             var target = PropertyTarget(assign.Left);
-            var rhs = TranslateExpression(assign.Right);
+            var rhs = split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
                 return $"{target}({rhs})";
             // e.g. Prop += x  ->  Prop(Prop() <op> x)
             var op = assign.OperatorToken.Text.TrimEnd('=');
             return $"{target}({target}() {op} {rhs})";
         }
-        return $"{TranslateExpression(assign.Left)} {assign.OperatorToken.Text} {TranslateExpression(assign.Right)}";
+        // The LHS must render before the RHS: the async lowering's write-suppression
+        // is consumed by the LHS identifier render (see TranslateIdentifier).
+        return $"{TranslateExpression(assign.Left)} {assign.OperatorToken.Text} "
+            + (split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right));
+    }
+
+    // ++/-- on a register field would translate through the masked-read path to an
+    // increment of an rvalue; the register RMW must be explicit (reg = reg with {...}).
+    // Returns "" for anything else (so it composes into the operator rendering).
+    private string RejectRegisterFieldMutation(ExpressionSyntax operand, SyntaxToken op)
+    {
+        if ((op.IsKind(SyntaxKind.PlusPlusToken) || op.IsKind(SyntaxKind.MinusMinusToken))
+            && operand is MemberAccessExpressionSyntax ma
+            && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(ma.Expression).Type) is not null)
+            throw new TranspileException(
+                $"'{op.Text}' on register field '{ma.Name}' at {operand.GetLocation().GetLineSpan()}"
+                + " - RMW the whole register explicitly: reg = reg with { ... }");
+        return "";
     }
 
     // The setter/getter reference for a property, without the call parentheses.
@@ -720,9 +976,13 @@ class CppCodeGenerator
         var call = _model.GetSymbolInfo(access).Symbol is IPropertySymbol ? "()" : "";
 
         // base.Member is a qualified access on the base class (property read keeps
-        // its getter parentheses).
+        // its getter parentheses); a split-state body reaches the object via __self.
         if (access.Expression is BaseExpressionSyntax)
-            return $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{right}{call}";
+        {
+            var qualified = $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{right}{call}";
+            return _asyncSelf != null && symbol is { IsStatic: false }
+                ? $"{_asyncSelf}->{qualified}" : qualified;
+        }
 
         var left = TranslateExpression(access.Expression);
 
@@ -746,9 +1006,23 @@ class CppCodeGenerator
     /// carries pointers as nint in async signatures).</summary>
     protected IEnumerable<string> TranslateArguments(InvocationExpressionSyntax invocation)
     {
+        // Captured eagerly: the Select is lazy and the ambient flag may have been
+        // switched (e.g. around the callee render) by the time the args materialize.
+        // Only a by-value argument may split - ref/out needs the original lvalue.
+        // Only calls into transpiled source split: a native-mapped callee ([CppName],
+        // config-mapped, or from a reference assembly) may be a MACRO, which can
+        // stringize its argument or (ASSERT in release) not evaluate it at all -
+        // hoisting the argument would change behavior.
+        var split = _stmtSplit
+            && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee0
+            && callee0.DeclaringSyntaxReferences.Length > 0
+            && MemberMarkers.CppName(callee0) == null
+            && MemberMarkers.CppName(callee0.ContainingType) == null
+            && MappedFunction(invocation) == null;
         return invocation.ArgumentList.Arguments.Select((a, i) =>
         {
-            var text = TranslateExpression(a.Expression);
+            var text = split && a.RefKindKeyword.IsKind(SyntaxKind.None)
+                ? SplitExpr(a.Expression) : TranslateExpression(a.Expression);
             if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
                 && i < callee.Parameters.Length
                 && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
@@ -760,13 +1034,23 @@ class CppCodeGenerator
 
     protected string TranslateInvocation(InvocationExpressionSyntax invocation)
     {
+        // nameof(x) is a compile-time constant string, not a call.
+        if (invocation.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" }
+            && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
+            return $"\"{nm}\"";
         var args = TranslateArguments(invocation);
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)
             return $"{fn}({string.Join(", ", args)})";
-        if (TranslateUnsafeIntrinsic(invocation) is string unsafeExpr)
-            return unsafeExpr;
+        // The unsafe intrinsics and the callee render with splitting off - they build
+        // their own sub-renders (method groups, punning casts, possibly lambdas) that
+        // must not hoist temps to statement scope.
+        var save = _stmtSplit;
+        _stmtSplit = false;
+        var unsafeExpr = TranslateUnsafeIntrinsic(invocation);
+        if (unsafeExpr != null) { _stmtSplit = save; return unsafeExpr; }
         var expr = TranslateExpression(invocation.Expression);
+        _stmtSplit = save;
         return $"{expr}({string.Join(", ", args)})";
     }
 
@@ -844,6 +1128,11 @@ class CppCodeGenerator
         // An explicit register-view creation composes like the target-typed form.
         if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
             return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
+        // No C++ equivalent in expression position - dropping the member
+        // assignments would compile and run with default-valued members.
+        if (creation.Initializer != null)
+            throw new TranspileException(
+                $"Object initializer at {creation.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
         var type = MapType(creation.Type);
         var args = creation.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
         return $"{type}({string.Join(", ", args)})";
