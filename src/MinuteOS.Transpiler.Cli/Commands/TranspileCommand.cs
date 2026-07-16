@@ -39,9 +39,6 @@ class TranspileCommand
     [Option("--split-async-states", Description = "Emit each async state as its own function (cont = state fnptr; needs a cont-resuming runtime)")]
     public bool SplitAsyncStates { get; set; }
 
-    [Option("--debug-lines", Description = "Split compound expressions into one-per-statement locals so a debugger can step partial evaluation (sync bodies; -Os output unchanged)")]
-    public bool DebugLines { get; set; }
-
     public TranspileCommand(ILogger<TranspileCommand> logger)
     {
         _logger = logger;
@@ -103,7 +100,6 @@ class TranspileCommand
             TypeMap = typeMap,
             ReferencePaths = references,
             SplitAsyncStates = SplitAsyncStates,
-            DebugLines = DebugLines,
         };
         // the async-runtime include defaults live on the options type
         if (AsyncInclude != null) options.AsyncRuntimeInclude = AsyncInclude;

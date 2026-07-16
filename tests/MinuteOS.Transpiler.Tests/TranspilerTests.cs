@@ -7,14 +7,13 @@ public class TranspilerTests
     private readonly CSharpToCppTranspiler _transpiler = new(new TranspilerOptions());
 
     [Fact]
-    public void Transpile_DebugLines_SplitsCompoundExpressionButNotShortCircuit()
+    public void Transpile_Tac_SplitsCompoundExpressionButNotShortCircuit()
     {
-        // --debug-lines breaks a compound expression into one-primitive-per-statement
-        // plain-local temps (left-deep) so a debugger can step partial evaluation; the
-        // optimizer folds them back (verified -Os-behaviorally-identical). Short-circuit
-        // operators must NOT be split - that would evaluate the right side unconditionally.
-        var debug = new CSharpToCppTranspiler(new TranspilerOptions { DebugLines = true });
-        var result = debug.Transpile("""
+        // Expressions lower to TAC: one-primitive-per-statement plain-local temps
+        // (left-deep, matching evaluation order), which the optimizer folds back
+        // (verified -Os-behaviorally-identical). Short-circuit operators must NOT be
+        // split - that would evaluate the right side unconditionally.
+        var result = _transpiler.Transpile("""
             public class W
             {
                 static int Arith(int a, int b, int c) { int x = a * b + c; return x; }
@@ -23,29 +22,21 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // arithmetic split into left-deep temps; auto&& holds the result without copying
-        Assert.Contains("auto&& __d0 = a * b;", cpp);
-        Assert.Contains("auto&& __d1 = __d0 + c;", cpp);
-        Assert.Contains("int x = __d1;", cpp);
-        // short-circuit stays folded (parenthesized as an opaque leaf) - not split
-        Assert.Contains("bool y = (a && b);", cpp);
-        Assert.DoesNotMatch(@"auto&& __d\d+ = a;", cpp);
-
-        // Default (flag off) emits the folded form with no debug temps.
-        var plain = _transpiler.Transpile("""
-            public class W { static int Arith(int a, int b, int c) { int x = a * b + c; return x; } }
-            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("int x = a * b + c;", plain);
-        Assert.DoesNotContain("__d0", plain);
+        Assert.Contains("auto&& __t0 = a * b;", cpp);
+        Assert.Contains("auto&& __t1 = __t0 + c;", cpp);
+        Assert.Contains("int x = __t1;", cpp);
+        // short-circuit stays folded (an opaque root, rendered exactly as before) - not split
+        Assert.Contains("bool y = a && b;", cpp);
+        Assert.DoesNotMatch(@"auto&& __t\d+ = a;", cpp);
     }
 
     [Fact]
-    public void Transpile_DebugLines_SplitsStatementsButNeverLoopConditionsOrLambdas()
+    public void Transpile_Tac_SplitsStatementsButNeverLoopConditionsOrLambdas()
     {
         // Statement-level splitting: assignment RHS and by-value call arguments become
         // stepping temps. It must never hoist out of a loop condition (re-evaluated
         // per iteration), a lambda body (runs at call time), or a ref argument.
-        var debug = new CSharpToCppTranspiler(new TranspilerOptions { DebugLines = true });
-        var result = debug.Transpile("""
+        var result = _transpiler.Transpile("""
             public class W
             {
                 int x;
@@ -65,25 +56,24 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // assignment RHS and call args split
-        Assert.Matches(@"x = __d\d+;", cpp);
-        Assert.Matches(@"Sink\(__d\d+, __d\d+\);", cpp);
+        Assert.Matches(@"x = __t\d+;", cpp);
+        Assert.Matches(@"Sink\(__t\d+, __t\d+\);", cpp);
         // ref argument keeps the lvalue; the value argument splits
-        Assert.Matches(@"Take\(r, __d\d+\);", cpp);
+        Assert.Matches(@"Take\(r, __t\d+\);", cpp);
         // nothing hoists out of the lambda body or the while condition
         Assert.Contains("return Sink(a * b, b);", cpp);
         Assert.Contains("while (a * b > x)", cpp);
     }
 
     [Fact]
-    public void Transpile_DebugLines_BracesSingleStatementPositions_AndSkipsJumpScopes()
+    public void Transpile_Tac_BracesSingleStatementPositions_AndSkipsJumpScopes()
     {
         // A split statement is several statements: an unbraced if body must gain braces
         // (or only the first temp binds to the condition). Splitting is suppressed where
         // C++ forbids jumping over a declaration: switch sections (case labels would
         // cross the temp; braces would break C#'s shared section scope) and native-mapped
         // callees (a macro like release-ASSERT may not evaluate its argument at all).
-        var debug = new CSharpToCppTranspiler(new TranspilerOptions { DebugLines = true });
-        var result = debug.Transpile("""
+        var result = _transpiler.Transpile("""
             public class W
             {
                 int x;
@@ -101,7 +91,7 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // the unbraced if body is braced around temp + assignment
         Assert.Matches(@"if \(a > b\)\s*\{", cpp);
-        Assert.Matches(@"auto&& __d0 = a \* b;", cpp);
+        Assert.Matches(@"auto&& __t0 = a \* b;", cpp);
         // inside the switch section: folded, no temp declaration to cross
         var switchPart = cpp[cpp.IndexOf("switch (a)")..];
         Assert.DoesNotContain("auto&&", switchPart);
@@ -613,7 +603,8 @@ public class TranspilerTests
         Assert.Contains("struct __frame_P_Seq { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; P* __self; int _a_x_y; };", cpp);
         Assert.Contains("__f->_a_x_y = a;", cpp);               // 'a' seeded into the shared slot
         Assert.Contains("f._a_x_y = __r.u.value;", cpp);        // 'x'/'y' reuse it
-        Assert.Contains("(intptr_t)(f._a_x_y + 2)", cpp);       // return reads 'y' from it
+        Assert.Contains("auto&& __t0 = f._a_x_y + 2;", cpp);    // return reads 'y' from it (TAC temp)
+        Assert.Contains("(intptr_t)(__t0)", cpp);
     }
 
     [Fact]
@@ -835,7 +826,8 @@ public class TranspilerTests
         Assert.Contains("friend bool operator<(Timeout a, Timeout b);", header);
         Assert.DoesNotContain("operator< {", header);
         Assert.Contains("bool operator<(Timeout a, Timeout b)", cpp);
-        Assert.Contains("return a.value < b.value;", cpp);
+        Assert.Contains("auto&& __t0 = a.value < b.value;", cpp);
+        Assert.Contains("return __t0;", cpp);
     }
 
     [Fact]
@@ -1212,7 +1204,8 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // A friend operator is a free function, so a bare static-member reference is
         // qualified with its type (member lookup does not apply there).
-        Assert.Contains("return kernel::Timeout::Raw(a) == kernel::Timeout::Raw(b);", cpp);
+        Assert.Contains("auto&& __t0 = kernel::Timeout::Raw(a) == kernel::Timeout::Raw(b);", cpp);
+        Assert.Contains("return __t0;", cpp);
     }
 
     [Fact]
@@ -1263,7 +1256,8 @@ public class TranspilerTests
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // Reads become getter calls; writes become setter calls; static property too.
-        Assert.Contains("Level(Level() + Base());", cpp);   // Level = Level + Base
+        Assert.Contains("auto&& __t0 = Level() + Base();", cpp);   // Level = Level + Base (TAC temp)
+        Assert.Contains("Level(__t0);", cpp);
         Assert.Contains("Level(Level() + 1);", cpp);        // Level += 1
         Assert.Contains("unsigned x = Level();", cpp);      // read in a local init
     }

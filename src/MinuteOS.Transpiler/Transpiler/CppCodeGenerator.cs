@@ -28,15 +28,13 @@ class CppCodeGenerator
     // original C# source. Consecutive duplicates are suppressed.
     protected readonly bool _lineDirectives;
     private (string file, int line) _lastDirective;
-    protected readonly bool _debugLines;
-    protected int _debugTempN;   // debug-line plain-local temp counter, reset per body
+    protected int _tempN;   // TAC plain-local temp counter, reset per body
 
-    public CppCodeGenerator(CppTypeMapper typeMapper, SemanticModel model, bool lineDirectives = true, bool debugLines = false)
+    public CppCodeGenerator(CppTypeMapper typeMapper, SemanticModel model, bool lineDirectives = true)
     {
         _typeMapper = typeMapper;
         _model = model;
         _lineDirectives = lineDirectives;
-        _debugLines = debugLines;
     }
 
     /// <summary>Emits a #line directive pointing at the C# node's source position.
@@ -102,7 +100,7 @@ class CppCodeGenerator
         _sb.Clear();
         _indent = indent;
         ResetLineDirective();
-        BeginDebugBody(statements.FirstOrDefault()?.Parent);
+        BeginBody(statements.FirstOrDefault()?.Parent);
         foreach (var s in statements)
             GenerateStatement(s);
         return _sb.ToString();
@@ -153,14 +151,13 @@ class CppCodeGenerator
 
             case ExpressionStatementSyntax expr:
             {
-                // Debug-lines: allow the statement's assignment RHS / call arguments to
-                // split into stepping temps; re-assert the statement's #line afterwards
-                // (each temp carried its own).
-                int n0 = _debugTempN;
-                _stmtSplit = _debugLines;
+                // The statement's assignment RHS / call arguments lower to TAC temps;
+                // re-assert the statement's #line afterwards (each temp carried its own).
+                int n0 = _tempN;
+                _stmtSplit = true;
                 var s = TranslateExpression(expr.Expression);
                 _stmtSplit = false;
-                if (_debugTempN != n0) EmitLineDirective(expr, force: true);
+                if (_tempN != n0) EmitLineDirective(expr, force: true);
                 WriteLine($"{s};");
                 break;
             }
@@ -246,7 +243,7 @@ class CppCodeGenerator
                     }
                     _indent++;
                     _condDepth++;   // only the matched section runs
-                    // No debug splitting here: a temp declaration would be crossed by
+                    // No splitting here: a temp declaration would be crossed by
                     // the later case labels, and braces would break C#'s shared
                     // declaration space across sections.
                     var noSplit = _noSplit;
@@ -349,7 +346,7 @@ class CppCodeGenerator
             _indent--;
             WriteLine("}");
         }
-        else if (_debugLines)
+        else
         {
             // A split statement is several statements - a single-statement position
             // (unbraced if/else/loop body) must brace them or only the first temp
@@ -360,12 +357,6 @@ class CppCodeGenerator
             _indent--;
             WriteLine("}");
         }
-        else
-        {
-            _indent++;
-            GenerateStatement(stmt);
-            _indent--;
-        }
         _condDepth--;
     }
 
@@ -374,9 +365,9 @@ class CppCodeGenerator
     protected virtual void GenerateReturn(ReturnStatementSyntax ret)
     {
         if (ret.Expression == null) { WriteLine("return;"); return; }
-        int n0 = _debugTempN;
+        int n0 = _tempN;
         var rhs = SplitExpr(ret.Expression);   // may emit debug primitives + their #lines
-        if (_debugTempN != n0) EmitLineDirective(ret, force: true);
+        if (_tempN != n0) EmitLineDirective(ret, force: true);
         WriteLine($"return {rhs};");
     }
 
@@ -423,9 +414,9 @@ class CppCodeGenerator
                 WriteLine($"{MapType(saArr.ElementType)} {v.Identifier.Text}[{size}];");
                 continue;
             }
-            int n0 = _debugTempN;
+            int n0 = _tempN;
             var rhs = v.Initializer != null ? SplitExpr(v.Initializer.Value) : null;   // may emit debug primitives
-            if (_debugTempN != n0) EmitLineDirective(v, force: true);
+            if (_tempN != n0) EmitLineDirective(v, force: true);
             WriteLine($"{Declare(type, v.Identifier.Text)}{(rhs != null ? $" = {rhs}" : "")};");
         }
     }
@@ -442,34 +433,38 @@ class CppCodeGenerator
 
     // ===== expressions =====
 
-    // Debug-lines emission: split a compound expression into one-primitive-per-statement
-    // plain-local temps (`auto __dN = ...;`), left-deep so evaluation order and value match
-    // the folded form - the optimizer folds them straight back (verified -Os-identical).
-    // Only pure, order-neutral node kinds are split; anything with control flow or side
+    // TAC lowering of an expression: split into one-primitive-per-statement plain-local
+    // temps (`auto&& __tN = ...;`), left-deep so evaluation order and value match the
+    // folded form - the optimizer folds them straight back (verified -Os-identical).
+    // Only pure, order-neutral node kinds split; anything with control flow or side
     // effects (calls, &&/||/??, ?:, ++/--, assignments) stays an opaque leaf emitted folded.
-    // Returns a safe-to-embed atom: a temp name, or a (parenthesized) leaf rendering.
-    protected virtual string SplitExpr(ExpressionSyntax e)
+    // Returns a safe-to-embed atom: a temp name, or a leaf rendering - parenthesized
+    // only in operand position (a root atom lands in an assignment/argument/return
+    // slot, where parens would be pure churn against the folded form).
+    protected string SplitExpr(ExpressionSyntax e) => SplitExpr(e, operand: false);
+
+    private string SplitExpr(ExpressionSyntax e, bool operand)
     {
-        if (!_debugLines || _noSplit) return TranslateExpression(e);
+        if (_noSplit) return TranslateExpression(e);
         // A compile-time-constant subexpression has no runtime step to observe, and
         // splitting it only perturbs the backend - fold it whole.
         if (_model.GetConstantValue(e).HasValue) return TranslateExpression(e);
         switch (e)
         {
             case ParenthesizedExpressionSyntax p:
-                return SplitExpr(p.Expression);
+                return SplitExpr(p.Expression, operand);
             case BinaryExpressionSyntax b when IsSplittableBinary(b):
             {
-                var l = SplitExpr(b.Left);
-                var r = SplitExpr(b.Right);
-                return DebugTemp(b, $"{l} {b.OperatorToken.Text} {r}");
+                var l = SplitExpr(b.Left, operand: true);
+                var r = SplitExpr(b.Right, operand: true);
+                return EmitTemp(b, $"{l} {b.OperatorToken.Text} {r}");
             }
             case PrefixUnaryExpressionSyntax u when u.Kind() is SyntaxKind.UnaryMinusExpression
                     or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
                     or SyntaxKind.LogicalNotExpression:
-                return DebugTemp(u, $"{u.OperatorToken.Text}{SplitExpr(u.Operand)}");
+                return EmitTemp(u, $"{u.OperatorToken.Text}{SplitExpr(u.Operand, operand: true)}");
             case CastExpressionSyntax c:
-                return DebugTemp(c, $"({MapType(c.Type)}){SplitExpr(c.Expression)}");
+                return EmitTemp(c, $"({MapType(c.Type)}){SplitExpr(c.Expression, operand: true)}");
             default:
             {
                 // Opaque leaf: fold it. Statement-level splitting propagates only into an
@@ -480,20 +475,22 @@ class CppCodeGenerator
                 _stmtSplit = e is InvocationExpressionSyntax;
                 var r0 = TranslateExpression(e);
                 _stmtSplit = save;
-                // Parenthesize unless it is a primary expression, so re-embedding in a
-                // parent operator can't change precedence.
-                return e is IdentifierNameSyntax or LiteralExpressionSyntax or MemberAccessExpressionSyntax
-                    or ElementAccessExpressionSyntax or InvocationExpressionSyntax or ThisExpressionSyntax
+                // In operand position, parenthesize unless it is a primary expression,
+                // so re-embedding in a parent operator can't change precedence.
+                return !operand || e is IdentifierNameSyntax or LiteralExpressionSyntax
+                    or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax
+                    or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
+                    or ThisExpressionSyntax
                     ? r0 : $"({r0})";
             }
         }
     }
 
-    // Statement-level debug splitting is active for the expression being rendered:
-    // set around an expression-statement's root render, consumed by TranslateAssignment
-    // (simple-`=` RHS) and TranslateArguments (by-value args), and switched off wherever
-    // rendering descends into a context that must stay folded (lambda bodies, callees,
-    // register RMWs, unsafe intrinsics).
+    // Statement-level splitting is active for the expression being rendered: set around
+    // an expression-statement's root render, consumed by TranslateAssignment (simple-`=`
+    // RHS) and TranslateArguments (by-value args), and switched off wherever rendering
+    // descends into a context that must stay folded (lambda bodies, callees, register
+    // RMWs, unsafe intrinsics).
     protected bool _stmtSplit;
 
     // Splitting introduces declarations, which C++ forbids jumping over: inside a
@@ -501,12 +498,12 @@ class CppCodeGenerator
     // scope) and in any body containing a plain goto/label, splitting is suppressed.
     protected bool _noSplit;
 
-    // Marks the start of a member body for debug splitting: temp numbering restarts
+    // Marks the start of a member body for the TAC lowering: temp numbering restarts
     // and jump-carrying bodies suppress splitting entirely.
-    protected void BeginDebugBody(SyntaxNode? body)
+    protected void BeginBody(SyntaxNode? body)
     {
-        _debugTempN = 0;
-        _noSplit = _debugLines && body != null && body.DescendantNodes().Any(n =>
+        _tempN = 0;
+        _noSplit = body != null && body.DescendantNodes().Any(n =>
             (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
     }
 
@@ -521,13 +518,13 @@ class CppCodeGenerator
             or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression
             or SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression;
 
-    private string DebugTemp(ExpressionSyntax node, string rhs)
+    private string EmitTemp(ExpressionSyntax node, string rhs)
     {
         // auto&& binds to the (lifetime-extended) result without copying or decaying it -
         // for a user-defined operator returning a class type, plain `auto` would add a
         // copy the folded form never made. The temp only feeds arithmetic or an
         // assignment, so its becoming a named lvalue can't change overload resolution.
-        var name = $"__d{_debugTempN++}";
+        var name = $"__t{_tempN++}";
         // Re-assert the sub-expression's line (the compiler auto-increments per physical
         // line, so several primitives from one C# line would otherwise drift), then
         // indent so the first token sits at the sub-expression's C# column: GCC records
@@ -539,9 +536,9 @@ class CppCodeGenerator
         return name;
     }
 
-    // Emits a line verbatim (no structural indent) - used for debug-line primitives
-    // whose leading whitespace encodes the C# source column. Debug-lines is sync-only,
-    // so this always targets the main body buffer.
+    // Emits a line verbatim (no structural indent) - used for TAC primitives whose
+    // leading whitespace encodes the C# source column. The async lowering redirects
+    // this into the current state's sink.
     protected virtual void WriteRaw(string line) => _sb.AppendLine(line);
 
     protected string TranslateExpression(ExpressionSyntax expr)
@@ -630,7 +627,7 @@ class CppCodeGenerator
 
     protected string TranslateLambda(LambdaExpressionSyntax lambda)
     {
-        // The body runs at call time, not statement time - debug splitting must never
+        // The body runs at call time, not statement time - splitting must never
         // hoist a computation out of it (captured values may change in between).
         var save = _stmtSplit;
         _stmtSplit = false;
@@ -808,7 +805,7 @@ class CppCodeGenerator
     // else is a plain C++ assignment.
     protected virtual string TranslateAssignment(AssignmentExpressionSyntax assign)
     {
-        // Statement-level debug splitting applies to a simple-`=` RHS only, and is
+        // Statement-level splitting applies to a simple-`=` RHS only, and is
         // consumed here so nothing nested (LHS, register operands) splits: a register
         // RMW is volatile and must stay a single folded MODMASK.
         var split = _stmtSplit && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken);

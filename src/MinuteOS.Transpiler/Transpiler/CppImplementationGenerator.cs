@@ -61,7 +61,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly SortedSet<string> _extraIncludes = new();
 
     public CppImplementationGenerator(TranspilerOptions options, CppTypeMapper typeMapper, SemanticModel model)
-        : base(typeMapper, model, options.LineDirectives, options.DebugLines)
+        : base(typeMapper, model, options.LineDirectives)
     {
         _options = options;
     }
@@ -325,7 +325,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // [Operator("op")] escape hatch: a free friend operator, not a Class::method.
         if (MemberMarkers.OperatorToken(method, _model) is string op)
         {
-            BeginDebugBody(method.Body);
+            BeginBody(method.Body);
             ResetLineDirective();
             EmitLineDirective(method);
             WriteLine($"{MapType(method.ReturnType)} operator{op}({GenerateParameterList(method.ParameterList)})");
@@ -351,7 +351,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnType = packedWords is int ? ret : null;
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;
-        BeginDebugBody(method.Body);
+        BeginBody(method.Body);
         ResetLineDirective();
         EmitLineDirective(method);
         WriteLine($"{MemberMarkers.Placement(method, _model)}{retDecl} {className}::{name}({parms}){constSuffix}");
@@ -895,6 +895,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _succ = new();
         _pendingRefs.Clear();
         _backedgeStates.Clear();
+        BeginBody(method.Body);   // per pass, so 2a and 2b emit identical temp names
         _condDepth = 0;
         _loops.Clear();
         _exprTempDecls.Clear();
@@ -1873,7 +1874,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var simple = SimpleName(className);
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
 
-        BeginDebugBody(ctor.Body);
+        BeginBody(ctor.Body);
         ResetLineDirective();
         EmitLineDirective(ctor);
         WriteLine($"{className}::{simple}({parms}){init}");
@@ -1891,7 +1892,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var ret = MapType(op.ReturnType);
         var parms = GenerateParameterList(op.ParameterList);
-        BeginDebugBody(op.Body);
+        BeginBody(op.Body);
         ResetLineDirective();
         EmitLineDirective(op);
         WriteLine($"{ret} operator{op.OperatorToken.Text}({parms})");
@@ -2009,11 +2010,19 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // ===== async-specific overrides of the shared code generator =====
 
-    // Debug-line splitting emits plain-local temps. Inside an async body those would be
-    // frame slots (memory traffic that defeats the -Os fold-back), so async stays folded;
-    // sync methods split normally.
-    protected override string SplitExpr(ExpressionSyntax e)
-        => _inAsync ? TranslateExpression(e) : base.SplitExpr(e);
+    // TAC stepping temps are plain locals; in an async body they land in the
+    // current state's sink. An await-free statement renders entirely within one state,
+    // so a temp can never cross a suspension point (await-bearing statements go through
+    // the decomposition and never reach SplitExpr). The temp line carries no refs and -
+    // like a #line directive - does not drain the pending ones: the statement's framed
+    // refs land grouped on its final line exactly as in folded mode, so the liveness
+    // input and therefore the frame-slot coloring are identical with and without
+    // 
+    protected override void WriteRaw(string line)
+    {
+        if (_stateSink != null) _stateSink.Add(new Instr(line, Array.Empty<FrameRef>()));
+        else base.WriteRaw(line);
+    }
 
     // Inside an async body, references to framed locals go through the frame. Each
     // such reference is recorded (during the analysis pass) as a read - or, when this
@@ -2081,9 +2090,15 @@ class CppImplementationGenerator : CppCodeGenerator
                 : "return _ASYNC_RES(0, AsyncResult::Complete);");
             return;
         }
-        WriteLine(ret.Expression != null
-            ? $"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(ret.Expression)}));"
-            : "return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+        if (ret.Expression == null)
+        {
+            WriteLine("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+            return;
+        }
+        int n0 = _tempN;
+        var v = SplitExpr(ret.Expression);   // may emit stepping temps into this state
+        if (_tempN != n0) EmitLineDirective(ret, force: true);
+        WriteLine($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
     }
 
     // break/continue that bind to a *state-lowered* loop must jump between
