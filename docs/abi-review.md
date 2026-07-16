@@ -38,6 +38,26 @@ their verdicts:
    liveness analysis must guarantee no frame slot is read before it is
    written.
 
+4. ~~**Wait state → TCB.**~~ **DONE.** The whole task waits for external
+   stimuli, not the single frame — so the wait subscription (watched word,
+   mask/expect, mode bits, raw timeout) is stashed straight into the current
+   TCB by wait preparation (`_drPrepareWait*` → `Kernel::_StashWait`), instead
+   of staging through frame fields the scheduler copied out and cleared one
+   step later. The frame union keeps only `{children, callee}` and
+   `waitResult` (the await result delivery channel, read by emitted code);
+   `_abiWaitPtr`/`_abiWaitTimeout`/`_abiClearWaitPtr` are gone, and the
+   scheduler's capture path no longer decodes type bits or fixes up
+   byte-signal alignment — both happen at prepare time.
+
+   The agreed end state beyond this (feeds items 2/3): retire `AsyncSpec`
+   entirely — `start`/`exit`/`frameSize` are dead 1.x shape compat, `resume`
+   is switch-mode-only, `pool` is statically known at every call site once
+   pools are transpiler-managed, and the root sentinel can be an address
+   comparison against the TCB's root frame. `AsyncFrame` then dissolves into
+   transpiler-laid-out frame slots (the union is just hand-done slot
+   coloring), leaving the TCB — already authored in C# — as the only
+   kernel-visible activation type.
+
 ## Settled (by design, documented here so they don't get re-litigated)
 
 - **`mono_t` is uint32, enforced.** At the canonical 32768 Hz RTC-crystal

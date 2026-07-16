@@ -65,8 +65,10 @@ public unsafe class TCB
     public AsyncFrame? retArg;
     public bool retSet;
 
-    // wait bookkeeping (1.x Task::wait)
+    // wait bookkeeping (1.x Task::wait): the whole subscription lives here -
+    // the task waits for the stimulus, not the frame (stashed by _drPrepareWait*)
     public uint until;                             // non-zero deadline (mono)
+    public uint waitTimeout;                       // raw Timeout value, converted at capture
     public bool invert;
     public bool acquire;
     public nuint mask;
@@ -82,9 +84,6 @@ public static unsafe class Kernel
     [CppName("_ASYNC_RES_VALUE")] static nint ResValue(AsyncRes r) => 0;
     [CppName("_ASYNC_RES")] static AsyncRes Res(nint value, AsyncResult type) => default;
     [CppName("_abiSetWaitResult")] static void SetWaitResult(AsyncFrame? f, nint value, AsyncResult type) { }
-    [CppName("_abiWaitTimeout")] static uint WaitTimeoutOf(AsyncFrame? f) => 0;
-    [CppName("_abiWaitPtr")] static nuint* WaitPtrOf(AsyncFrame? f) => null;
-    [CppName("_abiClearWaitPtr")] static void ClearWaitPtr(AsyncFrame? f) { }
     [CppName("&_abiRootSpec")] static AsyncSpec? RootSpec => null;
     [CppName("_abiCont")] static delegate*<AsyncFrame?, AsyncRes> ContOf(AsyncFrame? f) => null;
     [CppName("MemPoolGet<TCB>")] static MemPool? TaskPool() => null;
@@ -125,11 +124,17 @@ public static unsafe class Kernel
         else { t.fn = parent.spec.resume != null ? parent.spec.resume : ContOf(parent); t.arg = parent; }
     }
 
-    //! Stashes the wait mask/expect for the task (1.x _prepare_wait side effect).
-    [Inline] public static void _StashWait(nuint mask, nuint expect)
+    //! Stashes the whole wait subscription on the current task (1.x staged the
+    //! word/timeout through the frame and decoded the mode bits at capture).
+    [Inline] public static void _StashWait(nuint* ptr, nuint mask, nuint expect, uint timeout, bool invert, bool acquire)
     {
-        current.mask = mask;
-        current.expect = expect;
+        var t = current;
+        t.ptr = ptr;
+        t.mask = mask;
+        t.expect = expect;
+        t.waitTimeout = timeout;
+        t.invert = invert;
+        t.acquire = acquire;
     }
 
     // ---- spawn (1.x _DrSpawn/DirectTask) ----
@@ -258,23 +263,11 @@ public static unsafe class Kernel
                 }
                 else if (type >= AsyncResult.Wait && type <= AsyncResult._WaitEnd)
                 {
-                    // wait for a value to change; mask/expect were stashed by _prepare_wait
-                            var f = Ptr.Cast<AsyncFrame>((void*)value);
-                    task.ptr = WaitPtrOf(f);
-                    nint tv = (nint)type;
-                    if ((tv & 0x4) != 0)
-                    {
-                        // signal (byte) wait: watch the whole word, mask the byte
-                        task.expect = 0;
-                        nint align = (nint)task.ptr & (nint)(sizeof(nuint) - 1);
-                        task.ptr = (nuint*)((nint)task.ptr & ~(nint)(sizeof(nuint) - 1));
-                        task.mask = (nuint)0xFF << (int)(align << 3);
-                    }
-                    task.invert = (tv & 0x1) != 0;
-                    task.acquire = (tv & 0x2) != 0;
-                    task.frame = f;
+                    // the subscription is already in the TCB (_drPrepareWait*);
+                    // the frame is kept only for result delivery on wake
+                    task.frame = Ptr.Cast<AsyncFrame>((void*)value);
 
-                    uint rawTimeout = WaitTimeoutOf(f);
+                    uint rawTimeout = task.waitTimeout;
                     if (rawTimeout == 0) task.until = 0;                // infinite
                     else
                     {
@@ -284,7 +277,6 @@ public static unsafe class Kernel
                         if ((int)(until - t) < 0) until = t;
                         task.until = until == 0 ? 1u : until;
                     }
-                    ClearWaitPtr(f);
 
                     var movedW = task;
                     task = task.next;

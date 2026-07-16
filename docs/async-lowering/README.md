@@ -27,8 +27,10 @@ From `kernel/async.h` + `kernel/async.cpp` + `Scheduler.cpp`:
   means done (value = result); sleep/delay/wait types suspend; `type < 0` is an
   exception.
 - Every frame **must begin with the `AsyncFrame` header** — the
-  `{children,callee}`/`{waitTimeout,waitPtr}`/`waitResult` union, then `cont`,
-  then `spec`. The scheduler indexes those offsets directly.
+  `{children,callee}`/`waitResult` union, then `cont`, then `spec`. The
+  scheduler indexes those offsets directly. (The wait *request* — watched
+  word, mask, timeout — is not frame state: it is stashed straight into the
+  TCB at prepare time; the frame only receives `waitResult` on wake.)
 - `_async_prolog(pCallee, spec)` returns `{frame, cont}`: if `*pCallee` is null it
   allocates from `spec->pool` (first call); otherwise it returns the existing
   frame (resume). `_async_epilog(res, pCallee)` frees the frame and nulls

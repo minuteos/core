@@ -131,7 +131,9 @@ struct AsyncSpec
     async_res_t (*resume)(AsyncFrame* frame);   //!< direct-resume entry; NULL marks a re-walk boundary
 };
 
-//! Header of every async frame (1.x layout, verbatim)
+//! Header of every async frame (1.x layout minus the wait staging: the wait
+//! subscription belongs to the TASK and is stashed straight into the TCB -
+//! the frame only receives the result on wake, through waitResult).
 struct AsyncFrame
 {
     union
@@ -141,18 +143,10 @@ struct AsyncFrame
             uintptr_t children;
             AsyncFrame* callee;
         };
-        struct
-        {
-            mono_t waitTimeout;     //!< raw Timeout value for the wait
-            uintptr_t* waitPtr;     //!< word being monitored
-        };
         __async_res_t waitResult;
     };
     contptr_t cont;
     const AsyncSpec* spec;
-
-    async_res_t _prepare_wait(AsyncResult type, uintptr_t mask, uintptr_t expect);
-    async_res_t _prepare_wait(AsyncResult type);
 };
 
 //! The state continuation stored in cont by the split-state emission.
@@ -163,13 +157,6 @@ ALWAYS_INLINE async_state_fn _abiCont(AsyncFrame* f) { return (async_state_fn)f-
 //! The C# kernel writes wait results through this (no union-member syntax in C#).
 ALWAYS_INLINE void _abiSetWaitResult(AsyncFrame* f, intptr_t value, AsyncResult type)
     { f->waitResult.u = { value, type }; }
-
-//! Reads the raw wait timeout (union member) for the C# kernel.
-ALWAYS_INLINE mono_t _abiWaitTimeout(AsyncFrame* f) { return f->waitTimeout; }
-//! Reads the wait pointer (union member) for the C# kernel.
-ALWAYS_INLINE uintptr_t* _abiWaitPtr(AsyncFrame* f) { return f->waitPtr; }
-//! Clears the wait pointer after the scheduler captured it (1.x does the same).
-ALWAYS_INLINE void _abiClearWaitPtr(AsyncFrame* f) { f->waitPtr = NULL; }
 
 //! A synthetic root spec: resume == NULL marks the re-walk boundary that
 //! completion hands back to via the task's captured return resume.

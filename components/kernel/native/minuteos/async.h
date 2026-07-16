@@ -64,77 +64,64 @@ inline NO_INLINE async_res_t _drComplete(AsyncFrame* self, AsyncFrame* parent, b
     return _ASYNC_RES(intptr_t(parent), AsyncResult::Continue);
 }
 
-// --- wait preparation (1.x kernel/async.h, mask stash forwarded to C#) -------
+// --- wait preparation ---------------------------------------------------------
+// The wait subscription (watched word, mask/expect, mode bits, raw timeout)
+// belongs to the TASK - the whole task waits for the stimulus, not the single
+// frame - so a non-immediate wait stashes it straight into the current TCB
+// (Kernel::_StashWait). The frame only receives the result on wake.
 
-inline NO_INLINE async_res_t AsyncFrame::_prepare_wait(AsyncResult type)
-{
-    bool match = !(*(uint8_t*)waitPtr);
-    if (match != (type && AsyncResult::_WaitInvertedMask))
-    {
-        waitResult.u = { intptr_t(this), AsyncResult::Complete };
-        return waitResult.p;
-    }
-    return _ASYNC_RES(intptr_t(this), type);
-}
-
-inline NO_INLINE async_res_t AsyncFrame::_prepare_wait(AsyncResult type, uintptr_t mask, uintptr_t expect)
+inline NO_INLINE async_res_t _drPrepareWait(AsyncFrame* f, AsyncResult type, uintptr_t* ptr, uintptr_t mask, uintptr_t expect, mono_t timeout)
 {
     expect &= mask;
-    bool match = (*waitPtr & mask) == expect;
+    bool match = (*ptr & mask) == expect;
     if (match != (type && AsyncResult::_WaitInvertedMask))
     {
         if (type && AsyncResult::_WaitAcquireMask)
-            *waitPtr ^= mask;
-        waitResult.u = { intptr_t(this), AsyncResult::Complete };
-        return waitResult.p;
+            *ptr ^= mask;
+        f->waitResult.u = { intptr_t(f), AsyncResult::Complete };
+        return f->waitResult.p;
     }
-    Kernel::_StashWait(mask, expect);
-    return _ASYNC_RES(intptr_t(this), type);
+    Kernel::_StashWait(ptr, mask, expect, timeout,
+        type && AsyncResult::_WaitInvertedMask, type && AsyncResult::_WaitAcquireMask);
+    return _ASYNC_RES(intptr_t(f), type);
 }
 
-// --- the awaitable mask/signal family (1.x kernel/async.h, verbatim) ---------
+//! Signal (byte) wait: subscribes the containing word with the byte's mask
+//! (this alignment fixup used to live in the scheduler's capture path).
+inline NO_INLINE async_res_t _drPrepareWaitSignal(AsyncFrame* f, AsyncResult type, uintptr_t* sig, mono_t timeout)
+{
+    bool match = !*(uint8_t*)sig;
+    if (match != (type && AsyncResult::_WaitInvertedMask))
+    {
+        f->waitResult.u = { intptr_t(f), AsyncResult::Complete };
+        return f->waitResult.p;
+    }
+    uintptr_t addr = (uintptr_t)sig;
+    Kernel::_StashWait((uintptr_t*)(addr & ~(sizeof(uintptr_t) - 1)),
+        uintptr_t(0xFF) << ((addr & (sizeof(uintptr_t) - 1)) << 3), 0, timeout,
+        type && AsyncResult::_WaitInvertedMask, false);
+    return _ASYNC_RES(intptr_t(f), type);
+}
+
+// --- the awaitable mask/signal family (1.x kernel/async.h signatures) --------
 
 template<typename TReg, typename TMask, typename TExpect> ALWAYS_INLINE async_res_t WaitMask(AsyncFrame& f, TReg& reg, TMask mask, TExpect expect, Timeout timeout = {})
-{
-    f.waitPtr = (uintptr_t*)&reg;
-    f.waitTimeout = Timeout::__raw_value(timeout);
-    return f._prepare_wait(AsyncResult::Wait, uintptr_t(mask), uintptr_t(expect));
-}
+    { return _drPrepareWait(&f, AsyncResult::Wait, (uintptr_t*)&reg, uintptr_t(mask), uintptr_t(expect), Timeout::__raw_value(timeout)); }
 
 template<typename TReg, typename TMask, typename TExpect> ALWAYS_INLINE async_res_t WaitMaskNot(AsyncFrame& f, TReg& reg, TMask mask, TExpect expect, Timeout timeout = {})
-{
-    f.waitPtr = (uintptr_t*)&reg;
-    f.waitTimeout = Timeout::__raw_value(timeout);
-    return f._prepare_wait(AsyncResult::WaitInverted, uintptr_t(mask), uintptr_t(expect));
-}
+    { return _drPrepareWait(&f, AsyncResult::WaitInverted, (uintptr_t*)&reg, uintptr_t(mask), uintptr_t(expect), Timeout::__raw_value(timeout)); }
 
 template<typename TReg, typename TMask> ALWAYS_INLINE async_res_t AcquireMask(AsyncFrame& f, TReg& reg, TMask mask, Timeout timeout = {})
-{
-    f.waitPtr = (uintptr_t*)&reg;
-    f.waitTimeout = Timeout::__raw_value(timeout);
-    return f._prepare_wait(AsyncResult::WaitAcquire, uintptr_t(mask), 0);
-}
+    { return _drPrepareWait(&f, AsyncResult::WaitAcquire, (uintptr_t*)&reg, uintptr_t(mask), 0, Timeout::__raw_value(timeout)); }
 
 template<typename TReg, typename TMask> ALWAYS_INLINE async_res_t AcquireMaskZero(AsyncFrame& f, TReg& reg, TMask mask, Timeout timeout = {})
-{
-    f.waitPtr = (uintptr_t*)&reg;
-    f.waitTimeout = Timeout::__raw_value(timeout);
-    return f._prepare_wait(AsyncResult::WaitAcquire, uintptr_t(mask), uintptr_t(mask));
-}
+    { return _drPrepareWait(&f, AsyncResult::WaitAcquire, (uintptr_t*)&reg, uintptr_t(mask), uintptr_t(mask), Timeout::__raw_value(timeout)); }
 
 template<typename TSig> ALWAYS_INLINE async_res_t WaitSignal(AsyncFrame& f, TSig& signal, Timeout timeout = {})
-{
-    f.waitPtr = (uintptr_t*)&signal;
-    f.waitTimeout = Timeout::__raw_value(timeout);
-    return f._prepare_wait(AsyncResult::WaitSignal);
-}
+    { return _drPrepareWaitSignal(&f, AsyncResult::WaitSignal, (uintptr_t*)&signal, Timeout::__raw_value(timeout)); }
 
 template<typename TSig> ALWAYS_INLINE async_res_t WaitSignalOff(AsyncFrame& f, TSig& signal, Timeout timeout = {})
-{
-    f.waitPtr = (uintptr_t*)&signal;
-    f.waitTimeout = Timeout::__raw_value(timeout);
-    return f._prepare_wait(AsyncResult::WaitInvertedSignal);
-}
+    { return _drPrepareWaitSignal(&f, AsyncResult::WaitInvertedSignal, (uintptr_t*)&signal, Timeout::__raw_value(timeout)); }
 
 // --- task spawn ---------------------------------------------------------------
 // Binds the (typed) method call synchronously on the caller's stack; the C#
