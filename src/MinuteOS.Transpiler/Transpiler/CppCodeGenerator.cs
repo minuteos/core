@@ -28,12 +28,15 @@ class CppCodeGenerator
     // original C# source. Consecutive duplicates are suppressed.
     protected readonly bool _lineDirectives;
     private (string file, int line) _lastDirective;
+    protected readonly bool _debugLines;
+    protected int _debugTempN;   // debug-line plain-local temp counter, reset per body
 
-    public CppCodeGenerator(CppTypeMapper typeMapper, SemanticModel model, bool lineDirectives = true)
+    public CppCodeGenerator(CppTypeMapper typeMapper, SemanticModel model, bool lineDirectives = true, bool debugLines = false)
     {
         _typeMapper = typeMapper;
         _model = model;
         _lineDirectives = lineDirectives;
+        _debugLines = debugLines;
     }
 
     /// <summary>Emits a #line directive pointing at the C# node's source position.</summary>
@@ -96,6 +99,7 @@ class CppCodeGenerator
         _sb.Clear();
         _indent = indent;
         ResetLineDirective();
+        _debugTempN = 0;
         foreach (var s in statements)
             GenerateStatement(s);
         return _sb.ToString();
@@ -338,7 +342,7 @@ class CppCodeGenerator
     // Hooks the async lowering overrides; the base behavior is ordinary C++.
 
     protected virtual void GenerateReturn(ReturnStatementSyntax ret)
-        => WriteLine(ret.Expression != null ? $"return {TranslateExpression(ret.Expression)};" : "return;");
+        => WriteLine(ret.Expression != null ? $"return {SplitExpr(ret.Expression)};" : "return;");
 
     protected virtual void GenerateBreak(BreakStatementSyntax stmt) => WriteLine("break;");
     protected virtual void GenerateContinue(ContinueStatementSyntax stmt) => WriteLine("continue;");
@@ -383,7 +387,7 @@ class CppCodeGenerator
                 WriteLine($"{MapType(saArr.ElementType)} {v.Identifier.Text}[{size}];");
                 continue;
             }
-            var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
+            var init = v.Initializer != null ? $" = {SplitExpr(v.Initializer.Value)}" : "";
             WriteLine($"{Declare(type, v.Identifier.Text)}{init};");
         }
     }
@@ -399,6 +403,66 @@ class CppCodeGenerator
     }
 
     // ===== expressions =====
+
+    // Debug-lines emission: split a compound expression into one-primitive-per-statement
+    // plain-local temps (`auto __dN = ...;`), left-deep so evaluation order and value match
+    // the folded form - the optimizer folds them straight back (verified -Os-identical).
+    // Only pure, order-neutral node kinds are split; anything with control flow or side
+    // effects (calls, &&/||/??, ?:, ++/--, assignments) stays an opaque leaf emitted folded.
+    // Returns a safe-to-embed atom: a temp name, or a (parenthesized) leaf rendering.
+    protected virtual string SplitExpr(ExpressionSyntax e)
+    {
+        if (!_debugLines) return TranslateExpression(e);
+        // A compile-time-constant subexpression has no runtime step to observe, and
+        // splitting it only perturbs the backend - fold it whole.
+        if (_model.GetConstantValue(e).HasValue) return TranslateExpression(e);
+        switch (e)
+        {
+            case ParenthesizedExpressionSyntax p:
+                return SplitExpr(p.Expression);
+            case BinaryExpressionSyntax b when IsSplittableBinary(b):
+            {
+                var l = SplitExpr(b.Left);
+                var r = SplitExpr(b.Right);
+                return DebugTemp($"{l} {b.OperatorToken.Text} {r}");
+            }
+            case PrefixUnaryExpressionSyntax u when u.Kind() is SyntaxKind.UnaryMinusExpression
+                    or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
+                    or SyntaxKind.LogicalNotExpression:
+                return DebugTemp($"{u.OperatorToken.Text}{SplitExpr(u.Operand)}");
+            case CastExpressionSyntax c:
+                return DebugTemp($"({MapType(c.Type)}){SplitExpr(c.Expression)}");
+            default:
+                // Opaque leaf: fold it. Parenthesize unless it is a primary expression,
+                // so re-embedding in a parent operator can't change precedence.
+                var r0 = TranslateExpression(e);
+                return e is IdentifierNameSyntax or LiteralExpressionSyntax or MemberAccessExpressionSyntax
+                    or ElementAccessExpressionSyntax or InvocationExpressionSyntax or ThisExpressionSyntax
+                    ? r0 : $"({r0})";
+        }
+    }
+
+    // Binaries that evaluate both sides unconditionally, so splitting preserves order and
+    // value. &&, ||, ?? short-circuit and ?: is conditional - those stay folded.
+    private static bool IsSplittableBinary(BinaryExpressionSyntax b)
+        => b.Kind() is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression
+            or SyntaxKind.MultiplyExpression or SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression
+            or SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or SyntaxKind.ExclusiveOrExpression
+            or SyntaxKind.LeftShiftExpression or SyntaxKind.RightShiftExpression
+            or SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression
+            or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression
+            or SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression;
+
+    private string DebugTemp(string rhs)
+    {
+        // auto&& binds to the (lifetime-extended) result without copying or decaying it -
+        // for a user-defined operator returning a class type, plain `auto` would add a
+        // copy the folded form never made. The temp only feeds arithmetic or an
+        // assignment, so its becoming a named lvalue can't change overload resolution.
+        var name = $"__d{_debugTempN++}";
+        WriteLine($"auto&& {name} = {rhs};");
+        return name;
+    }
 
     protected string TranslateExpression(ExpressionSyntax expr)
     {

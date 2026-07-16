@@ -61,7 +61,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly SortedSet<string> _extraIncludes = new();
 
     public CppImplementationGenerator(TranspilerOptions options, CppTypeMapper typeMapper, SemanticModel model)
-        : base(typeMapper, model, options.LineDirectives)
+        : base(typeMapper, model, options.LineDirectives, options.DebugLines)
     {
         _options = options;
     }
@@ -350,6 +350,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnType = packedWords is int ? ret : null;
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;
+        _debugTempN = 0;
         ResetLineDirective();
         EmitLineDirective(method);
         WriteLine($"{MemberMarkers.Placement(method, _model)}{retDecl} {className}::{name}({parms}){constSuffix}");
@@ -2004,6 +2005,12 @@ class CppImplementationGenerator : CppCodeGenerator
         || f.Type.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
 
     // ===== async-specific overrides of the shared code generator =====
+
+    // Debug-line splitting emits plain-local temps. Inside an async body those would be
+    // frame slots (memory traffic that defeats the -Os fold-back), so async stays folded;
+    // sync methods split normally.
+    protected override string SplitExpr(ExpressionSyntax e)
+        => _inAsync ? TranslateExpression(e) : base.SplitExpr(e);
 
     // Inside an async body, references to framed locals go through the frame. Each
     // such reference is recorded (during the analysis pass) as a read - or, when this

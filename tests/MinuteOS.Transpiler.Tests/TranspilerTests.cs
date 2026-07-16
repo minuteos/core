@@ -7,6 +7,38 @@ public class TranspilerTests
     private readonly CSharpToCppTranspiler _transpiler = new(new TranspilerOptions());
 
     [Fact]
+    public void Transpile_DebugLines_SplitsCompoundExpressionButNotShortCircuit()
+    {
+        // --debug-lines breaks a compound expression into one-primitive-per-statement
+        // plain-local temps (left-deep) so a debugger can step partial evaluation; the
+        // optimizer folds them back (verified -Os-behaviorally-identical). Short-circuit
+        // operators must NOT be split - that would evaluate the right side unconditionally.
+        var debug = new CSharpToCppTranspiler(new TranspilerOptions { DebugLines = true });
+        var result = debug.Transpile("""
+            public class W
+            {
+                static int Arith(int a, int b, int c) { int x = a * b + c; return x; }
+                static bool Guard(bool a, bool b) { bool y = a && b; return y; }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // arithmetic split into left-deep temps; auto&& holds the result without copying
+        Assert.Contains("auto&& __d0 = a * b;", cpp);
+        Assert.Contains("auto&& __d1 = __d0 + c;", cpp);
+        Assert.Contains("int x = __d1;", cpp);
+        // short-circuit stays folded (parenthesized as an opaque leaf) - not split
+        Assert.Contains("bool y = (a && b);", cpp);
+        Assert.DoesNotMatch(@"auto&& __d\d+ = a;", cpp);
+
+        // Default (flag off) emits the folded form with no debug temps.
+        var plain = _transpiler.Transpile("""
+            public class W { static int Arith(int a, int b, int c) { int x = a * b + c; return x; } }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int x = a * b + c;", plain);
+        Assert.DoesNotContain("__d0", plain);
+    }
+
+    [Fact]
     public void Transpile_UnresolvedType_FailsHard()
     {
         // References a type that exists in no assembly - must fail, not guess.

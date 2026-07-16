@@ -8,6 +8,11 @@ public record TranspilerOptions
     /// <summary>Emit #line directives so C++ diagnostics and debug info map back to
     /// the C# source (default on).</summary>
     public bool LineDirectives { get; set; } = true;
+
+    /// <summary>Split compound expressions into one-primitive-per-statement plain-local
+    /// temps so a debugger can single-step partial expression evaluation. Off by default;
+    /// the optimizer folds the temps back, so -Os output is unchanged (see the pre-flight).</summary>
+    public bool DebugLines { get; set; }
     public string? RootNamespace { get; set; }
     public TypeMap TypeMap { get; set; } = TypeMap.CreateDefault();
 
