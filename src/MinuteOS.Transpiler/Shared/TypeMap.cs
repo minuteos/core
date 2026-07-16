@@ -86,7 +86,6 @@ public class TypeMap
                 new() { CSharp = "byte[]", Cpp = "Buffer", CppIsSource = true, Description = "Mutable byte buffer" },
                 new() { CSharp = "long", Cpp = "mono_t", CppIsSource = true, Description = "Monotonic time" },
                 new() { CSharp = "int", Cpp = "async_res_t", CppIsSource = true, Description = "Async result" },
-                new() { CSharp = "IntPtr", Cpp = "contptr_t", CppIsSource = true, Description = "Continuation pointer" },
             },
             Includes = new()
             {
@@ -97,7 +96,6 @@ public class TypeMap
                 ["LinkedList"] = "collections/LinkedList.h",
                 ["async_res_t"] = "kernel/async.h",
                 ["mono_t"] = "kernel/async.h",
-                ["AsyncFrame"] = "kernel/async.h",
             },
             // The kernel.Async surface mirrors the async_delay_*/async_sleep_* macros;
             // the awaited argument becomes the AsyncResult value. Yield is a zero-tick sleep.

@@ -14,7 +14,7 @@ drove every rule, and `ports/README.md` for validation workflow).
   C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`.
 - **Fields are uninitialized unless explicitly initialized** (C++ semantics;
   C#'s zero-init does not apply - port initializers literally).
-- `async Task<T>` = the direct-resume ABI `async_res_t M(AsyncFrame&, args)`;
+- `async Task<T>` = the direct-resume ABI `async_res_t M(_drState __ret, void* __retf, args)` — the caller passes its resume state and frame as the call linkage;
   bare-Task forwarders are frameless; `throw new <[Exception] T>(value)` is
   the transpiled `async_throw`, propagating through awaits.
 
@@ -30,7 +30,7 @@ drove every rule, and `ports/README.md` for validation workflow).
 | `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back) |
 | `[ConstPointer]` | parameter is `const T*` |
 | `[Packed(words)]` | out-of-line methods returning the type get the register-return impl/wrapper split |
-| `[AsyncOnce]` | native async_once stub (AsyncFrame& ABI) |
+| `[AsyncOnce]` | frameless wait intrinsic (called bare; the wait subscription goes to the TCB) |
 | `[Structural]` | C#-only constraint interface: gives the compiler the members a C++ template duck-types; never emitted |
 | `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
 | `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)`. `NAME` may be function-like (`"GPIO_P(n)"`) for a family at a computed base. On a **static class of extension methods** on a (generated) `X_TypeDef` register block, it instead synthesizes one `_X : X_TypeDef` subclass-view from the extensions (receiver → `this`) and emits one accessor; **repeat it** (`[Peripheral("I2C1","I2C1_BASE")] [Peripheral("I2C2",…)] …`) for an indexed peripheral — one type, one accessor per numbered instance, with a base-derived `Index()` that folds to a constant for a constant accessor (see docs/hardware-support.md) |

@@ -70,7 +70,7 @@ public sealed class CsScanStep : IGraphStep
 /// always present and simply plans nothing when the project has no <c>.cs</c>
 /// sources. Options come from the settings bag (<c>transpile.namespace</c>,
 /// <c>transpile.async-include</c>, <c>transpile.async-abi-include</c>,
-/// <c>transpile.split-async-states</c>); an explicitly configured step's
+/// <c>transpile.async-include</c>); an explicitly configured step's
 /// config keys (same names, unprefixed) override the settings.
 /// </summary>
 public sealed class TranspileStep : IGraphStep
@@ -105,7 +105,6 @@ public sealed class TranspileStep : IGraphStep
             if (Opt("namespace") is { } ns) options.RootNamespace = ns;
             if (Opt("async-include") is { } ai) options.AsyncRuntimeInclude = ai;
             if (Opt("async-abi-include") is { } aai) options.AsyncAbiInclude = aai;
-            if (Opt("split-async-states") is { } split) options.SplitAsyncStates = split == "true";
             if (Opt("backend") is { } backend) options.Backend = CppBackend.Resolve(backend);
 
             // The build's C<name>/T<name> component/target markers and DEBUG/TRACE

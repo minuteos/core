@@ -276,13 +276,14 @@ public class TranspilerTests
             """, "Foo.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        // The direct-resume ABI: async_res_t M(AsyncFrame&, ...) - no Task return type.
-        // The first parameter is AsyncFrame& so a caller binds contAfter==true (next2).
-        Assert.Contains("async_res_t DoWork(AsyncFrame& __caller);", header);
-        // A framed method (state crosses the await) also gets the transpiler-internal
-        // body + step entries (members, so the body reaches instance state).
-        Assert.Contains("async_res_t _DoWork_body(AsyncFrame* __base, int __state);", header);
-        Assert.Contains("static async_res_t _DoWork_step(AsyncFrame* __base);", header);
+        // The direct-resume ABI: async_res_t M(_drState, void*, ...) - the caller's
+        // resume state + frame as call linkage, no Task return type.
+        Assert.Contains("async_res_t DoWork(_drState __ret, void* __retf);", header);
+        // A framed method befriends its file-local frame struct so the static state
+        // bodies reach private members; there is no step thunk and no body member.
+        Assert.Contains("friend struct __frame_Foo_DoWork;", header);
+        Assert.DoesNotContain("_DoWork_body", header);
+        Assert.DoesNotContain("_DoWork_step", header);
         Assert.DoesNotContain("Task", header);
         Assert.Contains("#include <kernel/async.h>", header);
     }
@@ -299,7 +300,7 @@ public class TranspilerTests
             """, "Foo.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("async_res_t Read(AsyncFrame& __caller, int reg, int count);", header);
+        Assert.Contains("async_res_t Read(_drState __ret, void* __retf, int reg, int count);", header);
     }
 
     [Fact]
@@ -325,23 +326,24 @@ public class TranspilerTests
 
         // 'a' is used (await argument) and 'x' crosses the await, so both are framed -
         // and they share one slot: 'a' dies as the await call consumes it, 'x' is born
-        // by the store after it (interval-based intra-state interference).
-        Assert.Contains("struct __frame_Probe_Measure { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; Probe* __self; int _a_x; };", cpp);
-        // Direct-resume entry presents AsyncFrame&; it seeds the frame and snapshots
-        // used parameters, then runs the body state machine from state 0.
-        Assert.Contains("async_res_t Probe::Measure(AsyncFrame& __caller, int a)", cpp);
+        // by the store after it (interval-based intra-state interference). The frame
+        // is an opaque record headed by the _DrLink call linkage - no AsyncFrame.
+        Assert.Contains("_DrLink __dr; Probe* __self; int _a_x;", cpp);
+        // Direct-resume entry takes the caller's linkage; it seeds the frame and
+        // snapshots used parameters, then runs state 0.
+        Assert.Contains("async_res_t Probe::Measure(_drState __ret, void* __retf, int a)", cpp);
         Assert.Contains("__f->__self = this;", cpp);
         Assert.Contains("__f->_a_x = a;", cpp);            // parameter snapshotted in the entry
-        Assert.Contains("return _Measure_body(&__f->__async, 0);", cpp);
-        Assert.Contains("async_res_t Probe::_Measure_body(AsyncFrame* __base, int __state)", cpp);
-        Assert.Contains("switch (__state)", cpp);
-        Assert.Contains("f.__async.cont = (contptr_t)(intptr_t)1;", cpp);
-        // Transpiled child: bound via AsyncFrame& (args once); result read from waitResult on resume.
-        Assert.Contains("ReadRegister(f.__async, f._a_x)", cpp);
-        Assert.Contains("f._a_x = f.__async.waitResult.u.value;", cpp);
-        // Completion trampolines via _drComplete, not _async_epilog.
-        Assert.Contains("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(f._a_x));", cpp);
-        Assert.DoesNotContain("_async_epilog(_ASYNC_RES", cpp);
+        Assert.Contains("return __frame_Probe_Measure::s0(__f, {});", cpp);
+        Assert.Contains("_drEnter(MemPoolGet<__frame_Probe_Measure>(), __ret, __retf)", cpp);
+        // Transpiled child: our resume state + frame ride the call as its linkage
+        // (args once); the child's result arrives in registers as __in on resume.
+        Assert.Contains("ReadRegister(&s1, __base, f._a_x)", cpp);
+        Assert.Contains("f._a_x = _ASYNC_RES_VALUE(__in);", cpp);
+        // Completion frees via the statically-known pool and trampolines.
+        Assert.Contains("return _drComplete(MemPoolGet<__frame_Probe_Measure>(), __base, (intptr_t)(f._a_x));", cpp);
+        Assert.DoesNotContain("AsyncSpec", cpp);
+        Assert.DoesNotContain("_async_epilog", cpp);
         // No macros.
         Assert.DoesNotContain("async_def", cpp);
         Assert.DoesNotContain("async_return", cpp);
@@ -571,7 +573,7 @@ public class TranspilerTests
         // The body runs in a separate function with no access to the entry's args, so
         // every used parameter is framed and snapshotted by the entry. 'sum' lives in a
         // single state, so it stays a plain C++ local computed from the framed params.
-        Assert.Contains("struct __frame_Probe_Mix { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; Probe* __self; int _a_x; int b; };", cpp);
+        Assert.Contains("_DrLink __dr; Probe* __self; int _a_x; int b;", cpp);
         Assert.Contains("__f->_a_x = a;", cpp);
         Assert.Contains("__f->b = b;", cpp);
         Assert.Contains("int sum = f._a_x + f.b;", cpp);
@@ -600,7 +602,7 @@ public class TranspilerTests
         // interval-based interference: 'a' dies as the first call consumes it, 'x' is
         // born by the store after it and dies computing use1, 'y' is born at the
         // second store. Three framed vars, disjoint live ranges -> ONE slot.
-        Assert.Contains("struct __frame_P_Seq { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; P* __self; int _a_x_y; };", cpp);
+        Assert.Contains("_DrLink __dr; P* __self; int _a_x_y;", cpp);
         Assert.Contains("__f->_a_x_y = a;", cpp);               // 'a' seeded into the shared slot
         Assert.Contains("f._a_x_y = __r.u.value;", cpp);        // 'x'/'y' reuse it
         Assert.Contains("auto&& __t0 = f._a_x_y + 2;", cpp);    // return reads 'y' from it (TAC temp)
@@ -631,7 +633,7 @@ public class TranspilerTests
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // Counter, accumulator, and the awaited result all cross states -> framed.
-        Assert.Contains("struct __frame_Probe_Sum { AsyncFrame __async; AsyncFrame* __caller; bool __suspended; Probe* __self; int total; int i; int s; };", cpp);
+        Assert.Contains("_DrLink __dr; Probe* __self; int total; int i; int s;", cpp);
         // The for-loop is lowered to a header/body/increment state machine, not a
         // C++ for-loop, with the counter initialized/tested/incremented in the frame.
         Assert.Contains("f.i = 0;", cpp);
@@ -897,10 +899,10 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // A bare Task-returning method gets the async ABI and forwards frameless: the
         // caller frame is passed straight through to the awaited child.
-        Assert.Contains("async_res_t Read(AsyncFrame& __caller, int reg);", header);
+        Assert.Contains("async_res_t Read(_drState __ret, void* __retf, int reg);", header);
         Assert.DoesNotContain("/* async */", header);
-        Assert.Contains("return ReadImpl(__caller, reg);", cpp);
-        Assert.Contains("return ReadImpl(__caller, a);", cpp);
+        Assert.Contains("return ReadImpl(__ret, __retf, reg);", cpp);
+        Assert.Contains("return ReadImpl(__ret, __retf, a);", cpp);
         Assert.Contains("return _ASYNC_RES((intptr_t)(0), AsyncResult::Complete);", cpp);   // Task.FromResult
         Assert.DoesNotContain("_Read_body", header);   // frameless: no state machine
     }
@@ -931,14 +933,14 @@ public class TranspilerTests
             """, "Driver.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // Called with OUR frame (no callee slot), we register as the suspension leaf,
-        // and on resume read waitResult - the once function is never re-called.
-        Assert.Contains("radio.WaitReady(f.__async, 0xFF)", cpp);
-        Assert.Contains("return _drSuspend(&f.__async, __r.p);", cpp);
-        Assert.Contains("f.v = f.__async.waitResult.u.value;", cpp);
-        Assert.DoesNotContain("WaitReady(&f.__async.callee", cpp);
-        // A bare Task forwarder passes the caller frame straight through.
-        Assert.Contains("return radio.WaitReady(__caller, 1);", cpp);
+        // A frameless intrinsic call (the wait goes straight to the TCB); we register
+        // as the suspension leaf, and on resume the outcome arrives in __in - the
+        // once function is never re-called.
+        Assert.Contains("radio.WaitReady(0xFF)", cpp);
+        Assert.Matches(@"return _drSuspend\(&s\d+, __base, __r\.p\);", cpp);
+        Assert.Contains("f.v = _ASYNC_RES_VALUE(__in);", cpp);
+        // A bare Task forwarder to an async_once is a plain frameless call.
+        Assert.Contains("return radio.WaitReady(1);", cpp);
     }
 
     [Fact]
@@ -952,7 +954,7 @@ public class TranspilerTests
             """);
         var options = new TranspilerOptions();
         options.ReferencePaths.Add(dll);
-        var result = new CSharpToCppTranspiler(options).Transpile("""
+        var ex = Assert.Throws<TranspileException>(() => new CSharpToCppTranspiler(options).Transpile("""
             using System.Threading.Tasks;
             namespace dev;
             public class Device
@@ -960,14 +962,10 @@ public class TranspilerTests
                 private hw.Radio radio;
                 public Task<int> Read(int reg) => radio.ReadAsync(reg);   // forward to native
             }
-            """, "Device.cs");
-
-        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // Forwarding to a native child can't be frameless: it gets the full frame lowering
-        // with a callee slot, `return await`-style.
-        Assert.Contains("_Read_body", header);
-        Assert.Contains("radio.ReadAsync(&f.__async.callee, f.reg)", cpp);
+            """, "Device.cs"));
+        // v2 has no native async ABI: a metadata (non-transpiled, non-intrinsic)
+        // awaitable is a hole in the whole program - rejected loudly.
+        Assert.Contains("native async ABI", ex.Message);
     }
 
     // Compiles a source string to a temp assembly so tests can reference a "native"
@@ -1002,7 +1000,7 @@ public class TranspilerTests
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // No await -> no frame, no state machine, no step thunk: the entry returns inline.
-        Assert.Contains("async_res_t Echo(AsyncFrame& __caller, int x);", header);
+        Assert.Contains("async_res_t Echo(_drState __ret, void* __retf, int x);", header);
         Assert.DoesNotContain("_Echo_body", header);
         Assert.DoesNotContain("_Echo_step", header);
         Assert.Contains("return _ASYNC_RES((intptr_t)(x), AsyncResult::Complete);", cpp);
@@ -1030,7 +1028,7 @@ public class TranspilerTests
         // A single tail suspend-intrinsic await needs no frame: return the wait directly
         // (the caller's next2 continuation completes it on resume).
         Assert.DoesNotContain("_Next_body", header);
-        Assert.Contains("async_res_t Timer::Next(AsyncFrame&)", cpp);
+        Assert.Contains("async_res_t Timer::Next(_drState, void*)", cpp);
         Assert.Contains("return _ASYNC_RES(NextTime(), AsyncResult::DelayUntil);", cpp);
         Assert.DoesNotContain("_drSuspend", cpp);
     }
@@ -1234,8 +1232,8 @@ public class TranspilerTests
         // A delay/sleep/yield await is lowered to a direct scheduler suspend (a leaf
         // suspend via _drSuspend), not a child call - with the configured AsyncResult
         // kind and the awaited argument as the value.
-        Assert.Contains("return _drSuspend(&f.__async, _ASYNC_RES(f.ms, AsyncResult::DelayMilliseconds));", cpp);
-        Assert.Contains("return _drSuspend(&f.__async, _ASYNC_RES(0, AsyncResult::SleepTicks));", cpp);
+        Assert.Contains("return _drSuspend(&s1, __base, _ASYNC_RES(f.ms, AsyncResult::DelayMilliseconds));", cpp);
+        Assert.Contains("return _drSuspend(&s2, __base, _ASYNC_RES(0, AsyncResult::SleepTicks));", cpp);
     }
 
     [Fact]
@@ -1525,13 +1523,14 @@ public class TranspilerTests
             """, "Device.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // A masked wait is an async_once native: called with OUR frame (the Timeout
-        // parameter defaults in C++), we register as the leaf, and read waitResult.
-        Assert.Contains("WaitMask(f.__async, status, 0xFFu, 5u)", cpp);
-        Assert.Contains("return _drSuspend(&f.__async, __r.p);", cpp);
-        Assert.Contains("f.ok = f.__async.waitResult.u.value;", cpp);
-        // A bare Task forwarder passes the caller frame straight through.
-        Assert.Contains("return AcquireMask(__caller, status, 1u);", cpp);
+        // A masked wait is a frameless async_once intrinsic: the subscription goes
+        // straight to the TCB, we register as the leaf, and the outcome arrives in
+        // registers - __r inline, __in on resume (the Timeout parameter defaults in C++).
+        Assert.Contains("WaitMask(__self->status, 0xFFu, 5u)", cpp);
+        Assert.Matches(@"return _drSuspend\(&s\d+, __base, __r\.p\);", cpp);
+        Assert.Contains("f.ok = _ASYNC_RES_VALUE(__in);", cpp);
+        // A bare Task forwarder to an async_once is a plain frameless call.
+        Assert.Contains("return AcquireMask(status, 1u);", cpp);
     }
 
     [Fact]
@@ -1554,8 +1553,8 @@ public class TranspilerTests
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // The Timeout stub maps to the native constexpr factories.
-        Assert.Contains("WaitMask(f.__async, status, 0xFFu, 5u, ::Timeout::Milliseconds(2))", cpp);
-        Assert.Contains("return AcquireMask(__caller, status, 1u, ::Timeout::Infinite);", cpp);
+        Assert.Contains("WaitMask(__self->status, 0xFFu, 5u, ::Timeout::Milliseconds(2))", cpp);
+        Assert.Contains("return AcquireMask(status, 1u, ::Timeout::Infinite);", cpp);
     }
 
     [Fact]
@@ -2250,8 +2249,8 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // inline-completion branch and resume-path branch both present
-        Assert.Contains("if (__r.u.value) { __state =", cpp);
-        Assert.Contains("if (f.__async.waitResult.u.value) { __state =", cpp);
+        Assert.Contains("if (__r.u.value) { return s", cpp);
+        Assert.Contains("if (_ASYNC_RES_VALUE(__in)) { return s", cpp);
     }
 
     [Fact]
@@ -2280,13 +2279,12 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("__x", cpp);                                   // synthesized frame temps
-        // only suspension-crossing values earn a slot: the left operand is a temp,
-        // the final await's value is consumed straight from waitResult (the child
-        // already wrote it on both the inline and resume paths)
-        Assert.Matches(@"f\.\w*__x\d+ = \(f\.\w*__x\d+ < \(unsigned\)f\.__async\.waitResult\.u\.value\);", cpp);
-        Assert.Matches(@"= f\.\w*__x\d+ \+ \(unsigned\)f\.__async\.waitResult\.u\.value;", cpp);
+        // every awaited value lands in a synthesized temp (inline from __r, resumed
+        // from __in - results ride registers, there is no frame scratch to park in)
+        Assert.Matches(@"f\.\w*__x\d+ = \(f\.\w*__x\d+ < f\.\w*__x\d+\);", cpp);
+        Assert.Matches(@"= f\.\w*__x\d+ \+ f\.\w*__x\d+;", cpp);
         // the || branch: left result true skips the right side's states entirely
-        Assert.Matches(@"if \(f\.\w*__x\d+\) \{ __state = \d+; \} else \{ __state = \d+; \} continue;", cpp);
+        Assert.Matches(@"if \(f\.\w*__x\d+\) \{ return s\d+\(__base, __in\); \} else \{ return s\d+\(__base, __in\); \}", cpp);
         // The `||` result temp is branched on (the loop condition) AND assigned from
         // the `&&` result temp, so the two must not share a slot: a self-assignment
         // `f.X = (f.X)` is the signature of a liveness analysis that missed the branch
@@ -2315,14 +2313,14 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // Two distinct temps survive to the call; the third await is consumed straight
-        // from waitResult. The call must reference two different temp slots, never the
-        // same one twice - the signature of the sibling-coalesce corruption.
+        // Each awaited argument lives in its own temp through the final call. The
+        // call must reference three distinct temp slots, never the same one twice -
+        // the signature of the sibling-coalesce corruption.
         var call = System.Text.RegularExpressions.Regex.Match(cpp, @"Sink3\(([^;]*?)\);");
         Assert.True(call.Success, "Sink3 call not found");
         var temps = System.Text.RegularExpressions.Regex.Matches(call.Groups[1].Value, @"f\.\w*__x\d+");
-        Assert.Equal(2, temps.Count);
-        Assert.NotEqual(temps[0].Value, temps[1].Value);
+        Assert.Equal(3, temps.Count);
+        Assert.Equal(3, temps.Select(t => t.Value).Distinct().Count());
     }
 
     [Fact]
@@ -2373,11 +2371,11 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_DirectConsumeFinalAwait_WritesWaitResultOnInlinePath()
+    public void Transpile_FinalAwaitInExpression_LandsInTempOnBothPaths()
     {
-        // A final await consumed straight from waitResult: on synchronous (inline)
-        // completion the result is in __r, not waitResult, so the inline path must copy
-        // it there - otherwise the consumer reads a stale waitResult.
+        // An awaited value inside an expression lands in a synthesized temp on BOTH
+        // completion paths - inline from __r, resumed from __in. (Results ride
+        // registers; there is no frame scratch word to park a "final" await in.)
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
@@ -2393,7 +2391,9 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("f.__async.waitResult.u.value = __r.u.value;", cpp);
+        Assert.Contains("f.__x0 = __r.u.value; }", cpp);
+        Assert.Contains("f.__x0 = _ASYNC_RES_VALUE(__in);", cpp);
+        Assert.Contains("int y = f.__x0 + 1;", cpp);
     }
 
     [Fact]
@@ -2428,12 +2428,11 @@ public class TranspilerTests
     [Fact]
     public void Transpile_SplitAsyncStates_StatesAreFrameFunctions()
     {
-        // --split-async-states: each state is a static member of the (befriended)
-        // frame struct, transitions are tail calls, cont holds the state function
-        // pointer, and there is no step thunk and no spec resume.
+        // Each state is a static member of the (befriended) frame struct with the
+        // _drState shape, transitions are tail calls forwarding __in, and there is
+        // no step thunk and no AsyncSpec.
         var transpiler = new CSharpToCppTranspiler(new TranspilerOptions
         {
-            SplitAsyncStates = true,
             AsyncRuntimeInclude = "kernel2/async_transpiled.h",
             AsyncAbiInclude = "kernel2/abi.h",
         });
@@ -2458,13 +2457,12 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("friend struct __frame_W_M;", header);            // states reach privates
         Assert.DoesNotContain("_M_step", header);                          // no thunk declared
-        Assert.Contains("static async_res_t s0(AsyncFrame* __base);", cpp);
-        Assert.Contains("async_res_t __frame_W_M::s0(AsyncFrame* __base)", cpp);
-        Assert.Contains("(contptr_t)&s", cpp);                             // cont = state fnptr
-        Assert.Matches(@"return s\d+\(__base\);", cpp);                    // tail-call transitions
+        Assert.Contains("static async_res_t s0(void* __base, async_res_t __in);", cpp);
+        Assert.Contains("async_res_t __frame_W_M::s0(void* __base, [[maybe_unused]] async_res_t __in)", cpp);
+        Assert.Matches(@"return s\d+\(__base, __in\);", cpp);              // tail-call transitions
         Assert.Contains("__self->sig", cpp);                               // implicit this via __self
         Assert.Contains("__self->total += __self->Step();", cpp);          // instance method call too
-        Assert.Contains("&_async_epilog, nullptr };", cpp);                // spec has no resume
+        Assert.DoesNotContain("AsyncSpec", cpp);                           // no spec statics at all
         Assert.DoesNotContain("switch (__state)", cpp);
     }
 
@@ -3015,7 +3013,6 @@ public class TranspilerTests
 
     private static CSharpToCppTranspiler SplitTranspiler() => new(new TranspilerOptions
     {
-        SplitAsyncStates = true,
         AsyncRuntimeInclude = "kernel2/async_transpiled.h",
         AsyncAbiInclude = "kernel2/abi.h",
     });
@@ -3043,7 +3040,7 @@ public class TranspilerTests
             """, "C.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.DoesNotContain("__state", cpp);
-        Assert.Matches(@"\{ return s\d+\(__base\); \}", cpp);
+        Assert.Matches(@"\{ return s\d+\(__base, __in\); \}", cpp);
     }
 
     [Fact]
@@ -3089,16 +3086,6 @@ public class TranspilerTests
             """, "C.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("__self->B0::Configure(2);", cpp);
-    }
-
-    [Fact]
-    public void Transpile_SplitAsyncStates_RequiresContResumingRuntime()
-    {
-        // Split specs carry no resume entry; the 1.x default runtime would call
-        // through the null pointer on the first resume.
-        var ex = Assert.Throws<TranspileException>(() =>
-            new CSharpToCppTranspiler(new TranspilerOptions { SplitAsyncStates = true }));
-        Assert.Contains("cont-resuming", ex.Message);
     }
 
     // ===== review regressions: code/header generation =====
@@ -3342,7 +3329,7 @@ public class TranspilerTests
             """, "C.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // the Parent await of Child suspends through _drSuspend, not a bare `return __r.p`
-        Assert.Contains("_drSuspend(&f.__async, __r.p)", cpp);
+        Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
     }
 
     [Fact]

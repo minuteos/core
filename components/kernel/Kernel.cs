@@ -1,33 +1,19 @@
 // The minuteOS 2 kernel core: the 1.x cooperative tickless scheduler
 // (kernel/Scheduler.cpp) authored in C#. Tasks are transpiled async methods;
-// their frames and results ride the direct-resume ABI (minuteos/abi.h), and the
-// runtime shims in minuteos/async.h forward the task bookkeeping
-// (_SuspendLeaf/_CompleteInto/_StashWait/spawn) into this class.
+// their frames are OPAQUE heap activation records laid out by the emitter -
+// the kernel's whole view of an activation is the {fn, arg} resume pair plus
+// the result it passes in (res). The runtime shims in minuteos/async.h forward
+// the task bookkeeping (_SuspendLeaf/_ResumeWith/_StashWait/spawn) here.
 //
 // Deliberate 2.0 simplification vs 1.x: every task root is a spawned transpiled
 // method, so the native AsyncDelegate<> machinery (arbitrary hand-written C++
 // roots) has no callers - a task's resume is a plain {function pointer, frame}
 // pair. Not ported (yet): WaitMultiple, onComplete, pre-sleep callbacks, stats.
-using System.Runtime.CompilerServices;
 using MinuteOS;
 using MinuteOS.Attributes;
 
 
 // --- ABI bindings (minuteos/abi.h): referenced by exact name, never emitted ---
-
-//! The async frame header (1.x layout). Union members go through _abi* helpers.
-[CppName("AsyncFrame"), Include("minuteos/abi.h")]
-public unsafe class AsyncFrame
-{
-    public AsyncSpec? spec;
-}
-
-//! Static definition of an async function; resume != null marks a transpiled frame.
-[CppName("AsyncSpec"), Include("minuteos/abi.h")]
-public unsafe class AsyncSpec
-{
-    public delegate*<AsyncFrame?, AsyncRes> resume;
-}
 
 //! The packed {value, type} async result (two registers).
 [CppName("async_res_t"), Include("minuteos/abi.h")]
@@ -45,25 +31,20 @@ public enum AsyncResult : int
     Continue = 0x18,
 }
 
-//! One kernel task: a resume {fn, frame} pair + queue link + wait bookkeeping.
-//! Combines 1.x kernel::Task with the DirectTask spawn bookkeeping (root frame,
-//! captured first result, return-to-top resume).
+//! One kernel task: a resume {fn, arg} pair + the incoming result + queue link
+//! + wait bookkeeping. The ONLY kernel-visible activation type - frames are
+//! opaque, their linkage lives inside them (_DrLink) and is never read here.
 public unsafe class TCB
 {
     public TCB? next;
-    public delegate*<AsyncFrame?, AsyncRes> fn;   // current resume
-    public AsyncFrame? arg;                        // its argument (leaf frame or task-as-frame)
+    public delegate*<void*, AsyncRes, AsyncRes> fn;   // current resume
+    public void* arg;                                  // its frame (opaque)
+    public AsyncRes res;                               // result delivered to fn on resume
 
     // spawn bookkeeping (1.x DirectTask)
-    public AsyncFrame root;                        // synthetic parent the method completes into
-    public AsyncRes firstResult;                   // first wait, captured synchronously, replayed once
-    public delegate*<AsyncFrame?, AsyncRes> realFn;
-    public AsyncFrame? realArg;
-
-    // the "return to top" resume captured on first suspend (1.x drReturn)
-    public delegate*<AsyncFrame?, AsyncRes> retFn;
-    public AsyncFrame? retArg;
-    public bool retSet;
+    public AsyncRes firstResult;                       // first wait, captured synchronously, replayed once
+    public delegate*<void*, AsyncRes, AsyncRes> realFn;
+    public void* realArg;
 
     // wait bookkeeping (1.x Task::wait): the whole subscription lives here -
     // the task waits for the stimulus, not the frame (stashed by _drPrepareWait*)
@@ -74,18 +55,14 @@ public unsafe class TCB
     public nuint mask;
     public nuint expect;
     public nuint* ptr;
-    public AsyncFrame? frame;                      // leaf frame that initiated the wait
 }
 
 public static unsafe class Kernel
 {
-    // packed-result helpers + union accessors (minuteos/abi.h)
+    // packed-result helpers (minuteos/abi.h)
     [CppName("_ASYNC_RES_TYPE")] static AsyncResult ResType(AsyncRes r) => default;
     [CppName("_ASYNC_RES_VALUE")] static nint ResValue(AsyncRes r) => 0;
     [CppName("_ASYNC_RES")] static AsyncRes Res(nint value, AsyncResult type) => default;
-    [CppName("_abiSetWaitResult")] static void SetWaitResult(AsyncFrame? f, nint value, AsyncResult type) { }
-    [CppName("&_abiRootSpec")] static AsyncSpec? RootSpec => null;
-    [CppName("_abiCont")] static delegate*<AsyncFrame?, AsyncRes> ContOf(AsyncFrame? f) => null;
     [CppName("MemPoolGet<TCB>")] static MemPool? TaskPool() => null;
 
     const uint TimeoutAbsoluteBit = 0x80000000;
@@ -101,27 +78,23 @@ public static unsafe class Kernel
 
     // ---- hooks called by the direct-resume runtime (minuteos/async.h) ----
 
-    //! A transpiled frame suspended: register its resume as the task's, capturing
-    //! the return-to-top resume the first time (1.x _drSuspend body). Both emission
-    //! modes are served: the split emission leaves spec.resume null and the frame's
-    //! cont IS the resume (a real continuation); the switch emission (the -Og/debug
-    //! profile - it has no tail-call dependence) provides the per-method step there.
-    [Inline] public static void _SuspendLeaf(AsyncFrame? leaf)
+    //! A transpiled frame suspended: register its resume state as the task's.
+    //! The resume rides in as an argument - the kernel never reads frame fields.
+    [Inline] public static void _SuspendLeaf(delegate*<void*, AsyncRes, AsyncRes> fn, void* frame)
     {
         var t = current;
-        if (!t.retSet) { t.retFn = t.fn; t.retArg = t.arg; t.retSet = true; }
-        t.fn = leaf.spec.resume != null ? leaf.spec.resume : ContOf(leaf);
-        t.arg = leaf;
+        t.fn = fn;
+        t.arg = frame;
     }
 
-    //! A transpiled frame completed into its parent: resume the parent's
-    //! continuation (or its step, in switch mode), or restore the captured top at
-    //! the root boundary.
-    [Inline] public static void _CompleteInto(AsyncFrame? parent)
+    //! A frame completed after suspending: trampoline the task to its linkage
+    //! target with the result riding res (delivered as the state's `in` argument).
+    [Inline] public static void _ResumeWith(delegate*<void*, AsyncRes, AsyncRes> fn, void* frame, AsyncRes res)
     {
         var t = current;
-        if (parent.spec == RootSpec) { t.fn = t.retFn; t.arg = t.retArg; }
-        else { t.fn = parent.spec.resume != null ? parent.spec.resume : ContOf(parent); t.arg = parent; }
+        t.fn = fn;
+        t.arg = frame;
+        t.res = res;
     }
 
     //! Stashes the whole wait subscription on the current task (1.x staged the
@@ -139,22 +112,17 @@ public static unsafe class Kernel
 
     // ---- spawn (1.x _DrSpawn/DirectTask) ----
 
-    //! Allocates and seeds a task for a synchronous spawn call.
+    //! Allocates a task for a synchronous spawn call. The spawned method's
+    //! linkage target is &_Terminate - no synthetic root frame exists.
     public static TCB? _SpawnBegin()
     {
         var t = Ptr.Construct<TCB>(TaskPool().Alloc());
-        t.root.spec = RootSpec;
-        t.fn = &_Terminate;                 // captured as the return-to-top resume
-        t.arg = null;
+        t.res = Res(0, AsyncResult.Complete);   // defined value for the first resume
         return t;
     }
 
     //! Swaps the current task (suspends during the spawn call register on it).
     public static TCB? _CurrentSwap(TCB? t) { var prev = current; current = t; return prev; }
-
-    //! The synthetic parent frame the spawned method completes into.
-    public static AsyncFrame? _TaskRoot(TCB? t)
-        => Ptr.Cast<AsyncFrame>(Unsafe.AsPointer(ref t.root));
 
     //! Finishes a spawn: drop the task if the method ran to completion inline,
     //! otherwise stand in the one-shot replay and schedule it.
@@ -169,24 +137,25 @@ public static unsafe class Kernel
         t.realFn = t.fn;                    // the leaf resume _SuspendLeaf registered
         t.realArg = t.arg;
         t.fn = &_Replay;
-        t.arg = Ptr.Cast<AsyncFrame>(Ptr.Of(t));   // smuggle the task through the frame arg
+        t.arg = Ptr.Of(t);                  // smuggle the task through the frame arg
         Add(t);
         return t;
     }
 
     //! Delivers the captured first wait to the scheduler once, then steps aside.
-    static AsyncRes _Replay(AsyncFrame? opaque)
+    static AsyncRes _Replay(void* opaque, AsyncRes unused)
     {
-        var t = Ptr.Cast<TCB>(Ptr.Of(opaque));
+        var t = Ptr.Cast<TCB>(opaque);
         t.fn = t.realFn;
         t.arg = t.realArg;
         return t.firstResult;
     }
 
-    //! Final step of a spawned task: the method completed into the root.
-    static AsyncRes _Terminate(AsyncFrame? opaque)
+    //! The spawned method's linkage target: its completion result (or unhandled
+    //! exception) is terminal - hand it to the scheduler as-is.
+    public static AsyncRes _Terminate(void* opaque, AsyncRes res)
     {
-        return Res(0, AsyncResult.Complete);
+        return res;
     }
 
     //! Queues a task (1.x Scheduler::Add: onto delayed, due immediately).
@@ -214,9 +183,10 @@ public static unsafe class Kernel
             while (task != null)
             {
                 current = task;
-                        AsyncRes res = task.fn(task.arg);
-                // direct-resume trampoline: Continue re-invokes the repointed fn
-                while (ResType(res) == AsyncResult.Continue) res = task.fn(task.arg);
+                        AsyncRes res = task.fn(task.arg, task.res);
+                // direct-resume trampoline: Continue re-invokes the repointed fn,
+                // delivering the completion result _ResumeWith parked in res
+                while (ResType(res) == AsyncResult.Continue) res = task.fn(task.arg, task.res);
                 var type = ResType(res);
                 nint value = ResValue(res);
                 int sleep = 0x7FFFFFFF;
@@ -264,9 +234,8 @@ public static unsafe class Kernel
                 else if (type >= AsyncResult.Wait && type <= AsyncResult._WaitEnd)
                 {
                     // the subscription is already in the TCB (_drPrepareWait*);
-                    // the frame is kept only for result delivery on wake
-                    task.frame = Ptr.Cast<AsyncFrame>((void*)value);
-
+                    // the outcome is delivered through res on wake - the frame
+                    // is never touched
                     uint rawTimeout = task.waitTimeout;
                     if (rawTimeout == 0) task.until = 0;                // infinite
                     else
@@ -341,7 +310,7 @@ public static unsafe class Kernel
                     task.next = active;
                     active = task;
                     task.until = 0;
-                    SetWaitResult(task.frame, 1, AsyncResult.Complete);   // wait satisfied -> true
+                    task.res = Res(1, AsyncResult.Complete);   // wait satisfied -> true
                 }
                 else if (task.until != 0 && (int)(task.until - t) <= 0)
                 {
@@ -349,7 +318,7 @@ public static unsafe class Kernel
                     if (prev == null) waiting = nxt; else prev.next = nxt;
                     task.next = active;
                     active = task;
-                    SetWaitResult(task.frame, 0, AsyncResult.Complete);   // timed out -> false
+                    task.res = Res(0, AsyncResult.Complete);   // timed out -> false
                 }
                 else
                 {

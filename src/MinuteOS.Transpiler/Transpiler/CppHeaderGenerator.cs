@@ -880,43 +880,25 @@ class CppHeaderGenerator
 
         WriteXmlDocComment(method);
 
-        // Async methods present the direct-resume ABI: async_res_t M(AsyncFrame&, args).
-        // The AsyncFrame& first parameter makes a caller bind with contAfter==true
-        // (next2), so arguments are evaluated once. The body state machine and the
-        // step thunk (the spec's resume entry) are generated in the .cpp; both are
-        // members so the body can reach instance members and the static step can
-        // recover the object from the frame. See docs/async-lowering.
+        // Async methods present the direct-resume ABI: async_res_t M(_drState __ret,
+        // void* __retf, args). The linkage pair is the caller's resume state and
+        // frame - a return address the method completes into; arguments are
+        // evaluated once. The state functions are statics of a file-local frame
+        // struct generated in the .cpp. See docs/async-lowering.
         if (isAsync)
         {
             var n = method.Identifier.Text;
             var asyncParams = string.IsNullOrEmpty(parms) ? "" : $", {parms}";
             var prefixAsync = isStatic ? "static " : (isVirtual && !isOverride ? "virtual " : "");
             var pureSuffix = HasModifier(method, SyntaxKind.AbstractKeyword) ? " = 0" : "";
-            WriteLine($"{prefixAsync}async_res_t {n}(AsyncFrame& __caller{asyncParams}){suffix}{pureSuffix};");
-            // A frameless async method (no-suspend / tail-suspend) needs no state
-            // machine, so no body/step members - just the entry above.
+            // the signature types (_drState, async_res_t) come from the ABI floor
+            _includes.Add(_options.AsyncAbiInclude);
+            WriteLine($"{prefixAsync}async_res_t {n}(_drState __ret, void* __retf{asyncParams}){suffix}{pureSuffix};");
+            // A frameless async method (no-suspend / tail-suspend / forward) has no
+            // frame struct; a framed one befriends it so the static state bodies
+            // reach this class's private members.
             if (pureSuffix == "" && AsyncClassifier.Classify(method, _model, _options) == AsyncShape.Framed)
-            {
-                // the spec's frame pool comes with the async ABI header (1.x
-                // kernel/async.h includes base/MemPool.h; kernel2/abi.h has its own)
-                _includes.Add(_options.AsyncAbiInclude);
-                if (_options.SplitAsyncStates)
-                {
-                    // split-state emission: the states are statics of the frame
-                    // struct, which must reach this class's private members
-                    WriteLine($"friend struct __frame_{className.Replace("::", "_")}_{n};");
-                }
-                else
-                {
-                    // the file-scope spec references the step - it must be public
-                    // even when the async method itself is private
-                    var bodyPrefix = isStatic ? "static " : "";
-                    if (_currentAccess != "public") WriteLine("public:   // transpiler-internal resume plumbing");
-                    WriteLine($"{bodyPrefix}async_res_t _{n}_body(AsyncFrame* __base, int __state);   // transpiler-internal");
-                    WriteLine($"static async_res_t _{n}_step(AsyncFrame* __base);   // transpiler-internal");
-                    if (_currentAccess != "public") WriteLine($"{_currentAccess}:");
-                }
-            }
+                WriteLine($"friend struct __frame_{className.Replace("::", "_")}_{n};");
         }
         else
         {

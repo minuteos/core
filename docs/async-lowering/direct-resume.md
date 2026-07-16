@@ -1,4 +1,9 @@
-# Direct resumption (Reference #2 — validated)
+# Direct resumption (Reference #2 — validated; HISTORICAL)
+
+> The 1.x-interop validation record. The shipped v2 contract dissolved the
+> frame header this document builds on — results ride registers and the call
+> linkage is passed as arguments; see the "current contract" section of
+> [README.md](README.md).
 
 The args-once goal, achieved **universally** (native callers included), by
 changing how a transpiled function is *called and resumed* rather than emitting a

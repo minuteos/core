@@ -9,4 +9,3 @@ settings:
   transpile.namespace: os
   transpile.async-include: minuteos/async.h
   transpile.async-abi-include: minuteos/abi.h
-  transpile.split-async-states: "true"

@@ -125,12 +125,15 @@ advances). The whole image — boot, kernel, tasks, test — is **2620 B of code
 
 The split:
 
-- `components/kernel/native/minuteos/abi.h` — the ABI floor: `AsyncFrame`/`AsyncSpec`/
-  `async_res_t` packing, `Timeout` value semantics, and a constexpr-constructed
-  per-type frame pool, extracted from 1.x `kernel/async.h`. Data shapes only.
+- `components/kernel/native/minuteos/abi.h` — the ABI floor: the `async_res_t`
+  register encoding, the `_drState` resumable-state shape and `_DrLink` frame
+  linkage record, `Timeout` value semantics, and the size-class frame pools.
+  Data shapes only — there is deliberately **no frame type**: generated frames
+  are opaque heap activation records laid out entirely by the emitter.
 - `components/kernel/native/minuteos/async.h` — the direct-resume runtime the emitted
-  async code includes (`--async-include`/`--async-abi-include`, new transpiler
-  options): `_drEnter/_drSuspend/_drComplete`, the `WaitMask` family, and the
+  async code includes (`--async-include`/`--async-abi-include` transpiler
+  options): `_drEnter/_drSuspend/_drComplete/_drPropagate`, the frameless
+  `WaitMask` family (the wait subscription goes straight to the TCB), and the
   `_drTaskRun` spawn macro — every behavior a thin forward into the C# kernel.
 - `components/kernel/Kernel.cs` — `TCB` + the 1.x `Scheduler::Run` algorithm ported:
   three queues (active/delayed/waiting), the direct-resume `Continue`
@@ -138,7 +141,10 @@ The split:
   mask-wait checks with acquire/invert/timeout, and the spawn bookkeeping
   (1.x `_DrSpawn`/`DirectTask`). A deliberate 2.0 simplification: with every
   task root a transpiled method, the native `Delegate<>` machinery has no
-  callers — a resume is a plain `{function pointer, frame}` pair.
+  callers — a resume is a plain `{function pointer, frame}` pair, and the TCB
+  is the **only kernel-visible activation type**: the scheduler never
+  dereferences a frame; results ride registers (`fn(frame, in)`, with `TCB.res`
+  carrying them across the completion trampoline and wait wakes).
 - `components/platform-emu/Platform.cs` — the platform contract (`Mono()`/`PreSleep()`/
   `Sleep()`) for the emulation target: mono time over free-running SysTick
   (24-bit + wrap accumulator in the `[Handler]` ISR), sleep as a spin — the
@@ -146,11 +152,12 @@ The split:
   Real-silicon ports implement the same contract over an RTC/LPTIM compare +
   WFE (`stm32-rtc-timing` is the 1.x reference).
 
-One boot-model dividend fell out of debugging: the generated `AsyncSpec`
-statics originally needed `.init_array` (which 1.x's reset handler walks and
-ours deliberately doesn't) — the pools are now constexpr-constructed inline
-variables, so the image has **zero dynamic initializers**. Everything is
-`.data`/`.bss`; there is no CRT init to run or miss.
+One boot-model dividend fell out of debugging: constant-initialized statics
+originally needed `.init_array` (which 1.x's reset handler walks and ours
+deliberately doesn't) — the pools are constexpr-constructed inline variables
+and the heap watermark is an address constant, so the image has **zero dynamic
+initializers**. Everything is `.data`/`.bss`; there is no CRT init to run or
+miss.
 
 ### Size vs 1.x (`eng/size-compare.sh`)
 
@@ -173,21 +180,22 @@ of a `Delegate<>`). Feature-adjusted, the comparable core is ~1050 B vs
 ~775 B — authoring the kernel in C# costs nothing, and the architectural
 deletion is worth a couple hundred bytes.
 
-## Split-state async (`--split-async-states`)
+## Split-state async (the emission)
 
-The emission experiment that makes `cont` mean what it says. The default
-lowering compiles an async method to one body function with a `for(;;)
-switch(__state)` and smuggles an integer state through the `contptr_t` field;
-resume costs a thunk call, a state load, and a switch dispatch. With
-`--split-async-states` (how this tree builds), **every state is a static
-member function of the frame struct** (befriended by the class, so private
-access survives), and:
+The emission that makes continuations mean what they say — formerly the
+`--split-async-states` experiment, now the only mode (the 1.x-interop
+`switch(__state)` lowering is deleted). **Every state is a static member
+function of the frame struct** (befriended by the class, so private access
+survives) with the uniform `_drState` shape `async_res_t sN(void* frame,
+async_res_t in)`, and:
 
-- `cont` holds the **state function pointer** — a real continuation, exactly
-  like the 1.x native macros' `&&label`;
-- the step thunk and `spec->resume` cease to exist — the kernel resumes a
-  suspension by calling `cont(frame)` directly, one indirect call landing at
-  the state;
+- a resume target is always a **state function pointer** — passed as the call
+  linkage when awaiting a child (`Child(&sN, frame, args)`, a return address)
+  or registered on the TCB when suspending (`_drSuspend(&sN, frame, wait)`);
+- `AsyncFrame`, `AsyncSpec`, the step thunk, and the frame-header result slot
+  cease to exist — the incoming result (child completion or wait outcome)
+  arrives in registers as the state's `in` argument, riding `TCB.res` across
+  the completion trampoline;
 - transitions between states are **tail calls** (verified `b.w` in the image —
   loop backedges grow no stack), and GCC re-inlines states where profitable,
   so the split costs almost nothing: the same test sources compile to 1524 B
@@ -209,12 +217,11 @@ mismatch produces an image that links and then hangs).
 
 **Build profiles.** The split emission's loop safety rides on tail-call
 optimization, which gcc does **not** perform at `-Og` (verified: transitions
-become real calls — loops would stack-creep in debug builds). The kernel is
-therefore dual-mode — it resumes via `spec.resume` when the emission provides
-a step (switch mode) and via `cont` otherwise (split mode) — so the profiles
-are: **release** = `--split-async-states` + `-O3 -Os` (or clang `-Oz`),
-**debug** = default switch emission + `-Og`, which has no tail-call
-dependence at all. Both profiles boot and PASS the full kernel test.
+become real calls — loops would stack-creep in debug builds). The switch-mode
+debug fallback died with the 1.x interop machinery, so the debug story is
+reopened: the practical floor today is `-O1` (gcc performs sibling-call
+optimization there), and the clean fix is backend-emitted `musttail`/
+`clang::musttail` on transitions when the debug profile lands.
 
 The same change grew the lowering: **awaits as loop/if conditions** now work —
 `while (await Async.WaitMask(...))`, `for (...; await X(...); i++)`, including

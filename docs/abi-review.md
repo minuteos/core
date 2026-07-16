@@ -1,8 +1,8 @@
-# ABI review — `os/native/minuteos/abi.h` is provisional
+# ABI review — `components/kernel/native/minuteos/abi.h`
 
-The seed ships the spike's ABI floor verbatim because it is emulator-proven
-and keeps the boot gate green. It is **not** the final ABI. Reviewed items and
-their verdicts:
+The seed shipped the spike's 1.x-derived ABI floor verbatim; the review below
+reworked it item by item (each verified against the full gate set). Reviewed
+items and their verdicts:
 
 ## Rework (open)
 
@@ -17,26 +17,26 @@ their verdicts:
    deleted. Verified: QEMU boot green (32-bit branch), host syntax pass
    (64-bit branch), kernel text unchanged at 850 B.
 
-2. **Frame pools → transpiler-managed.** The pools exist to be a super-fast
-   allocator for the (varying but statically known) frame sizes. The transpiler
-   knows every frame size in the whole program and can lay out the pools
-   itself, choosing pool sizes by heuristics (overridable where the developer
-   knows better).
-
-   *Interim step DONE:* the fixed 8-items-per-frame-type arenas are gone. The
-   floor now pools by **size class** exactly like v1 — allocation sizes round
-   up to `MEMPOOL_GRANULARITY` (`#ifndef`-overridable, default
-   `4*sizeof(intptr_t)`), one shared pool per rounded size — and pools grow on
-   demand from a shared watermark over the linker-provided
-   `__heap_start`/`__heap_end` region. Only the granularity is configurable
-   for now; transpiler-chosen layout/sizing remains the end state.
+2. ~~**Frame pools → transpiler-managed.**~~ **DONE** (for the heap-backed
+   model). The fixed 8-items-per-frame-type arenas are gone: the floor pools
+   by **size class** exactly like v1 — allocation sizes round up to
+   `MEMPOOL_GRANULARITY` (`#ifndef`-overridable, default
+   `4*sizeof(intptr_t)`), one shared pool per rounded size — growing on demand
+   from a shared watermark over the linker-provided
+   `__heap_start`/`__heap_end` region. With frame dissolution (item 4) the
+   pool is **statically known at every alloc/free/throw site**
+   (`MemPoolGet<Frame>()` emitted in place; `AsyncSpec.pool` no longer
+   exists). Heuristic per-pool *sizing* only matters for a future fixed-arena
+   (no-heap) target profile — deferred until such a target exists.
 
 3. **No pre-clearing of pool memory.** Zeroing frames on allocation wastes
    cycles in most cases and has repeatedly bred code that silently relied on
    zeroed state (and it contradicts the dialect rule that fields are
-   uninitialized unless explicitly initialized). Instead, the emitter's
-   liveness analysis must guarantee no frame slot is read before it is
-   written.
+   uninitialized unless explicitly initialized). `Alloc` has never cleared in
+   v2, and results-in-registers (item 5) removed the whole stale-result-slot
+   class; frame slots are governed by the emitter's framing + slot-coloring
+   liveness. Still open: promoting that analysis to a checked *guarantee* of
+   no read-before-write (the memory.md Tier-0 program).
 
 4. ~~**Wait state → TCB.**~~ **DONE.** The whole task waits for external
    stimuli, not the single frame — so the wait subscription (watched word,
@@ -47,16 +47,30 @@ their verdicts:
    `waitResult` (the await result delivery channel, read by emitted code);
    `_abiWaitPtr`/`_abiWaitTimeout`/`_abiClearWaitPtr` are gone, and the
    scheduler's capture path no longer decodes type bits or fixes up
-   byte-signal alignment — both happen at prepare time.
+   byte-signal alignment — both happen at prepare time. (The waitResult
+   delivery channel described here was subsequently dissolved too — item 5.)
 
-   The agreed end state beyond this (feeds items 2/3): retire `AsyncSpec`
-   entirely — `start`/`exit`/`frameSize` are dead 1.x shape compat, `resume`
-   is switch-mode-only, `pool` is statically known at every call site once
-   pools are transpiler-managed, and the root sentinel can be an address
-   comparison against the TCB's root frame. `AsyncFrame` then dissolves into
-   transpiler-laid-out frame slots (the union is just hand-done slot
-   coloring), leaving the TCB — already authored in C# — as the only
-   kernel-visible activation type.
+5. ~~**Dissolve `AsyncFrame`/`AsyncSpec` entirely.**~~ **DONE.** Frames are
+   opaque heap activation records laid out by the emitter; the only shared
+   convention is the `_DrLink` linkage record at the head of every frame —
+   a return address + saved frame pointer ({ret, retf, suspended}) passed
+   into every async call as arguments (`M(_drState __ret, void* __retf,
+   args)`). Results ride registers: every state is `async_res_t sN(void*
+   frame, async_res_t in)`, the scheduler resumes `fn(arg, res)` with the
+   incoming result in `TCB.res` (written by the completion trampoline and
+   wait wakes — `_abiSetWaitResult` and the frame result slot are gone).
+   `AsyncSpec` is deleted wholesale: `start`/`exit`/`frameSize` were dead 1.x
+   shape compat, `resume` served only the (also deleted) switch/debug
+   emission, `pool` became site-static, and the root sentinel became the
+   `_Terminate` linkage target (no synthetic root frame; the TCB lost
+   `root`/`retFn`/`retArg`/`retSet`/`frame`). The 1.x-interop machinery died
+   with it: the `AsyncFrame**` native-await path (loudly rejected now), the
+   switch-mode emission, `--split-async-states` (split is the only mode),
+   `_async_epilog`, and `contptr_t`. The TCB — authored in C# — is the only
+   kernel-visible activation type; nothing outside a frame's own generated
+   code reads it. Kernel text: 752 B (from 814 pre-dissolution; v1: 1412).
+   Note: the switch-mode `-Og` debug fallback died too — the debug profile
+   needs backend-emitted `musttail` or an `-O1` floor (see design.md).
 
 ## Settled (by design, documented here so they don't get re-litigated)
 

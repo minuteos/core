@@ -39,9 +39,6 @@ class TranspileCommand
     [Option("--async-abi-include", Description = "Header emitted async declarations include for the frame/result types (default kernel/async.h)")]
     public string? AsyncAbiInclude { get; set; }
 
-    [Option("--split-async-states", Description = "Emit each async state as its own function (cont = state fnptr; needs a cont-resuming runtime)")]
-    public bool SplitAsyncStates { get; set; }
-
     [Option("--backend", Description = "Compiler backend for attribute syntax (default gnu, for gcc/clang)")]
     public string? Backend { get; set; }
 
@@ -106,7 +103,6 @@ class TranspileCommand
             RootNamespace = RootNamespace ?? config?.Transpile?.Namespace,
             TypeMap = typeMap,
             ReferencePaths = references,
-            SplitAsyncStates = SplitAsyncStates,
             PreprocessorSymbols = Defines?.ToList() ?? [],
             Backend = backend,
         };

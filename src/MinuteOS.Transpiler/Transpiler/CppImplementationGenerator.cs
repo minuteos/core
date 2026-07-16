@@ -52,6 +52,7 @@ class CppImplementationGenerator : CppCodeGenerator
         Plain,        // TranslateExpression as-is
         AwaitCallee,  // TranslateAwaitCallee
         AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
+        CallArgs,     // joined TranslateArguments, no leading comma (frameless call)
     }
     private List<List<Instr>> _stateBodies = new();
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
@@ -66,7 +67,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private bool _recording;
     private List<HashSet<int>> _succ = new();                            // per state: successor edges
     private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
-    private bool _discardToWaitResult;  // a discarded final await whose inline result must land in waitResult
+    private string? _frameType;         // the active framed-async frame struct (pool + linkage sites)
     private readonly record struct FrameRef(string Name, bool Write, bool Cond);
     private Dictionary<ISymbol, HashSet<int>> _localStates = new(SymbolEqualityComparer.Default);
     private readonly Stack<(int brk, int cont)> _loops = new();
@@ -388,17 +389,18 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnType = null;
     }
 
-    // Emits the validated direct-resume coroutine lowering (see docs/async-lowering).
-    // A transpiled function presents the async_once-style signature (AsyncFrame&),
-    // so a caller binds it with contAfter==true and resumes via next2 - arguments
-    // are evaluated exactly once, for any caller (transpiled or native). The
-    // function owns its frame, registers its resume on the task when it suspends,
-    // and trampolines to its caller on completion via AsyncResult::Continue.
+    // Emits the direct-resume coroutine lowering (see docs/async-lowering).
+    // A transpiled function presents `async_res_t M(_drState __ret, void* __retf,
+    // args...)`: the caller passes its resume state and frame as the call linkage
+    // (a return address), the function owns its frame - an opaque heap activation
+    // record headed by the _DrLink linkage - registers its resume on the task when
+    // it suspends, and on completion delivers its result in registers: by plain
+    // return while the caller is on the stack, else by trampolining the task to
+    // the linkage target (AsyncResult::Continue, result riding TCB.res into the
+    // resumed state's `in` argument). Arguments are evaluated exactly once.
     //
-    // Three pieces per method: the public entry (allocates and seeds the frame,
-    // runs the body from state 0), a body state machine (the for(;;) switch), and a
-    // static step thunk installed as the spec's resume (recovers the state from
-    // cont and, for instance methods, the object from the frame).
+    // Two pieces per method: the public entry (allocates and seeds the frame,
+    // runs state 0) and one static state function per suspension region.
     private void GenerateAsyncMethodImpl(string className, MethodDeclarationSyntax method)
     {
         // A method that needs no persistent state runs frameless - no pool allocation,
@@ -413,19 +415,18 @@ class CppImplementationGenerator : CppCodeGenerator
         var name = method.Identifier.Text;
         var frameType = $"__frame_{className.Replace("::", "_")}_{name}";
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
-        var bodyFn = $"_{name}_body";
-        var stepFn = $"_{name}_step";
+        _frameType = frameType;
 
         _inAsync = true;
-        // A framed bare-Task method (a forwarder to a native child): its `return <task>`
-        // statements are lowered as return-awaits.
+        // A framed bare-Task method: its `return <task>` statements are lowered
+        // as return-awaits.
         _bareTaskMethod = !HasModifier(method, SyntaxKind.AsyncKeyword);
 
-        // Split-state bodies run in static frame functions - implicit-this member
+        // State bodies run in static frame functions - implicit-this member
         // references render through the captured __self, and static members get
         // class qualification (the free-function rule).
-        _asyncSelf = _options.SplitAsyncStates && !isStatic ? "__self" : null;
-        if (_options.SplitAsyncStates) _inFreeFunction = true;
+        _asyncSelf = !isStatic ? "__self" : null;
+        _inFreeFunction = true;
 
         // The build walk: lower the statements into state-body instructions - deferred
         // syntax plus parts lines keyed on unique raw slot names (PopulateRawSlots
@@ -459,122 +460,42 @@ class CppImplementationGenerator : CppCodeGenerator
         var referenced = new HashSet<int> { 0 };
         foreach (var e in _succ) referenced.UnionWith(e);
 
-        // Frame struct (file-local to the .cpp). Header, then the caller frame and
-        // the suspended flag (used by the completion trampoline), then - for an
-        // instance method - the object (so the static step thunk can recover it),
-        // then framed variables. The state lives in the AsyncFrame cont slot (opaque
-        // to the scheduler), so it needs no word of its own.
+        // Frame struct: the _DrLink linkage first (the glue<->emitter convention),
+        // then - for an instance method - the object (so the static state bodies
+        // can recover it), then framed variables. The frame is otherwise opaque:
+        // nothing outside this method's generated code reads it.
         var selfDecl = isStatic ? "" : $" {className}* __self;";
         var extra = frameDecls.Count > 0 ? " " + string.Join(" ", frameDecls.Select(d => d + ";")) : "";
 
-        if (_options.SplitAsyncStates)
-        {
-            WriteSplitStates(className, method, frameType, isStatic, selfDecl, extra, referenced);
-            EndAsyncContext();
-            _packedReturnType = null;
-            return;
-        }
-
-        WriteLine($"namespace {{ struct {frameType} {{ AsyncFrame __async; AsyncFrame* __caller; bool __suspended;{selfDecl}{extra} }}; }}");
-        _sb.AppendLine();
-
-        // Body state machine. __state arrives as 0 from the entry, or the persisted
-        // resume state from the step thunk.
-        ResetLineDirective();
-        EmitLineDirective(method);
-        WriteLine($"async_res_t {className}::{bodyFn}(AsyncFrame* __base, int __state)");
-        WriteLine("{");
-        _indent++;
-        WriteLine($"[[maybe_unused]] {frameType}& f = *({frameType}*)__base;");
-        WriteLine("for (;;)");
-        WriteLine("{");
-        _indent++;
-        WriteLine("switch (__state)");
-        WriteLine("{");
-        for (int i = 0; i < _stateBodies.Count; i++)
-        {
-            WriteLine($"case {i}:");
-            WriteLine("{");
-            _indent++;
-            foreach (var instr in _stateBodies[i])
-                if (instr.Stmt != null) RenderDeferred(instr);
-                else if (instr.Line != null) RenderLine(instr.Line);
-                else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
-            _indent--;
-            WriteLine("}");
-        }
-        WriteLine("}");   // switch
-        _indent--;
-        WriteLine("}");   // for
-        _indent--;
-        WriteLine("}");   // body
-        _sb.AppendLine();
+        WriteStates(className, method, frameType, isStatic, selfDecl, extra, referenced);
         EndAsyncContext();
-
-        // Step thunk: the spec's resume entry. Recovers the state from cont and (for
-        // instance methods) the object from the frame, then runs the body.
-        var dispatch = isStatic
-            ? $"{bodyFn}(__base, (int)(intptr_t)__base->cont)"
-            : $"(({frameType}*)__base)->__self->{bodyFn}(__base, (int)(intptr_t)__base->cont)";
-        WriteLine($"async_res_t {className}::{stepFn}(AsyncFrame* __base) {{ return {dispatch}; }}");
-        WriteLine($"static const AsyncSpec {frameType}_spec = {{ MemPoolGet<{frameType}>(), sizeof({frameType}), nullptr, &_async_epilog, &{className}::{stepFn} }};");
-        _sb.AppendLine();
-
-        // Public entry: async_res_t M(AsyncFrame&, args). Allocates and seeds the
-        // frame, snapshots used parameters, runs the body from state 0.
-        var entryParms = GenerateParameterList(method.ParameterList);
-        var entrySig = string.IsNullOrEmpty(entryParms)
-            ? "AsyncFrame& __caller"
-            : $"AsyncFrame& __caller, {entryParms}";
-        ResetLineDirective();
-        EmitLineDirective(method);
-        WriteLine($"async_res_t {className}::{name}({entrySig})");
-        WriteLine("{");
-        _indent++;
-        // The alloc + spec/caller/suspended seed is shared (_drEnter); only the
-        // object and param snapshots are method-specific.
-        WriteLine($"auto* __f = ({frameType}*)_drEnter(&{frameType}_spec, &__caller);");
-        if (!isStatic) WriteLine("__f->__self = this;");
-        foreach (var p in method.ParameterList.Parameters)
-            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
-            {
-                if (_typeMapper.MapType(ps.Type) == "va_list")
-                    WriteLine($"va_copy(__f->{Slot(ps)}, {ps.Name});");
-                else
-                    WriteLine($"__f->{Slot(ps)} = {ps.Name};");
-            }
-        WriteLine($"return {bodyFn}(&__f->__async, 0);");
-        _indent--;
-        WriteLine("}");
-        _sb.AppendLine();
+        _packedReturnType = null;
+        _frameType = null;
     }
 
-    // ===== Split-state emission (--split-async-states) =====
-    // Each state becomes a static member function of the frame struct: cont holds
-    // the *state function pointer* (a real continuation, like the 1.x native
-    // macros), transitions are tail calls, and there is no step thunk and no spec
-    // resume - the runtime resumes straight through cont. The frame struct lives in
-    // the global namespace (uniquely named) so the class can befriend it, which
-    // keeps private-member access working from the static state bodies. The tail-call
-    // shape is emitted directly by the transition helpers (Trans/CondTrans/ContRef),
-    // so there is no post-hoc line rewriting.
+    // ===== State emission =====
+    // Each state becomes a static member function of the frame struct with the
+    // _drState shape: (void* frame, async_res_t in). Transitions are tail calls
+    // forwarding `in`; a suspension registers the resume state via _drSuspend (or
+    // rides the awaited child's linkage), and the incoming result of a resumed
+    // await arrives in `in` - registers, never frame memory. The frame struct
+    // lives in the global namespace (uniquely named) so the class can befriend
+    // it, which keeps private-member access working from the static state bodies.
 
-    private void WriteSplitStates(string className, MethodDeclarationSyntax method,
+    private void WriteStates(string className, MethodDeclarationSyntax method,
         string frameType, bool isStatic, string selfDecl, string extra, HashSet<int> referenced)
     {
         var name = method.Identifier.Text;
-        // The state bodies are already tail-call form (Trans/CondTrans/ContRef emit
-        // split transitions directly in split mode), so no line rewrite is needed.
         var states = _stateBodies;
 
         // frame struct: global namespace (befriended by the class), states as statics
         WriteLine($"struct {frameType}");
         WriteLine("{");
         _indent++;
-        WriteLine($"AsyncFrame __async; AsyncFrame* __caller; bool __suspended;{selfDecl}{extra}");
+        WriteLine($"_DrLink __dr;{selfDecl}{extra}");
         for (int i = 0; i < states.Count; i++)
             if (states[i].Count > 0 || referenced.Contains(i))
-                WriteLine($"static async_res_t s{i}(AsyncFrame* __base);");
+                WriteLine($"static async_res_t s{i}(void* __base, async_res_t __in);");
         _indent--;
         WriteLine("};");
         _sb.AppendLine();
@@ -583,7 +504,7 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             if (states[i].Count == 0 && !referenced.Contains(i)) continue;   // orphan (e.g. a Return-await's cont)
             ResetLineDirective();
-            WriteLine($"async_res_t {frameType}::s{i}(AsyncFrame* __base)");
+            WriteLine($"async_res_t {frameType}::s{i}(void* __base, [[maybe_unused]] async_res_t __in)");
             WriteLine("{");
             _indent++;
             WriteLine($"[[maybe_unused]] {frameType}& f = *({frameType}*)__base;");
@@ -600,21 +521,17 @@ class CppImplementationGenerator : CppCodeGenerator
             _sb.AppendLine();
         }
 
-        // spec: no resume - the runtime resumes through cont (the state fnptr)
-        WriteLine($"static const AsyncSpec {frameType}_spec = {{ MemPoolGet<{frameType}>(), sizeof({frameType}), nullptr, &_async_epilog, nullptr }};");
-        _sb.AppendLine();
-
-        // public entry: seed the frame, run state 0
+        // public entry: allocate + seed the frame linkage, run state 0
         var entryParms = GenerateParameterList(method.ParameterList);
         var entrySig = string.IsNullOrEmpty(entryParms)
-            ? "AsyncFrame& __caller"
-            : $"AsyncFrame& __caller, {entryParms}";
+            ? "_drState __ret, void* __retf"
+            : $"_drState __ret, void* __retf, {entryParms}";
         ResetLineDirective();
         EmitLineDirective(method);
         WriteLine($"async_res_t {className}::{name}({entrySig})");
         WriteLine("{");
         _indent++;
-        WriteLine($"auto* __f = ({frameType}*)_drEnter(&{frameType}_spec, &__caller);");
+        WriteLine($"auto* __f = ({frameType}*)_drEnter(MemPoolGet<{frameType}>(), __ret, __retf);");
         if (!isStatic) WriteLine("__f->__self = this;");
         foreach (var p in method.ParameterList.Parameters)
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
@@ -624,7 +541,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 else
                     WriteLine($"__f->{Slot(ps)} = {ps.Name};");
             }
-        WriteLine($"return {frameType}::s0(&__f->__async);");
+        WriteLine($"return {frameType}::s0(__f, {{}});");
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
@@ -640,8 +557,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
         var entryParms = GenerateParameterList(method.ParameterList);
-        // A forwarder passes its caller frame through, so it names the parameter.
-        var callerParam = shape == AsyncShape.Forward ? "AsyncFrame& __caller" : "AsyncFrame&";
+        // A forwarder passes its call linkage through, so it names the parameters.
+        var callerParam = shape == AsyncShape.Forward ? "_drState __ret, void* __retf" : "_drState, void*";
         var sig = string.IsNullOrEmpty(entryParms) ? callerParam : $"{callerParam}, {entryParms}";
         ResetLineDirective();
         EmitLineDirective(method);
@@ -718,15 +635,16 @@ class CppImplementationGenerator : CppCodeGenerator
             }
             if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
                 return $"return _ASYNC_RES((intptr_t)({TranslateExpression(inv.ArgumentList.Arguments[0].Expression)}), AsyncResult::Complete);";
-            // A transpiled async child (source-defined) or a native async_once share
-            // the AsyncFrame& ABI: pass the caller frame straight through, so the
-            // child links directly to the original caller.
-            if (AsyncClassifier.IsAsyncOnce(m)
-                || (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask")))
+            // An async_once intrinsic is a frameless call - nothing to link.
+            if (AsyncClassifier.IsAsyncOnce(m))
+                return $"return {TranslateAwaitCallee(inv.Expression)}({string.Join(", ", TranslateArguments(inv))});";
+            // A transpiled async child: pass our call linkage straight through, so
+            // the child completes directly into the original caller.
+            if (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask"))
             {
                 var callee = TranslateAwaitCallee(inv.Expression);
                 var args = TranslateArguments(inv);
-                return $"return {callee}({string.Join(", ", new[] { "__caller" }.Concat(args))});";
+                return $"return {callee}({string.Join(", ", new[] { "__ret", "__retf" }.Concat(args))});";
             }
         }
         if (_model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
@@ -839,6 +757,12 @@ class CppImplementationGenerator : CppCodeGenerator
             }
         }
 
+        if (Environment.GetEnvironmentVariable("DUMP_COLOR") != null)
+        {
+            for (int s = 0; s < n; s++)
+                Console.Error.WriteLine($"s{s}: succ=[{string.Join(",", succ[s])}] reads=[{string.Join(",", reads[s])}] writes=[{string.Join(",", writes[s])}] liveIn=[{string.Join(",", liveIn[s])}] liveOut=[{string.Join(",", liveOut[s])}]");
+        }
+
         // Interference: per state, each variable occupies a line-index interval -
         // from the state entry when live-in (or its first reference), to the state
         // exit when live-out (or its last reference). Two variables conflict when
@@ -925,7 +849,7 @@ class CppImplementationGenerator : CppCodeGenerator
             EmitStatement(SyntaxFactoryReturn(method.ExpressionBody.Expression));
 
         if (!_closed)
-            Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+            Close(Complete("0"));
     }
 
     // Expression-bodied async: handle its single expression as a return.
@@ -1094,11 +1018,13 @@ class CppImplementationGenerator : CppCodeGenerator
         return l;
     }
 
-    // The mode-aware conditional transition around a deferred condition.
+    // The conditional transition around a deferred condition (records its edges -
+    // see CondTrans).
     private List<object> CondTransParts(List<object> cond, int t, int f)
-        => _options.SplitAsyncStates
-            ? P("if (", cond, $") {{ return s{t}(__base); }} else {{ return s{f}(__base); }}")
-            : P("if (", cond, $") {{ __state = {t}; }} else {{ __state = {f}; }} continue;");
+    {
+        RecordEdge(t); RecordEdge(f);
+        return P("if (", cond, $") {{ return s{t}(__base, __in); }} else {{ return s{f}(__base, __in); }}");
+    }
 
     // Appends a deferred line (rendered at emission, post-coloring).
     private void EmitParts(List<object> parts)
@@ -1136,6 +1062,7 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.AwaitArgs => ((InvocationExpressionSyntax)ep.Node).ArgumentList.Arguments.Count > 0
             ? ", " + string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node))
             : "",
+        PartMode.CallArgs => string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node)),
         _ => throw new InvalidOperationException(),
     };
 
@@ -1261,17 +1188,21 @@ class CppImplementationGenerator : CppCodeGenerator
     private void Emit(string line) => SinkAdd(line);
     private void Close(string line) { SinkAdd(line); _closed = true; }
 
-    // Transitions are emitted in the shape the active mode needs: switch mode sets
-    // `__state` and re-loops; split mode tail-calls the target state function. The
-    // structural edge is the same either way, so there is no post-hoc text rewrite.
+    // Transitions tail-call the target state function, forwarding `__in` (only a
+    // resume state ever reads it; forwarding keeps the signature uniform for free).
+    // The helpers record the structural edges themselves, in the state that emits
+    // the branch - decomposition can carry a condition across many states, so a
+    // caller-side RecordEdge before decomposing would land on the wrong state and
+    // sever the liveness paths the slot coloring depends on.
     private string Trans(int t)
-        => _options.SplitAsyncStates ? $"return s{t}(__base);" : $"__state = {t}; continue;";
+        => $"return s{t}(__base, __in);";
     private string CondTrans(string cond, int t, int f)
-        => _options.SplitAsyncStates
-            ? $"if ({cond}) {{ return s{t}(__base); }} else {{ return s{f}(__base); }}"
-            : $"if ({cond}) {{ __state = {t}; }} else {{ __state = {f}; }} continue;";
+    {
+        RecordEdge(t); RecordEdge(f);
+        return $"if ({cond}) {{ return s{t}(__base, __in); }} else {{ return s{f}(__base, __in); }}";
+    }
     private string ContRef(int t)
-        => _options.SplitAsyncStates ? $"(contptr_t)&s{t}" : $"(contptr_t)(intptr_t){t}";
+        => $"&s{t}";
 
     // An unconditional transition to `target`: records the structural successor edge
     // and closes the state with the mode-appropriate transition.
@@ -1349,7 +1280,7 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 var v = bi.ArgumentList.Arguments[0].Expression;
                 RecordRefs(v, _curState);
-                CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", new ExprPart(v, PartMode.Plain), "));"));
+                CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", new ExprPart(v, PartMode.Plain), "));"));
                 return;
             }
             EmitAwaitInvocation(bi, AwaitKind.Return, lhs: null, declLocal: null);
@@ -1357,7 +1288,7 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         if (_bareTaskMethod && _model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
         {
-            Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+            Close(Complete("0"));
             return;
         }
         // Any other expression here is a task value, not a result value - completing
@@ -1369,11 +1300,11 @@ class CppImplementationGenerator : CppCodeGenerator
         if (ExprContainsAwait(expr))
         {
             var v = DecomposeTop(expr);
-            CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
+            CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", v, "));"));
             return;
         }
         RecordRefs(expr, _curState);
-        CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", new ExprPart(expr, PartMode.Plain), "));"));
+        CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", new ExprPart(expr, PartMode.Plain), "));"));
     }
 
     private void EmitIf(IfStatementSyntax stmt)
@@ -1569,12 +1500,9 @@ class CppImplementationGenerator : CppCodeGenerator
         SwitchTo(cont);
     }
 
-    private string Complete(string value) => $"return _drComplete(&f.__async, f.__caller, f.__suspended, {value});";
+    private string Complete(string value) => $"return _drComplete(MemPoolGet<{_frameType}>(), __base, {value});";
+    private string Propagate(string res) => $"return _drPropagate(MemPoolGet<{_frameType}>(), __base, {res});";
 
-    // Await of a transpiled child: bind via AsyncFrame& (contAfter==true -> next2),
-    // so the child is never re-called and its arguments are evaluated once. On
-    // suspend just propagate the wait - the child registers itself as the leaf; on
-    // resume read the result the child wrote into our waitResult.
     // The result-consumption tail every await shape shares: complete with the
     // value, branch on it, or store it and continue. `brace` closes the __r
     // block on the inline path.
@@ -1585,9 +1513,6 @@ class CppImplementationGenerator : CppCodeGenerator
         if (kind == AwaitKind.Branch) { RecordEdge(branch!.Value.T); RecordEdge(branch.Value.F); Close(CondTrans(value, branch.Value.T, branch.Value.F) + close); return; }
         if (store != null)
             EmitParts(P(store, $" {value};{close}"));
-        // A discarded final await consumed straight from waitResult: the inline path
-        // must copy the synchronous result there too (see the direct-consume branch).
-        else if (_discardToWaitResult && brace) Emit($"f.__async.waitResult.u.value = {value}; }}");
         else if (brace) Emit("}");
         RecordEdge(cont);
         Goto(cont);
@@ -1595,61 +1520,70 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // The awaited call line: callee and arguments stay deferred syntax, rendered by
     // the backend (their refs, receiver included, ride on this instruction).
-    private void EmitAwaitCall(InvocationExpressionSyntax inv, string frameArg)
-        => EmitParts(P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
-            $"({frameArg}", new ExprPart(inv, PartMode.AwaitArgs), ") };"));
+    // linkageArgs carries the call linkage (`&sN, __base`) for a transpiled callee,
+    // or is empty for a frameless intrinsic (async_once) call.
+    private void EmitAwaitCall(InvocationExpressionSyntax inv, string linkageArgs)
+        => EmitParts(linkageArgs.Length > 0
+            ? P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
+                $"({linkageArgs}", new ExprPart(inv, PartMode.AwaitArgs), ") };")
+            : P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
+                "(", new ExprPart(inv, PartMode.CallArgs), ") };"));
 
+    // Await of a transpiled child: our resume state and frame ride the call as its
+    // linkage (a return address), so the child - never re-called, args evaluated
+    // once - completes straight into state s{resume} with the result in `__in`.
+    // On suspend just propagate the wait when the child self-registered its leaf;
+    // a frameless-suspending child does not, so we register our own resume.
     private void EmitTranspiledAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
     {
-        // A framed child self-registers its leaf, so we just propagate the wait; a
-        // frameless-suspending child does not, so we register our own frame as leaf.
-        var suspend = childSelfRegisters ? "__r.p" : "_drSuspend(&f.__async, __r.p)";
+        var suspend = childSelfRegisters ? "__r.p" : $"_drSuspend({ContRef(resume)}, __base, __r.p)";
         RecordEdge(resume);
-        EmitAwaitCall(inv, "f.__async");
-        Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return {suspend}; }}");
+        EmitAwaitCall(inv, $"{ContRef(resume)}, __base");
+        Emit($"if (__r.u.IsException()) {Propagate("__r.p")}");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return {suspend}; }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
-        Emit("if (f.__async.waitResult.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, f.__async.waitResult.u);");
-        EmitAwaitResult("f.__async.waitResult.u.value", kind, store, branch, cont, brace: false);
+        if (childSelfRegisters)
+        {
+            // the child delivered its completion result (or exception) in __in
+            Emit($"if (_ASYNC_RES_IS_EXCEPTION(__in)) {Propagate("__in")}");
+            EmitAwaitResult("_ASYNC_RES_VALUE(__in)", kind, store, branch, cont, brace: false);
+        }
+        else
+        {
+            // an intrinsic-suspending child (tail suspend / forward-to-intrinsic)
+            // is void and cannot throw - the wake carries no result
+            EmitAwaitResult("0", kind, store, branch, cont, brace: false);
+        }
     }
 
-    // Await of a native async_once child: called with OUR frame (it has none of its
-    // own - it writes wait bookkeeping into our header and returns the wait). We are
-    // therefore the suspension leaf and register via _drSuspend; on resume the result
-    // is in our waitResult, and the child is never re-called.
-    //
-    // An async_once resolves to a value (a mask/signal wait -> bool) or a wait; it
-    // never yields an exception, inline or on resume - so no exception-propagation
-    // check is emitted here, unlike a transpiled or native full-async child that can
-    // complete-with-exception on the first call.
+    // Await of an async_once intrinsic (the wait family): a frameless call - the
+    // wait subscription goes straight to the TCB, so no frame is involved at all.
+    // We are the suspension leaf and register via _drSuspend; the wait outcome
+    // arrives inline in __r or, after a suspension, in __in (the scheduler writes
+    // TCB.res on wake/timeout). An async_once never yields an exception.
+    // A frameless forwarder to an async_once has the transpiled signature, so it
+    // takes the linkage args (and drops them - the chain never completes-into).
     private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
+        bool direct = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
         RecordEdge(resume);
-        EmitAwaitCall(inv, "f.__async");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
+        EmitAwaitCall(inv, direct ? "" : $"{ContRef(resume)}, __base");
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return _drSuspend({ContRef(resume)}, __base, __r.p); }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
-        EmitAwaitResult("f.__async.waitResult.u.value", kind, store, branch, cont, brace: false);
+        EmitAwaitResult("_ASYNC_RES_VALUE(__in)", kind, store, branch, cont, brace: false);
     }
 
-    // Await of a native child: it presents the AsyncFrame** ABI and is re-called on
-    // resume, so the first-call state only clears the callee slot then jumps to the
-    // shared call state (re-entered directly by the scheduler on resume). This frame
-    // is the suspension leaf, so it registers its resume via _drSuspend.
+    // v2 has no native async ABI: every awaitable is transpiled source, a suspend
+    // intrinsic, or an async_once. Anything else is a hole in the program.
     private void EmitNativeAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
-        Emit("f.__async.callee = NULL;");
-        Goto(resume);
-
-        SwitchTo(resume);
-        RecordEdge(resume);
-        EmitAwaitCall(inv, "&f.__async.callee");
-        Emit($"if (__r.u.IsException()) return _drPropagate(&f.__async, f.__caller, f.__suspended, __r.u);");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__async.cont = {ContRef(resume)}; f.__suspended = true; return _drSuspend(&f.__async, __r.p); }}");
-        EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
+        throw new TranspileException(
+            $"awaiting a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
+            + "v2 has no native async ABI; awaitables must be transpiled source, a suspend intrinsic, or an [AsyncOnce] wait");
     }
 
     private bool TryGetSuspendIntrinsic(InvocationExpressionSyntax inv, out string kind)
@@ -1659,8 +1593,8 @@ class CppImplementationGenerator : CppCodeGenerator
         return _options.TypeMap.SuspendIntrinsics.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out kind!);
     }
 
-    // Lowers `await Delay/Sleep/Yield(arg)` to a leaf suspend: persist the resume
-    // state, register the direct resume, and return the wait result the scheduler
+    // Lowers `await Delay/Sleep/Yield(arg)` to a leaf suspend: register the after-
+    // state as the direct resume and return the wait result the scheduler
     // understands. The argument (the delay/sleep amount) is evaluated once.
     private void EmitIntrinsicSuspend(InvocationExpressionSyntax inv, string kind)
     {
@@ -1669,12 +1603,12 @@ class CppImplementationGenerator : CppCodeGenerator
 
         EmitLineDirective(inv);
         RecordEdge(after);
-        Emit($"f.__async.cont = {ContRef(after)}; f.__suspended = true;");
+        Emit("f.__dr.suspended = true;");
         var argNode = inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null;
         List<object> arg = argNode == null ? P("0")
             : kind.EndsWith("Timeout") ? P("::Timeout::__raw_value(", new ExprPart(argNode, PartMode.Plain), ")")
             : P(new ExprPart(argNode, PartMode.Plain));
-        CloseParts(P("return _drSuspend(&f.__async, _ASYNC_RES(", arg, $", AsyncResult::{kind}));"));
+        CloseParts(P($"return _drSuspend({ContRef(after)}, __base, _ASYNC_RES(", arg, $", AsyncResult::{kind}));"));
         SwitchTo(after);
     }
 
@@ -1772,27 +1706,10 @@ class CppImplementationGenerator : CppCodeGenerator
 
             case AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv }:
             {
-                // The final await of its consumption chain (nothing suspends between
-                // its resolution and its use) with a transpiled callee: the consumer
-                // reads the result straight from our waitResult - no frame temp. (The
-                // "right operand" rule: only values live ACROSS a suspension earn a
-                // slot.) The resume path already has the child's result in waitResult;
-                // the inline (synchronous-completion) path holds it in __r, so
-                // _discardToWaitResult makes that path copy __r into waitResult too -
-                // without it, a synchronously-completing child leaves waitResult stale.
-                // asyncOnce callees keep a temp - their inline-match waitResult value
-                // is a truthy frame pointer, not the exact result.
-                if (!awaitsFollow && !TryGetSuspendIntrinsic(inv, out _)
-                    && IsTranspiledCallee(inv))
-                {
-                    _discardToWaitResult = true;
-                    EmitAwaitInvocation(inv, AwaitKind.Discard, lhs: null, declLocal: null);
-                    _discardToWaitResult = false;
-                    var t = _model.GetTypeInfo(e).Type;
-                    var cast = t is { SpecialType: SpecialType.System_Boolean } ? "(bool)"
-                        : t != null ? $"({_typeMapper.MapType(t)})" : "(intptr_t)";
-                    return P($"{cast}f.__async.waitResult.u.value");
-                }
+                // The awaited value lands in a synthesized frame temp on both the
+                // inline and the resume path; slot coloring merges it with any
+                // non-overlapping same-typed slot. (Results travel in registers now,
+                // so there is no frame scratch word to park a "final" await in.)
                 var tmp = NewExprTemp(e);
                 EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeTemp: tmp);
                 return P(new SlotPart(tmp, false));
@@ -1929,7 +1846,7 @@ class CppImplementationGenerator : CppCodeGenerator
             case ReturnStatementSyntax { Expression: { } re }:
             {
                 var v = DecomposeTop(re);
-                CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
+                CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", v, "));"));
                 return true;
             }
         }
@@ -1946,9 +1863,10 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitConditionBranch(ExpressionSyntax cond, int trueState, int falseState)
     {
         if (TryEmitConditionAwait(cond, trueState, falseState)) return;
-        RecordEdge(trueState); RecordEdge(falseState);
         if (ExprContainsAwait(cond))
         {
+            // the decomposition moves the branch to a later state; CondTransParts
+            // records the edges there, where the branch actually lives
             var c = DecomposeTop(cond);
             CloseParts(CondTransParts(P("(", c, ")"), trueState, falseState));
         }
@@ -2261,13 +2179,13 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         if (ret.Expression == null)
         {
-            WriteLine("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
+            WriteLine(Complete("0"));
             return;
         }
         int n0 = _tempN;
         var v = SplitExpr(ret.Expression);   // may emit stepping temps into this state
         if (_tempN != n0) EmitLineDirective(ret, force: true);
-        WriteLine($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({v}));");
+        WriteLine(Complete($"(intptr_t)({v})"));
     }
 
     // break/continue that bind to a *state-lowered* loop must jump between
@@ -2322,7 +2240,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_framelessAsync || _forwardAsync)
             WriteLine($"return _ASYNC_RES({value}, (AsyncResult)::kernel::ExceptionType({type}));");
         else
-            WriteLine($"return _drThrow(&f.__async, f.__caller, f.__suspended, {value}, ::kernel::ExceptionType({type}));");
+            WriteLine($"return _drThrow(MemPoolGet<{_frameType}>(), __base, {value}, ::kernel::ExceptionType({type}));");
     }
 
     // Framed locals live in the frame; only their initialization is emitted.

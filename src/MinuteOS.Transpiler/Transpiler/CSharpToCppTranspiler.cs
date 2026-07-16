@@ -13,13 +13,6 @@ public partial class CSharpToCppTranspiler
 
     public CSharpToCppTranspiler(TranspilerOptions options)
     {
-        // Split-state specs carry no resume entry; the default 1.x-interop runtime
-        // resumes through spec->resume unconditionally and would call through null.
-        if (options.SplitAsyncStates && options.AsyncRuntimeInclude == "kernel/async_transpiled.h")
-            throw new TranspileException(
-                "SplitAsyncStates requires a cont-resuming runtime - point AsyncRuntimeInclude "
-                + "(--async-include) at one (e.g. kernel2/async_transpiled.h); the default 1.x "
-                + "runtime resumes through spec->resume, which split mode does not emit");
         // Options are snapshotted at construction over a PRIVATE deep copy of the
         // TypeMap: the caller's map is never mutated (it may be shared or reused),
         // and later mutations to the caller's options are consistently not seen.

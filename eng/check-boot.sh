@@ -12,8 +12,7 @@ BIN=$(find "$ROOT/src/MinuteOS.Transpiler.Cli/bin" -name minute-cs.dll 2>/dev/nu
 [ -n "$BIN" ] || { echo "build the CLI first: dotnet build" >&2; exit 1; }
 OUT=${OUT:-$(mktemp -d)}
 dotnet "$BIN" transpile components samples/boot -d "$OUT" -n os -q \
-  --async-include minuteos/async.h --async-abi-include minuteos/abi.h \
-  --split-async-states
+  --async-include minuteos/async.h --async-abi-include minuteos/abi.h
 
 command -v qemu-system-arm >/dev/null || { echo "note: qemu-system-arm not found - skipping boot" >&2; exit 0; }
 

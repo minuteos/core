@@ -24,12 +24,6 @@ public record TranspilerOptions
     /// types only). Split from the runtime include so generated headers stay light.</summary>
     public string AsyncAbiInclude { get; set; } = "kernel/async.h";
 
-    /// <summary>Emit each async state as its own static function on the frame struct:
-    /// cont holds the state function pointer, transitions are tail calls, and there is
-    /// no step thunk or spec resume. Requires a cont-resuming runtime (minuteos2's
-    /// kernel); the default keeps the 1.x-interop switch state machine.</summary>
-    public bool SplitAsyncStates { get; set; }
-
     /// <summary>Paths to reference assemblies (e.g. the generated minuteOS reference .dll).</summary>
     public List<string> ReferencePaths { get; set; } = new();
 

@@ -1,17 +1,18 @@
 /*
  * minuteos/abi.h
  *
- * The async ABI floor for the C#-first kernel (minuteOS 2): the frame/result
- * types the cs-transpiler's direct-resume emission compiles against, extracted
- * from minuteOS 1.x kernel/async.h. This header is DATA ONLY - the behaviors
- * (_dr* helpers, wait preparation, spawn) live in minuteos/async.h
+ * The async ABI floor for the C#-first kernel (minuteOS 2): the result
+ * encoding, the resumable-state shape, and the pools the cs-transpiler's
+ * direct-resume emission compiles against. This header is DATA ONLY - the
+ * behaviors (_dr* helpers, wait preparation, spawn) live in minuteos/async.h
  * and forward into the C#-authored kernel.
+ *
+ * There is deliberately NO frame type here: generated frames are opaque heap
+ * activation records laid out entirely by the emitter; the kernel's only view
+ * of an activation is the TCB's {fn, arg} pair plus the result it passes in.
  *
  * Everything here is ABI: shapes and values must match what the transpiler
  * emits (see CppImplementationGenerator) - change them together or not at all.
- *
- * PROVISIONAL: this floor is emulator-proven but not final; the remaining
- * rework (transpiler-managed pool layout) is tracked in docs/abi-review.md.
  */
 
 #pragma once
@@ -29,8 +30,6 @@
 typedef uint32_t mono_t;
 typedef int32_t mono_signed_t;
 #define MONO_SIGNED_MAX INT32_MAX
-
-typedef const void* contptr_t;
 
 // MONO_FREQUENCY comes from the platform; the emulation platform runs SysTick
 // at the emulated core clock, and the kernel currently measures in ticks only.
@@ -91,10 +90,31 @@ constexpr static async_res_t _ASYNC_RES(intptr_t value, AsyncResult type) { retu
 #endif
 
 union __async_res_t { async_res_t p; _async_res_t u; };
+constexpr static bool _ASYNC_RES_IS_EXCEPTION(async_res_t res)
+    { return (intptr_t)_ASYNC_RES_TYPE(res) < 0; }
 constexpr static AsyncResult operator &(AsyncResult type, AsyncResult flag)
     { return (AsyncResult)((intptr_t)(type) & (intptr_t)(flag)); }
 constexpr static bool operator &&(AsyncResult type, AsyncResult flag)
     { return (type & flag) != AsyncResult::Complete; }
+
+//! A resumable activation state: the shape of every generated state function
+//! and every task-level resume target. `frame` is opaque to everything except
+//! the code generated for that specific frame type; `in` delivers the incoming
+//! result (child completion, wait outcome) in registers.
+typedef async_res_t (*_drState)(void* frame, async_res_t in);
+
+//! The call linkage record at the head of every generated async frame - the
+//! heap activation record's return address + saved frame pointer: where the
+//! result goes when this activation completes after suspending, plus the
+//! has-suspended flag that picks completion-by-return vs by-trampoline.
+//! A glue<->emitter convention (minuteos/async.h / CppImplementationGenerator);
+//! the kernel never reads it.
+struct _DrLink
+{
+    _drState ret;
+    void* retf;
+    bool suspended;
+};
 
 //! Timeout value semantics (1.x kernel/Timeout.h subset): 0 = infinite,
 //! <= MONO_SIGNED_MAX = relative ticks, else absolute | top bit.
@@ -117,50 +137,6 @@ public:
     constexpr Timeout(mono_t value) : value(value) {}
     mono_t value;
 };
-
-struct AsyncFrame;
-
-//! Static definition of an asynchronous function (1.x layout; start/exit unused
-//! by the direct-resume path but kept for shape compatibility)
-struct AsyncSpec
-{
-    class MemPool* pool;
-    size_t frameSize;
-    contptr_t start;
-    async_res_t (*exit)(async_res_t res, AsyncFrame** pCallee);
-    async_res_t (*resume)(AsyncFrame* frame);   //!< direct-resume entry; NULL marks a re-walk boundary
-};
-
-//! Header of every async frame (1.x layout minus the wait staging: the wait
-//! subscription belongs to the TASK and is stashed straight into the TCB -
-//! the frame only receives the result on wake, through waitResult).
-struct AsyncFrame
-{
-    union
-    {
-        struct
-        {
-            uintptr_t children;
-            AsyncFrame* callee;
-        };
-        __async_res_t waitResult;
-    };
-    contptr_t cont;
-    const AsyncSpec* spec;
-};
-
-//! The state continuation stored in cont by the split-state emission.
-typedef async_res_t (*async_state_fn)(AsyncFrame*);
-//! Reads the continuation as a callable state function (split-state ABI).
-ALWAYS_INLINE async_state_fn _abiCont(AsyncFrame* f) { return (async_state_fn)f->cont; }
-
-//! The C# kernel writes wait results through this (no union-member syntax in C#).
-ALWAYS_INLINE void _abiSetWaitResult(AsyncFrame* f, intptr_t value, AsyncResult type)
-    { f->waitResult.u = { value, type }; }
-
-//! A synthetic root spec: resume == NULL marks the re-walk boundary that
-//! completion hands back to via the task's captured return resume.
-inline const AsyncSpec _abiRootSpec = {};
 
 //! Pool size classes round up to this (v1 MEMPOOL_GRANULARITY semantics);
 //! types whose rounded sizes match share one pool, and freed blocks of one
@@ -218,7 +194,3 @@ constexpr size_t _poolSizeClass(size_t size)
 template<size_t sizeClass> inline MemPool _poolFor { sizeClass };
 template<typename T> ALWAYS_INLINE constexpr MemPool* MemPoolGet()
     { return &_poolFor<_poolSizeClass(sizeof(T))>; }
-
-//! 1.x epilog hook referenced by every generated spec; the direct-resume path
-//! frees frames in _drComplete/_drPropagate, so this is never invoked.
-inline async_res_t _async_epilog(async_res_t res, AsyncFrame**) { return res; }

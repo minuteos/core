@@ -18,27 +18,47 @@ This is **not** C++20 coroutines — no `<coroutine>`, no promise type, no
 `co_await`. It is the standard async-state-machine transform emitted as plain
 C++ that targets minuteOS's existing scheduler ABI.
 
-## The scheduler ABI (the fixed contract)
+## The current contract (v2 — dissolved frames)
 
-From `kernel/async.h` + `kernel/async.cpp` + `Scheduler.cpp`:
+The shipped emission (`CppImplementationGenerator` + `minuteos/abi.h`/`async.h`
++ the C# kernel). Frames are **opaque**: no `AsyncFrame`, no `AsyncSpec` — the
+kernel's only view of an activation is the TCB.
 
-- An async function is `async_res_t fn(AsyncFrame** __pCallee, args...)`.
-- `async_res_t` packs `{ intptr_t value; AsyncResult type; }`. `type == Complete`
-  means done (value = result); sleep/delay/wait types suspend; `type < 0` is an
-  exception.
-- Every frame **must begin with the `AsyncFrame` header** — the
-  `{children,callee}`/`waitResult` union, then `cont`, then `spec`. The
-  scheduler indexes those offsets directly. (The wait *request* — watched
-  word, mask, timeout — is not frame state: it is stashed straight into the
-  TCB at prepare time; the frame only receives `waitResult` on wake.)
-- `_async_prolog(pCallee, spec)` returns `{frame, cont}`: if `*pCallee` is null it
-  allocates from `spec->pool` (first call); otherwise it returns the existing
-  frame (resume). `_async_epilog(res, pCallee)` frees the frame and nulls
-  `*pCallee`.
-- **The scheduler treats `cont` as opaque** — it never dereferences it. It only
-  re-calls `task->fn(&task->top)` and reads/writes the frame header. So a lowered
-  function may dispatch however it likes (a `switch` on its own `state` field),
-  as long as it self-dispatches in its own prolog and preserves the header.
+- A resumable state is `async_res_t sN(void* frame, async_res_t in)`
+  (`_drState`); every generated state function and every task-level resume
+  target has this shape. `in` delivers the incoming result — a child's
+  completion value/exception or a wait outcome — in registers (`TCB.res`
+  carries it across the trampoline and wait wakes).
+- An async method is `async_res_t M(_drState __ret, void* __retf, args...)`:
+  the caller's resume state + frame ride the call as its **linkage** (a return
+  address). The method allocates its frame (`_drEnter(MemPoolGet<F>(), __ret,
+  __retf)` — the pool is statically known at every site), seeds the `_DrLink`
+  record at its head ({ret, retf, suspended} — the only glue<->emitter
+  convention), and runs state 0.
+- Completion frees the frame and delivers the result **in registers**: by
+  plain return while the caller is on the stack, else `_drComplete/_drPropagate`
+  trampoline the task to the linkage target (`AsyncResult::Continue`, result in
+  `TCB.res`). Suspension registers the resume state via `_drSuspend(&sN, frame,
+  wait)`; transitions are tail calls forwarding `in`.
+- The wait family (`WaitMask` &co) is **frameless**: the subscription (word,
+  mask/expect, mode bits, raw timeout) goes straight into the TCB at prepare
+  time, and the outcome comes back through `in`.
+- `async_res_t` packs `{ intptr_t value; AsyncResult type; }` in registers.
+  `type == Complete` means done; sleep/delay/wait types suspend; `type < 0` is
+  an exception.
+
+## The 1.x scheduler ABI (historical — the seed's starting point)
+
+From 1.x `kernel/async.h` + `Scheduler.cpp`; the sections below and the
+`Reference*.cpp` archives are written against it. Retained as the validation
+record — none of the frame-header machinery survives in v2.
+
+- An async function was `async_res_t fn(AsyncFrame** __pCallee, args...)`.
+- Every frame began with the `AsyncFrame` header — the
+  `{children,callee}`/`waitResult` union, then `cont`, then `spec` — and the
+  scheduler indexed those offsets directly.
+- `_async_prolog(pCallee, spec)` allocated from `spec->pool`;
+  `_async_epilog(res, pCallee)` freed the frame.
 
 ## The lowering (validated — Reference #1)
 
