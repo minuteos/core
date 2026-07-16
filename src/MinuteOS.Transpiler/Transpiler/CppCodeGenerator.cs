@@ -39,14 +39,17 @@ class CppCodeGenerator
         _debugLines = debugLines;
     }
 
-    /// <summary>Emits a #line directive pointing at the C# node's source position.</summary>
-    protected void EmitLineDirective(SyntaxNode node)
+    /// <summary>Emits a #line directive pointing at the C# node's source position.
+    /// Consecutive duplicates are suppressed unless <paramref name="force"/> is set -
+    /// debug-line splitting puts several primitives on one C# line, and the compiler
+    /// auto-increments the line per physical line, so each primitive must re-assert it.</summary>
+    protected void EmitLineDirective(SyntaxNode node, bool force = false)
     {
         if (!_lineDirectives) return;
         var span = node.GetLocation().GetLineSpan();
         if (span.Path is not { Length: > 0 } file) return;
         var line = span.StartLinePosition.Line + 1;
-        if ((file, line) == _lastDirective) return;
+        if (!force && (file, line) == _lastDirective) return;
         _lastDirective = (file, line);
         WriteDirective($"#line {line} \"{file.Replace("\\", "/")}\"");
     }
@@ -342,7 +345,12 @@ class CppCodeGenerator
     // Hooks the async lowering overrides; the base behavior is ordinary C++.
 
     protected virtual void GenerateReturn(ReturnStatementSyntax ret)
-        => WriteLine(ret.Expression != null ? $"return {SplitExpr(ret.Expression)};" : "return;");
+    {
+        if (ret.Expression == null) { WriteLine("return;"); return; }
+        var rhs = SplitExpr(ret.Expression);   // may emit debug primitives + their #lines
+        if (_debugLines) EmitLineDirective(ret, force: true);
+        WriteLine($"return {rhs};");
+    }
 
     protected virtual void GenerateBreak(BreakStatementSyntax stmt) => WriteLine("break;");
     protected virtual void GenerateContinue(ContinueStatementSyntax stmt) => WriteLine("continue;");
@@ -387,8 +395,9 @@ class CppCodeGenerator
                 WriteLine($"{MapType(saArr.ElementType)} {v.Identifier.Text}[{size}];");
                 continue;
             }
-            var init = v.Initializer != null ? $" = {SplitExpr(v.Initializer.Value)}" : "";
-            WriteLine($"{Declare(type, v.Identifier.Text)}{init};");
+            var rhs = v.Initializer != null ? SplitExpr(v.Initializer.Value) : null;   // may emit debug primitives
+            if (_debugLines && rhs != null) EmitLineDirective(v, force: true);
+            WriteLine($"{Declare(type, v.Identifier.Text)}{(rhs != null ? $" = {rhs}" : "")};");
         }
     }
 
@@ -424,14 +433,14 @@ class CppCodeGenerator
             {
                 var l = SplitExpr(b.Left);
                 var r = SplitExpr(b.Right);
-                return DebugTemp($"{l} {b.OperatorToken.Text} {r}");
+                return DebugTemp(b, $"{l} {b.OperatorToken.Text} {r}");
             }
             case PrefixUnaryExpressionSyntax u when u.Kind() is SyntaxKind.UnaryMinusExpression
                     or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
                     or SyntaxKind.LogicalNotExpression:
-                return DebugTemp($"{u.OperatorToken.Text}{SplitExpr(u.Operand)}");
+                return DebugTemp(u, $"{u.OperatorToken.Text}{SplitExpr(u.Operand)}");
             case CastExpressionSyntax c:
-                return DebugTemp($"({MapType(c.Type)}){SplitExpr(c.Expression)}");
+                return DebugTemp(c, $"({MapType(c.Type)}){SplitExpr(c.Expression)}");
             default:
                 // Opaque leaf: fold it. Parenthesize unless it is a primary expression,
                 // so re-embedding in a parent operator can't change precedence.
@@ -453,16 +462,28 @@ class CppCodeGenerator
             or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression
             or SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression;
 
-    private string DebugTemp(string rhs)
+    private string DebugTemp(ExpressionSyntax node, string rhs)
     {
         // auto&& binds to the (lifetime-extended) result without copying or decaying it -
         // for a user-defined operator returning a class type, plain `auto` would add a
         // copy the folded form never made. The temp only feeds arithmetic or an
         // assignment, so its becoming a named lvalue can't change overload resolution.
         var name = $"__d{_debugTempN++}";
-        WriteLine($"auto&& {name} = {rhs};");
+        // Re-assert the sub-expression's line (the compiler auto-increments per physical
+        // line, so several primitives from one C# line would otherwise drift), then
+        // indent so the first token sits at the sub-expression's C# column: GCC records
+        // that physical column into the DWARF line table, so a debugger steps to the
+        // exact C# line:column. Whitespace + #line are invisible to codegen (-Os unchanged).
+        EmitLineDirective(node, force: true);
+        int col = node.GetLocation().GetLineSpan().StartLinePosition.Character;
+        WriteRaw($"{new string(' ', col)}auto&& {name} = {rhs};");
         return name;
     }
+
+    // Emits a line verbatim (no structural indent) - used for debug-line primitives
+    // whose leading whitespace encodes the C# source column. Debug-lines is sync-only,
+    // so this always targets the main body buffer.
+    protected virtual void WriteRaw(string line) => _sb.AppendLine(line);
 
     protected string TranslateExpression(ExpressionSyntax expr)
     {
