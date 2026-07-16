@@ -25,7 +25,6 @@ class CppImplementationGenerator : CppCodeGenerator
     private string Slot(ISymbol sym) => _frameSlot.TryGetValue(sym, out var n) ? n : sym.Name;
 
     // Async CFG lowering state (see BuildStates).
-    private bool _planning;                 // pass 1: assign states + record refs, no emit
     private bool _closed;                   // current state ended in a return/transition
     // A state-body instruction: either a rendered line (Text) or a deferred await-free
     // statement (Stmt) that the backend renders after analysis. A text instruction's
@@ -39,6 +38,12 @@ class CppImplementationGenerator : CppCodeGenerator
     // A deferred-line part: a raw frame-slot access (rendered as its colored slot) or
     // an expression rendered by the backend in the given mode. Strings pass verbatim.
     private readonly record struct SlotPart(string Raw, bool Write);
+    // A declaration target whose shape depends on the (post-walk) framing decision:
+    // a framed local renders as its slot access, an unframed one as a typed local.
+    private readonly record struct DeclPart(ISymbol Sym, string Unframed);
+    // A bare declaration (no initializer): a framed local needs no statement at all
+    // (the slot lives in the frame), an unframed one declares the typed local.
+    private readonly record struct BareDeclPart(ISymbol Sym, string Unframed);
     private readonly record struct ExprPart(SyntaxNode Node, PartMode Mode);
     private enum PartMode
     {
@@ -411,34 +416,18 @@ class CppImplementationGenerator : CppCodeGenerator
         // statements are lowered as return-awaits.
         _bareTaskMethod = !HasModifier(method, SyntaxKind.AsyncKeyword);
 
-        // Pass 1 - plan: walk the control-flow into states and record, per local,
-        // which states reference it. A local referenced in >= 2 states cannot live
-        // in a single case scope, so it must be framed; one confined to a single
-        // state stays a plain C++ local. A parameter is framed whenever it is used
-        // at all: the body state machine runs in a separate function with no access
-        // to the entry's arguments, so any used parameter is snapshotted into the
-        // frame by the entry.
-        _planning = true;
-        _localStates = new(SymbolEqualityComparer.Default);
-        BuildStates(method);
-        _planning = false;
-
-        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        foreach (var (sym, states) in _localStates)
-            if (states.Count >= (sym is IParameterSymbol ? 1 : 2))
-                _frameLocals.Add(sym);
-
         // Split-state bodies run in static frame functions - implicit-this member
         // references render through the captured __self, and static members get
         // class qualification (the free-function rule).
         _asyncSelf = _options.SplitAsyncStates && !isStatic ? "__self" : null;
         if (_options.SplitAsyncStates) _inFreeFunction = true;
 
-        // The build walk: lower the statements into state-body instructions, recording
-        // the CFG structurally (successor edges, backedges) as it runs. Each framed
-        // reference renders as a sentinel carrying its unique raw name (PopulateRawSlots
-        // keeps two same-named locals in disjoint scopes distinct), so every
-        // instruction carries its own refs.
+        // The build walk: lower the statements into state-body instructions - deferred
+        // syntax plus parts lines keyed on unique raw slot names (PopulateRawSlots
+        // keeps two same-named locals in disjoint scopes distinct) - recording the CFG
+        // structurally (successor edges, backedges) and, per local, the states that
+        // reference it (_localStates) as it runs.
+        _localStates = new(SymbolEqualityComparer.Default);
         PopulateRawSlots(method);
         _tempSlot.Clear();
         _recording = true;
@@ -446,9 +435,18 @@ class CppImplementationGenerator : CppCodeGenerator
         _recording = false;
         _stateSink = null;
 
-        // Analyze: liveness over the recorded refs, then slot coloring - framed
-        // variables of the same type whose live ranges never overlap share one slot.
-        // Emission expands each instruction's sentinels to the colored slots.
+        // The framing decision falls out of the walk: a local referenced in >= 2
+        // states cannot live in a single case scope; a used parameter is always framed
+        // (the body runs in a separate function, so the entry snapshots it).
+        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var (sym, states) in _localStates)
+            if (states.Count >= (sym is IParameterSymbol ? 1 : 2))
+                _frameLocals.Add(sym);
+        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
+
+        // Analyze: liveness over the recorded refs (filtered to the framed set), then
+        // slot coloring - framed variables of the same type whose live ranges never
+        // overlap share one slot. Emission renders each instruction post-coloring.
         var frameDecls = ComputeFrameSlots(method);
 
         // The reachable states, from the structural CFG (state 0 is the entry). Split
@@ -753,10 +751,10 @@ class CppImplementationGenerator : CppCodeGenerator
             _frameSlot[sym] = name;
         }
         foreach (var p in method.ParameterList.Parameters)
-            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps)) Assign(ps);
+            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps) Assign(ps);
         if (method.Body != null)
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
-                if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l)) Assign(l);
+                if (_model.GetDeclaredSymbol(d) is ILocalSymbol l) Assign(l);
     }
 
     private List<string> ComputeFrameSlots(MethodDeclarationSyntax method)
@@ -896,7 +894,7 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     // ===== Async control-flow lowering (CFG -> states) =====
-    // The same walk runs twice: once with _planning=true to allocate states and
+    // One walk builds the states; the framing decision and slot coloring run over
     // record which states each local is referenced in, then again to emit. Both
     // passes allocate states in the same order, so state numbers match.
 
@@ -970,9 +968,8 @@ class CppImplementationGenerator : CppCodeGenerator
         if (stmt.DescendantNodesAndSelf().Any(n => n is WhileStatementSyntax or DoStatementSyntax
                 or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
             NoteBackedge();
-        var refs = WalkRefs(stmt);
-        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) CheckWalkRefs(stmt, refs);
-        _stateSink!.Add(new Instr(null, refs, stmt, _loops.Count > 0 ? _loops.Peek() : null));
+        RecordRefs(stmt, _curState);   // per-local state counts for the framing decision
+        _stateSink!.Add(new Instr(null, WalkRefs(stmt), stmt, _loops.Count > 0 ? _loops.Peek() : null));
     }
 
     // The framed refs a statement will render, derived from its syntax. The write
@@ -983,20 +980,22 @@ class CppImplementationGenerator : CppCodeGenerator
     // switch section may not execute. nameof arguments never render, so no refs.
     private FrameRef[] WalkRefs(SyntaxNode stmt)
     {
-        if (_frameLocals.Count == 0) return Array.Empty<FrameRef>();
+        // Unfiltered: framing is decided after the walk, and the coloring filters the
+        // refs to the framed names anyway. Ref names are the unique raw slot names.
         bool outerCond = _condDepth > 0;
         var refs = new List<FrameRef>();
         foreach (var node in stmt.DescendantNodesAndSelf(n => !IsNameofCall(n)))
         {
             if (node is IdentifierNameSyntax id)
             {
-                if (_model.GetSymbolInfo(id).Symbol is not { } sym || !_frameLocals.Contains(sym)) continue;
+                if (_model.GetSymbolInfo(id).Symbol is not { } sym
+                    || sym is not (ILocalSymbol or IParameterSymbol)) continue;
                 bool write = id.Parent is AssignmentExpressionSyntax a && a.Left == id
                     && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
                 refs.Add(new FrameRef(Slot(sym), write, outerCond || UnderConditional(id, stmt)));
             }
             else if (node is VariableDeclaratorSyntax { Initializer: not null } d
-                && _model.GetDeclaredSymbol(d) is { } ds && _frameLocals.Contains(ds))
+                && _model.GetDeclaredSymbol(d) is ILocalSymbol ds)
                 refs.Add(new FrameRef(Slot(ds), true, outerCond || UnderConditional(d, stmt)));
         }
         return refs.ToArray();
@@ -1026,27 +1025,6 @@ class CppImplementationGenerator : CppCodeGenerator
             if (embedded) return true;
         }
         return false;
-    }
-
-    // CHECK_REFS=1: renders the statement into a scratch sink (build context, raw
-    // slots, sentinels) and asserts the walked refs match the rendered ones.
-    private void CheckWalkRefs(StatementSyntax stmt, FrameRef[] walked)
-    {
-        var scratch = new List<Instr>();
-        var prevSink = _stateSink;
-        var prevTemp = _tempN;
-        _stateSink = scratch;
-        GenerateStatement(stmt);
-        _stateSink = prevSink;
-        _tempN = prevTemp;
-        ResetLineDirective();
-        static string Key(FrameRef r) => $"{r.Name}|{(r.Write ? 'w' : 'r')}|{(r.Cond ? 'c' : 'u')}";
-        var a = walked.Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-        var b = scratch.SelectMany(i => i.Refs).Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-        if (!a.SequenceEqual(b))
-            throw new TranspileException(
-                $"WalkRefs mismatch at {stmt.GetLocation().GetLineSpan()}: "
-                + $"walked=[{string.Join(",", a)}] rendered=[{string.Join(",", b)}]");
     }
 
     // A structural successor edge: recorded when a transition to `target` is built,
@@ -1092,6 +1070,8 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var p in parts)
         {
             if (p is SlotPart sp) refs.Add(new FrameRef(sp.Raw, sp.Write, _condDepth > 0));
+            else if (p is DeclPart dp) refs.Add(new FrameRef(Slot(dp.Sym), true, _condDepth > 0));
+            // a bare declaration renders no access, so it carries no ref
             else if (p is ExprPart ep) refs.AddRange(WalkRefs(ep.Node));
         }
         return refs.ToArray();
@@ -1117,11 +1097,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Appends a deferred line (rendered at emission, post-coloring).
     private void EmitParts(List<object> parts)
-    {
-        var refs = PartsRefs(parts);
-        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) CheckPartsRefs(parts, refs);
-        _stateSink!.Add(new Instr(null, refs, Line: parts.ToArray()));
-    }
+        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray()));
 
     private void CloseParts(List<object> parts) { EmitParts(parts); _closed = true; }
 
@@ -1135,10 +1111,12 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 string t => t,
                 SlotPart sp => SlotText(sp.Raw),
+                DeclPart dp => _frameLocals.Contains(dp.Sym) ? $"f.{Slot(dp.Sym)}" : dp.Unframed,
+                BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
                 _ => throw new InvalidOperationException(),
             });
-        WriteLine(sb.ToString());
+        if (sb.Length > 0) WriteLine(sb.ToString());
     }
 
     private string SlotText(string raw)
@@ -1156,28 +1134,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _ => throw new InvalidOperationException(),
     };
 
-    // CHECK_REFS=1: renders the parts line once in build context (slot parts and
-    // framed identifiers as sentinels, TAC temps into a scratch sink) and asserts
-    // the walked refs match the rendered ones.
-    private void CheckPartsRefs(List<object> parts, FrameRef[] walked)
-    {
-        var scratch = new List<Instr>();
-        var prevSink = _stateSink;
-        var prevTemp = _tempN;
-        _stateSink = scratch;
-        var line = RenderScratch(parts);
-        _stateSink = prevSink;
-        _tempN = prevTemp;
-        ResetLineDirective();
-        static string Key(FrameRef r) => $"{r.Name}|{(r.Write ? 'w' : 'r')}|{(r.Cond ? 'c' : 'u')}";
-        var a = walked.Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-        var b = scratch.SelectMany(i => i.Refs).Concat(ScanRefs(line))
-            .Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-        if (!a.SequenceEqual(b))
-            throw new TranspileException(
-                $"PartsRefs mismatch: walked=[{string.Join(",", a)}] rendered=[{string.Join(",", b)}]");
-    }
-
     // Renders a parts line to a string in build context (slot parts as sentinels),
     // for the CHECK_REFS comparison.
     private string RenderScratch(List<object> parts)
@@ -1188,10 +1144,60 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 string t => t,
                 SlotPart sp => Ref(sp.Raw, sp.Write),
+                DeclPart dp => _frameLocals.Contains(dp.Sym) ? Ref(Slot(dp.Sym), write: true) : dp.Unframed,
+                BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
                 _ => "",
             });
         return sb.ToString();
+    }
+
+    // CHECK_REFS=1: after the walk and the framing decision (slots still raw),
+    // scratch-renders every instruction with ref sentinels and asserts the refs the
+    // instruction carries match what rendering produces. Compared by name+role,
+    // filtered to the framed names (only those render as slot accesses); the
+    // conditional flag is a build-context fact the scratch render cannot reproduce
+    // here, so it is not compared.
+    private void ValidateRefs()
+    {
+        var framed = new HashSet<string>(_frameLocals.Select(Slot));
+        var succSnap = _succ.Select(x => new HashSet<int>(x)).ToList();
+        var backSnap = new HashSet<int>(_backedgeStates);
+        var prevTemp = _tempN;
+        _recording = true;
+        foreach (var state in _stateBodies)
+            foreach (var instr in state)
+            {
+                if (instr.Stmt == null && instr.Line == null) continue;
+                var scratch = new List<Instr>();
+                var prevSink = _stateSink;
+                _stateSink = scratch;
+                string line = "";
+                if (instr.Stmt != null)
+                {
+                    if (instr.Loop is { } l) _loops.Push(l);
+                    GenerateStatement(instr.Stmt);
+                    if (instr.Loop != null) _loops.Pop();
+                }
+                else
+                    line = RenderScratch(new List<object>(instr.Line!));
+                _stateSink = prevSink;
+                static string Key(FrameRef r) => $"{r.Name}|{(r.Write ? 'w' : 'r')}";
+                var walked = instr.Refs.Where(r => framed.Contains(r.Name))
+                    .Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                var rendered = scratch.SelectMany(i => i.Refs).Concat(ScanRefs(line))
+                    .Where(r => framed.Contains(r.Name))
+                    .Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                if (!walked.SequenceEqual(rendered))
+                    throw new TranspileException(
+                        $"ref mismatch: walked=[{string.Join(",", walked)}] rendered=[{string.Join(",", rendered)}]");
+            }
+        _recording = false;
+        _tempN = prevTemp;
+        _succ = succSnap;
+        _backedgeStates.Clear();
+        _backedgeStates.UnionWith(backSnap);
+        ResetLineDirective();
     }
 
     // Renders a deferred statement through the ordinary generator, now that the
@@ -1299,8 +1305,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // reaches the plain generator and mis-calls the child with the wrong ABI.
         if (!StatementContainsAwait(stmt) && !(_bareTaskMethod && ContainsReturnStatement(stmt)))
         {
-            if (_planning) RecordRefs(stmt, _curState);
-            else DeferStatement(stmt);
+            DeferStatement(stmt);
             if (stmt is ReturnStatementSyntax or ThrowStatementSyntax) _closed = true;
             return;
         }
@@ -1338,9 +1343,8 @@ class CppImplementationGenerator : CppCodeGenerator
             if (bm is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
             {
                 var v = bi.ArgumentList.Arguments[0].Expression;
-                if (_planning) RecordRefs(v, _curState);
-                else Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(v)}));");
-                _closed = true;
+                RecordRefs(v, _curState);
+                CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", new ExprPart(v, PartMode.Plain), "));"));
                 return;
             }
             EmitAwaitInvocation(bi, AwaitKind.Return, lhs: null, declLocal: null);
@@ -1348,8 +1352,7 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         if (_bareTaskMethod && _model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
         {
-            if (!_planning) Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
-            _closed = true;
+            Close("return _drComplete(&f.__async, f.__caller, f.__suspended, 0);");
             return;
         }
         // Any other expression here is a task value, not a result value - completing
@@ -1361,13 +1364,11 @@ class CppImplementationGenerator : CppCodeGenerator
         if (ExprContainsAwait(expr))
         {
             var v = DecomposeTop(expr);
-            if (!_planning) CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
-            _closed = true;
+            CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
             return;
         }
-        if (_planning) RecordRefs(expr, _curState);
-        else Close($"return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)({TranslateExpression(expr)}));");
-        _closed = true;
+        RecordRefs(expr, _curState);
+        CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", new ExprPart(expr, PartMode.Plain), "));"));
     }
 
     private void EmitIf(IfStatementSyntax stmt)
@@ -1447,7 +1448,10 @@ class CppImplementationGenerator : CppCodeGenerator
         // init runs in the current state
         if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
         foreach (var ini in stmt.Initializers)
-            if (_planning) RecordRefs(ini, _curState); else EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
+        {
+            RecordRefs(ini, _curState);
+            EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
+        }
 
         int header = NewState(), body = NewState(), inc = NewState(), after = NewState();
         Goto(header);
@@ -1455,7 +1459,7 @@ class CppImplementationGenerator : CppCodeGenerator
         SwitchTo(header);
         if (stmt.Condition != null)
             EmitConditionBranch(stmt.Condition, body, after);
-        else if (!_planning)
+        else
         { RecordEdge(body); RecordEdge(after); Close(CondTrans("true", body, after)); }
 
         SwitchTo(body);
@@ -1466,7 +1470,10 @@ class CppImplementationGenerator : CppCodeGenerator
 
         SwitchTo(inc);
         foreach (var incr in stmt.Incrementors)
-            if (_planning) RecordRefs(incr, _curState); else EmitParts(P(new ExprPart(incr, PartMode.Plain), ";"));
+        {
+            RecordRefs(incr, _curState);
+            EmitParts(P(new ExprPart(incr, PartMode.Plain), ";"));
+        }
         Goto(header);
 
         SwitchTo(after);
@@ -1476,22 +1483,18 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         foreach (var v in decl.Variables)
         {
-            if (_planning) { RecordRefs(v, _curState); continue; }
+            RecordRefs(v, _curState);
             var sym = _model.GetDeclaredSymbol(v);
-            bool framed = sym != null && _frameLocals.Contains(sym);
-            if (framed)
-            {
-                if (v.Initializer != null)
-                    EmitParts(P(new SlotPart(Slot(sym!), true), " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
-            }
+            var t = decl.Type.IsVar ? "auto" : MapType(decl.Type);
+            var unframed = $"{t} {v.Identifier.Text}";
+            if (v.Initializer != null)
+                EmitParts(sym != null
+                    ? P(new DeclPart(sym, unframed), " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";")
+                    : P(unframed, " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
+            else if (sym != null)
+                EmitParts(P(new BareDeclPart(sym, unframed + ";")));
             else
-            {
-                var t = decl.Type.IsVar ? "auto" : MapType(decl.Type);
-                if (v.Initializer != null)
-                    EmitParts(P($"{t} {v.Identifier.Text} = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
-                else
-                    Emit($"{t} {v.Identifier.Text};");
-            }
+                Emit($"{unframed};");
         }
     }
 
@@ -1518,10 +1521,7 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             EmitIntrinsicSuspend(inv, suspendKind);
             if (kind == AwaitKind.Return)
-            {
-                if (!_planning) Close(Complete("0"));
-                _closed = true;
-            }
+                Close(Complete("0"));
             return;
         }
 
@@ -1529,19 +1529,13 @@ class CppImplementationGenerator : CppCodeGenerator
         bool transpiled = !asyncOnce && IsTranspiledCallee(inv);
         int resume = NewState(), cont = NewState();
 
-        if (_planning)
-        {
-            // Transpiled/async_once child: arguments are evaluated once (first-call
-            // state only), the result arrives in our waitResult on resume. Full-frame
-            // native child: it is re-called on resume, so its arguments are evaluated
-            // in the resume state. Either way the assigned target is written on both paths.
-            RecordRefs(inv, transpiled || asyncOnce ? _curState : resume);
-            if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
-            if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
-            SwitchTo(resume);
-            SwitchTo(cont);
-            return;
-        }
+        // Per-local state counts: a transpiled/async_once child evaluates its
+        // arguments once (first-call state only), the result arrives in our waitResult
+        // on resume; a full-frame native child is re-called on resume, so its
+        // arguments are evaluated there. The assigned target is written on both paths.
+        RecordRefs(inv, transpiled || asyncOnce ? _curState : resume);
+        if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
+        if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
 
         EmitLineDirective(inv);
         // The store carries its assignment operator (`target =` / `target +=`), so
@@ -1666,7 +1660,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitIntrinsicSuspend(InvocationExpressionSyntax inv, string kind)
     {
         int after = NewState();
-        if (_planning) { RecordRefs(inv, _curState); SwitchTo(after); return; }
+        RecordRefs(inv, _curState);
 
         EmitLineDirective(inv);
         RecordEdge(after);
@@ -1742,10 +1736,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // Emit `tmp = rhs;` for a synthesized frame temp as a deferred line: the temp
     // write and the rhs refs are carried structurally.
     private void AssignLive(string tmp, List<object> rhs)
-    {
-        if (_planning) return;
-        EmitParts(P(new SlotPart(tmp, true), " = ", rhs, ";"));
-    }
+        => EmitParts(P(new SlotPart(tmp, true), " = ", rhs, ";"));
 
     // Top-level decomposition of a statement/condition expression.
     private List<object> DecomposeTop(ExpressionSyntax e) => Decompose(e, awaitsFollow: false);
@@ -1762,10 +1753,10 @@ class CppImplementationGenerator : CppCodeGenerator
             // state-local temps when its value is consumed in this state, or - when a
             // later await means the value must survive a suspension - a computation in
             // local temps capped by a store into the frame temp.
-            if (_planning) { RecordRefs(e, _curState); if (!awaitsFollow) return P(); }
-            if (!awaitsFollow) return _planning ? P() : P(new ExprPart(e, PartMode.Operand));
+            RecordRefs(e, _curState);
+            if (!awaitsFollow) return P(new ExprPart(e, PartMode.Operand));
             var t0 = NewExprTemp(e);
-            if (!_planning) AssignLive(t0, P(new ExprPart(e, PartMode.Root)));
+            AssignLive(t0, P(new ExprPart(e, PartMode.Root)));
             return P(new SlotPart(t0, false));
         }
 
@@ -1819,14 +1810,13 @@ class CppImplementationGenerator : CppCodeGenerator
                 // && evaluates the right side only when the left is true; || only when false
                 RecordEdge(rightState); RecordEdge(done);
                 // the short-circuit branches on the left result (a read of the temp)
-                if (!_planning)
-                    CloseParts(isAnd ? CondTransParts(P(new SlotPart(tmp, false)), rightState, done)
-                        : CondTransParts(P(new SlotPart(tmp, false)), done, rightState));
+                CloseParts(isAnd ? CondTransParts(P(new SlotPart(tmp, false)), rightState, done)
+                    : CondTransParts(P(new SlotPart(tmp, false)), done, rightState));
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
                 AssignLive(tmp, P("(", r, ")"));
                 RecordEdge(done);
-                if (!_planning) Goto(done);
+                Goto(done);
                 SwitchTo(done);
                 return P(new SlotPart(tmp, false));
             }
@@ -1837,16 +1827,15 @@ class CppImplementationGenerator : CppCodeGenerator
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
                 var c = Decompose(cond.Condition, awaitsFollow: false);
                 RecordEdge(whenTrue); RecordEdge(whenFalse);
-                if (!_planning)
-                    CloseParts(CondTransParts(P("(", c, ")"), whenTrue, whenFalse));
+                CloseParts(CondTransParts(P("(", c, ")"), whenTrue, whenFalse));
                 SwitchTo(whenTrue);
                 AssignLive(tmp, P("(", Decompose(cond.WhenTrue, awaitsFollow: false), ")"));
                 RecordEdge(done);
-                if (!_planning) Goto(done);
+                Goto(done);
                 SwitchTo(whenFalse);
                 AssignLive(tmp, P("(", Decompose(cond.WhenFalse, awaitsFollow: false), ")"));
                 RecordEdge(done);
-                if (!_planning) Goto(done);
+                Goto(done);
                 SwitchTo(done);
                 return P(new SlotPart(tmp, false));
             }
@@ -1874,7 +1863,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 // The callee renders in the final state (after all argument awaits),
                 // so a receiver local/parameter must be recorded there or it escapes
                 // framing and goes out of scope.
-                if (_planning) { RecordRefs(call.Expression, _curState); return P(); }
+                RecordRefs(call.Expression, _curState);
                 var composed = P(new ExprPart(call.Expression, PartMode.Plain), "(");
                 for (int i = 0; i < parts.Count; i++)
                 {
@@ -1905,7 +1894,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     return false;
                 {
                     var v = DecomposeTop(asg.Right);
-                    if (_planning) { RecordRefs(asg.Left, _curState); return true; }
+                    RecordRefs(asg.Left, _curState);
                     // The lhs's role comes from the walk: a framed identifier under a
                     // simple `=` is the write (kill), anything else reads its parts.
                     EmitParts(P(new ExprPart(asg.Left, PartMode.Plain), " = ", v, ";"));
@@ -1915,7 +1904,7 @@ class CppImplementationGenerator : CppCodeGenerator
             case ExpressionStatementSyntax es:
             {
                 var v = DecomposeTop(es.Expression);
-                if (!_planning) EmitParts(P(v, ";"));
+                EmitParts(P(v, ";"));
                 return true;
             }
 
@@ -1924,18 +1913,18 @@ class CppImplementationGenerator : CppCodeGenerator
                 RejectUsingDeclaration(ld);
                 var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);
-                if (_planning) { if (sym != null) Add(sym, _curState); return true; }
-                bool framed = sym != null && _frameLocals.Contains(sym);
-                if (framed) EmitParts(P(new SlotPart(Slot(sym!), true), " = ", v, ";"));
-                else EmitParts(P($"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text} = ", v, ";"));
+                if (sym != null) Add(sym, _curState);
+                var unframed = $"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text}";
+                EmitParts(sym != null
+                    ? P(new DeclPart(sym, unframed), " = ", v, ";")
+                    : P(unframed, " = ", v, ";"));
                 return true;
             }
 
             case ReturnStatementSyntax { Expression: { } re }:
             {
                 var v = DecomposeTop(re);
-                if (!_planning) CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
-                _closed = true;
+                CloseParts(P("return _drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(", v, "));"));
                 return true;
             }
         }
@@ -1956,10 +1945,13 @@ class CppImplementationGenerator : CppCodeGenerator
         if (ExprContainsAwait(cond))
         {
             var c = DecomposeTop(cond);
-            if (!_planning) CloseParts(CondTransParts(P("(", c, ")"), trueState, falseState));
+            CloseParts(CondTransParts(P("(", c, ")"), trueState, falseState));
         }
-        else if (_planning) RecordRefs(cond, _curState);
-        else CloseParts(CondTransParts(P(new ExprPart(cond, PartMode.Plain)), trueState, falseState));
+        else
+        {
+            RecordRefs(cond, _curState);
+            CloseParts(CondTransParts(P(new ExprPart(cond, PartMode.Plain)), trueState, falseState));
+        }
     }
 
     //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the
@@ -2278,7 +2270,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // awaits is emitted as real C++, where the plain forms are correct.
     protected override void GenerateBreak(BreakStatementSyntax stmt)
     {
-        if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
         { RecordEdge(_loops.Peek().brk); WriteLine($"{{ {Trans(_loops.Peek().brk)} }}"); }
         else
             base.GenerateBreak(stmt);
@@ -2286,7 +2278,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     protected override void GenerateContinue(ContinueStatementSyntax stmt)
     {
-        if (_inAsync && !_planning && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
         { RecordEdge(_loops.Peek().cont); WriteLine($"{{ {Trans(_loops.Peek().cont)} }}"); }
         else
             base.GenerateContinue(stmt);
