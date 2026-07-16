@@ -33,4 +33,10 @@ public class TranspilerOptions
 
     /// <summary>Paths to reference assemblies (e.g. the generated minuteOS reference .dll).</summary>
     public List<string> ReferencePaths { get; set; } = new();
+
+    /// <summary>C# preprocessor symbols the source is parsed with, so <c>#if</c>/<c>#elif</c>
+    /// select code. The driver feeds the build's component/target markers (<c>C&lt;name&gt;</c>,
+    /// <c>T&lt;name&gt;</c>) and profile symbols (<c>DEBUG</c>/<c>TRACE</c>) here, so the same
+    /// conditional-compilation vocabulary works in the dialect as in the native floor.</summary>
+    public List<string> PreprocessorSymbols { get; set; } = new();
 }

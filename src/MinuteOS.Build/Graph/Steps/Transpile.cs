@@ -86,6 +86,16 @@ public sealed class TranspileStep : IGraphStep
             if (Opt("async-abi-include") is { } aai) options.AsyncAbiInclude = aai;
             if (Opt("split-async-states") is { } split) options.SplitAsyncStates = split == "true";
 
+            // The build's C<name>/T<name> component/target markers and DEBUG/TRACE
+            // become C# preprocessor symbols, so #if selection works in the dialect
+            // exactly as in the native floor. C# symbols are name-only, so a
+            // value-style define (NAME=value) contributes just its name.
+            options.PreprocessorSymbols = ctx.Settings.List("defines")
+                .Select(d => { var i = d.IndexOf('='); return i < 0 ? d : d[..i]; })
+                .Where(n => n.Length > 0)
+                .Distinct()
+                .ToList();
+
             // Relative paths are per source dir (the same contract as the minute-cs
             // CLI's multiple input roots), so the generated include path of
             // src/Greeting.cs is <ns>/Greeting.h, not <ns>/src/Greeting.h.

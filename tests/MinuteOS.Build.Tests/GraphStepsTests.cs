@@ -112,6 +112,31 @@ public class GraphStepsTests : IDisposable
     }
 
     [Fact]
+    public async Task Transpile_TargetMarker_ReachesCSharpPreprocessor()
+    {
+        var csPath = Path.Combine(_root, "src", "cond.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(csPath)!);
+        // Thost is the target marker BuildConfiguration derives for target: host
+        File.WriteAllText(csPath, """
+            public static class Cond
+            {
+            #if Thost
+                public static int Which() { int x = 1; return x; }
+            #else
+                public static int Which() { int x = 0; return x; }
+            #endif
+            }
+            """);
+        var cs = Artifact.File(csPath, ("kind", "source"), ("lang", "cs"));
+
+        var action = Assert.Single(new TranspileStep().Plan(Ctx([cs])));
+        var result = await action.Run(ActionCtx());
+        Assert.True(result.Success, result.Message);
+        var cpp = Assert.Single(result.ProducedArtifacts!, a => a.Properties.GetValueOrDefault("lang") == "cpp");
+        Assert.Contains("return x;", File.ReadAllText(cpp.Id));   // the Thost branch survived
+    }
+
+    [Fact]
     public void Transpile_IsInDefaultBundle_NotDuplicatedWhenConfigured()
     {
         var config = BuildConfiguration.Create(ProjectConfig.Load(_root), "c", _root);

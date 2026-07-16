@@ -264,8 +264,11 @@ public partial class CSharpToCppTranspiler
 
     public IReadOnlyList<TranspileResult> Transpile(IReadOnlyList<SourceFile> files)
     {
+        var parseOptions = _options.PreprocessorSymbols.Count > 0
+            ? new CSharpParseOptions(preprocessorSymbols: _options.PreprocessorSymbols)
+            : null;
         var trees = files
-            .Select(f => CSharpSyntaxTree.ParseText(f.Source, path: f.RelativePath))
+            .Select(f => CSharpSyntaxTree.ParseText(f.Source, parseOptions, path: f.RelativePath))
             .ToList();
 
         var parseErrors = trees

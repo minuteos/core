@@ -12,9 +12,16 @@ at transpile time, so the model is redesigned rather than re-implemented.
   fragments: headers, linker fragments) with a manifest declaring its
   dependencies and the targets it supports. The whole-program transpile sees
   all selected components at once, so cross-component `[Init]`/`[Handler]`
-  collection, dead-code elimination and frame-pool layout are global —
-  no linker-section registries, no feature `#define`s; optional integration is
-  expressed in C# (`if`/attributes) and resolved at transpile time.
+  collection, dead-code elimination and frame-pool layout are global — no
+  linker-section registries.
+- **Conditional compilation** — the build's `C<name>` (component) and
+  `T<name>` (target) markers, plus `DEBUG`/`TRACE`, are fed to the C#
+  preprocessor as well as the native compiler, so `#if Ckernel` /
+  `#if Tcortex_m3` select code in the dialect exactly as in v1 C++. Kept
+  because the cases are real: a lower-order component conditionally supporting
+  (and referencing) an optional higher-order one needs `#if C<higher>`, and
+  target-specific code needs `#if T<target>`. Whole-program transpilation
+  removes the registry machinery, not the need to conditionally include code.
 - **Target** — a composition layer (board → MCU → core family → architecture)
   contributing: toolchain/arch flags, linker script fragments, the native
   floor headers, and *platform components* (C# implementations of platform

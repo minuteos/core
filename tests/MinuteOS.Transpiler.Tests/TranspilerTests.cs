@@ -2463,4 +2463,30 @@ public class TranspilerTests
         // the union block precedes the accessor, which is not itself a data field
         Assert.True(header.IndexOf("union") < header.IndexOf("int Port()"));
     }
+
+    [Fact]
+    public void Transpile_PreprocessorSymbols_SelectConditionalCode()
+    {
+        const string src = """
+            public static class Feature
+            {
+            #if Ckernel
+                public static int Kind() { return 1; }
+            #else
+                public static int Kind() { return 0; }
+            #endif
+            }
+            """;
+
+        static string Emitted(TranspileResult r) => string.Concat(r.OutputFiles.Select(f => f.Content));
+
+        var withSym = new CSharpToCppTranspiler(new TranspilerOptions { PreprocessorSymbols = ["Ckernel"] })
+            .Transpile(src, "Feature.cs");
+        Assert.Contains("return 1;", Emitted(withSym));
+        Assert.DoesNotContain("return 0;", Emitted(withSym));
+
+        var without = new CSharpToCppTranspiler(new TranspilerOptions())
+            .Transpile(src, "Feature.cs");
+        Assert.Contains("return 0;", Emitted(without));
+    }
 }

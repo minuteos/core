@@ -30,6 +30,9 @@ class TranspileCommand
     [Option("--ref", "-r", Description = "Reference assembly (.dll) to resolve against, e.g. the generated minuteOS reference")]
     public string[]? References { get; set; }
 
+    [Option("--define", "-D", Description = "C# preprocessor symbol for #if selection (e.g. Ckernel, Tcortex_m3, DEBUG); repeatable")]
+    public string[]? Defines { get; set; }
+
     [Option("--base-include", Description = "Base header every generated header includes first (default base/base.h)")]
     public string? BaseInclude { get; set; }
 
@@ -100,6 +103,7 @@ class TranspileCommand
             TypeMap = typeMap,
             ReferencePaths = references,
             SplitAsyncStates = SplitAsyncStates,
+            PreprocessorSymbols = Defines?.ToList() ?? [],
         };
         // the base/async include defaults live on the options type
         if (BaseInclude != null) options.BaseInclude = BaseInclude;
