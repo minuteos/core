@@ -418,33 +418,29 @@ class CppImplementationGenerator : CppCodeGenerator
         _asyncSelf = _options.SplitAsyncStates && !isStatic ? "__self" : null;
         if (_options.SplitAsyncStates) _inFreeFunction = true;
 
-        // Pass 2a - the analysis pass: walk the states recording the CFG structurally
-        // (successor edges + per-state framed reads/writes with roles) as the walk
-        // runs, instead of scraping the emitted C++. Each variable is in its own named
-        // slot here (a unique raw name, so two same-named locals in disjoint scopes stay
-        // distinct); _tempSlot still holds the previous method's coloring, so it is
-        // cleared for the raw temp names the analysis keys on.
+        // The build walk: lower the statements into state-body instructions, recording
+        // the CFG structurally (successor edges, backedges) as it runs. Each framed
+        // reference renders as a sentinel carrying its unique raw name (PopulateRawSlots
+        // keeps two same-named locals in disjoint scopes distinct), so every
+        // instruction carries its own refs.
         PopulateRawSlots(method);
         _tempSlot.Clear();
         _recording = true;
         BuildStates(method);
         _recording = false;
-
-        // Slot coloring: framed variables of the same type whose live ranges never
-        // overlap share one frame slot.
-        var frameDecls = ComputeFrameSlots(method);
-
-        // The reachable states, from the structural CFG (state 0 is the entry). Split
-        // mode keeps a referenced-but-empty state as an unreachable stub; captured now
-        // because the re-emit pass runs with recording off, clearing _succ.
-        var referenced = new HashSet<int> { 0 };
-        foreach (var e in _succ) referenced.UnionWith(e);
-
-        // Pass 2b - re-emit with the assigned (possibly shared) slot names.
-        BuildStates(method);
         _stateSink = null;
         _asyncSelf = null;
         _inFreeFunction = false;
+
+        // Analyze: liveness over the recorded refs, then slot coloring - framed
+        // variables of the same type whose live ranges never overlap share one slot.
+        // Emission expands each instruction's sentinels to the colored slots.
+        var frameDecls = ComputeFrameSlots(method);
+
+        // The reachable states, from the structural CFG (state 0 is the entry). Split
+        // mode keeps a referenced-but-empty state as an unreachable stub.
+        var referenced = new HashSet<int> { 0 };
+        foreach (var e in _succ) referenced.UnionWith(e);
 
 
         _inAsync = false;
@@ -487,7 +483,7 @@ class CppImplementationGenerator : CppCodeGenerator
             WriteLine("{");
             _indent++;
             foreach (var instr in _stateBodies[i])
-                if (instr.Text != null) WriteLine(instr.Text);
+                if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
         }
@@ -579,7 +575,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
             else
                 foreach (var instr in states[i])
-                    if (instr.Text != null) WriteLine(instr.Text);
+                    if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
             _sb.AppendLine();
@@ -768,6 +764,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         _frameSlot = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
+        _slotByRaw.Clear();
         if (vars.Count == 0) return new();
 
         var names = vars.Select(v => v.name).ToHashSet();
@@ -873,6 +870,7 @@ class CppImplementationGenerator : CppCodeGenerator
             var field = members.Count == 1 ? members[0] : "_" + string.Join("_", members);
             foreach (var mem in members)
             {
+                _slotByRaw[mem] = field;
                 if (nameToSym[mem] is ISymbol sym) _frameSlot[sym] = field;
                 else _tempSlot[mem] = field;
             }
@@ -936,17 +934,9 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     // Appends an emitted line as an instruction, parsing the refs it carries out of
-    // its own text. A #line directive (or any line without refs) is a plain instruction.
-    private void SinkAdd(string line)
-    {
-        if (_recording)
-        {
-            var (text, refs) = ParseRefs(line);
-            _stateSink!.Add(new Instr(text, refs));
-        }
-        else
-            _stateSink!.Add(new Instr(line, Array.Empty<FrameRef>()));
-    }
+    // its own text. The text keeps its ref sentinels - the analysis colors the slots,
+    // then emission expands each sentinel to its final slot (ExpandRefs).
+    private void SinkAdd(string line) => _stateSink!.Add(new Instr(line, ScanRefs(line)));
 
     // A structural successor edge: recorded when a transition to `target` is built,
     // so the CFG comes from the walk, not from scraping `__state = N` out of text.
@@ -967,25 +957,41 @@ class CppImplementationGenerator : CppCodeGenerator
             ? $"{RefOpen}{(write ? (_condDepth > 0 ? 'W' : 'w') : (_condDepth > 0 ? 'R' : 'r'))}{slot}{RefClose}"
             : $"f.{slot}";
 
-    // Splits a rendered line into clean text (each sentinel becomes `f.<name>`) and
-    // the refs it carried.
-    private static (string Text, FrameRef[] Refs) ParseRefs(string line)
+    // The refs a rendered line carries (parsed from its sentinels).
+    private static FrameRef[] ScanRefs(string line)
     {
-        if (!line.Contains(RefOpen)) return (line, Array.Empty<FrameRef>());
-        var sb = new System.Text.StringBuilder(line.Length);
+        if (!line.Contains(RefOpen)) return Array.Empty<FrameRef>();
         var refs = new List<FrameRef>();
         for (int i = 0; i < line.Length; i++)
         {
             int end;
-            if (line[i] != RefOpen || (end = line.IndexOf(RefClose, i + 1)) < 0) { sb.Append(line[i]); continue; }
+            if (line[i] != RefOpen || (end = line.IndexOf(RefClose, i + 1)) < 0) continue;
             char role = line[i + 1];
-            var name = line[(i + 2)..end];
-            refs.Add(new FrameRef(name, role is 'w' or 'W', role is 'W' or 'R'));
-            sb.Append("f.").Append(name);
+            refs.Add(new FrameRef(line[(i + 2)..end], role is 'w' or 'W', role is 'W' or 'R'));
             i = end;
         }
-        return (sb.ToString(), refs.ToArray());
+        return refs.ToArray();
     }
+
+    // Renders an instruction for emission: each ref sentinel becomes the final
+    // (colored) slot access.
+    private string ExpandRefs(string line)
+    {
+        if (!line.Contains(RefOpen)) return line;
+        var sb = new System.Text.StringBuilder(line.Length);
+        for (int i = 0; i < line.Length; i++)
+        {
+            int end;
+            if (line[i] != RefOpen || (end = line.IndexOf(RefClose, i + 1)) < 0) { sb.Append(line[i]); continue; }
+            var name = line[(i + 2)..end];
+            sb.Append("f.").Append(_slotByRaw.TryGetValue(name, out var slot) ? slot : name);
+            i = end;
+        }
+        return sb.ToString();
+    }
+
+    // Raw (analysis) slot name -> final colored slot, filled by ComputeFrameSlots.
+    private readonly Dictionary<string, string> _slotByRaw = new();
 
     // The base generator emits an await-free loop/goto into the current state: its
     // backedge re-executes earlier lines, so line-interval reasoning is unsound there.
