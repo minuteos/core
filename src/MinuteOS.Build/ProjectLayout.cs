@@ -69,12 +69,20 @@ public class ProjectLayout
     /// "test" pseudo-target injected for test builds).
     /// </summary>
     public List<string> ResolveTargetChain(string primaryTarget, IEnumerable<string> extraTargets, out Dictionary<string, TargetMeta> targetMetadata)
+        => ResolveTargetChain([primaryTarget], extraTargets, out targetMetadata);
+
+    /// <summary>
+    /// Resolves the chains of multiple primary targets (a configuration may
+    /// compose several, e.g. a board plus a tooling pseudo-target) plus extras.
+    /// </summary>
+    public List<string> ResolveTargetChain(IEnumerable<string> primaryTargets, IEnumerable<string> extraTargets, out Dictionary<string, TargetMeta> targetMetadata)
     {
         var resolved = new List<string>();
         var seen = new HashSet<string>();
         var metadata = new Dictionary<string, TargetMeta>();
 
-        ResolveTarget(primaryTarget, resolved, seen, metadata);
+        foreach (var target in primaryTargets)
+            ResolveTarget(target, resolved, seen, metadata);
         foreach (var extra in extraTargets)
             ResolveTarget(extra, resolved, seen, metadata);
 

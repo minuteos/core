@@ -108,6 +108,71 @@ public class BuildModelTests : IDisposable
     }
 
     [Fact]
+    public void Create_DefaultsComponents_MergeAdditivelyIntoConfigurations()
+    {
+        Write("minuteos.yaml", """
+            name: demo
+            defaults:
+              components: [base]
+              settings:
+                app.key: default
+                app.other: kept
+            configurations:
+              board:
+                targets: [board]
+                components: [extra]
+                settings:
+                  app.key: overridden
+            """);
+        Write("components/base/Base.cs", "public static class B { }\n");
+        Write("components/extra/Extra.cs", "public static class E { }\n");
+        Write("targets/board/target.yaml", "");
+
+        var config = Create();
+
+        // defaults' components stay, the configuration only adds
+        Assert.Equal(["base", "extra"], config.Components);
+        // settings merged key-wise, configuration wins per key
+        Assert.Equal("overridden", config.Settings.Scalar("app.key"));
+        Assert.Equal("kept", config.Settings.Scalar("app.other"));
+    }
+
+    [Fact]
+    public void Create_MultipleTargets_ComposeChains()
+    {
+        Write("minuteos.yaml", """
+            name: demo
+            configurations:
+              board:
+                targets: [board, tooling]
+                components: []
+            """);
+        Write("targets/arch/target.yaml", "");
+        Write("targets/board/target.yaml", "requires: [arch]\n");
+        Write("targets/tooling/target.yaml", "");
+
+        var config = Create();
+
+        Assert.Equal(["arch", "board", "tooling"], config.Targets);
+        Assert.Contains("Ttooling", config.Settings.List("defines"));
+    }
+
+    [Fact]
+    public void Create_TargetAndTargets_BothSet_Throws()
+    {
+        Write("minuteos.yaml", """
+            name: demo
+            configurations:
+              c:
+                target: host
+                targets: [host]
+            """);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => Create("c"));
+        Assert.Contains("sugar", ex.Message);
+    }
+
+    [Fact]
     public void Create_MissingComponent_FailsLoudly()
     {
         Write("minuteos.yaml",

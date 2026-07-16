@@ -41,7 +41,16 @@ public class ProjectConfig
             throw new InvalidOperationException(
                 $"Unknown configuration '{configName}'. Available: {string.Join(", ", Configurations.Keys)}");
 
+        ValidateTargets(Defaults, "defaults");
+        ValidateTargets(profile, $"configuration '{configName}'");
         return Defaults.MergeWith(profile);
+    }
+
+    private static void ValidateTargets(ConfigurationProfile p, string where)
+    {
+        if (p.Target != null && p.Targets != null)
+            throw new InvalidOperationException(
+                $"Both 'target' and 'targets' set in {where}; 'target' is sugar for a single-entry 'targets' - use one.");
     }
 
     /// <summary>
@@ -96,7 +105,17 @@ public class ProjectConfig
 [YamlSerializable]
 public class ConfigurationProfile
 {
+    /// <summary>The configuration's primary targets. Multiple targets compose
+    /// (e.g. a board plus a tooling pseudo-target); each contributes its chain.</summary>
+    public List<string>? Targets { get; set; }
+
+    /// <summary>Sugar for a single-entry <see cref="Targets"/>. Setting both is an error.</summary>
     public string? Target { get; set; }
+
+    /// <summary>The effective target list (from <c>targets</c> or the <c>target</c> sugar).</summary>
+    [YamlIgnore]
+    public List<string>? EffectiveTargets => Targets ?? (Target != null ? [Target] : null);
+
     public string? Config { get; set; }
     public List<string>? Components { get; set; }
 
@@ -124,18 +143,41 @@ public class ConfigurationProfile
     public Dictionary<string, object>? Settings { get; set; }
 
     /// <summary>
-    /// Returns a new profile with values from 'other' taking precedence over this one.
-    /// Lists are replaced, not merged - the override fully owns the list if specified.
+    /// Returns a new profile merging 'other' (a configuration) over this one (the
+    /// defaults). Machine selection is exclusive: targets replace wholesale when the
+    /// configuration sets any. Code and its knobs are cumulative: components,
+    /// defines, include-dirs and steps concatenate (defaults first), and settings
+    /// merge key-wise with the configuration winning per key.
     /// </summary>
     public ConfigurationProfile MergeWith(ConfigurationProfile other) => new()
     {
-        Target = other.Target ?? Target,
+        Targets = other.EffectiveTargets != null ? other.Targets : Targets,
+        Target = other.EffectiveTargets != null ? other.Target : Target,
         Config = other.Config ?? Config,
-        Components = other.Components ?? Components,
-        Defines = other.Defines ?? Defines,
-        IncludeDirs = other.IncludeDirs ?? IncludeDirs,
+        Components = MergeLists(Components, other.Components, distinct: true),
+        Defines = MergeLists(Defines, other.Defines),
+        IncludeDirs = MergeLists(IncludeDirs, other.IncludeDirs),
         SourceDir = other.SourceDir ?? SourceDir,
-        Steps = other.Steps ?? Steps,
-        Settings = other.Settings ?? Settings,
+        Steps = MergeLists(Steps, other.Steps),
+        Settings = MergeSettings(Settings, other.Settings),
     };
+
+    private static List<T>? MergeLists<T>(List<T>? baseList, List<T>? overrideList, bool distinct = false)
+    {
+        if (baseList == null) return overrideList;
+        if (overrideList == null) return baseList;
+        var merged = baseList.Concat(overrideList);
+        return (distinct ? merged.Distinct() : merged).ToList();
+    }
+
+    private static Dictionary<string, object>? MergeSettings(
+        Dictionary<string, object>? baseMap, Dictionary<string, object>? overrideMap)
+    {
+        if (baseMap == null) return overrideMap;
+        if (overrideMap == null) return baseMap;
+        var merged = new Dictionary<string, object>(baseMap);
+        foreach (var (key, value) in overrideMap)
+            merged[key] = value;
+        return merged;
+    }
 }

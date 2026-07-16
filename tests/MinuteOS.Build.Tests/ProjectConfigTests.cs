@@ -90,7 +90,7 @@ public class ProjectConfigTests : IDisposable
     }
 
     [Fact]
-    public void Resolve_ComponentListReplaces()
+    public void Resolve_ComponentListsMergeAdditively()
     {
         WriteConfig("""
             name: test
@@ -107,9 +107,27 @@ public class ProjectConfigTests : IDisposable
         var config = ProjectConfig.Load(_tempDir);
         var profile = config.Resolve("test");
 
-        Assert.NotNull(profile.Components);
-        Assert.Single(profile.Components);
-        Assert.Equal("testrunner", profile.Components[0]);
+        // code selection is cumulative: the configuration adds, never respells
+        Assert.Equal(["kernel", "base", "testrunner"], profile.Components);
+    }
+
+    [Fact]
+    public void Resolve_TargetsListReplacesDefaults()
+    {
+        WriteConfig("""
+            name: test
+            defaults:
+              target: host
+            configurations:
+              board:
+                targets: [cortex-m3, tooling]
+            """);
+
+        var config = ProjectConfig.Load(_tempDir);
+        var profile = config.Resolve("board");
+
+        // machine selection is exclusive: the configuration's targets win wholesale
+        Assert.Equal(["cortex-m3", "tooling"], profile.EffectiveTargets);
     }
 
     [Fact]

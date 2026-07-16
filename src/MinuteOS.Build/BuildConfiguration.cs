@@ -79,7 +79,7 @@ public class BuildConfiguration : IBuildConfiguration
             .Select(d => DependencyRestorer.ResolveDir(d, projectRoot));
         var layout = new ProjectLayout(projectRoot, projectConfig.Name, depRoots);
 
-        var primaryTarget = profile.Target ?? "host";
+        var primaryTargets = profile.EffectiveTargets is { Count: > 0 } pt ? pt : ["host"];
         var config = profile.Config ?? "Release";
 
         // The primary source dir is the suite dir (test builds), an explicit
@@ -91,7 +91,7 @@ public class BuildConfiguration : IBuildConfiguration
         // === Target resolution with inheritance ===
         // Test builds inject extra targets (e.g. "test") that provide hardware stubs.
         var targetNames = layout.ResolveTargetChain(
-            primaryTarget, overrides?.ExtraTargets ?? [], out var targetMetadata);
+            primaryTargets, overrides?.ExtraTargets ?? [], out var targetMetadata);
 
         // Directory precedence is most-specific-first; targetNames is
         // parents-first, so reverse for dirs. A target without a directory is a
@@ -210,7 +210,7 @@ public class BuildConfiguration : IBuildConfiguration
         {
             Name = configName,
             Layout = layout,
-            Target = primaryTarget,
+            Target = string.Join(" ", primaryTargets),
             Config = config,
             Targets = targetNames,
             Components = resolvedComponents,

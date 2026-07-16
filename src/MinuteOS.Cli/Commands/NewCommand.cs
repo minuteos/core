@@ -34,16 +34,20 @@ public class NewCommand : LoggingCommand
             #   - name: core
             #     git: https://github.com/minuteos/core
             #
-            # A configuration then selects a target and components:
+            # defaults merge into every configuration: components accumulate
+            # (a configuration only adds), targets replace (a configuration
+            # picks its machines wholesale):
             #
+            # defaults:
+            #   components: [kernel]
+            #
+            # configurations:
             #   qemu:
-            #     target: qemu-lm3s6965
-            #     components: [kernel]
+            #     targets: [qemu-lm3s6965]
 
             configurations:
               host:
-                target: host
-                components: []
+                targets: [host]
             """ + "\n");
 
         File.WriteAllText(Path.Combine(projectDir, "src", "main.cpp"),
