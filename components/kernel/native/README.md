@@ -14,4 +14,4 @@ type headers (`<cstdint>`/`<cstddef>`) it needs and spells inline attributes
 directly, so there is no shared prelude and nothing is force-included.
 
 Target-specific native pieces (linker scripts, `ld_symbols.h`) live under
-`os/targets/<target>/`.
+`targets/<target>/`.

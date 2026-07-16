@@ -15,7 +15,8 @@ under QEMU/Renode).
 
 | path | contents |
 |---|---|
-| `os/` | the OS source tree: C# dialect code (`kernel/`, `boot/`, `targets/`) + the native ABI floor (`native/`) |
+| `components/` | the OS source tree, one dir per component (`kernel/`, `cortex-m/`, `platform-emu/`; `kernel/native/` is the ABI floor) — see `docs/components.md` |
+| `targets/` | codeless target composition nodes (`cortex-m` → `cortex-m3` → `qemu-lm3s6965`): manifests + machine assets (linker scripts, `ld_symbols.h`) |
 | `samples/boot/` | the boot/kernel test payload (also the smallest example app) |
 | `src/` | .NET tooling: the transpiler (`MinuteOS.Transpiler{,.Cli}` → `minute-cs`) and the build-driver/debug stack (`MinuteOS.Build{,.Abstractions}`, `MinuteOS.Cli` → `mn`, `MinuteOS.Debug`) |
 | `tests/` | test suites for the tooling |
@@ -49,12 +50,12 @@ History grafted with `git filter-repo` from
 (paths: `docs` sans pilot, `src`, `tests`, `tools`) and
 [minuteos/cli](https://github.com/minuteos/cli)@cbf30111 (paths: `src`,
 `tests`, `eng`, `docs` → `docs/driver`), merged as unrelated histories. The
-`os/` tree is adapted from the cs-transpiler `minuteos2/` spike; those repos
+`components/` tree is adapted from the cs-transpiler `minuteos2/` spike; those repos
 remain the full-history archives. minuteOS 1.x lives in
 [minuteos/lib](https://github.com/minuteos/lib) /
 [minuteos/lib-arm](https://github.com/minuteos/lib-arm); the only v1 code here
-is `os/native/minuteos/packed.h` (until the ABI rework) and the owned copy of
-`ld_symbols.h` (see `os/native/README.md`).
+is `components/kernel/native/minuteos/packed.h` (until the ABI rework) and the owned copy of
+`ld_symbols.h` (see `components/kernel/native/README.md`).
 
 ## License
 

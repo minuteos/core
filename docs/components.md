@@ -128,6 +128,10 @@ Manifest-first, submodule-first, NuGet-later:
 
 ## Status
 
-Design agreed (this document); not yet implemented. The seed's `os/` tree still
-uses the interim layout and migrates to `components/` + codeless `targets/` when
-the `mn` driver rework lands.
+Design agreed (this document). The repo tree is **already migrated** to
+`components/` + codeless `targets/` (kernel, cortex-m, platform-emu; the
+cortex-m → cortex-m3 → qemu-lm3s6965 chain) with manifests in place —
+`eng/check-boot.sh` builds and boots it by passing the active component roots
+explicitly. The driver-side resolver (manifest loading, target-subtree
+filtering, marker derivation from this layout) lands with the `mn` rework; the
+target.yaml/component.yaml files are authoritative data it will consume.

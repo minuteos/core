@@ -1,0 +1,3 @@
+# Cortex-M architectural support: the C#-authored startup (reset handler,
+# .data/.bss init) and the architectural surface (Vec slots, SysTickRegs).
+requires: []

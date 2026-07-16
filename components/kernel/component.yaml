@@ -1,0 +1,5 @@
+# The cooperative tickless kernel (C#-authored) + the native ABI floor it
+# forwards through. A platform component must supply Platform.Mono/PreSleep/
+# Sleep (contract enforcement is deferred - see docs/components.md).
+requires: []
+native: [native]

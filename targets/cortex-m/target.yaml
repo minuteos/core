@@ -1,0 +1,3 @@
+components: [cortex-m]
+settings:
+  gcc.toolchain-prefix: arm-none-eabi-

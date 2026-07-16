@@ -1,0 +1,4 @@
+requires: [cortex-m3]
+components: [platform-emu]
+settings:
+  gcc.ld-script: link.ld

@@ -1,0 +1,3 @@
+# The emulation platform (QEMU/Renode): mono time over free-running SysTick,
+# sleep as a spin. Real-silicon targets bring their own platform component.
+requires: [cortex-m]

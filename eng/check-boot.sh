@@ -11,15 +11,15 @@ ROOT=$(pwd)
 BIN=$(find "$ROOT/src/MinuteOS.Transpiler.Cli/bin" -name minute-cs.dll 2>/dev/null | head -1)
 [ -n "$BIN" ] || { echo "build the CLI first: dotnet build" >&2; exit 1; }
 OUT=${OUT:-$(mktemp -d)}
-dotnet "$BIN" transpile os samples/boot -d "$OUT" -n os -q \
+dotnet "$BIN" transpile components samples/boot -d "$OUT" -n os -q \
   --async-include minuteos/async.h --async-abi-include minuteos/abi.h \
   --split-async-states
 
 command -v qemu-system-arm >/dev/null || { echo "note: qemu-system-arm not found - skipping boot" >&2; exit 0; }
 
 M3="-mcpu=cortex-m3 -mthumb -std=gnu++17"
-INC="-I $OUT -I $ROOT/os/native -I $ROOT/os/targets/cortex-m -I $ROOT/eng/harness"
-LINK="-nostartfiles --specs=nosys.specs -O3 -Os -fno-exceptions -fno-rtti -Wl,--gc-sections -T $ROOT/os/targets/qemu-lm3s6965/link.ld"
+INC="-I $OUT -I $ROOT/components/kernel/native -I $ROOT/targets/cortex-m -I $ROOT/eng/harness"
+LINK="-nostartfiles --specs=nosys.specs -O3 -Os -fno-exceptions -fno-rtti -Wl,--gc-sections -T $ROOT/targets/qemu-lm3s6965/link.ld"
 
 arm-none-eabi-g++ $M3 $INC $LINK $(find "$OUT/os" -name "*.cpp") -o "$OUT/boot.elf"
 

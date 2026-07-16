@@ -1,0 +1,3 @@
+requires: [cortex-m]
+settings:
+  gcc.arch-flags: [-mcpu=cortex-m3, -mthumb]

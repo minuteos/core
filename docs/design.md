@@ -5,7 +5,7 @@
 > layout. The claims below are all verified by `eng/check-boot.sh`.
 
 The go/no-go gate for minuteOS 2.0: can the parts everyone assumes must be
-native be authored in C#? First answer: **the startup can.** `os/` contains a
+native be authored in C#? First answer: **the startup can.** `components/` contains a
 complete Cortex-M boot — vector table, reset handler, memory init — plus the
 kernel, with the test payload in `samples/boot/`, written in the minute-cs
 dialect with **no native .cpp or .S linked**.
@@ -30,7 +30,7 @@ What it took in the dialect:
 | placement | `[Section("name")]` / `[Used]` / `[Weak]` → `__attribute__((...))` on the **definition** |
 | handlers | ordinary static methods; addresses taken with `(delegate*<void>)&Method` |
 
-The native floor that remains: the linker script (`os/targets/qemu-lm3s6965/link.ld` — not code),
+The native floor that remains: the linker script (`targets/qemu-lm3s6965/link.ld` — not code),
 the vendor/lib-arm headers, and the semihosting test observer (inline-asm
 `bkpt`, part of the harness, not the OS).
 
@@ -115,7 +115,7 @@ touch flash at runtime and want the RAM back).
 
 ## The kernel: the 1.x scheduler authored in C#
 
-`os/kernel/` is the go/no-go answer: **the minuteOS cooperative tickless
+`components/kernel/` is the go/no-go answer: **the minuteOS cooperative tickless
 scheduler runs, authored in the dialect**, scheduling real C# `async` methods.
 `check-boot.sh` boots it on QEMU and Renode; PASS requires three spawned tasks
 to complete — a mono-time-verified `await Async.DelayTicks`, a mask-wait
@@ -125,21 +125,21 @@ advances). The whole image — boot, kernel, tasks, test — is **2620 B of code
 
 The split:
 
-- `os/native/minuteos/abi.h` — the ABI floor: `AsyncFrame`/`AsyncSpec`/
+- `components/kernel/native/minuteos/abi.h` — the ABI floor: `AsyncFrame`/`AsyncSpec`/
   `async_res_t` packing, `Timeout` value semantics, and a constexpr-constructed
   per-type frame pool, extracted from 1.x `kernel/async.h`. Data shapes only.
-- `os/native/minuteos/async.h` — the direct-resume runtime the emitted
+- `components/kernel/native/minuteos/async.h` — the direct-resume runtime the emitted
   async code includes (`--async-include`/`--async-abi-include`, new transpiler
   options): `_drEnter/_drSuspend/_drComplete`, the `WaitMask` family, and the
   `_drTaskRun` spawn macro — every behavior a thin forward into the C# kernel.
-- `os/kernel/Kernel.cs` — `TCB` + the 1.x `Scheduler::Run` algorithm ported:
+- `components/kernel/Kernel.cs` — `TCB` + the 1.x `Scheduler::Run` algorithm ported:
   three queues (active/delayed/waiting), the direct-resume `Continue`
   trampoline, delay/wait dispatch with 1.x deadline-continuation semantics,
   mask-wait checks with acquire/invert/timeout, and the spawn bookkeeping
   (1.x `_DrSpawn`/`DirectTask`). A deliberate 2.0 simplification: with every
   task root a transpiled method, the native `Delegate<>` machinery has no
   callers — a resume is a plain `{function pointer, frame}` pair.
-- `os/kernel/Platform.cs` — the platform contract (`Mono()`/`PreSleep()`/
+- `components/platform-emu/Platform.cs` — the platform contract (`Mono()`/`PreSleep()`/
   `Sleep()`) for the emulation target: mono time over free-running SysTick
   (24-bit + wrap accumulator in the `[Handler]` ISR), sleep as a spin — the
   same call 1.x's `qemu-arm` platform makes (`PLATFORM_SLEEP()` empty).
@@ -245,6 +245,6 @@ packing, transpiler-managed frame pools), the delegate IRQ tier (the RAM-table
 vector profile + the retained 1.x trampoline), `Timeout`-carrying waits
 end-to-end, exceptions (`_drThrow` is plumbed but untested), the `mn` build
 driver (`build.md`, `components.md`), and then the v2 standard library —
-**written fresh in the dialect, not ported from 1.x** — grows in `os/`. The
+**written fresh in the dialect, not ported from 1.x** — grows in `components/`. The
 only asm anticipated anywhere: the IPSR-indexed interrupt trampoline (one
 naked function in 1.x lib-arm today).
