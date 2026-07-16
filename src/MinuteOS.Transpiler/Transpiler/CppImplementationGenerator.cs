@@ -45,6 +45,8 @@ class CppImplementationGenerator : CppCodeGenerator
     private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
     private string? _awaitStoreSlot;  // framed slot an await result stores into (recorded per emit site)
     private bool _awaitStoreKill;     // the await store is a simple `=` (a kill), not a compound op
+    private IReadOnlyList<string> _awaitStoreReads = Array.Empty<string>();  // framed reads in a complex store lvalue
+    private bool _discardToWaitResult;  // a discarded final await whose inline result must land in waitResult
     private readonly record struct FrameRef(string Name, bool Write, bool Cond);
     private Dictionary<ISymbol, HashSet<int>> _localStates = new(SymbolEqualityComparer.Default);
     private readonly Stack<(int brk, int cont)> _loops = new();
@@ -418,9 +420,10 @@ class CppImplementationGenerator : CppCodeGenerator
         // Pass 2a - the analysis pass: walk the states recording the CFG structurally
         // (successor edges + per-state framed reads/writes with roles) as the walk
         // runs, instead of scraping the emitted C++. Each variable is in its own named
-        // slot here; _tempSlot still holds the previous method's coloring, so it is
+        // slot here (a unique raw name, so two same-named locals in disjoint scopes stay
+        // distinct); _tempSlot still holds the previous method's coloring, so it is
         // cleared for the raw temp names the analysis keys on.
-        _frameSlot = new(SymbolEqualityComparer.Default);
+        PopulateRawSlots(method);
         _tempSlot.Clear();
         _recording = true;
         BuildStates(method);
@@ -721,17 +724,42 @@ class CppImplementationGenerator : CppCodeGenerator
     // Assigns each framed variable to a frame slot, sharing a slot between same-typed
     // variables whose live ranges never overlap (interference-graph coloring over the
     // state CFG). Fills _frameSlot and returns the frame field declarations.
+    // Gives each framed variable a unique raw slot name (its C# name, suffixed on a
+    // collision) into _frameSlot before the analysis pass. Two locals of the same name
+    // in disjoint scopes are distinct symbols but share a name, so keying the liveness
+    // on the bare name would conflate them (and crash the vars->symbol map); the raw
+    // name disambiguates them. Same declaration order as ComputeFrameSlots.
+    private void PopulateRawSlots(MethodDeclarationSyntax method)
+    {
+        _frameSlot = new(SymbolEqualityComparer.Default);
+        var used = new HashSet<string>();
+        void Assign(ISymbol sym)
+        {
+            var name = sym.Name;
+            for (int i = 2; !used.Add(name); i++) name = $"{sym.Name}_{i}";
+            _frameSlot[sym] = name;
+        }
+        foreach (var p in method.ParameterList.Parameters)
+            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps)) Assign(ps);
+        if (method.Body != null)
+            foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+                if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l)) Assign(l);
+    }
+
     private List<string> ComputeFrameSlots(MethodDeclarationSyntax method)
     {
         // Framed variables in declaration order (params, then locals), with C++ type.
+        // The analysis keyed each ref on Slot(sym) - the disambiguated raw name from
+        // PopulateRawSlots - so vars key on the same, letting two same-named locals in
+        // disjoint scopes get their own slots instead of colliding.
         var vars = new List<(ISymbol? sym, string name, string type)>();
         foreach (var p in method.ParameterList.Parameters)
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
-                vars.Add((ps, ps.Name, MemberMarkers.CppTypeOf(p, _model) ?? _typeMapper.MapType(ps.Type)));
+                vars.Add((ps, Slot(ps), MemberMarkers.CppTypeOf(p, _model) ?? _typeMapper.MapType(ps.Type)));
         if (method.Body != null)
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l))
-                    vars.Add((l, l.Name, _typeMapper.MapType(l.Type)));
+                    vars.Add((l, Slot(l), _typeMapper.MapType(l.Type)));
         // decomposition temps color exactly like locals: the analysis pass records
         // their reads (ReadTemp) and writes (AssignLive) as `__xN` refs.
         foreach (var (name, type) in _exprTempDecls)
@@ -1134,6 +1162,21 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void EmitFor(ForStatementSyntax stmt)
     {
+        // The initializer and incrementors are emitted inline (not state-lowered), so an
+        // await in them would reach the sync translator as raw `await(...)` macro text.
+        // The condition IS lowered (EmitConditionBranch), so awaits there are fine.
+        foreach (var e in stmt.Initializers.Concat(stmt.Incrementors))
+            if (ExprContainsAwait(e))
+                throw new TranspileException(
+                    $"await in a for-loop initializer/incrementor is not supported at "
+                    + $"{e.GetLocation().GetLineSpan()} - move it into the loop body");
+        if (stmt.Declaration != null)
+            foreach (var v in stmt.Declaration.Variables)
+                if (v.Initializer != null && ExprContainsAwait(v.Initializer.Value))
+                    throw new TranspileException(
+                        $"await in a for-loop initializer is not supported at "
+                        + $"{v.GetLocation().GetLineSpan()} - declare the variable before the loop");
+
         // init runs in the current state
         if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
         foreach (var ini in stmt.Initializers)
@@ -1240,16 +1283,21 @@ class CppImplementationGenerator : CppCodeGenerator
         // both the inline and resume states, so its framed write is recorded at the
         // emit site (EmitAwaitResult), not here - the target slot is captured now.
         _awaitStoreSlot = null;
+        _awaitStoreReads = Array.Empty<string>();
         _awaitStoreKill = storeOp == "=";
         string? store = null;
         if (kind == AwaitKind.Assign)
         {
             var wasRecording = _recording;
-            _recording = false;   // the target's framed write is recorded per emit, not at build
+            _recording = false;   // the target's framed refs are recorded per emit, not at build
             var target = storeRaw ?? (declLocal != null ? $"f.{Slot(declLocal)}" : TranslateExpression(lhs!));
             _recording = wasRecording;
             store = target + $" {storeOp}";
-            if (target.StartsWith("f.")) _awaitStoreSlot = target[2..];
+            // A whole slot (`f.<name>`) is the write target itself; any other lvalue
+            // (indexer/member/dotted) writes elsewhere but reads framed receivers/indexes
+            // that must survive the await - recorded per emit state in EmitAwaitResult.
+            if (IsWholeSlot(target)) _awaitStoreSlot = target[2..];
+            else if (lhs != null) _awaitStoreReads = FramedReadsIn(lhs);
         }
 
         if (asyncOnce)
@@ -1283,11 +1331,17 @@ class CppImplementationGenerator : CppCodeGenerator
         if (kind == AwaitKind.Branch) { RecordEdge(branch!.Value.T); RecordEdge(branch.Value.F); Close(CondTrans(value, branch.Value.T, branch.Value.F) + close); return; }
         if (store != null)
         {
-            // The awaited value flows into the target; a simple `=` kills the slot.
-            if (_awaitStoreSlot != null && _awaitStoreKill) RecordRef(_awaitStoreSlot, write: true);
-            else if (_awaitStoreSlot != null) RecordRef(_awaitStoreSlot, write: false);
+            // A whole-slot target is a definite write (`=` kills it, a compound op
+            // reads-then-writes). A complex lvalue (indexer/member) writes through a
+            // place whose receiver/index framed reads must be recorded at each emit
+            // state - the store is emitted on both the inline and resume paths.
+            if (_awaitStoreSlot != null) RecordRef(_awaitStoreSlot, write: _awaitStoreKill);
+            else foreach (var s in _awaitStoreReads) RecordRef(s, write: false);
             Emit($"{store} {value};{close}");
         }
+        // A discarded final await consumed straight from waitResult: the inline path
+        // must copy the synchronous result there too (see the direct-consume branch).
+        else if (_discardToWaitResult && brace) Emit($"f.__async.waitResult.u.value = {value}; }}");
         else if (brace) Emit("}");
         RecordEdge(cont);
         Goto(cont);
@@ -1480,6 +1534,28 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_recording && fExpr.StartsWith("f.")) RecordRef(fExpr[2..], write: false);
     }
 
+    // `f.<identifier>` with nothing after the slot name - the whole frame slot is the
+    // assignment target (a kill on `=`). `f.buf.x` / `arr[f.i]` are not whole slots.
+    private static bool IsWholeSlot(string t)
+    {
+        if (!t.StartsWith("f.") || t.Length == 2) return false;
+        for (int i = 2; i < t.Length; i++)
+            if (!char.IsLetterOrDigit(t[i]) && t[i] != '_') return false;
+        return true;
+    }
+
+    // The frame slots read within a lvalue expression (an indexer's index, a member
+    // access's receiver) - the reads a complex store target must keep live across the
+    // await, recorded at each emit state.
+    private List<string> FramedReadsIn(ExpressionSyntax e)
+    {
+        var slots = new List<string>();
+        foreach (var id in e.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+            if (_model.GetSymbolInfo(id).Symbol is { } s && _frameLocals.Contains(s))
+                slots.Add(Slot(s));
+        return slots;
+    }
+
     //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
     //! rendered pure leaves). `awaitsFollow`: a later await exists in the enclosing
     //! decomposition, so an await-free operand must be hoisted to preserve its
@@ -1503,16 +1579,21 @@ class CppImplementationGenerator : CppCodeGenerator
             case AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv }:
             {
                 // The final await of its consumption chain (nothing suspends between
-                // its resolution and its use) with a transpiled callee: the child has
-                // already written our waitResult on both the inline and resume paths,
-                // so the consumer reads it directly - no frame temp. (The "right
-                // operand" rule: only values live ACROSS a suspension earn a slot.)
+                // its resolution and its use) with a transpiled callee: the consumer
+                // reads the result straight from our waitResult - no frame temp. (The
+                // "right operand" rule: only values live ACROSS a suspension earn a
+                // slot.) The resume path already has the child's result in waitResult;
+                // the inline (synchronous-completion) path holds it in __r, so
+                // _discardToWaitResult makes that path copy __r into waitResult too -
+                // without it, a synchronously-completing child leaves waitResult stale.
                 // asyncOnce callees keep a temp - their inline-match waitResult value
                 // is a truthy frame pointer, not the exact result.
                 if (!awaitsFollow && !TryGetSuspendIntrinsic(inv, out _)
                     && IsTranspiledCallee(inv))
                 {
+                    _discardToWaitResult = true;
                     EmitAwaitInvocation(inv, AwaitKind.Discard, lhs: null, declLocal: null);
+                    _discardToWaitResult = false;
                     var t = _model.GetTypeInfo(e).Type;
                     var cast = t is { SpecialType: SpecialType.System_Boolean } ? "(bool)"
                         : t != null ? $"({_typeMapper.MapType(t)})" : "(intptr_t)";

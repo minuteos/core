@@ -2226,6 +2226,106 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_FramedLocals_SameNameInDisjointScopes_DoNotCollide()
+    {
+        // Two locals both named `x` in disjoint sibling scopes are distinct symbols;
+        // keying the frame analysis on the bare name conflated them and crashed the
+        // vars->symbol map. Each gets its own disambiguated raw slot (and may coalesce
+        // since the scopes don't overlap) - the transpile must not throw.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<int> A() { await Async.DelayTicks(1); return 1; }
+                static void Use(int v) { }
+                public async Task M()
+                {
+                    { int x = await A(); Use(x); await A(); Use(x); }
+                    { int x = await A(); Use(x); await A(); Use(x); }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("__frame_W_M", cpp);   // framed without crashing
+    }
+
+    [Fact]
+    public void Transpile_AwaitInForIncrementor_IsRejected()
+    {
+        // The initializer/incrementor are emitted inline (not state-lowered), so an
+        // await there would reach the sync translator as raw `await(...)` macro text -
+        // reject with a clear diagnostic instead of emitting non-compiling C++.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<int> Next(int i) { await Async.DelayTicks(1); return i + 1; }
+                static void Use(int i) { }
+                public async Task M()
+                {
+                    for (int i = 0; i < 3; i = await Next(i)) { Use(i); }
+                }
+            }
+            """, "W.cs"));
+        Assert.Contains("for-loop", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_DirectConsumeFinalAwait_WritesWaitResultOnInlinePath()
+    {
+        // A final await consumed straight from waitResult: on synchronous (inline)
+        // completion the result is in __r, not waitResult, so the inline path must copy
+        // it there - otherwise the consumer reads a stale waitResult.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                Task<int> Gsync() => Task.FromResult(41);
+                static void Use(int v) { }
+                public async Task M()
+                {
+                    int y = await Gsync() + 1;
+                    Use(y);
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("f.__async.waitResult.u.value = __r.u.value;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_ComplexLvalueAwaitStore_KeepsIndexLiveAcrossAwait()
+    {
+        // `arr[i] = await F()` reads `i` as the index in the store, emitted after the
+        // await. That read must be recorded or `i`'s slot is considered free across the
+        // await and coalesces with a same-typed value live there - corrupting the index.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                int[] arr;
+                async Task<int> F() { await Async.DelayTicks(1); return 5; }
+                static int Sync() => 9;
+                static void Use(int v) { }
+                public async Task M(int i)
+                {
+                    int k = Sync();
+                    arr[i] = await F();
+                    Use(k);
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // i and k must occupy distinct slots (no shared `_i_k` merge).
+        Assert.DoesNotContain("_i_k", cpp);
+        Assert.Matches(@"int i; int k;|int k; int i;", cpp);
+    }
+
+    [Fact]
     public void Transpile_SplitAsyncStates_StatesAreFrameFunctions()
     {
         // --split-async-states: each state is a static member of the (befriended)
