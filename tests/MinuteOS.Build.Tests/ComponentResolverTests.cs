@@ -18,162 +18,96 @@ public class ComponentResolverTests : IDisposable
             Directory.Delete(_tempDir, true);
     }
 
-    private void CreateComponent(string targetDir, string component, string? includeMkContent = null, string? componentYaml = null)
+    private void Component(string name, string yaml = "")
     {
-        var dir = Path.Combine(_tempDir, targetDir, component);
+        var dir = Path.Combine(_tempDir, "components", name);
         Directory.CreateDirectory(dir);
+        if (yaml.Length > 0)
+            File.WriteAllText(Path.Combine(dir, "component.yaml"), yaml);
+    }
 
-        if (includeMkContent != null)
-            File.WriteAllText(Path.Combine(dir, "Include.mk"), includeMkContent);
+    private ComponentResolver Resolver() => new(new ProjectLayout(_tempDir));
 
-        if (componentYaml != null)
-            File.WriteAllText(Path.Combine(dir, "component.yaml"), componentYaml);
+    [Fact]
+    public void Resolve_TransitiveRequires_DependenciesFirst()
+    {
+        Component("base");
+        Component("io", "requires: [base]\n");
+        Component("kernel", "requires: [io]\n");
+
+        var resolved = Resolver().ResolveComponents(["kernel"]);
+
+        Assert.Equal(["base", "io", "kernel"], resolved);
     }
 
     [Fact]
-    public void ResolveComponents_NoDeps_ReturnsSingle()
+    public void Resolve_SharedDependency_ResolvesOnce()
     {
-        CreateComponent("targets/all", "base");
+        Component("base");
+        Component("a", "requires: [base]\n");
+        Component("b", "requires: [base]\n");
 
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
+        var resolved = Resolver().ResolveComponents(["a", "b"]);
 
-        var result = resolver.ResolveComponents(["base"], targetDirs);
-
-        Assert.Single(result);
-        Assert.Equal("base", result[0]);
+        Assert.Equal(["base", "a", "b"], resolved);
     }
 
     [Fact]
-    public void ResolveComponents_IncludeMkFallback_ResolvesDeps()
+    public void Resolve_Cycle_Throws()
     {
-        CreateComponent("targets/all", "base");
-        CreateComponent("targets/all", "kernel", includeMkContent: "COMPONENTS += base\n");
+        Component("a", "requires: [b]\n");
+        Component("b", "requires: [a]\n");
 
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
-
-        var result = resolver.ResolveComponents(["kernel"], targetDirs);
-
-        Assert.Equal(2, result.Count);
-        Assert.Equal("base", result[0]); // dependency first
-        Assert.Equal("kernel", result[1]);
+        var ex = Assert.Throws<InvalidOperationException>(() => Resolver().ResolveComponents(["a"]));
+        Assert.Contains("Circular", ex.Message);
     }
 
     [Fact]
-    public void ResolveComponents_ComponentYaml_TakesPrecedence()
+    public void Resolve_MissingComponent_ThrowsWithSearchRoots()
     {
-        CreateComponent("targets/all", "base");
-        CreateComponent("targets/all", "kernel",
-            includeMkContent: "COMPONENTS += wrong\n",
-            componentYaml: "requires:\n  - base\n");
-
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
-
-        var result = resolver.ResolveComponents(["kernel"], targetDirs);
-
-        Assert.Equal(2, result.Count);
-        Assert.Equal("base", result[0]);
-        Assert.Equal("kernel", result[1]);
+        var ex = Assert.Throws<InvalidOperationException>(() => Resolver().ResolveComponents(["ghost"]));
+        Assert.Contains("ghost", ex.Message);
+        Assert.Contains("components/", ex.Message.Replace('\\', '/'));
     }
 
     [Fact]
-    public void ResolveComponents_TransitiveDeps_Resolved()
+    public void Resolve_NoManifest_IsAValidLeafComponent()
     {
-        CreateComponent("targets/all", "base");
-        CreateComponent("targets/all", "kernel", includeMkContent: "COMPONENTS += base\n");
-        CreateComponent("targets/all", "io", includeMkContent: "COMPONENTS += kernel\n");
+        Component("plain");
 
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
+        var resolver = Resolver();
+        var resolved = resolver.ResolveComponents(["plain"]);
 
-        var result = resolver.ResolveComponents(["io"], targetDirs);
-
-        Assert.Equal(3, result.Count);
-        Assert.Equal("base", result[0]);
-        Assert.Equal("kernel", result[1]);
-        Assert.Equal("io", result[2]);
+        Assert.Equal(["plain"], resolved);
+        Assert.Equal("plain", resolver.ComponentMetadata["plain"].Name);
     }
 
     [Fact]
-    public void ResolveComponents_CircularDep_Throws()
+    public void Resolve_MetadataCarriesNativeAndSettings()
     {
-        CreateComponent("targets/all", "a", componentYaml: "requires:\n  - b\n");
-        CreateComponent("targets/all", "b", componentYaml: "requires:\n  - a\n");
+        Component("kernel", "native: [native]\nsettings:\n  transpile.namespace: os\n");
 
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
+        var resolver = Resolver();
+        resolver.ResolveComponents(["kernel"]);
+        var meta = resolver.ComponentMetadata["kernel"];
 
-        Assert.Throws<InvalidOperationException>(() =>
-            resolver.ResolveComponents(["a"], targetDirs));
+        Assert.Equal(["native"], meta.Native);
+        Assert.Equal("os", meta.Settings!["transpile.namespace"]);
     }
 
     [Fact]
-    public void ResolveComponents_DuplicateDeps_Deduplicated()
+    public void Resolve_ProjectComponentShadowsLibComponent()
     {
-        CreateComponent("targets/all", "base");
-        CreateComponent("targets/all", "kernel", includeMkContent: "COMPONENTS += base\n");
-        CreateComponent("targets/all", "io", includeMkContent: "COMPONENTS += kernel base\n");
+        Component("kernel", "requires: []\n");
+        var libDir = Path.Combine(_tempDir, "lib", "components", "kernel");
+        Directory.CreateDirectory(libDir);
+        File.WriteAllText(Path.Combine(libDir, "component.yaml"), "requires: [ghost-dep]\n");
 
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
+        var resolver = Resolver();
+        var resolved = resolver.ResolveComponents(["kernel"]);
 
-        var result = resolver.ResolveComponents(["io"], targetDirs);
-
-        Assert.Equal(3, result.Count);
-        Assert.Equal("base", result[0]);
-        Assert.Equal("kernel", result[1]);
-        Assert.Equal("io", result[2]);
-    }
-
-    [Fact]
-    public void ResolveComponents_ComponentYaml_CollectsMetadata()
-    {
-        CreateComponent("targets/all", "base");
-        CreateComponent("targets/all", "mylib", componentYaml:
-            "requires:\n  - base\ndefines:\n  - MYLIB_ENABLED\nsettings:\n  gcc.c-flags: [-Wno-unused]\n");
-
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
-
-        resolver.ResolveComponents(["mylib"], targetDirs);
-
-        Assert.True(resolver.ComponentMetadata.ContainsKey("mylib"));
-        var meta = resolver.ComponentMetadata["mylib"];
-        Assert.NotNull(meta.Defines);
-        Assert.Contains("MYLIB_ENABLED", meta.Defines);
-        Assert.NotNull(meta.Settings);
-        Assert.True(meta.Settings.ContainsKey("gcc.c-flags"));
-    }
-
-    [Fact]
-    public void ResolveComponents_IncludeMk_CapturesDefines()
-    {
-        // Mirrors the real lib's testrunner/Include.mk, which sets a define.
-        CreateComponent("targets/all", "base");
-        CreateComponent("targets/all", "testrunner", includeMkContent:
-            "DEFINES += KERNEL_PLATFORM_HEADER=testrunner/kernel_platform.h\nCOMPONENTS += base\n");
-
-        var layout = new ProjectLayout(_tempDir);
-        var resolver = new ComponentResolver(layout);
-        var targetDirs = layout.ResolveTargetDirs(["all"]);
-
-        var result = resolver.ResolveComponents(["testrunner"], targetDirs);
-
-        // COMPONENTS += base pulls base in (dependency-first order).
-        Assert.Equal(["base", "testrunner"], result);
-
-        // DEFINES += is captured into the component metadata.
-        var meta = resolver.ComponentMetadata["testrunner"];
-        Assert.NotNull(meta.Defines);
-        Assert.Contains("KERNEL_PLATFORM_HEADER=testrunner/kernel_platform.h", meta.Defines);
+        // the project-root component won: its (empty) requires were used
+        Assert.Equal(["kernel"], resolved);
+        Assert.Equal(Path.Combine(_tempDir, "components", "kernel"), resolver.ComponentMetadata["kernel"].ComponentDir);
     }
 }

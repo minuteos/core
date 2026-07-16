@@ -1,5 +1,4 @@
 using MinuteOS.Build;
-using MinuteOS.Build.Steps;
 
 namespace MinuteOS.Build.Tests;
 
@@ -24,41 +23,30 @@ public class MetaYamlRoundTripTests : IDisposable
     {
         var meta = new TargetMeta
         {
-            Requires = ["cmsis"],
-            Defines = ["LINKER_ORDERED_SECTION=\".text.ord\""],
+            Requires = ["cortex-m3"],
+            Components = ["platform-emu"],
             Settings = new Dictionary<string, object>
             {
                 ["gcc.toolchain-prefix"] = "arm-none-eabi-",
                 ["gcc.arch-flags"] = new List<string> { "-mcpu=cortex-m3", "-mthumb" },
                 ["gcc.primary-ext"] = ".axf",
             },
-            Steps =
-            [
-                new StepReference
-                {
-                    Name = "qemu",
-                    Phase = BuildPhase.Run,
-                    // "null" must survive the round-trip as the string, not YAML null.
-                    Config = new() { ["args"] = "-monitor null -kernel \"{image}\"" },
-                },
-            ],
         };
 
-        var dir = Path.Combine(_tempDir, "cortex-m");
+        var dir = Path.Combine(_tempDir, "board");
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, TargetMeta.FileName), meta.ToYaml());
 
-        var loaded = TargetMeta.TryLoad(dir, "cortex-m");
+        var loaded = TargetMeta.TryLoad(dir, "board");
 
         Assert.NotNull(loaded);
-        Assert.Equal(["cmsis"], loaded.Requires);
-        Assert.Equal(["LINKER_ORDERED_SECTION=\".text.ord\""], loaded.Defines);
+        Assert.Equal(["cortex-m3"], loaded.Requires);
+        Assert.Equal(["platform-emu"], loaded.Components);
         Assert.NotNull(loaded.Settings);
         Assert.Equal("arm-none-eabi-", loaded.Settings["gcc.toolchain-prefix"]);
         Assert.Equal(".axf", loaded.Settings["gcc.primary-ext"]);
-        var run = Assert.Single(loaded.Steps!);
-        Assert.Equal(BuildPhase.Run, run.Phase);
-        Assert.Equal("-monitor null -kernel \"{image}\"", run.Config!["args"]);
+        // Round-trip is stable (settings survive serialize -> reload).
+        Assert.Equal(meta.ToYaml(), loaded.ToYaml());
     }
 
     [Fact]
@@ -67,69 +55,23 @@ public class MetaYamlRoundTripTests : IDisposable
         var meta = new ComponentMeta
         {
             Requires = ["base"],
-            Defines = ["KERNEL_PLATFORM_HEADER=testrunner/kernel_platform.h"],
+            Native = ["native"],
+            Settings = new Dictionary<string, object>
+            {
+                ["transpile.async-include"] = "minuteos/async.h",
+            },
         };
 
-        var dir = Path.Combine(_tempDir, "testrunner");
+        var dir = Path.Combine(_tempDir, "kernel");
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, ComponentMeta.FileName), meta.ToYaml());
 
-        var loaded = ComponentMeta.TryLoad(dir, "testrunner");
+        var loaded = ComponentMeta.TryLoad(dir, "kernel");
 
         Assert.NotNull(loaded);
         Assert.Equal(["base"], loaded.Requires);
-        Assert.Equal(["KERNEL_PLATFORM_HEADER=testrunner/kernel_platform.h"], loaded.Defines);
-    }
-
-    [Fact]
-    public void MakeImport_EmitsSettings_AndRoundTrips()
-    {
-        // Full Include.mk -> YAML -> reload pipeline (what `migrate` does). The
-        // toolchain-specific values land in the generic settings map.
-        var dir = Path.Combine(_tempDir, "cortex-m");
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, MakeImport.FileName),
-            "TOOLCHAIN_PREFIX = arm-none-eabi-\n" +
-            "ARCH_FLAGS ?= -mthumb\n" +
-            "PRIMARY_EXT = .axf\n" +
-            "TARGETS += cmsis\n");
-
-        var imported = MakeImport.LoadTarget(dir, "cortex-m");
-        Assert.NotNull(imported);
-        Assert.NotNull(imported.Settings);
-        Assert.Equal("arm-none-eabi-", imported.Settings["gcc.toolchain-prefix"]);
-        Assert.Equal(".axf", imported.Settings["gcc.primary-ext"]);
-        Assert.Equal(["cmsis"], imported.Requires);
-
-        File.WriteAllText(Path.Combine(dir, TargetMeta.FileName), imported.ToYaml());
-        var reloaded = TargetMeta.TryLoad(dir, "cortex-m");
-
-        Assert.NotNull(reloaded);
-        Assert.Equal(["cmsis"], reloaded.Requires);
-        // Round-trip is stable (settings survive serialize -> reload).
-        Assert.Equal(imported.ToYaml(), reloaded.ToYaml());
-    }
-
-    [Fact]
-    public void MakeImport_TestRun_BecomesRunStep()
-    {
-        var dir = Path.Combine(_tempDir, "qemu");
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, MakeImport.FileName),
-            "TARGETS += cortex-m\n" +
-            "TEST_RUN = qemu-system-arm -machine lm3s6965evb -nographic -semihosting -kernel\n" +
-            "TEST_RUN_ARGS = -append $(TEST_FILTERS)\n");
-
-        var meta = MakeImport.LoadTarget(dir, "qemu");
-        Assert.NotNull(meta);
-        Assert.NotNull(meta.Steps);
-
-        var run = Assert.Single(meta.Steps, s => s.Name == "run");
-        Assert.Equal(BuildPhase.Run, run.Phase);
-        Assert.Equal("qemu-system-arm", run.Config!["command"]);
-        Assert.Equal(
-            "-machine lm3s6965evb -nographic -semihosting -kernel \"{image}\" -append \"{filter}\"",
-            run.Config!["args"]);
+        Assert.Equal(["native"], loaded.Native);
+        Assert.Equal("minuteos/async.h", loaded.Settings!["transpile.async-include"]);
     }
 
     [Fact]
@@ -137,7 +79,7 @@ public class MetaYamlRoundTripTests : IDisposable
     {
         var meta = new TargetMeta
         {
-            Requires = ["cmsis"],
+            Requires = ["cortex-m"],
             Settings = new Dictionary<string, object>
             {
                 ["gcc.toolchain-prefix"] = "arm-none-eabi-",

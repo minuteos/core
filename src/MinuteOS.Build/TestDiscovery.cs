@@ -27,38 +27,36 @@ public record TestSuite
 }
 
 /// <summary>
-/// Discovers test suites by scanning the active target directories for
-/// tests/ directories.
+/// Discovers test suites by scanning the active components' trees for
+/// tests/ directories (v2 model: &lt;component&gt;/tests/&lt;suite&gt;).
 /// </summary>
 public class TestDiscovery
 {
-    private static readonly string[] SourceExtensions = [".c", ".cpp", ".S"];
+    private static readonly string[] SourceExtensions = [".c", ".cpp", ".S", ".cs"];
 
     /// <summary>
-    /// Finds all test suites under the given target directories.
+    /// Finds all test suites under the given named component directories.
     /// Suites are deduplicated by component/suite id, keeping the first found.
     /// Optionally filtered to specific components.
     /// </summary>
-    public List<TestSuite> Discover(IEnumerable<string> targetDirs, IEnumerable<string>? componentFilter = null)
+    public List<TestSuite> Discover(IEnumerable<(string Dir, string Component)> componentRoots, IEnumerable<string>? componentFilter = null)
     {
         var filter = componentFilter?.ToHashSet();
         var suites = new List<TestSuite>();
         var seen = new HashSet<string>();
 
-        foreach (var targetDir in targetDirs)
+        foreach (var (rootDir, rootComponent) in componentRoots)
         {
-            if (!System.IO.Directory.Exists(targetDir))
+            if (!System.IO.Directory.Exists(rootDir))
                 continue;
 
-            foreach (var testsDir in System.IO.Directory.EnumerateDirectories(targetDir, "tests", SearchOption.AllDirectories))
+            foreach (var testsDir in System.IO.Directory.EnumerateDirectories(rootDir, "tests", SearchOption.AllDirectories))
             {
-                // Component = path from target dir to the parent of tests/
-                var componentDir = System.IO.Directory.GetParent(testsDir)!.FullName;
-                var component = Path.GetRelativePath(targetDir, componentDir).Replace('\\', '/');
-
-                // Skip the synthetic case where tests/ sits directly in the target dir
-                if (component == ".")
-                    continue;
+                // tests/ directly under the component root (the normal case) or in
+                // a subtree (component/sub) - the id keeps the subpath.
+                var parent = System.IO.Directory.GetParent(testsDir)!.FullName;
+                var sub = Path.GetRelativePath(rootDir, parent).Replace('\\', '/');
+                var component = sub == "." ? rootComponent : $"{rootComponent}/{sub}";
 
                 if (filter != null && !filter.Contains(component))
                     continue;

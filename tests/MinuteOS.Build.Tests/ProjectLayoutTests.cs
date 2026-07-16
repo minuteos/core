@@ -1,5 +1,4 @@
 using MinuteOS.Build;
-using MinuteOS.Build.Steps;
 
 namespace MinuteOS.Build.Tests;
 
@@ -20,9 +19,7 @@ public class ProjectLayoutTests : IDisposable
     }
 
     private void CreateDir(string relativePath)
-    {
-        Directory.CreateDirectory(Path.Combine(_tempDir, relativePath));
-    }
+        => Directory.CreateDirectory(Path.Combine(_tempDir, relativePath));
 
     private void WriteFile(string relativePath, string content)
     {
@@ -46,193 +43,115 @@ public class ProjectLayoutTests : IDisposable
     }
 
     [Fact]
-    public void Constructor_FindsTargetRoots()
+    public void Constructor_ExtraLibRoots_AreSearched()
     {
-        CreateDir("targets");
-        CreateDir("lib/targets");
-        CreateDir("lib-arm/targets");
+        var external = Path.Combine(_tempDir, "elsewhere", "core");
+        Directory.CreateDirectory(Path.Combine(external, "components", "kernel"));
 
-        var layout = new ProjectLayout(_tempDir);
+        var layout = new ProjectLayout(_tempDir, extraLibRoots: [external]);
 
-        Assert.Equal(3, layout.TargetRoots.Count);
+        Assert.Contains(external, layout.LibRoots);
+        Assert.Equal(Path.Combine(external, "components", "kernel"), layout.FindComponentDir("kernel"));
     }
 
     [Fact]
-    public void ResolveTargetDirs_FindsExistingDirs()
+    public void FindComponentDir_ProjectRootWinsOverLibs()
     {
-        CreateDir("lib/targets/host");
-        CreateDir("lib/targets/all");
+        CreateDir("components/kernel");
+        CreateDir("lib/components/kernel");
 
         var layout = new ProjectLayout(_tempDir);
-        var dirs = layout.ResolveTargetDirs(["host", "all"]);
 
-        Assert.Equal(2, dirs.Count);
+        Assert.Equal(Path.Combine(_tempDir, "components", "kernel"), layout.FindComponentDir("kernel"));
     }
 
     [Fact]
-    public void ResolveTargetDirs_SkipsMissingDirs()
+    public void FindComponentDir_FallsBackToLibRoots_NullWhenAbsent()
     {
-        CreateDir("lib/targets/host");
+        CreateDir("lib/components/io");
 
         var layout = new ProjectLayout(_tempDir);
-        var dirs = layout.ResolveTargetDirs(["host", "nonexistent"]);
 
-        Assert.Single(dirs); // only host found, nonexistent skipped, all not found either
+        Assert.Equal(Path.Combine(_tempDir, "lib", "components", "io"), layout.FindComponentDir("io"));
+        Assert.Null(layout.FindComponentDir("nope"));
     }
 
     [Fact]
-    public void ResolveTargetChain_FollowsInheritance()
+    public void ResolveTargetChain_ParentsFirst_WithMeta()
     {
-        CreateDir("lib/targets/all");
-        CreateDir("lib/targets/cmsis");
+        WriteFile("targets/cortex-m/target.yaml", "settings:\n  gcc.toolchain-prefix: arm-none-eabi-\n");
+        WriteFile("targets/cortex-m3/target.yaml", "requires: [cortex-m]\n");
+        WriteFile("targets/board/target.yaml", "requires: [cortex-m3]\n");
+
+        var layout = new ProjectLayout(_tempDir);
+        var chain = layout.ResolveTargetChain("board", out var meta);
+
+        Assert.Equal(["cortex-m", "cortex-m3", "board"], chain);
+        Assert.Equal("arm-none-eabi-", meta["cortex-m"].Settings!["gcc.toolchain-prefix"]);
+    }
+
+    [Fact]
+    public void ResolveTargetChain_MissingTargetDir_IsAPureMarker()
+    {
+        var layout = new ProjectLayout(_tempDir);
+        var chain = layout.ResolveTargetChain("host", out var meta);
+
+        Assert.Equal(["host"], chain);
+        Assert.Empty(meta);
+        Assert.Null(layout.FindTargetDir("host"));
+    }
+
+    [Fact]
+    public void ResolveTargetChain_NoAllPseudoTarget()
+    {
+        WriteFile("targets/host/target.yaml", "");
+        var layout = new ProjectLayout(_tempDir);
+        var chain = layout.ResolveTargetChain("host", out _);
+
+        Assert.DoesNotContain("all", chain);
+    }
+
+    [Fact]
+    public void ResolveTargetChain_DiamondResolvesOnce()
+    {
+        WriteFile("targets/base/target.yaml", "");
+        WriteFile("targets/left/target.yaml", "requires: [base]\n");
+        WriteFile("targets/right/target.yaml", "requires: [base]\n");
+        WriteFile("targets/top/target.yaml", "requires: [left, right]\n");
+
+        var layout = new ProjectLayout(_tempDir);
+        var chain = layout.ResolveTargetChain("top", out _);
+
+        Assert.Equal(["base", "left", "right", "top"], chain);
+    }
+
+    [Fact]
+    public void ResolveTargetChain_ExtraTargets_AppendAfterPrimary()
+    {
+        WriteFile("targets/host/target.yaml", "");
+        WriteFile("targets/test/target.yaml", "");
+
+        var layout = new ProjectLayout(_tempDir);
+        var chain = layout.ResolveTargetChain("host", ["test"], out _);
+
+        Assert.Equal(["host", "test"], chain);
+    }
+
+    [Fact]
+    public void FindTargetDir_ProjectRootWinsOverLibs()
+    {
+        CreateDir("targets/cortex-m");
         CreateDir("lib/targets/cortex-m");
-        CreateDir("lib/targets/cortex-m3");
-
-        WriteFile("lib/targets/cortex-m3/Include.mk", "TARGETS += cortex-m\n");
-        WriteFile("lib/targets/cortex-m/Include.mk", "TARGETS += cmsis\n");
 
         var layout = new ProjectLayout(_tempDir);
-        var chain = layout.ResolveTargetChain("cortex-m3", out _);
 
-        // Should be: cmsis, cortex-m, cortex-m3, all
-        Assert.Equal(4, chain.Count);
-        Assert.Equal("cmsis", chain[0]);
-        Assert.Equal("cortex-m", chain[1]);
-        Assert.Equal("cortex-m3", chain[2]);
-        Assert.Equal("all", chain[3]);
+        Assert.Equal(Path.Combine(_tempDir, "targets", "cortex-m"), layout.FindTargetDir("cortex-m"));
     }
 
     [Fact]
-    public void ResolveTargetChain_IncludeMk_CapturesTargetSettings()
+    public void Name_DefaultsToDirectoryName_AndCanBeOverridden()
     {
-        // Mirrors lib-arm/targets/cortex-m/Include.mk.
-        CreateDir("lib/targets/all");
-        CreateDir("lib/targets/cmsis");
-        WriteFile("lib/targets/cortex-m/Include.mk",
-            "TOOLCHAIN_PREFIX = arm-none-eabi-\n" +
-            "ARCH_FLAGS ?= -mthumb\n" +
-            "LD_SCRIPT ?= default.ld\n" +
-            "DEFINES += LINKER_ORDERED_SECTION=\\\".text.ord\\\"\n" +
-            "LINK_FLAGS += -T$(LD_SCRIPT) -nostartfiles -specs=nano.specs\n" +
-            "PRIMARY_EXT = .axf\n" +
-            "TARGETS += cmsis\n");
-
-        var layout = new ProjectLayout(_tempDir);
-        var chain = layout.ResolveTargetChain("cortex-m", out var meta);
-
-        Assert.Contains("cmsis", chain);  // TARGETS += parsed
-        var cm = meta["cortex-m"];
-
-        // Toolchain-specific values land in the generic settings map (gcc.*).
-        Assert.NotNull(cm.Settings);
-        Assert.Equal("arm-none-eabi-", cm.Settings["gcc.toolchain-prefix"]);
-        Assert.Equal(".axf", cm.Settings["gcc.primary-ext"]);
-        Assert.Equal("default.ld", cm.Settings["gcc.ld-script"]);
-        var arch = (List<string>)cm.Settings["gcc.arch-flags"];
-        Assert.Contains("-mthumb", arch);
-
-        // Define quotes are unescaped from Make form (defines stay typed).
-        Assert.NotNull(cm.Defines);
-        Assert.Contains("LINKER_ORDERED_SECTION=\".text.ord\"", cm.Defines);
-
-        // LINK_FLAGS: static tokens kept, $(...) tokens dropped.
-        var linkFlags = (List<string>)cm.Settings["gcc.link-flags"];
-        Assert.Contains("-nostartfiles", linkFlags);
-        Assert.Contains("-specs=nano.specs", linkFlags);
-        Assert.DoesNotContain(linkFlags, f => f.Contains("$("));
-    }
-
-    [Fact]
-    public void ResolveTargetChain_IncludeMk_ParsesTestRun()
-    {
-        // Mirrors lib-arm/targets/qemu-arm/Include.mk.
-        CreateDir("lib/targets/all");
-        WriteFile("lib/targets/qemu-arm/Include.mk",
-            "TEST_RUN = qemu-system-arm -machine lm3s6965evb -nographic -semihosting -kernel\n" +
-            "TEST_RUN_ARGS = -append \"$(TEST_FILTERS)\"\n");
-
-        var layout = new ProjectLayout(_tempDir);
-        layout.ResolveTargetChain("qemu-arm", out var meta);
-
-        // TEST_RUN becomes a Run-phase step (the test-runner replacement).
-        var steps = meta["qemu-arm"].Steps;
-        Assert.NotNull(steps);
-        var run = Assert.Single(steps, s => s.Name == "run");
-        Assert.Equal(BuildPhase.Run, run.Phase);
-        Assert.Equal("qemu-system-arm", run.Config!["command"]);
-        // Remaining TEST_RUN tokens, then {image}, then TEST_RUN_ARGS with the
-        // filter placeholder; placeholders quoted for the shell-style args string.
-        Assert.Equal(
-            "-machine lm3s6965evb -nographic -semihosting -kernel \"{image}\" -append \"{filter}\"",
-            run.Config!["args"]);
-    }
-
-    [Fact]
-    public void ResolveTargetChain_UsesTargetYaml()
-    {
-        CreateDir("lib/targets/all");
-        CreateDir("lib/targets/parent");
-        CreateDir("lib/targets/child");
-
-        WriteFile("lib/targets/child/target.yaml", "requires:\n  - parent\n");
-
-        var layout = new ProjectLayout(_tempDir);
-        var chain = layout.ResolveTargetChain("child", out var meta);
-
-        Assert.Equal(3, chain.Count);
-        Assert.Equal("parent", chain[0]);
-        Assert.Equal("child", chain[1]);
-        Assert.Equal("all", chain[2]);
-        Assert.True(meta.ContainsKey("child"));
-    }
-
-    [Fact]
-    public void ResolveTargetChain_MultipleParents()
-    {
-        CreateDir("lib/targets/all");
-        CreateDir("lib/targets/a");
-        CreateDir("lib/targets/b");
-        CreateDir("lib/targets/child");
-
-        WriteFile("lib/targets/child/Include.mk", "TARGETS += a b\n");
-
-        var layout = new ProjectLayout(_tempDir);
-        var chain = layout.ResolveTargetChain("child", out _);
-
-        Assert.Equal(4, chain.Count);
-        Assert.Contains("a", chain);
-        Assert.Contains("b", chain);
-        Assert.Contains("child", chain);
-        Assert.Equal("all", chain[^1]);
-    }
-
-    [Fact]
-    public void ResolveComponentDirs_FindsAcrossTargetDirs()
-    {
-        CreateDir("lib/targets/host/kernel");
-        CreateDir("lib/targets/all/kernel");
-        CreateDir("lib/targets/all/base");
-
-        var layout = new ProjectLayout(_tempDir);
-        var targetDirs = layout.ResolveTargetDirs(["host", "all"]);
-
-        var componentDirs = layout.ResolveComponentDirs(targetDirs, ["kernel", "base"]);
-
-        // kernel in host + all, base in all
-        Assert.Equal(3, componentDirs.Count);
-    }
-
-    [Fact]
-    public void Name_DefaultsToDirectoryName()
-    {
-        var layout = new ProjectLayout(_tempDir);
-        Assert.Equal(Path.GetFileName(_tempDir), layout.Name);
-    }
-
-    [Fact]
-    public void Name_CanBeOverridden()
-    {
-        var layout = new ProjectLayout(_tempDir, "my-project");
-        Assert.Equal("my-project", layout.Name);
+        Assert.Equal(Path.GetFileName(_tempDir), new ProjectLayout(_tempDir).Name);
+        Assert.Equal("custom", new ProjectLayout(_tempDir, "custom").Name);
     }
 }

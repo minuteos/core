@@ -3,3 +3,10 @@
 # Sleep (contract enforcement is deferred - see docs/components.md).
 requires: []
 native: [native]
+settings:
+  # the kernel owns its emitted-tree shape and ABI includes: async.h includes
+  # <os/kernel/Kernel.h>, so the namespace and the floor headers go together
+  transpile.namespace: os
+  transpile.async-include: minuteos/async.h
+  transpile.async-abi-include: minuteos/abi.h
+  transpile.split-async-states: "true"

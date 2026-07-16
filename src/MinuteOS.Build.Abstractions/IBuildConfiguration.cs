@@ -44,8 +44,19 @@ public interface IBuildConfiguration
     /// <summary>The <c>-include</c> base for the PCH.</summary>
     string PchIncludeBase { get; }
 
-    /// <summary>Directories scanned for sources.</summary>
+    /// <summary>Directories scanned for native (C/C++) sources.</summary>
     IReadOnlyList<string> SourceDirs { get; }
+
+    /// <summary>C# source roots for the whole-program transpile. Each root is
+    /// scanned recursively; a <c>targets/&lt;t&gt;/</c> subtree directly under a root
+    /// is included only when <c>t</c> is an active target (see <see cref="Targets"/>).
+    /// EmitPrefix prepends the emitted relative path, so a component's sources
+    /// land under <c>&lt;ns&gt;/&lt;component&gt;/…</c>.</summary>
+    IReadOnlyList<CsSourceRoot> CsSourceRoots { get; }
+
+    /// <summary>Active target names (the resolved chain), for target-subtree
+    /// filtering and diagnostics.</summary>
+    IReadOnlyList<string> Targets { get; }
 
     /// <summary>Resolved target directories (most-specific first).</summary>
     IReadOnlyList<string> TargetDirs { get; }
@@ -56,3 +67,8 @@ public interface IBuildConfiguration
     /// <summary>The aggregated, toolchain-agnostic settings bag.</summary>
     Settings Settings { get; }
 }
+
+/// <summary>One C# source root of the whole-program compilation: a directory
+/// scanned recursively, and the prefix its files' emitted paths carry (a
+/// component's name + '/', or "" for the project's own sources).</summary>
+public readonly record struct CsSourceRoot(string Dir, string EmitPrefix);

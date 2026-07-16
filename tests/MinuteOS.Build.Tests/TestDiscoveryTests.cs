@@ -25,12 +25,14 @@ public class TestDiscoveryTests : IDisposable
         File.WriteAllText(path, "// test\n");
     }
 
-    [Fact]
-    public void Discover_FlatComponent_FindsSuite()
-    {
-        WriteSource("all/base/tests/sanity/sanity.cpp");
+    private (string, string) Root(string component) => (Path.Combine(_tempDir, "components", component), component);
 
-        var suites = new TestDiscovery().Discover([Path.Combine(_tempDir, "all")]);
+    [Fact]
+    public void Discover_ComponentRoot_FindsSuite()
+    {
+        WriteSource("components/base/tests/sanity/sanity.cpp");
+
+        var suites = new TestDiscovery().Discover([Root("base")]);
 
         Assert.Single(suites);
         Assert.Equal("base", suites[0].Component);
@@ -39,11 +41,22 @@ public class TestDiscoveryTests : IDisposable
     }
 
     [Fact]
-    public void Discover_NestedComponent_DerivesPathName()
+    public void Discover_CsSuites_AreFound()
     {
-        WriteSource("all/sensors/environment/tests/basic/basic.cpp");
+        WriteSource("components/kernel/tests/sched/sched.cs");
 
-        var suites = new TestDiscovery().Discover([Path.Combine(_tempDir, "all")]);
+        var suites = new TestDiscovery().Discover([Root("kernel")]);
+
+        Assert.Single(suites);
+        Assert.Equal("kernel/sched", suites[0].Id);
+    }
+
+    [Fact]
+    public void Discover_NestedTestsDir_DerivesSubpathId()
+    {
+        WriteSource("components/sensors/environment/tests/basic/basic.cpp");
+
+        var suites = new TestDiscovery().Discover([Root("sensors")]);
 
         Assert.Single(suites);
         Assert.Equal("sensors/environment", suites[0].Component);
@@ -51,13 +64,13 @@ public class TestDiscoveryTests : IDisposable
     }
 
     [Fact]
-    public void Discover_MultipleSuites_AllFound()
+    public void Discover_MultipleSuitesAcrossComponents_AllFound()
     {
-        WriteSource("all/base/tests/sanity/a.cpp");
-        WriteSource("all/base/tests/edge/b.cpp");
-        WriteSource("all/kernel/tests/sched/c.cpp");
+        WriteSource("components/base/tests/sanity/a.cpp");
+        WriteSource("components/base/tests/edge/b.cpp");
+        WriteSource("components/kernel/tests/sched/c.cpp");
 
-        var suites = new TestDiscovery().Discover([Path.Combine(_tempDir, "all")]);
+        var suites = new TestDiscovery().Discover([Root("base"), Root("kernel")]);
 
         Assert.Equal(3, suites.Count);
         Assert.Contains(suites, s => s.Id == "base/sanity");
@@ -69,37 +82,22 @@ public class TestDiscoveryTests : IDisposable
     public void Discover_EmptySuiteDir_Ignored()
     {
         // tests/empty/ exists but has no source files
-        Directory.CreateDirectory(Path.Combine(_tempDir, "all/base/tests/empty"));
-        WriteSource("all/base/tests/real/real.cpp");
+        Directory.CreateDirectory(Path.Combine(_tempDir, "components/base/tests/empty"));
+        WriteSource("components/base/tests/real/real.cpp");
 
-        var suites = new TestDiscovery().Discover([Path.Combine(_tempDir, "all")]);
+        var suites = new TestDiscovery().Discover([Root("base")]);
 
         Assert.Single(suites);
         Assert.Equal("real", suites[0].Name);
     }
 
     [Fact]
-    public void Discover_DedupesByComponentAndSuite()
-    {
-        // Same logical suite present under two target dirs (all + host override)
-        WriteSource("all/base/tests/sanity/a.cpp");
-        WriteSource("host/base/tests/sanity/a.cpp");
-
-        var suites = new TestDiscovery().Discover([
-            Path.Combine(_tempDir, "host"),
-            Path.Combine(_tempDir, "all"),
-        ]);
-
-        Assert.Single(suites);
-    }
-
-    [Fact]
     public void Discover_ComponentFilter_LimitsResults()
     {
-        WriteSource("all/base/tests/sanity/a.cpp");
-        WriteSource("all/kernel/tests/sched/c.cpp");
+        WriteSource("components/base/tests/sanity/a.cpp");
+        WriteSource("components/kernel/tests/sched/c.cpp");
 
-        var suites = new TestDiscovery().Discover([Path.Combine(_tempDir, "all")], ["base"]);
+        var suites = new TestDiscovery().Discover([Root("base"), Root("kernel")], ["base"]);
 
         Assert.Single(suites);
         Assert.Equal("base", suites[0].Component);
@@ -108,9 +106,9 @@ public class TestDiscoveryTests : IDisposable
     [Fact]
     public void Discover_NoTests_ReturnsEmpty()
     {
-        WriteSource("all/base/base.cpp");
+        WriteSource("components/base/base.cpp");
 
-        var suites = new TestDiscovery().Discover([Path.Combine(_tempDir, "all")]);
+        var suites = new TestDiscovery().Discover([Root("base")]);
 
         Assert.Empty(suites);
     }

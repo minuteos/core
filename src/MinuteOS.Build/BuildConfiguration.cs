@@ -16,7 +16,9 @@ public class BuildConfiguration : IBuildConfiguration
     public required string Target { get; init; }
     public required string Config { get; init; }
     public required List<string> Targets { get; init; }
+    IReadOnlyList<string> IBuildConfiguration.Targets => Targets;
     public required List<string> Components { get; init; }
+    public required IReadOnlyList<CsSourceRoot> CsSourceRoots { get; init; }
     public required IReadOnlyList<string> TargetDirs { get; init; }
     public required IReadOnlyList<string> ComponentDirs { get; init; }
     public required IReadOnlyList<string> SourceDirs { get; init; }
@@ -91,17 +93,18 @@ public class BuildConfiguration : IBuildConfiguration
         var targetNames = layout.ResolveTargetChain(
             primaryTarget, overrides?.ExtraTargets ?? [], out var targetMetadata);
 
-        // Directory precedence is most-specific-first (so a target-specific header
-        // like qemu-arm/cortex_defs.h overrides cortex-m's), with the shared "all"
-        // target last. targetNames is parents-first, so reverse all but "all".
-        var targetDirsOrder = targetNames.Where(t => t != "all").Reverse()
-            .Concat(targetNames.Where(t => t == "all")).ToList();
-        var targetDirs = layout.ResolveTargetDirs(targetDirsOrder);
+        // Directory precedence is most-specific-first; targetNames is
+        // parents-first, so reverse for dirs. A target without a directory is a
+        // pure marker (e.g. host).
+        var targetDirs = ((IEnumerable<string>)targetNames).Reverse()
+            .Select(layout.FindTargetDir)
+            .Where(d => d != null)
+            .Select(d => d!)
+            .ToList();
 
         // Merge target metadata contributions. targetNames are parents-first, so
         // appending settings maps in order gives the most-specific target
         // precedence for scalars; lists accumulate across the chain.
-        var targetDefines = new List<string>();
         var targetComponents = new List<string>();
         var stepRefs = new List<StepReference>();
         var settingsMaps = new List<Dictionary<string, object>>();
@@ -110,43 +113,25 @@ public class BuildConfiguration : IBuildConfiguration
         {
             if (!targetMetadata.TryGetValue(targetName, out var tmeta))
                 continue;
-
-            if (tmeta.Defines != null) targetDefines.AddRange(tmeta.Defines);
             if (tmeta.Components != null) targetComponents.AddRange(tmeta.Components);
-            if (tmeta.Steps != null) stepRefs.AddRange(tmeta.Steps);
             if (tmeta.Settings != null) settingsMaps.Add(tmeta.Settings);
         }
 
         // === Component resolution ===
         // Test builds supply their own component set (testrunner + component-under-test).
-        var baseComponents = overrides?.Components ?? profile.Components ?? ["kernel"];
+        var baseComponents = overrides?.Components ?? profile.Components ?? [];
         var resolver = new ComponentResolver(layout);
-        var resolvedComponents = resolver.ResolveComponents(
-            targetComponents.Concat(baseComponents), targetDirs);
+        var resolvedComponents = resolver.ResolveComponents(targetComponents.Concat(baseComponents));
         var componentMeta = resolver.ComponentMetadata;
-
-        var componentDirs = layout.ResolveComponentDirs(targetDirs, resolvedComponents);
+        var componentDirs = resolvedComponents.Select(c => componentMeta[c].ComponentDir).ToList();
 
         // === Merge component metadata ===
-        var componentDefines = new List<string>();
-        var componentIncludeDirs = new List<string>();
-        var componentSourceDirs = new List<string>();
-
+        var componentNativeDirs = new List<string>();
         foreach (var component in resolvedComponents)
         {
-            if (!componentMeta.TryGetValue(component, out var meta))
-                continue;
-
-            if (meta.Defines != null)
-                componentDefines.AddRange(meta.Defines);
-
-            foreach (var dir in meta.IncludeDirs ?? [])
-                componentIncludeDirs.Add(Path.GetFullPath(Path.Combine(meta.ComponentDir, dir)));
-
-            foreach (var pattern in meta.SourceDirs ?? [])
-                componentSourceDirs.AddRange(ResolveSourceDirPattern(meta.ComponentDir, pattern));
-
-            if (meta.Steps != null) stepRefs.AddRange(meta.Steps);
+            var meta = componentMeta[component];
+            foreach (var dir in meta.Native ?? [])
+                componentNativeDirs.Add(Path.GetFullPath(Path.Combine(meta.ComponentDir, dir)));
             if (meta.Settings != null) settingsMaps.Add(meta.Settings);
         }
 
@@ -156,34 +141,34 @@ public class BuildConfiguration : IBuildConfiguration
         if (profile.Settings != null)
             settingsMaps.Add(profile.Settings);
 
-        // === Assemble include dirs ===
+        // === Assemble include dirs (the native compile) ===
         var includeDirs = new List<string>();
-        includeDirs.AddRange(componentIncludeDirs);
+        includeDirs.AddRange(componentNativeDirs);
+        includeDirs.AddRange(targetDirs);
         foreach (var dir in profile.IncludeDirs ?? [])
             includeDirs.Add(Path.GetFullPath(Path.Combine(projectRoot, dir)));
         if (Directory.Exists(primarySourceDir))
             includeDirs.Add(primarySourceDir);
-        includeDirs.AddRange(targetDirs);
-        includeDirs.AddRange(layout.TargetRoots);
 
-        // === Assemble source dirs ===
+        // === Assemble source roots ===
+        // Native (C/C++) sources: the project's own tree. Components are C# code
+        // trees; their native contribution is headers (native:), not sources.
         var sourceDirs = new List<string>();
         if (Directory.Exists(primarySourceDir))
             sourceDirs.Add(primarySourceDir);
-        sourceDirs.AddRange(targetDirs);
-        sourceDirs.AddRange(componentDirs);
-        sourceDirs.AddRange(componentSourceDirs);
-        sourceDirs = sourceDirs.Distinct().ToList();
+
+        // C# roots: project sources emit flat; each component's sources emit
+        // under its name (components/kernel/Kernel.cs -> <ns>/kernel/Kernel.h).
+        var csRoots = new List<CsSourceRoot>();
+        if (Directory.Exists(primarySourceDir))
+            csRoots.Add(new CsSourceRoot(primarySourceDir, ""));
+        foreach (var component in resolvedComponents)
+            csRoots.Add(new CsSourceRoot(componentMeta[component].ComponentDir, component + "/"));
 
         // === Resolve precompiled header ===
-        // A precompiled.hpp in the primary source dir (app builds) or in a
-        // component dir (e.g. testrunner, for test builds) enables PCH.
         string? pch = null;
-        foreach (var dir in new[] { primarySourceDir }.Concat(componentDirs))
-        {
-            var candidate = Path.Combine(dir, "precompiled.hpp");
-            if (File.Exists(candidate)) { pch = candidate; break; }
-        }
+        var pchCandidate = Path.Combine(primarySourceDir, "precompiled.hpp");
+        if (File.Exists(pchCandidate)) pch = pchCandidate;
 
         // === Assemble defines ===
         // Every component/target contributes a C<name>/T<name> marker define.
@@ -194,8 +179,6 @@ public class BuildConfiguration : IBuildConfiguration
             defines.Add("T" + t.Replace("/", "_").Replace("-", "_"));
         if (config == "Debug") defines.Add("DEBUG");
         if (config == "Trace") defines.Add("TRACE");
-        defines.AddRange(targetDefines);
-        defines.AddRange(componentDefines);
         defines.AddRange(profile.Defines ?? []);
 
         // === Aggregate the settings bag ===
@@ -234,6 +217,7 @@ public class BuildConfiguration : IBuildConfiguration
             TargetDirs = targetDirs,
             ComponentDirs = componentDirs,
             SourceDirs = sourceDirs,
+            CsSourceRoots = csRoots,
             Pch = pch,
             StepRefs = stepRefs,
             Settings = settings.Build(),

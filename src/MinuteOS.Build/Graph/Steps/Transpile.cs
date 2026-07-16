@@ -5,9 +5,13 @@ using CsSourceFile = MinuteOS.Transpiler.SourceFile;
 namespace MinuteOS.Build.Graph.Steps;
 
 /// <summary>
-/// Discovers C# sources from the structural source dirs and emits one
-/// <c>kind=source, lang=cs</c> artifact per file. Always present in the bundle;
-/// harmless (produces nothing) when a project has no <c>.cs</c> files.
+/// Discovers C# sources from the configured <see cref="IBuildConfiguration.CsSourceRoots"/>
+/// (recursively) and emits one <c>kind=source, lang=cs</c> artifact per file,
+/// carrying its emitted relative path in the <c>emit</c> property
+/// (root prefix + root-relative path). A <c>targets/&lt;t&gt;/</c> subtree directly
+/// under a root is included only when <c>t</c> is an active target - the
+/// by-convention filter for target-specific component code (docs/components.md).
+/// Always present in the bundle; harmless when a project has no <c>.cs</c> files.
 /// </summary>
 public sealed class CsScanStep : IGraphStep
 {
@@ -18,14 +22,33 @@ public sealed class CsScanStep : IGraphStep
 
     public IEnumerable<BuildAction> Plan(PlanContext ctx)
     {
-        var files = ctx.Config.SourceDirs.Distinct()
-            .Where(Directory.Exists)
-            .SelectMany(d => Directory.EnumerateFiles(d, "*.cs"))
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(p => p, StringComparer.Ordinal)
-            .Select(p => Artifact.File(p, ("kind", "source"), ("lang", "cs")))
-            .ToList();
+        var activeTargets = ctx.Config.Targets.ToHashSet(StringComparer.Ordinal);
+        var files = new List<Artifact>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var root in ctx.Config.CsSourceRoots)
+        {
+            if (!Directory.Exists(root.Dir))
+                continue;
+            var rootDir = Path.GetFullPath(root.Dir);
+            foreach (var file in Directory.EnumerateFiles(rootDir, "*.cs", SearchOption.AllDirectories)
+                         .OrderBy(p => p, StringComparer.Ordinal))
+            {
+                var rel = Path.GetRelativePath(rootDir, file).Replace('\\', '/');
+
+                // targets/<t>/... is included only for active targets.
+                if (rel.StartsWith("targets/", StringComparison.Ordinal))
+                {
+                    var t = rel.Split('/', 3) is [_, var name, ..] ? name : "";
+                    if (!activeTargets.Contains(t))
+                        continue;
+                }
+
+                if (!seen.Add(file))
+                    continue;
+                files.Add(Artifact.File(file, ("kind", "source"), ("lang", "cs"), ("emit", root.EmitPrefix + rel)));
+            }
+        }
 
         yield return new BuildAction("scan:cs", [], files, _ => Task.FromResult(ActionResult.Ok()))
         {
@@ -95,16 +118,13 @@ public sealed class TranspileStep : IGraphStep
                 .Distinct()
                 .ToList();
 
-            // Relative paths are per source dir (the same contract as the minute-cs
-            // CLI's multiple input roots), so the generated include path of
-            // src/Greeting.cs is <ns>/Greeting.h, not <ns>/src/Greeting.h.
-            var roots = ctx.Config.SourceDirs.Select(Path.GetFullPath)
-                .OrderByDescending(d => d.Length).ToList();
+            // The emitted relative path was computed by the scan (root prefix +
+            // root-relative path), so components/kernel/Kernel.cs lands at
+            // <ns>/kernel/Kernel.h regardless of where the component lives on disk.
             var sources = new List<CsSourceFile>(inputs.Count);
             foreach (var input in inputs)
             {
-                var root = roots.FirstOrDefault(r => input.Id.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.Ordinal));
-                var rel = root != null ? Path.GetRelativePath(root, input.Id) : Path.GetFileName(input.Id);
+                var rel = input.Properties.GetValueOrDefault("emit") ?? Path.GetFileName(input.Id);
                 sources.Add(new CsSourceFile(rel, await File.ReadAllTextAsync(input.Id)));
             }
 

@@ -128,10 +128,15 @@ Manifest-first, submodule-first, NuGet-later:
 
 ## Status
 
-Design agreed (this document). The repo tree is **already migrated** to
-`components/` + codeless `targets/` (kernel, cortex-m, platform-emu; the
-cortex-m → cortex-m3 → qemu-lm3s6965 chain) with manifests in place —
-`eng/check-boot.sh` builds and boots it by passing the active component roots
-explicitly. The driver-side resolver (manifest loading, target-subtree
-filtering, marker derivation from this layout) lands with the `mn` rework; the
-target.yaml/component.yaml files are authoritative data it will consume.
+**Implemented.** The repo tree uses this layout (kernel, cortex-m,
+platform-emu; the cortex-m → cortex-m3 → qemu-lm3s6965 chain) and the `mn`
+driver resolves it: manifest loading, target chains, component activation,
+`targets/<t>/` subtree filtering, marker derivation, native include dirs, and
+component-prefixed emit paths. The v1 grid resolver and `MakeImport`/`migrate`
+are deleted. A project consisting of a `minuteos.yaml` (core as a dependency,
+`target: qemu-lm3s6965`, `components: [kernel]`) and the app sources builds
+with `mn build` into the QEMU-bootable image — the kernel's `component.yaml`
+carries the transpile settings, the target chain carries the toolchain.
+`eng/check-boot.sh` remains the driver-independent gate (explicit roots via
+`minute-cs`). Still open here: platform contracts (deferred) and the
+distribution/registry future.

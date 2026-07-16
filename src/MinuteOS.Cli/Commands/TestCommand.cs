@@ -71,7 +71,8 @@ public class TestCommand : LoggingCommand
 
             // The 'test' pseudo-target may add hardware stubs; include it for discovery context.
             var discovery = new TestDiscovery();
-            var suites = discovery.Discover(baseConfig.TargetDirs);
+            var suites = discovery.Discover(
+                baseConfig.Components.Zip(baseConfig.ComponentDirs, (c, d) => (d, c)));
 
             if (!string.IsNullOrEmpty(SuiteFilter))
                 suites = suites.Where(s => s.Id.Contains(SuiteFilter)).ToList();
@@ -83,12 +84,11 @@ public class TestCommand : LoggingCommand
             }
 
             // Confirm a testrunner component is available to host the tests.
-            var testrunnerDirs = baseConfig.Layout.ResolveComponentDirs(baseConfig.TargetDirs, ["testrunner"]);
-            if (testrunnerDirs.Count == 0)
+            if (baseConfig.Layout.FindComponentDir("testrunner") == null)
             {
                 Logger.LogError(
                     "Found {Count} test suite(s) but no 'testrunner' component. " +
-                    "Add a testrunner component (e.g. lib/targets/all/testrunner) to build tests.",
+                    "Add a testrunner component (components/testrunner) to build tests.",
                     suites.Count);
                 anyFailures = true;
                 continue;
