@@ -16,6 +16,15 @@ public static class Vec
     public const int Irq0 = 16;   // external IRQs start here
 }
 
+//! The worker context switch (docs/workers.md): [Worker] method bodies run
+//! linearly on private stacks, bridged through SVC. The handler is naked asm
+//! in the native floor; the [CppName] stub registers it in the vector table.
+public static class Workers
+{
+    [Handler(Vec.SvCall), CppName("_wkSvc"), Include("minuteos/worker.h")]
+    public static void SvcHandler() { }
+}
+
 //! The SysTick timer register block (architectural, 0xE000E010 on every part).
 public unsafe class SysTickRegs
 {

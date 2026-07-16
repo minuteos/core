@@ -3339,6 +3339,77 @@ public class TranspilerTests
         Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
     }
 
+    // ===== [Worker] stackful lowering =====
+
+    [Fact]
+    public void Transpile_WorkerMethod_LowersLinear()
+    {
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                uint gate;
+                async Task<uint> Child() { await Async.DelayTicks(1); return 5; }
+                [Worker] async Task<uint> Crunch(uint seed)
+                {
+                    uint acc = seed * 2;                                   // real local
+                    await Async.DelayTicks(10);                            // intrinsic -> yield
+                    acc += await Child();                                  // child via linkage
+                    if (!await Async.WaitMask(ref gate, 1u, 1u)) acc = 0;  // wait in a condition
+                    return acc;
+                }
+            }
+            """, "W.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+
+        // entry: standard async ABI, seeds the worker, parks one pass
+        Assert.Contains("async_res_t Crunch(_drState __ret, void* __retf, unsigned seed);", header);
+        Assert.Contains("friend struct __wk_W_Crunch;", header);
+        Assert.Contains("_WkCb __wk; W* __self; unsigned seed;", cpp);
+        Assert.Contains("_wkEnter(MemPoolGet<__wk_W_Crunch>(), __ret, __retf, &__wk_W_Crunch::__body)", cpp);
+        Assert.Contains("__w->seed = seed;", cpp);
+        Assert.Contains("return _drSuspend(&_wkResume, __w, _ASYNC_RES(0, AsyncResult::Sleep));", cpp);
+        Assert.Contains("#include <minuteos/worker.h>", cpp);
+
+        // body: LINEAR - no state machine, params in the wcb, locals real
+        Assert.DoesNotContain("__wk_W_Crunch::s0", cpp);
+        Assert.Contains("f.seed * 2", cpp);   // param via the wcb (TAC may hoist the product)
+        Assert.Contains("_wkYield(_ASYNC_RES(::Timeout::__raw_value(::Timeout::Ticks(10)), AsyncResult::Delay));", cpp);
+        // transpiled child: worker's resume as the call linkage; wait family frameless
+        Assert.Contains("__self->Child(&_wkResume, __base)", cpp);
+        Assert.Contains("WaitMask(__self->gate, 1u, 1u)", cpp);
+        Assert.Contains("if (__r.u.type != AsyncResult::Complete) __r.p = _wkYield(__r.p);", cpp);
+        // nothing throws in this program - no exception checks anywhere
+        Assert.DoesNotContain("IsException", cpp);
+        Assert.Contains("return _ASYNC_RES((intptr_t)(acc), AsyncResult::Complete);", cpp);
+    }
+
+    [Fact]
+    public void Transpile_WorkerThrowAndThrowingChild_UseResultChannel()
+    {
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
+            public class W
+            {
+                async Task<int> Risky() { await Async.DelayTicks(1); throw new Fault(3); }
+                [Worker] async Task<int> M()
+                {
+                    int v = await Risky();          // can throw -> checked, propagates by return
+                    if (v < 0) throw new Fault(v);  // worker's own throw -> packed result
+                    return v;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("if (__r.u.IsException()) return __r.p;", cpp);
+        Assert.Contains("(AsyncResult)::kernel::ExceptionType(Fault));", cpp);
+    }
+
     // ===== whole-program can-throw analysis: exception-check elision =====
 
     [Fact]

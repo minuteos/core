@@ -105,6 +105,7 @@ public sealed class TranspileStep : IGraphStep
             if (Opt("namespace") is { } ns) options.RootNamespace = ns;
             if (Opt("async-include") is { } ai) options.AsyncRuntimeInclude = ai;
             if (Opt("async-abi-include") is { } aai) options.AsyncAbiInclude = aai;
+            if (Opt("worker-include") is { } wi) options.WorkerRuntimeInclude = wi;
             if (Opt("backend") is { } backend) options.Backend = CppBackend.Resolve(backend);
 
             // The build's C<name>/T<name> component/target markers and DEBUG/TRACE

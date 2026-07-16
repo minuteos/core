@@ -17,7 +17,7 @@ dotnet "$BIN" transpile components samples/boot -d "$OUT" -n os -q \
 command -v qemu-system-arm >/dev/null || { echo "note: qemu-system-arm not found - skipping boot" >&2; exit 0; }
 
 M3="-mcpu=cortex-m3 -mthumb -std=gnu++17"
-INC="-I $OUT -I $ROOT/components/kernel/native -I $ROOT/targets/cortex-m -I $ROOT/eng/harness"
+INC="-I $OUT -I $ROOT/components/kernel/native -I $ROOT/components/cortex-m/native -I $ROOT/targets/cortex-m -I $ROOT/eng/harness"
 LINK="-nostartfiles --specs=nosys.specs -O3 -Os -fno-exceptions -fno-rtti -Wl,--gc-sections -T $ROOT/targets/qemu-lm3s6965/link.ld"
 
 arm-none-eabi-g++ $M3 $INC $LINK $(find "$OUT/os" -name "*.cpp") -o "$OUT/boot.elf"

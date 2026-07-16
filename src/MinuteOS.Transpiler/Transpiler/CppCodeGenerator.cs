@@ -900,7 +900,7 @@ class CppCodeGenerator
         return TranslateExpression(target);
     }
 
-    protected string TranslateAwait(AwaitExpressionSyntax awaitExpr)
+    protected virtual string TranslateAwait(AwaitExpressionSyntax awaitExpr)
     {
         // minuteOS await passes the awaited function and its arguments separately:
         //   await Foo(a, b)  ->  await(Foo, a, b)

@@ -24,6 +24,10 @@ public record TranspilerOptions
     /// types only). Split from the runtime include so generated headers stay light.</summary>
     public string AsyncAbiInclude { get; set; } = "kernel/async.h";
 
+    /// <summary>The header [Worker] emission includes for the context switch
+    /// (_wkEnter/_wkResume/_wkYield); target-owned, like the async includes.</summary>
+    public string WorkerRuntimeInclude { get; set; } = "minuteos/worker.h";
+
     /// <summary>Paths to reference assemblies (e.g. the generated minuteOS reference .dll).</summary>
     public List<string> ReferencePaths { get; set; } = new();
 

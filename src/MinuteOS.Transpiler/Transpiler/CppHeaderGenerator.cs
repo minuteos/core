@@ -896,8 +896,10 @@ class CppHeaderGenerator
             WriteLine($"{prefixAsync}async_res_t {n}(_drState __ret, void* __retf{asyncParams}){suffix}{pureSuffix};");
             // A frameless async method (no-suspend / tail-suspend / forward) has no
             // frame struct; a framed one befriends it so the static state bodies
-            // reach this class's private members.
-            if (pureSuffix == "" && AsyncClassifier.Classify(method, _model, _options) == AsyncShape.Framed)
+            // reach this class's private members - a [Worker] befriends its wcb.
+            if (pureSuffix == "" && MemberMarkers.IsWorker(method, _model))
+                WriteLine($"friend struct __wk_{className.Replace("::", "_")}_{n};");
+            else if (pureSuffix == "" && AsyncClassifier.Classify(method, _model, _options) == AsyncShape.Framed)
                 WriteLine($"friend struct __frame_{className.Replace("::", "_")}_{n};");
         }
         else

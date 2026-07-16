@@ -1,7 +1,16 @@
-# Workers — stackful segments of async tasks (v2 design)
+# Workers — stackful segments of async tasks
 
-Status: DESIGN — reviewed against 1.x `kernel/Worker.*` (lib) +
-`cortex-m/kernel/PlatformWorker.*` (lib-arm). Nothing implemented yet.
+Status: MVP IMPLEMENTED — `[Worker]` linear lowering (emitter), the Cortex-M
+SVC context switch (`components/cortex-m/native/minuteos/worker.h`), stack
+pool, and the KernelTest worker gate (QEMU-proven: switch-in, awaits from the
+worker stack, register result delivery, timed-wait timeout). Decisions taken:
+`[Worker]` attribute lowering (not an Await API); workers are awaitable by
+nature (the entry has the standard async ABI - also spawnable through any
+async method); real SVC switch under QEMU (no synchronous fallback). One
+spelling correction vs the sketch below: `[Worker]` methods are written
+`async Task<T>` like any async method (C# requires it for `await`) - the
+attribute switches only the lowering. Still open: preemption slices (PendSV),
+per-worker stack sizes, MPU guard.
 
 ## What the 1.x worker is
 
@@ -81,8 +90,8 @@ running in worker context has a real stack, so `await` needs **no frame, no
 states, no slot coloring** — the stack is the frame:
 
 ```csharp
-[Worker(Stack = 1024)]
-void Reindex()                       // sync signature, real stack
+[Worker]
+async Task Reindex()                 // async surface, real stack
 {
     var k = Crypto.DeriveKey(...);   // plain blocking call - the point
     await Flash.Erase(sector);       // lowers to call + yield, linearly

@@ -151,6 +151,12 @@ The split:
   is the **only kernel-visible activation type**: the scheduler never
   dereferences a frame; results ride registers (`fn(frame, in)`, with `TCB.res`
   carrying them across the completion trampoline and wait wakes).
+- `components/cortex-m/native/minuteos/worker.h` — the worker context switch:
+  `[Worker]` methods run their bodies **linearly on a private stack** (no
+  state machine - the stack is the frame; see `docs/workers.md`), bridged by
+  one static SVC handler dispatched on EXC_RETURN (from MSP = start, from
+  PSP = yield/complete). The wcb is a `_DrLink`-headed opaque frame; results
+  ride r0/r1 through the switch, so the context switch IS the result delivery.
 - `components/platform-emu/Platform.cs` — the platform contract (`Mono()`/`PreSleep()`/
   `Sleep()`) for the emulation target: mono time over free-running SysTick
   (24-bit + wrap accumulator in the `[Handler]` ISR), sleep as a spin — the

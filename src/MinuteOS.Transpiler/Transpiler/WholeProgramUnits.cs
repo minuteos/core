@@ -45,8 +45,15 @@ public partial class CSharpToCppTranspiler
                         $"[{attrName}] method '{method.Identifier}' at {method.GetLocation().GetLineSpan()} "
                         + "must be a public static parameterless void method");
 
-                var qualified = sym.ContainingType.ToDisplayString().Replace(".", "::") + "::" + sym.Name;
-                hits.Add(new MarkedMethod(arg, qualified, sourceHeaders[files[i].RelativePath], method));
+                // A [CppName] stub registers a NATIVE handler (e.g. a naked asm
+                // context switch): the table entry is the exact native symbol and
+                // the include comes from its [Include] instead of the class header.
+                var qualified = MemberMarkers.CppName(sym)
+                    ?? sym.ContainingType.ToDisplayString().Replace(".", "::") + "::" + sym.Name;
+                var header = MemberMarkers.CppName(sym) != null
+                    ? MemberMarkers.IncludeOf(sym) ?? sourceHeaders[files[i].RelativePath]
+                    : sourceHeaders[files[i].RelativePath];
+                hits.Add(new MarkedMethod(arg, qualified, header, method));
             }
         }
         return hits;

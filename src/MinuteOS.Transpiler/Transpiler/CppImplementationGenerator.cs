@@ -118,6 +118,8 @@ class CppImplementationGenerator : CppCodeGenerator
         if (methods.Any(m => AsyncClassifier.IsAsync(m.Method, _model)))
         {
             _sb.AppendLine($"#include <{_options.AsyncRuntimeInclude}>");
+            if (methods.Any(m => MemberMarkers.IsWorker(m.Method, _model)))
+                _sb.AppendLine($"#include <{_options.WorkerRuntimeInclude}>");
             _sb.AppendLine();
             _sb.AppendLine("// pre-musttail toolchains (gcc < 15) warn-and-ignore the transition");
             _sb.AppendLine("// attribute - tail calls then depend on the optimizer until upgraded");
@@ -414,6 +416,13 @@ class CppImplementationGenerator : CppCodeGenerator
     // runs state 0) and one static state function per suspension region.
     private void GenerateAsyncMethodImpl(string className, MethodDeclarationSyntax method)
     {
+        // [Worker]: the stackful lowering - linear body on a private stack.
+        if (MemberMarkers.IsWorker(method, _model))
+        {
+            GenerateWorkerImpl(className, method);
+            return;
+        }
+
         // A method that needs no persistent state runs frameless - no pool allocation,
         // no state machine, no step thunk (the MCU-relevant `once` win).
         var shape = AsyncClassifier.Classify(method, _model, _options);
@@ -630,6 +639,120 @@ class CppImplementationGenerator : CppCodeGenerator
         _sb.AppendLine();
         _framelessAsync = false;
         _inAsync = false;
+    }
+
+    // ===== [Worker] emission (docs/workers.md) =====
+    // The stackful lowering: the body runs LINEARLY on a private stack - locals
+    // are real locals, no state machine, no slot coloring; each await lowers to
+    // a call plus a yield through the context switch (a GNU statement
+    // expression, so awaits work in any expression position). The entry has the
+    // standard async ABI: it allocates and seeds the worker (wcb + stack),
+    // snapshots __self and every parameter into the wcb (the body starts later,
+    // on another stack), and parks the task for one pass.
+    private string? _workerType;   // non-null while emitting a worker body
+
+    private void GenerateWorkerImpl(string className, MethodDeclarationSyntax method)
+    {
+        var name = method.Identifier.Text;
+        var wkType = $"__wk_{className.Replace("::", "_")}_{name}";
+        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        _workerType = wkType;
+        _inFreeFunction = true;
+        _asyncSelf = isStatic ? null : "__self";
+
+        var selfDecl = isStatic ? "" : $" {className}* __self;";
+        var paramDecls = string.Concat(method.ParameterList.Parameters.Select(p =>
+            _model.GetDeclaredSymbol(p) is IParameterSymbol ps
+                ? $" {_typeMapper.MapType(ps.Type)} {ps.Name};" : ""));
+
+        WriteLine($"struct {wkType}");
+        WriteLine("{");
+        _indent++;
+        WriteLine($"_WkCb __wk;{selfDecl}{paramDecls}");
+        WriteLine("static async_res_t __body(void* __base);");
+        _indent--;
+        WriteLine("};");
+        _sb.AppendLine();
+
+        ResetLineDirective();
+        EmitLineDirective(method);
+        WriteLine($"async_res_t {wkType}::__body(void* __base)");
+        WriteLine("{");
+        _indent++;
+        WriteLine($"[[maybe_unused]] {wkType}& f = *({wkType}*)__base;");
+        if (!isStatic) WriteLine($"[[maybe_unused]] auto* __self = f.__self;");
+        if (method.ExpressionBody != null)
+            GenerateReturn(SyntaxFactory.ReturnStatement(method.ExpressionBody.Expression));
+        else if (method.Body != null)
+            GenerateBlock(method.Body);
+        if (method.ExpressionBody == null
+            && method.Body?.Statements.LastOrDefault() is not (ReturnStatementSyntax or ThrowStatementSyntax))
+            WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+
+        var entryParms = GenerateParameterList(method.ParameterList);
+        var entrySig = string.IsNullOrEmpty(entryParms)
+            ? "_drState __ret, void* __retf"
+            : $"_drState __ret, void* __retf, {entryParms}";
+        ResetLineDirective();
+        EmitLineDirective(method);
+        WriteLine($"async_res_t {className}::{name}({entrySig})");
+        WriteLine("{");
+        _indent++;
+        WriteLine($"auto* __w = ({wkType}*)_wkEnter(MemPoolGet<{wkType}>(), __ret, __retf, &{wkType}::__body);");
+        if (!isStatic) WriteLine("__w->__self = this;");
+        foreach (var p in method.ParameterList.Parameters)
+            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps)
+                WriteLine($"__w->{ps.Name} = {ps.Name};");
+        WriteLine($"return _drSuspend(&_wkResume, __w, _ASYNC_RES(0, AsyncResult::Sleep));");
+        _indent--;
+        WriteLine("}");
+        _sb.AppendLine();
+
+        _workerType = null;
+        _inFreeFunction = false;
+        _asyncSelf = null;
+    }
+
+    // A worker-body await: call + yield-if-suspended as a statement expression.
+    // Uniform result delivery: an inline completion leaves the result in __r,
+    // a suspension's _wkYield RETURNS the incoming result (registers end to
+    // end) - one consume path for both. Exceptions complete the worker itself
+    // (`return __r.p` lands in _wkDone), elided when the callee cannot throw.
+    protected override string TranslateAwait(AwaitExpressionSyntax awaitExpr)
+    {
+        if (_workerType == null) return base.TranslateAwait(awaitExpr);
+        if (awaitExpr.Expression is not InvocationExpressionSyntax inv)
+            throw new TranspileException(
+                $"unsupported await operand at {awaitExpr.GetLocation().GetLineSpan()} - a worker awaits calls");
+
+        if (TryGetSuspendIntrinsic(inv, out var kind))
+            return $"_wkYield(_ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result}))";
+
+        var sym = _model.GetSymbolInfo(inv).Symbol as IMethodSymbol;
+        bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
+        if (!asyncOnce && !IsTranspiledCallee(inv))
+            throw new TranspileException(
+                $"awaiting a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
+                + "v2 has no native async ABI; awaitables must be transpiled source, a suspend intrinsic, or an [AsyncOnce] wait");
+
+        var callee = TranslateAwaitCallee(inv.Expression);
+        var args = string.Join(", ", TranslateArguments(inv));
+        string call = asyncOnce && AsyncClassifier.IsAsyncOnce(sym)
+            ? $"{callee}({args})"
+            : $"{callee}(&_wkResume, __base{(args.Length > 0 ? ", " + args : "")})";
+        bool canThrow = !asyncOnce && (ThrowAnalysis?.CanThrow(sym) ?? true);
+
+        var t = _model.GetTypeInfo(awaitExpr).Type;
+        string value = t == null || t.SpecialType == SpecialType.System_Void ? ""
+            : t.SpecialType == SpecialType.System_Boolean ? "(bool)__r.u.value; "
+            : $"({_typeMapper.MapType(t)})__r.u.value; ";
+        return $"({{ __async_res_t __r {{ {call} }}; "
+            + "if (__r.u.type != AsyncResult::Complete) __r.p = _wkYield(__r.p); "
+            + (canThrow ? "if (__r.u.IsException()) return __r.p; " : "")
+            + value + "})";
     }
 
     // Translates `return <task>;` in a bare Task-returning method into a frameless
@@ -2157,6 +2280,10 @@ class CppImplementationGenerator : CppCodeGenerator
     // is the target of a simple assignment, the write we record explicitly instead.
     protected override string TranslateIdentifier(IdentifierNameSyntax id)
     {
+        // worker body: parameters live in the wcb (snapshotted by the entry);
+        // locals are real stack locals and render as themselves
+        if (_workerType != null && _model.GetSymbolInfo(id).Symbol is IParameterSymbol wp)
+            return $"f.{wp.Name}";
         if (_inAsync && _frameLocals.Count > 0)
         {
             var symbol = _model.GetSymbolInfo(id).Symbol;
@@ -2198,6 +2325,16 @@ class CppImplementationGenerator : CppCodeGenerator
     // in the frameless specialization there is no frame, so it returns Complete inline.
     protected override void GenerateReturn(ReturnStatementSyntax ret)
     {
+        if (_workerType != null)
+        {
+            // a worker body completes by returning the packed result (lands in _wkDone)
+            EmitLineDirective(ret);
+            if (ret.Expression == null)
+                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
+            else
+                WriteLine($"return _ASYNC_RES((intptr_t)({TranslateExpression(ret.Expression)}), AsyncResult::Complete);");
+            return;
+        }
         if (_packedReturnType != null && ret.Expression != null)
         {
             WriteLine(PackedReturn(ret.Expression));
@@ -2270,6 +2407,15 @@ class CppImplementationGenerator : CppCodeGenerator
     // with the exception-carrying result (frameless methods return it inline).
     protected override void GenerateThrow(ThrowStatementSyntax t)
     {
+        if (_workerType != null)
+        {
+            var wparts = ExceptionParts(t)
+                ?? throw new TranspileException(
+                    $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
+            var wvalue = wparts.Value != null ? $"(intptr_t)({TranslateExpression(wparts.Value)})" : "0";
+            WriteLine($"return _ASYNC_RES({wvalue}, (AsyncResult)::kernel::ExceptionType({wparts.Type}));");
+            return;
+        }
         if (!_inAsync) { base.GenerateThrow(t); return; }
         var parts = ExceptionParts(t)
             ?? throw new TranspileException(

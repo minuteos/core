@@ -132,6 +132,12 @@ public partial class CSharpToCppTranspiler
             // C++ (hence 1.x's RAM table + IPSR trampoline); generated code doesn't care.
             [System.AttributeUsage(System.AttributeTargets.Method)]
             internal sealed class HandlerAttribute : System.Attribute { public HandlerAttribute(int slot) { } }
+
+            //! Marks an async method for the WORKER lowering: the body runs
+            //! linearly on its own stack (no state machine - the stack is the
+            //! frame); awaits become call + yield through the context switch.
+            [System.AttributeUsage(System.AttributeTargets.Method)]
+            internal sealed class WorkerAttribute : System.Attribute { }
             // Whole-program init registration: [Init] static methods are collected
             // across the entire compilation into one generated minuteos_init() that
             // calls them directly, in ascending order (ties broken by type/method

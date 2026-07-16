@@ -76,6 +76,32 @@ public class KernelTest
         doneCount += 1;
     }
 
+    //! The stackful lowering: this body runs LINEARLY on a private worker
+    //! stack - locals are real locals; each await bridges through the SVC
+    //! context switch. Exercises sync compute, chained delays, an await in a
+    //! condition, and a timed mask-wait losing (nothing sets workerGate).
+    uint workerGate;
+    [Worker] async Task<uint> Crunch(uint seed)
+    {
+        uint acc = seed;
+        for (uint i = 0; i < 3; i++)
+        {
+            acc = acc * 31 + i;
+            await Async.DelayTicks(1000);
+        }
+        if (!await Async.WaitMaskNot(ref workerGate, ~0u, 0u, Timeout.Ticks(5000)))
+            acc |= 0x40000000;
+        return acc;
+    }
+
+    //! Awaits the worker like any async method (it borrows this task).
+    public async Task TaskWorker()
+    {
+        uint r = await Crunch(7);
+        if (r == ((((7u * 31 + 0) * 31 + 1) * 31 + 2) | 0x40000000)) verdict |= 128;
+        doneCount += 1;
+    }
+
     uint xCalls, yCalls, zCalls, qCalls;
     uint xv, yv;
     bool zv, qv;
@@ -124,7 +150,8 @@ public class KernelTest
         KernelTask.Run(p, p.TaskLoop);
         KernelTask.Run(p, p.Feeder);
         KernelTask.Run(p, p.TaskExpr);
+        KernelTask.Run(p, p.TaskWorker);
         Kernel.Run();
-        return verdict == 0x7F && doneCount == 6;
+        return verdict == 0xFF && doneCount == 7;
     }
 }

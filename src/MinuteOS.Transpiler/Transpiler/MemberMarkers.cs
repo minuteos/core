@@ -172,6 +172,10 @@ static class MemberMarkers
                     yield return (name, @base);
     }
 
+    /// <summary>[Worker] - the stackful linear lowering for an async method.</summary>
+    public static bool IsWorker(MemberDeclarationSyntax member, SemanticModel model)
+        => HasAttribute(member, model, "MinuteOS.Attributes.WorkerAttribute");
+
     /// <summary>The C++ header from [Include("...")] on a symbol, or null.</summary>
     public static string? IncludeOf(ISymbol? symbol)
     {
