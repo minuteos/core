@@ -7,9 +7,9 @@ namespace MinuteOS.Transpiler;
 
 class CppHeaderGenerator
 {
-    // [Inline] lowers to the always-inline attribute directly (not a macro), so
-    // generated headers need no prelude to define it - they are self-contained.
-    private const string AlwaysInline = "__attribute__((always_inline, artificial)) inline ";
+    // [Inline] lowers to the backend's always-inline attribute directly (not a
+    // macro), so generated headers need no prelude to define it.
+    private string AlwaysInline => _options.Backend.AlwaysInline;
 
     private readonly TranspilerOptions _options;
     private readonly CppTypeMapper _typeMapper;

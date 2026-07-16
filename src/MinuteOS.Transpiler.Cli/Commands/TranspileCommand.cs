@@ -42,6 +42,9 @@ class TranspileCommand
     [Option("--split-async-states", Description = "Emit each async state as its own function (cont = state fnptr; needs a cont-resuming runtime)")]
     public bool SplitAsyncStates { get; set; }
 
+    [Option("--backend", Description = "Compiler backend for attribute syntax (default gnu, for gcc/clang)")]
+    public string? Backend { get; set; }
+
     public TranspileCommand(ILogger<TranspileCommand> logger)
     {
         _logger = logger;
@@ -92,6 +95,10 @@ class TranspileCommand
         if (References != null)
             references.AddRange(References);
 
+        CppBackend backend;
+        try { backend = CppBackend.Resolve(Backend); }
+        catch (TranspileException ex) { _logger.LogError("{Message}", ex.Message); return 1; }
+
         var options = new TranspilerOptions
         {
             HeaderOnly = HeaderOnly || (config?.Transpile?.HeaderOnly ?? false),
@@ -101,6 +108,7 @@ class TranspileCommand
             ReferencePaths = references,
             SplitAsyncStates = SplitAsyncStates,
             PreprocessorSymbols = Defines?.ToList() ?? [],
+            Backend = backend,
         };
         // the async include defaults live on the options type
 

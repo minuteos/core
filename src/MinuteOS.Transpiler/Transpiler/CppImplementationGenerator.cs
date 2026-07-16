@@ -105,7 +105,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 }
                 var ftype = MapType(fieldType);
                 if (HasModifier(field, SyntaxKind.VolatileKeyword)) ftype = "volatile " + ftype;
-                var placement = MemberMarkers.Placement(field, _model);
+                var pp = MemberMarkers.PlacementParts(field, _model);
+                var placement = _options.Backend.Placement(pp.Used, pp.Weak, pp.Section);
                 foreach (var v in field.Declaration.Variables)
                 {
                     var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
@@ -300,7 +301,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnWords = packedWords ?? 0;
         ResetLineDirective();
         EmitLineDirective(method);
-        WriteLine($"{MemberMarkers.Placement(method, _model)}{retDecl} {className}::{name}({parms}){constSuffix}");
+        var mp = MemberMarkers.PlacementParts(method, _model);
+        WriteLine($"{_options.Backend.Placement(mp.Used, mp.Weak, mp.Section)}{retDecl} {className}::{name}({parms}){constSuffix}");
         WriteLine("{");
         _indent++;
         if (method.Body != null)

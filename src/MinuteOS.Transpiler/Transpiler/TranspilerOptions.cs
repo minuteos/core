@@ -11,6 +11,10 @@ public class TranspilerOptions
     public string? RootNamespace { get; set; }
     public TypeMap TypeMap { get; set; } = TypeMap.CreateDefault();
 
+    /// <summary>The compiler backend whose attribute syntax the emitter uses
+    /// (gcc/clang share the GNU default; a non-GNU toolchain supplies its own).</summary>
+    public CppBackend Backend { get; set; } = CppBackend.Default;
+
     /// <summary>The header emitted async code includes for the direct-resume runtime
     /// (frames, _dr* helpers, spawn). Default is the 1.x-interop runtime; a C#-first
     /// tree (minuteos2) points this at its own ABI floor.</summary>

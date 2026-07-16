@@ -2334,6 +2334,43 @@ public class TranspilerTests
         Assert.Contains("__attribute__((weak)) void Startup::NmiHandler()", cpp);
     }
 
+    // A non-GNU backend spelling attributes differently, to prove the emitter
+    // asks the backend rather than hardcoding GNU syntax.
+    private sealed class FakeBackend : CppBackend
+    {
+        public override string Name => "fake";
+        public override string AlwaysInline => "FORCEINLINE ";
+        public override string Placement(bool used, bool weak, string? section)
+            => used || weak || section != null ? "/*place*/ " : "";
+    }
+
+    [Fact]
+    public void Transpile_Backend_ControlsAttributeSpelling()
+    {
+        var opts = new TranspilerOptions { Backend = new FakeBackend() };
+        var result = new CSharpToCppTranspiler(opts).Transpile("""
+            using MinuteOS.Attributes;
+            public static unsafe class S
+            {
+                [Inline] public static int Hot() { int x = 1; return x; }
+                [Used] public static void R() { for (;;) { } }
+            }
+            """, "S.cs");
+
+        var all = string.Concat(result.OutputFiles.Select(f => f.Content));
+        Assert.Contains("FORCEINLINE ", all);               // [Inline] used the backend
+        Assert.Contains("/*place*/ void S::R()", all);      // [Used] used the backend
+        Assert.DoesNotContain("__attribute__", all);        // no GNU spelling leaked
+    }
+
+    [Fact]
+    public void Backend_Resolve_UnknownName_Throws()
+    {
+        Assert.Equal(CppBackend.Default, CppBackend.Resolve(null));
+        Assert.Equal(CppBackend.Default, CppBackend.Resolve("clang"));
+        Assert.Throws<TranspileException>(() => CppBackend.Resolve("msvc"));
+    }
+
     [Fact]
     public void Transpile_RegisterFieldView_ComposeRmwSingleFieldAndRead()
     {

@@ -75,21 +75,22 @@ static class MemberMarkers
         => type != null && type.GetAttributes().Any(a =>
             a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ExceptionAttribute");
 
-    /// <summary>[Section]/[Used]/[Weak] combined into the GCC attribute prefix for
-    /// the member's *definition* (`__attribute__((used, section(".x"))) `), or "".
-    /// Placement belongs on definitions - the in-class declaration stays clean.</summary>
-    public static string Placement(MemberDeclarationSyntax member, SemanticModel model)
+    /// <summary>The [Used]/[Weak]/[Section] placement a member's *definition* carries
+    /// (the in-class declaration stays clean). Detection only - the backend spells
+    /// these into an attribute prefix (see <see cref="CppBackend.Placement"/>).</summary>
+    public static (bool Used, bool Weak, string? Section) PlacementParts(
+        MemberDeclarationSyntax member, SemanticModel model)
     {
-        var parts = new List<string>();
-        if (HasAttribute(member, model, "MinuteOS.Attributes.UsedAttribute")) parts.Add("used");
-        if (HasAttribute(member, model, "MinuteOS.Attributes.WeakAttribute")) parts.Add("weak");
+        bool used = HasAttribute(member, model, "MinuteOS.Attributes.UsedAttribute");
+        bool weak = HasAttribute(member, model, "MinuteOS.Attributes.WeakAttribute");
+        string? section = null;
         foreach (var list in member.AttributeLists)
             foreach (var attr in list.Attributes)
                 if (model.GetTypeInfo(attr).Type?.ToDisplayString() == "MinuteOS.Attributes.SectionAttribute"
                     && attr.ArgumentList?.Arguments.FirstOrDefault()?.Expression is { } arg
-                    && model.GetConstantValue(arg).Value is string section)
-                    parts.Add($"section(\"{section}\")");
-        return parts.Count == 0 ? "" : $"__attribute__(({string.Join(", ", parts)})) ";
+                    && model.GetConstantValue(arg).Value is string s)
+                    section = s;
+        return (used, weak, section);
     }
 
     /// <summary>[RegisterFields(prefix)] on a type: the CMSIS define prefix its

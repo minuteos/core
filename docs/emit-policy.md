@@ -74,3 +74,13 @@ constexpr ctor may not assign members in its body.
 All of the above are implemented, along with #line directives mapping the
 emitted code back to the C# source (`TranspilerOptions.LineDirectives`,
 default on).
+
+## Compiler backend
+
+Attribute *syntax* (always-inline, `[Used]`/`[Weak]`/`[Section]` placement, the
+generated vector table) is not hardcoded — the emitter asks a `CppBackend`
+(`TranspilerOptions.Backend`, `--backend`, `transpile.backend`). GNU (gcc/clang)
+is the default and only concrete backend today; the seam exists so a non-GNU
+toolchain can supply its own spellings (`__forceinline`, `__declspec(...)`, …)
+without changing the emitter. Semantic markers stay in `MemberMarkers` (what a
+member *is*); the backend owns how it is *spelled*.

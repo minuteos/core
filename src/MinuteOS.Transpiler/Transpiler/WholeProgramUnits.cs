@@ -139,7 +139,7 @@ public partial class CSharpToCppTranspiler
         body.AppendLine("//! Unregistered vector slots land here.");
         body.AppendLine("extern \"C\" void minuteos_default_handler() { for (;;) { } }");
         body.AppendLine();
-        body.AppendLine("__attribute__((used, section(\".isr_vector\")))");
+        body.AppendLine(_options.Backend.Placement(used: true, weak: false, section: ".isr_vector").TrimEnd());
         body.AppendLine("void* const minuteos_vectors[] =");
         body.AppendLine("{");
         body.AppendLine("    (void*)&__stack_end,");
