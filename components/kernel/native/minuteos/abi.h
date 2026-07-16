@@ -22,12 +22,10 @@
 #include <new>
 
 // Attribute shorthands for the hand-written floor (generated code spells these
-// directly). Defined here, the floor root, so packed.h/async.h inherit them.
+// directly). Defined here, the floor root, so async.h inherits them.
 #define ALWAYS_INLINE   __attribute__((always_inline, artificial)) inline
 #define NO_INLINE       __attribute__((noinline))
-#define OPTIMIZE        __attribute__((optimize("-O3"), optimize("-Os")))
 
-#include <minuteos/packed.h>
 
 typedef uint32_t mono_t;
 typedef int32_t mono_signed_t;
@@ -73,12 +71,27 @@ struct _async_res_t
     bool IsException() const { return intptr_t(type) < 0; }
 };
 
-typedef Packed<_async_res_t> async_res_t;
-union __async_res_t { async_res_t p; _async_res_t u; };
+// The async result travels in registers on every target - encoded directly,
+// no template machinery. On 32-bit targets the {value, type} pair is one
+// 64-bit scalar (AAPCS returns fundamental 64-bit types in r0/r1; a composite
+// would go through memory). On 64-bit hosts it is the plain two-word struct,
+// which SysV/AAPCS64 already return in a register pair.
+#if UINTPTR_MAX == 0xFFFFFFFFu
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+    "the packed async result overlays a little-endian {value, type} pair");
+typedef uint64_t async_res_t;
+constexpr static intptr_t _ASYNC_RES_VALUE(async_res_t res) { return (intptr_t)(int32_t)res; }
+constexpr static AsyncResult _ASYNC_RES_TYPE(async_res_t res) { return (AsyncResult)(intptr_t)(int32_t)(res >> 32); }
+constexpr static async_res_t _ASYNC_RES(intptr_t value, AsyncResult type)
+    { return (uint32_t)value | ((uint64_t)(uint32_t)(intptr_t)type << 32); }
+#else
+typedef _async_res_t async_res_t;
+constexpr static intptr_t _ASYNC_RES_VALUE(async_res_t res) { return res.value; }
+constexpr static AsyncResult _ASYNC_RES_TYPE(async_res_t res) { return res.type; }
+constexpr static async_res_t _ASYNC_RES(intptr_t value, AsyncResult type) { return { value, type }; }
+#endif
 
-constexpr static intptr_t _ASYNC_RES_VALUE(async_res_t res) { return __async_res_t({ res }).u.value; }
-constexpr static AsyncResult _ASYNC_RES_TYPE(async_res_t res) { return __async_res_t({ res }).u.type; }
-constexpr static async_res_t _ASYNC_RES(intptr_t value, AsyncResult type) { return __async_res_t({ .u = { value, type } }).p; }
+union __async_res_t { async_res_t p; _async_res_t u; };
 constexpr static AsyncResult operator &(AsyncResult type, AsyncResult flag)
     { return (AsyncResult)((intptr_t)(type) & (intptr_t)(flag)); }
 constexpr static bool operator &&(AsyncResult type, AsyncResult flag)

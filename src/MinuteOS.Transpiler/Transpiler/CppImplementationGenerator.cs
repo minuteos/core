@@ -366,7 +366,10 @@ class CppImplementationGenerator : CppCodeGenerator
         int? packedWords = method.ReturnType is NullableTypeSyntax ? null
             : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
         var name = packedWords is int ? $"_{method.Identifier.Text}_impl" : method.Identifier.Text;
-        var retDecl = packedWords is int w ? $"Packed<{ret}, {w} * sizeof(intptr_t)>" : ret;
+        if (packedWords is int and not 2)
+            throw new TranspileException(
+                $"[Packed({packedWords})]: only 2-word packed returns are supported ({method.Identifier.Text})");
+        var retDecl = packedWords is int ? "__minute_packed2" : ret;
         _packedReturnType = packedWords is int ? ret : null;
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;
@@ -2139,7 +2142,7 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     // Packs a return value. When the type is exactly two word-sized fields, the
-    // words are composed directly via pack_from_words - the union-based pack()
+    // words are composed directly via __minute_pack2 - copying through memory
     // forces a stack spill + reload that this avoids (see docs/pilot/ringbuffer).
     private string PackedReturn(ExpressionSyntax expr)
     {
@@ -2149,14 +2152,15 @@ class CppImplementationGenerator : CppCodeGenerator
         bool decomposable = _packedReturnWords == 2 && fields is { Count: 2 } && fields.All(IsWordField);
 
         if (!decomposable)
-            return $"return pack<{_packedReturnType}>({TranslateExpression(expr)});";
+            return $"{{ auto&& __v = {TranslateExpression(expr)}; "
+                 + "__minute_packed2 __p {}; __builtin_memcpy(&__p, &__v, sizeof __v); return __p; }";
 
         if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.DefaultLiteralExpression)
             || expr is DefaultExpressionSyntax)
-            return $"return pack_from_words<{_packedReturnType}>(0, 0);";
+            return "return __minute_pack2(0, 0);";
 
         return $"{{ auto&& __v = {TranslateExpression(expr)}; "
-             + $"return pack_from_words<{_packedReturnType}>((uintptr_t)__v.{fields![0].Name}, (uintptr_t)__v.{fields![1].Name}); }}";
+             + $"return __minute_pack2((uintptr_t)__v.{fields![0].Name}, (uintptr_t)__v.{fields![1].Name}); }}";
     }
 
     private static List<IFieldSymbol>? AllInstanceFields(ITypeSymbol? type)

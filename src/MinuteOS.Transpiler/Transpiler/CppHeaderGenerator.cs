@@ -51,6 +51,32 @@ class CppHeaderGenerator
     // their type references must contribute includes to this header too.
     private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
 
+    // Set when a [Packed] split was emitted: the header carries the two-word
+    // register-return helpers (self-contained, ODR-guarded across headers).
+    private bool _needsPackedHelpers;
+
+    private void EmitPackedHelpers(StringBuilder header)
+    {
+        header.AppendLine("""
+            // Two-word register return without template machinery: one 64-bit scalar
+            // on 32-bit targets (AAPCS returns fundamental 64-bit types in r0/r1),
+            // the plain word pair on 64-bit (a register pair under SysV/AAPCS64).
+            #ifndef MINUTE_PACKED2
+            #define MINUTE_PACKED2
+            #if UINTPTR_MAX == 0xFFFFFFFFu
+            typedef uint64_t __minute_packed2;
+            constexpr __minute_packed2 __minute_pack2(uintptr_t w0, uintptr_t w1)
+                { return w0 | ((uint64_t)w1 << 32); }
+            #else
+            struct __minute_packed2 { uintptr_t w0, w1; };
+            constexpr __minute_packed2 __minute_pack2(uintptr_t w0, uintptr_t w1)
+                { return { w0, w1 }; }
+            #endif
+            #endif
+            """);
+        header.AppendLine();
+    }
+
     private void TrackCrossFileIncludes(CompilationUnitSyntax root)
     {
         var self = root.SyntaxTree.FilePath;
@@ -104,6 +130,7 @@ class CppHeaderGenerator
         _header.Clear();
         _body.Clear();
         _includes.Clear();
+        _needsPackedHelpers = false;
         _includes.Add("cstdint");
         _includes.Add("cstddef");
 
@@ -134,6 +161,8 @@ class CppHeaderGenerator
         }
 
         _header.AppendLine();
+        if (_needsPackedHelpers)
+            EmitPackedHelpers(_header);
         _header.Append(_body);
 
         return _header.ToString();
@@ -932,19 +961,24 @@ class CppHeaderGenerator
             }
             else if (PackedReturnWords(method) is int words)
             {
-                // The packed split: a private out-of-line impl returns Packed<T, N>
-                // (registers, no sret; the explicit size works on the incomplete
-                // type), and the public wrapper unpacks inline. The wrapper body is
-                // deferred to the end of the namespace, where T is complete - the
-                // exact layout minuteOS code writes by hand as FooImpl + wrapper.
-                _includes.Add("base/Packed.h");
+                // The packed split: a private out-of-line impl returns the two-word
+                // register scalar (no sret; works on the incomplete type), and the
+                // public wrapper unpacks inline. The wrapper body is deferred to the
+                // end of the namespace, where T is complete. Emission is
+                // self-contained - the register encoding is emitted (see
+                // EmitPackedHelpers), not pulled from a support header.
+                if (words != 2)
+                    throw new TranspileException(
+                        $"[Packed({words})]: only 2-word packed returns are supported ({method.Identifier.Text})");
+                _needsPackedHelpers = true;
                 var n = method.Identifier.Text;
                 var constPart = MemberMarkers.IsConst(method, _model) ? " const" : "";
                 var staticKw = isStatic ? "static " : "";
                 var argNames = string.Join(", ", method.ParameterList.Parameters.Select(p => p.Identifier.Text));
                 WriteLine($"{staticKw}{AlwaysInline}{ret} {n}({parms}){constPart};");
-                WriteLine($"{staticKw}Packed<{ret}, {words} * sizeof(intptr_t)> _{n}_impl({parms}){constPart};   // transpiler-internal");
-                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{n}({parms}){constPart} {{ return unpack<{ret}>(_{n}_impl({argNames})); }}");
+                WriteLine($"{staticKw}__minute_packed2 _{n}_impl({parms}){constPart};   // transpiler-internal");
+                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{n}({parms}){constPart} "
+                    + $"{{ auto __p = _{n}_impl({argNames}); {ret} __v; __builtin_memcpy(&__v, &__p, sizeof __v); return __v; }}");
             }
             else if (MemberMarkers.IsInlinableBody(method, _model))
             {

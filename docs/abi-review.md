@@ -6,14 +6,16 @@ their verdicts:
 
 ## Rework (open)
 
-1. **`Packed` result encoding → transpiler-emitted, target-dependent.**
-   `async_res_t` currently rides v1's `base/Packed.h` template machinery,
-   which exists so *hand-written* C++ could portably return a value pair in
-   registers. The transpiler controls both ends of every call it emits, so it
-   can emit the target-correct convention directly (register-pair struct
-   return on ARM, whatever the host ABI does naturally elsewhere). Removes the
-   template magic and deletes `minuteos/packed.h` (the copied v1 `base/Packed.h`,
-   the one v1 remnant in the tree).
+1. ~~**`Packed` result encoding → transpiler-emitted, target-dependent.**~~
+   **DONE.** `async_res_t` is encoded directly in the floor: one 64-bit scalar
+   on 32-bit targets (AAPCS returns fundamental 64-bit types in r0/r1, where a
+   composite would go through memory), the plain `{value, type}` struct on
+   64-bit hosts (a register pair under SysV/AAPCS64 anyway) - selected by a
+   width check, no template machinery. `[Packed]` user-class returns emit a
+   self-contained two-word helper (`__minute_packed2`/`__minute_pack2`) in the
+   generated header. `minuteos/packed.h` - the last v1 code in the tree - is
+   deleted. Verified: QEMU boot green (32-bit branch), host syntax pass
+   (64-bit branch), kernel text unchanged at 850 B.
 
 2. **Frame pools → transpiler-managed.** The pools exist to be a super-fast
    allocator for the (varying but statically known) frame sizes. The current

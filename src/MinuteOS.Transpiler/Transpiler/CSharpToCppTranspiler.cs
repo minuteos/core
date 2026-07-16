@@ -70,7 +70,7 @@ public partial class CSharpToCppTranspiler
             // pointer parameters in C#; they travel as nint, emitted as the pointer).
             [System.AttributeUsage(System.AttributeTargets.Parameter)]
             internal sealed class CppTypeAttribute : System.Attribute { public CppTypeAttribute(string type) { } }
-            // A small value class returned from out-of-line methods via Packed<T>
+            // A small value class returned from out-of-line methods in registers
             // (registers instead of sret); the transpiler generates the impl/wrapper
             // split that minuteOS code writes by hand.
             [System.AttributeUsage(System.AttributeTargets.Class | System.AttributeTargets.Struct)]

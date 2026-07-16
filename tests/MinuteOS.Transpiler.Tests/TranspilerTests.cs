@@ -1469,14 +1469,18 @@ public class TranspilerTests
         // incomplete type), and the unpack wrapper deferred to the end of the
         // namespace where T is complete.
         Assert.Contains("__attribute__((always_inline, artificial)) inline Handle Get(size_t offset);", header);
-        Assert.Contains("Packed<Handle, 2 * sizeof(intptr_t)> _Get_impl(size_t offset);", header);
-        Assert.Contains("__attribute__((always_inline, artificial)) inline Handle Pool::Get(size_t offset) { return unpack<Handle>(_Get_impl(offset)); }", header);
-        Assert.Contains("#include <base/Packed.h>", header);
-        // The impl packs every return - field-decomposed via pack_from_words, which
-        // composes the words in registers (the union-based pack() spills to stack).
-        Assert.Contains("Packed<Handle, 2 * sizeof(intptr_t)> Pool::_Get_impl(size_t offset)", cpp);
-        Assert.Contains("return pack_from_words<Handle>(0, 0);", cpp);
-        Assert.Contains("{ auto&& __v = Handle(this, data + offset); return pack_from_words<Handle>((uintptr_t)__v.pool, (uintptr_t)__v.p); }", cpp);
+        Assert.Contains("__minute_packed2 _Get_impl(size_t offset);", header);
+        Assert.Contains("__attribute__((always_inline, artificial)) inline Handle Pool::Get(size_t offset) "
+            + "{ auto __p = _Get_impl(offset); Handle __v; __builtin_memcpy(&__v, &__p, sizeof __v); return __v; }", header);
+        // the self-contained register-return helpers ride in the header - no
+        // support-header include
+        Assert.Contains("#ifndef MINUTE_PACKED2", header);
+        Assert.DoesNotContain("base/Packed.h", header);
+        // The impl packs every return - field-decomposed via __minute_pack2, which
+        // composes the words in registers (copying through memory spills to stack).
+        Assert.Contains("__minute_packed2 Pool::_Get_impl(size_t offset)", cpp);
+        Assert.Contains("return __minute_pack2(0, 0);", cpp);
+        Assert.Contains("{ auto&& __v = Handle(this, data + offset); return __minute_pack2((uintptr_t)__v.pool, (uintptr_t)__v.p); }", cpp);
     }
 
     [Fact]

@@ -53,9 +53,9 @@ History grafted with `git filter-repo` from
 `components/` tree is adapted from the cs-transpiler `minuteos2/` spike; those repos
 remain the full-history archives. minuteOS 1.x lives in
 [minuteos/lib](https://github.com/minuteos/lib) /
-[minuteos/lib-arm](https://github.com/minuteos/lib-arm); the only v1 code here
-is `components/kernel/native/minuteos/packed.h` (until the ABI rework) and the owned copy of
-`ld_symbols.h` (see `components/kernel/native/README.md`).
+[minuteos/lib-arm](https://github.com/minuteos/lib-arm); no v1 code remains in
+the tree apart from the owned copy of `ld_symbols.h`
+(see `components/kernel/native/README.md`).
 
 ## License
 
