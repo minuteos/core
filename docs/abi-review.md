@@ -69,8 +69,11 @@ items and their verdicts:
    `_async_epilog`, and `contptr_t`. The TCB — authored in C# — is the only
    kernel-visible activation type; nothing outside a frame's own generated
    code reads it. Kernel text: 752 B (from 814 pre-dissolution; v1: 1412).
-   Note: the switch-mode `-Og` debug fallback died too — the debug profile
-   needs backend-emitted `musttail` or an `-O1` floor (see design.md).
+   The switch-mode `-Og` debug fallback died too; in its place every
+   transition carries the backend-emitted musttail attribute
+   (`[[clang::musttail, gnu::musttail]]`) — enforced by clang (any -O) today
+   and by gcc 15+, warn-suppressed and optimizer-dependent on older gcc
+   (see design.md build profiles).
 
 ## Settled (by design, documented here so they don't get re-litigated)
 

@@ -215,13 +215,16 @@ project; the one flag that matters when mixing with the GNU toolchain is
 `-fshort-enums` (arm-none-eabi's EABI default; without it the enum-size ABI
 mismatch produces an image that links and then hangs).
 
-**Build profiles.** The split emission's loop safety rides on tail-call
-optimization, which gcc does **not** perform at `-Og` (verified: transitions
-become real calls — loops would stack-creep in debug builds). The switch-mode
-debug fallback died with the 1.x interop machinery, so the debug story is
-reopened: the practical floor today is `-O1` (gcc performs sibling-call
-optimization there), and the clean fix is backend-emitted `musttail`/
-`clang::musttail` on transitions when the debug profile lands.
+**Build profiles.** The split emission's loop safety must not depend on the
+optimizer, so every transition carries the backend's **musttail** statement
+attribute (`[[clang::musttail, gnu::musttail]]` — one specifier, each
+compiler enforces its own namespace and ignores the other's). Verified:
+clang compiles every state→state transition to a plain `b` at `-O0`; the
+only `bl`s into state functions are the bounded single-hop entry→s0 calls.
+gcc enforces from 15 on — older gcc warn-ignores the attribute (the
+generated preamble suppresses the noise) and degrades to optimizer-provided
+tail calls, so on a pre-15 gcc the practical debug floor remains `-O1`
+(sibling-call optimization). A gcc-13 `-Og` image still boots and PASSes.
 
 The same change grew the lowering: **awaits as loop/if conditions** now work —
 `while (await Async.WaitMask(...))`, `for (...; await X(...); i++)`, including

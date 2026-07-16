@@ -2249,8 +2249,8 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // inline-completion branch and resume-path branch both present
-        Assert.Contains("if (__r.u.value) { return s", cpp);
-        Assert.Contains("if (_ASYNC_RES_VALUE(__in)) { return s", cpp);
+        Assert.Contains("if (__r.u.value) { [[clang::musttail, gnu::musttail]] return s", cpp);
+        Assert.Contains("if (_ASYNC_RES_VALUE(__in)) { [[clang::musttail, gnu::musttail]] return s", cpp);
     }
 
     [Fact]
@@ -2284,7 +2284,7 @@ public class TranspilerTests
         Assert.Matches(@"f\.\w*__x\d+ = \(f\.\w*__x\d+ < f\.\w*__x\d+\);", cpp);
         Assert.Matches(@"= f\.\w*__x\d+ \+ f\.\w*__x\d+;", cpp);
         // the || branch: left result true skips the right side's states entirely
-        Assert.Matches(@"if \(f\.\w*__x\d+\) \{ return s\d+\(__base, __in\); \} else \{ return s\d+\(__base, __in\); \}", cpp);
+        Assert.Matches(@"if \(f\.\w*__x\d+\) \{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \} else \{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \}", cpp);
         // The `||` result temp is branched on (the loop condition) AND assigned from
         // the `&&` result temp, so the two must not share a slot: a self-assignment
         // `f.X = (f.X)` is the signature of a liveness analysis that missed the branch
@@ -2574,6 +2574,7 @@ public class TranspilerTests
     {
         public override string Name => "fake";
         public override string AlwaysInline => "FORCEINLINE ";
+        public override string MustTail => "MUSTTAIL";
         public override string Placement(bool used, bool weak, string? section)
             => used || weak || section != null ? "/*place*/ " : "";
     }
@@ -3040,7 +3041,13 @@ public class TranspilerTests
             """, "C.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.DoesNotContain("__state", cpp);
-        Assert.Matches(@"\{ return s\d+\(__base, __in\); \}", cpp);
+        // every transition is a tail call AND carries the backend's musttail
+        // attribute - loop backedges must not depend on the optimizer
+        Assert.Matches(@"\{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \}", cpp);
+        Assert.DoesNotMatch(@"(?<!musttail\]\]) return s\d+\(__base, __in\);", cpp);
+        // pre-musttail toolchains warn on the attribute; the preamble silences them
+        Assert.Contains("#pragma GCC diagnostic ignored \"-Wattributes\"", cpp);
+        Assert.Contains("#pragma clang diagnostic ignored \"-Wunknown-attributes\"", cpp);
     }
 
     [Fact]

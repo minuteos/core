@@ -31,6 +31,12 @@ public abstract class CppBackend
     /// linker section, or <c>""</c> when none apply. Emitted for
     /// <c>[Used]</c>/<c>[Weak]</c>/<c>[Section]</c> and the generated vector table.</summary>
     public abstract string Placement(bool used, bool weak, string? section);
+
+    /// <summary>Statement-attribute prefix guaranteeing the following
+    /// <c>return f(...)</c> is compiled as a tail call at any optimization
+    /// level. Emitted on every state transition - the split emission's loop
+    /// safety must not depend on the optimizer.</summary>
+    public abstract string MustTail { get; }
 }
 
 file sealed class GnuCppBackend : CppBackend
@@ -47,4 +53,10 @@ file sealed class GnuCppBackend : CppBackend
         if (section != null) parts.Add($"section(\"{section}\")");
         return parts.Count == 0 ? "" : $"__attribute__(({string.Join(", ", parts)})) ";
     }
+
+    // Both namespaces in one specifier: clang (13+) enforces clang::musttail,
+    // gcc (15+) enforces gnu::musttail, and each ignores the other's - older
+    // toolchains warn-and-ignore (the generated preamble suppresses the noise),
+    // degrading to optimizer-provided tail calls until upgraded.
+    public override string MustTail => "[[clang::musttail, gnu::musttail]]";
 }

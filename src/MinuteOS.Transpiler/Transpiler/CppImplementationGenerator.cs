@@ -112,7 +112,14 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var inc in _extraIncludes.Where(i => i != headerPath))
             _sb.AppendLine($"#include <{inc}>");
         if (methods.Any(m => AsyncClassifier.IsAsync(m.Method, _model)))
+        {
             _sb.AppendLine($"#include <{_options.AsyncRuntimeInclude}>");
+            _sb.AppendLine();
+            _sb.AppendLine("// pre-musttail toolchains (gcc < 15) warn-and-ignore the transition");
+            _sb.AppendLine("// attribute - tail calls then depend on the optimizer until upgraded");
+            _sb.AppendLine("#pragma GCC diagnostic ignored \"-Wattributes\"");
+            _sb.AppendLine("#pragma clang diagnostic ignored \"-Wunknown-attributes\"");
+        }
         _sb.AppendLine();
 
         // Emit definitions grouped per namespace, wrapped in a real namespace block
@@ -1018,12 +1025,12 @@ class CppImplementationGenerator : CppCodeGenerator
         return l;
     }
 
-    // The conditional transition around a deferred condition (records its edges -
-    // see CondTrans).
+    // The conditional transition around a deferred condition (records its edges
+    // and carries musttail - see CondTrans).
     private List<object> CondTransParts(List<object> cond, int t, int f)
     {
         RecordEdge(t); RecordEdge(f);
-        return P("if (", cond, $") {{ return s{t}(__base, __in); }} else {{ return s{f}(__base, __in); }}");
+        return P("if (", cond, $") {{ {_options.Backend.MustTail} return s{t}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{f}(__base, __in); }}");
     }
 
     // Appends a deferred line (rendered at emission, post-coloring).
@@ -1190,16 +1197,20 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Transitions tail-call the target state function, forwarding `__in` (only a
     // resume state ever reads it; forwarding keeps the signature uniform for free).
+    // Every transition carries the backend's musttail attribute: loop backedges
+    // between states must be tail calls at ANY optimization level, not just when
+    // the optimizer feels like it (states share the _drState signature, so the
+    // attribute's constraints always hold).
     // The helpers record the structural edges themselves, in the state that emits
     // the branch - decomposition can carry a condition across many states, so a
     // caller-side RecordEdge before decomposing would land on the wrong state and
     // sever the liveness paths the slot coloring depends on.
     private string Trans(int t)
-        => $"return s{t}(__base, __in);";
+        => $"{_options.Backend.MustTail} return s{t}(__base, __in);";
     private string CondTrans(string cond, int t, int f)
     {
         RecordEdge(t); RecordEdge(f);
-        return $"if ({cond}) {{ return s{t}(__base, __in); }} else {{ return s{f}(__base, __in); }}";
+        return $"if ({cond}) {{ {_options.Backend.MustTail} return s{t}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{f}(__base, __in); }}";
     }
     private string ContRef(int t)
         => $"&s{t}";
