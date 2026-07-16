@@ -34,12 +34,11 @@ public class NewCommand : LoggingCommand
             #   - name: core
             #     git: https://github.com/minuteos/core
             #
-            # defaults merge into every configuration: components accumulate
-            # (a configuration only adds), targets replace (a configuration
-            # picks its machines wholesale):
+            # Root-level components are always part of the build - targets and
+            # configurations only ever add to them. 'defaults' holds any profile
+            # property; a configuration that sets a property overrides it.
             #
-            # defaults:
-            #   components: [kernel]
+            # components: [kernel]
             #
             # configurations:
             #   qemu:

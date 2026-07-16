@@ -108,21 +108,15 @@ public class BuildModelTests : IDisposable
     }
 
     [Fact]
-    public void Create_DefaultsComponents_MergeAdditivelyIntoConfigurations()
+    public void Create_RootComponents_AlwaysPresent_ConfigOnlyAdds()
     {
         Write("minuteos.yaml", """
             name: demo
-            defaults:
-              components: [base]
-              settings:
-                app.key: default
-                app.other: kept
+            components: [base]
             configurations:
               board:
                 targets: [board]
                 components: [extra]
-                settings:
-                  app.key: overridden
             """);
         Write("components/base/Base.cs", "public static class B { }\n");
         Write("components/extra/Extra.cs", "public static class E { }\n");
@@ -130,11 +124,43 @@ public class BuildModelTests : IDisposable
 
         var config = Create();
 
-        // defaults' components stay, the configuration only adds
+        // the root set survives; the configuration's list only added to it
         Assert.Equal(["base", "extra"], config.Components);
-        // settings merged key-wise, configuration wins per key
-        Assert.Equal("overridden", config.Settings.Scalar("app.key"));
-        Assert.Equal("kept", config.Settings.Scalar("app.other"));
+    }
+
+    [Fact]
+    public void Create_DefaultsProperties_PlainOverrideByConfiguration()
+    {
+        Write("minuteos.yaml", """
+            name: demo
+            components: [base]
+            defaults:
+              targets: [board]
+              components: [dev-extras]
+              settings:
+                app.key: default
+            configurations:
+              plain: {}
+              hw:
+                components: [hw-extras]
+                settings:
+                  app.other: set
+            """);
+        foreach (var c in new[] { "base", "dev-extras", "hw-extras" })
+            Write($"components/{c}/{char.ToUpper(c[0])}.cs", "public static class X" + c.GetHashCode().ToString("X") + " { }\n");
+        Write("targets/board/target.yaml", "");
+
+        // untouched configuration inherits the defaults wholesale
+        var plain = Create("plain");
+        Assert.Equal(["base", "dev-extras"], plain.Components);
+        Assert.Equal("default", plain.Settings.Scalar("app.key"));
+
+        // a set property replaces the default wholesale - dev-extras is gone,
+        // app.key is gone; only the root set is invariant
+        var hw = Create("hw");
+        Assert.Equal(["base", "hw-extras"], hw.Components);
+        Assert.Null(hw.Settings.Scalar("app.key"));
+        Assert.Equal("set", hw.Settings.Scalar("app.other"));
     }
 
     [Fact]

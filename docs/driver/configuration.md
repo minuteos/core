@@ -25,21 +25,22 @@ dependencies:
     git: https://github.com/minuteos/lib-arm
     ref: main                           # tarball into cache, locked on restore
 
-# Optional defaults merged into every configuration. Code selection is
-# cumulative: components/defines/include-dirs/steps concatenate (defaults
-# first) and settings merge key-wise with the configuration winning per key.
-# Machine selection is exclusive: a configuration's targets replace the
-# defaults' wholesale.
+# Components that are ALWAYS part of the build, in every configuration.
+# Targets and configurations only ever add components; this set is never
+# overridden.
+components: [kernel]
+
+# Optional defaults for any profile property; a configuration that sets a
+# property overrides the default (plain replace, no merge magic).
 defaults:
   config: Release
-  components: [kernel]         # shared by every configuration; configs only add
 
 configurations:
   host:
     targets: [host]            # machines to build for (default [host]);
                                #   'target: host' is sugar for a single entry
     config: Release            # Debug | Release | Trace (affects -O and DEBUG/TRACE)
-    components: [host-extras]  # ADDED to the defaults' components
+    components: [host-extras]  # added on top of the root components
     defines: [FEATURE_X]       # extra preprocessor defines
     include-dirs: [vendor/inc] # extra -I dirs (relative to the project)
     source-dir: src            # source root (default: src/)

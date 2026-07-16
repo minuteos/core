@@ -22,7 +22,17 @@ public class ProjectConfig
     public List<Dependency>? Dependencies { get; set; }
 
     /// <summary>
-    /// Default settings inherited by all configurations.
+    /// Components that are always part of the build, in every configuration.
+    /// Targets and configurations only ever ADD components; this root set is
+    /// never overridden. (Per-configuration variation belongs in
+    /// <see cref="Defaults"/>/the configuration profiles, which use plain
+    /// override semantics.)
+    /// </summary>
+    public List<string>? Components { get; set; }
+
+    /// <summary>
+    /// Defaults for any profile property; a configuration that sets a property
+    /// overrides the default (plain replace - no merge magic).
     /// </summary>
     public ConfigurationProfile Defaults { get; set; } = new();
 
@@ -143,41 +153,21 @@ public class ConfigurationProfile
     public Dictionary<string, object>? Settings { get; set; }
 
     /// <summary>
-    /// Returns a new profile merging 'other' (a configuration) over this one (the
-    /// defaults). Machine selection is exclusive: targets replace wholesale when the
-    /// configuration sets any. Code and its knobs are cumulative: components,
-    /// defines, include-dirs and steps concatenate (defaults first), and settings
-    /// merge key-wise with the configuration winning per key.
+    /// Returns a new profile with values from 'other' (a configuration) taking
+    /// precedence over this one (the defaults). Plain override semantics: a set
+    /// property replaces the default wholesale. The always-present component set
+    /// lives at the project root (<see cref="ProjectConfig.Components"/>), not here.
     /// </summary>
     public ConfigurationProfile MergeWith(ConfigurationProfile other) => new()
     {
         Targets = other.EffectiveTargets != null ? other.Targets : Targets,
         Target = other.EffectiveTargets != null ? other.Target : Target,
         Config = other.Config ?? Config,
-        Components = MergeLists(Components, other.Components, distinct: true),
-        Defines = MergeLists(Defines, other.Defines),
-        IncludeDirs = MergeLists(IncludeDirs, other.IncludeDirs),
+        Components = other.Components ?? Components,
+        Defines = other.Defines ?? Defines,
+        IncludeDirs = other.IncludeDirs ?? IncludeDirs,
         SourceDir = other.SourceDir ?? SourceDir,
-        Steps = MergeLists(Steps, other.Steps),
-        Settings = MergeSettings(Settings, other.Settings),
+        Steps = other.Steps ?? Steps,
+        Settings = other.Settings ?? Settings,
     };
-
-    private static List<T>? MergeLists<T>(List<T>? baseList, List<T>? overrideList, bool distinct = false)
-    {
-        if (baseList == null) return overrideList;
-        if (overrideList == null) return baseList;
-        var merged = baseList.Concat(overrideList);
-        return (distinct ? merged.Distinct() : merged).ToList();
-    }
-
-    private static Dictionary<string, object>? MergeSettings(
-        Dictionary<string, object>? baseMap, Dictionary<string, object>? overrideMap)
-    {
-        if (baseMap == null) return overrideMap;
-        if (overrideMap == null) return baseMap;
-        var merged = new Dictionary<string, object>(baseMap);
-        foreach (var (key, value) in overrideMap)
-            merged[key] = value;
-        return merged;
-    }
 }

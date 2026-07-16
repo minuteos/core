@@ -90,14 +90,14 @@ public class ProjectConfigTests : IDisposable
     }
 
     [Fact]
-    public void Resolve_ComponentListsMergeAdditively()
+    public void Resolve_ProfileComponents_PlainOverride_RootComponentsSeparate()
     {
         WriteConfig("""
             name: test
+            components: [kernel]
             defaults:
               components:
-                - kernel
-                - base
+                - dev-tools
             configurations:
               test:
                 components:
@@ -107,8 +107,10 @@ public class ProjectConfigTests : IDisposable
         var config = ProjectConfig.Load(_tempDir);
         var profile = config.Resolve("test");
 
-        // code selection is cumulative: the configuration adds, never respells
-        Assert.Equal(["kernel", "base", "testrunner"], profile.Components);
+        // profile components use plain override (config replaces defaults);
+        // the always-present set lives at the root and is untouched by merging
+        Assert.Equal(["testrunner"], profile.Components);
+        Assert.Equal(["kernel"], config.Components);
     }
 
     [Fact]

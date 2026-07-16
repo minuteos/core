@@ -118,10 +118,13 @@ public class BuildConfiguration : IBuildConfiguration
         }
 
         // === Component resolution ===
-        // Test builds supply their own component set (testrunner + component-under-test).
-        var baseComponents = overrides?.Components ?? profile.Components ?? [];
+        // The root-level component set is always present (targets and profiles only
+        // add). Test builds supply their own profile set (testrunner + under-test).
+        var rootComponents = projectConfig.Components ?? [];
+        var profileComponents = overrides?.Components ?? profile.Components ?? [];
         var resolver = new ComponentResolver(layout);
-        var resolvedComponents = resolver.ResolveComponents(targetComponents.Concat(baseComponents));
+        var resolvedComponents = resolver.ResolveComponents(
+            rootComponents.Concat(targetComponents).Concat(profileComponents));
         var componentMeta = resolver.ComponentMetadata;
         var componentDirs = resolvedComponents.Select(c => componentMeta[c].ComponentDir).ToList();
 
