@@ -443,12 +443,17 @@ class CppCodeGenerator
     // slot, where parens would be pure churn against the folded form).
     protected string SplitExpr(ExpressionSyntax e) => SplitExpr(e, operand: false);
 
+    /// <summary>Operand-position TAC lowering: the returned atom re-embeds into a
+    /// parent operator, so an opaque leaf is parenthesized unless primary. Used by the
+    /// async decomposition for its pure sub-lowerings.</summary>
+    protected string SplitOperand(ExpressionSyntax e) => SplitExpr(e, operand: true);
+
     private string SplitExpr(ExpressionSyntax e, bool operand)
     {
-        if (_noSplit) return TranslateExpression(e);
+        if (_noSplit) return Wrap(e, TranslateExpression(e), operand);
         // A compile-time-constant subexpression has no runtime step to observe, and
         // splitting it only perturbs the backend - fold it whole.
-        if (_model.GetConstantValue(e).HasValue) return TranslateExpression(e);
+        if (_model.GetConstantValue(e).HasValue) return Wrap(e, TranslateExpression(e), operand);
         switch (e)
         {
             case ParenthesizedExpressionSyntax p:
@@ -475,16 +480,19 @@ class CppCodeGenerator
                 _stmtSplit = e is InvocationExpressionSyntax;
                 var r0 = TranslateExpression(e);
                 _stmtSplit = save;
-                // In operand position, parenthesize unless it is a primary expression,
-                // so re-embedding in a parent operator can't change precedence.
-                return !operand || e is IdentifierNameSyntax or LiteralExpressionSyntax
-                    or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax
-                    or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
-                    or ThisExpressionSyntax
-                    ? r0 : $"({r0})";
+                return Wrap(e, r0, operand);
             }
         }
     }
+
+    // In operand position, parenthesize unless the expression is primary, so
+    // re-embedding in a parent operator can't change precedence.
+    private static string Wrap(ExpressionSyntax e, string rendered, bool operand)
+        => !operand || e is IdentifierNameSyntax or LiteralExpressionSyntax
+            or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax
+            or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
+            or ThisExpressionSyntax or ParenthesizedExpressionSyntax
+            ? rendered : $"({rendered})";
 
     // Statement-level splitting is active for the expression being rendered: set around
     // an expression-statement's root render, consumed by TranslateAssignment (simple-`=`

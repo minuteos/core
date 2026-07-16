@@ -1226,7 +1226,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (_planning) { RecordRefs(v, _curState); continue; }
             var sym = _model.GetDeclaredSymbol(v);
             bool framed = sym != null && _frameLocals.Contains(sym);
-            var init = v.Initializer != null ? TranslateExpression(v.Initializer.Value) : null;
+            var init = v.Initializer != null ? SplitExpr(v.Initializer.Value) : null;
             if (framed)
             {
                 if (init != null) { RecordFWrite($"f.{Slot(sym!)}"); Emit($"f.{Slot(sym!)} = {init};"); }
@@ -1575,10 +1575,15 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         if (!ExprContainsAwait(e))
         {
+            // A pure subexpression lowers through the one TAC splitter: state-local
+            // temps when its value is consumed in this state, or - when a later await
+            // means the value must survive a suspension - a computation in local temps
+            // capped by a store into the frame temp. (The temp lines carry no refs, so
+            // the framed reads group onto the consuming/storing line exactly as folded.)
             if (_planning) { RecordRefs(e, _curState); if (!awaitsFollow) return Val.Empty; }
-            if (!awaitsFollow) return _planning ? Val.Empty : Val.Leaf($"({TranslateExpression(e)})");
+            if (!awaitsFollow) return _planning ? Val.Empty : Val.Leaf(SplitOperand(e));
             var t0 = NewExprTemp(e);
-            if (!_planning) AssignLive(t0, TranslateExpression(e), Array.Empty<string>());
+            if (!_planning) AssignLive(t0, SplitExpr(e), Array.Empty<string>());
             return Temp(t0);
         }
 
