@@ -304,6 +304,9 @@ public partial class CSharpToCppTranspiler
                 "C# did not compile - cannot transpile without full semantic resolution", errors));
 
         var typeMapper = new CppTypeMapper(_options.TypeMap);
+        // Whole-program can-throw closure: lets the emitter elide exception
+        // propagation checks at await sites whose callee can never throw.
+        var throwAnalysis = ThrowAnalyzer.Build(compilation, _options);
         // The root namespace is the include-path root of the generated tree:
         // outputs land under <ns>/<dir>/ and are included as <ns/dir/File.h>,
         // which keeps ported headers from shadowing the originals.
@@ -333,7 +336,8 @@ public partial class CSharpToCppTranspiler
 
             if (!_options.HeaderOnly)
             {
-                var implGen = new CppImplementationGenerator(_options, typeMapper, model) { SourceHeaders = sourceHeaders };
+                var implGen = new CppImplementationGenerator(_options, typeMapper, model)
+                    { SourceHeaders = sourceHeaders, ThrowAnalysis = throwAnalysis };
                 var implContent = implGen.Generate(root, baseName, headerPath);
                 if (!string.IsNullOrWhiteSpace(implContent))
                 {

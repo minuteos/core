@@ -46,6 +46,11 @@ kernel's only view of an activation is the TCB.
 - `async_res_t` packs `{ intptr_t value; AsyncResult type; }` in registers.
   `type == Complete` means done; sleep/delay/wait types suspend; `type < 0` is
   an exception.
+- Exception propagation is pay-per-use: a whole-program can-throw closure
+  (`ThrowAnalyzer` - seeded by `throw` statements, propagated over the
+  await/forward graph, conservative for dynamic dispatch) decides per await
+  site whether the callee can ever deliver an exception result; throw-free
+  awaits emit no `IsException` checks at all.
 
 ## The 1.x scheduler ABI (historical — the seed's starting point)
 

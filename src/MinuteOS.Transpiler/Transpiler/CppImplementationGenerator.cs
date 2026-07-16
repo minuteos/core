@@ -68,6 +68,10 @@ class CppImplementationGenerator : CppCodeGenerator
     private List<HashSet<int>> _succ = new();                            // per state: successor edges
     private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
     private string? _frameType;         // the active framed-async frame struct (pool + linkage sites)
+
+    /// <summary>Whole-program can-throw closure; when absent (a directly
+    /// constructed generator), every callee is conservatively throwing.</summary>
+    public ThrowAnalyzer? ThrowAnalysis { get; init; }
     private readonly record struct FrameRef(string Name, bool Write, bool Cond);
     private Dictionary<ISymbol, HashSet<int>> _localStates = new(SymbolEqualityComparer.Default);
     private readonly Stack<(int brk, int cont)> _loops = new();
@@ -1545,12 +1549,15 @@ class CppImplementationGenerator : CppCodeGenerator
     // once - completes straight into state s{resume} with the result in `__in`.
     // On suspend just propagate the wait when the child self-registered its leaf;
     // a frameless-suspending child does not, so we register our own resume.
+    // Exception propagation is emitted only when the whole-program closure says
+    // the callee can actually throw - a throw-free await costs no checks.
     private void EmitTranspiledAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
     {
+        bool canThrow = ThrowAnalysis?.CanThrow(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol) ?? true;
         var suspend = childSelfRegisters ? "__r.p" : $"_drSuspend({ContRef(resume)}, __base, __r.p)";
         RecordEdge(resume);
         EmitAwaitCall(inv, $"{ContRef(resume)}, __base");
-        Emit($"if (__r.u.IsException()) {Propagate("__r.p")}");
+        if (canThrow) Emit($"if (__r.u.IsException()) {Propagate("__r.p")}");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return {suspend}; }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
@@ -1558,7 +1565,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (childSelfRegisters)
         {
             // the child delivered its completion result (or exception) in __in
-            Emit($"if (_ASYNC_RES_IS_EXCEPTION(__in)) {Propagate("__in")}");
+            if (canThrow) Emit($"if (_ASYNC_RES_IS_EXCEPTION(__in)) {Propagate("__in")}");
             EmitAwaitResult("_ASYNC_RES_VALUE(__in)", kind, store, branch, cont, brace: false);
         }
         else

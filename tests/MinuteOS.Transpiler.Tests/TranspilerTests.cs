@@ -3339,6 +3339,134 @@ public class TranspilerTests
         Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
     }
 
+    // ===== whole-program can-throw analysis: exception-check elision =====
+
+    [Fact]
+    public void Transpile_ThrowFreeAwait_ElidesExceptionChecks()
+    {
+        // No method in the program throws, so no await can ever deliver an
+        // exception result - the propagation checks are elided on both paths.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<int> Pure() { await Async.DelayTicks(1); return 1; }
+                public async Task M() { int v = await Pure(); Use(v); }
+                static void Use(int v) { }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.DoesNotContain("IsException", cpp);
+        Assert.DoesNotContain("_ASYNC_RES_IS_EXCEPTION", cpp);
+        Assert.DoesNotContain("_drPropagate", cpp);
+    }
+
+    [Fact]
+    public void Transpile_ThrowingChildAwait_KeepsExceptionChecks()
+    {
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Exception] public class BusError : System.Exception { public BusError(int code) { } }
+            public class W
+            {
+                async Task<int> Risky(int x)
+                {
+                    await Async.DelayTicks(1);
+                    if (x < 0) throw new BusError(x);
+                    return x;
+                }
+                public async Task M() { int v = await Risky(3); Use(v); }
+                static void Use(int v) { }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the thrower emits _drThrow; the awaiter keeps both propagation checks
+        Assert.Matches(@"return _drThrow\(MemPoolGet<__frame_W_Risky>\(\), __base, \(intptr_t\)\(f\.x\), ::kernel::ExceptionType\(BusError\)\);", cpp);
+        Assert.Contains("if (__r.u.IsException())", cpp);
+        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in))", cpp);
+    }
+
+    [Fact]
+    public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
+    {
+        // A awaits B awaits the thrower: B can deliver the exception it
+        // propagates, so A's await of B keeps its checks - while an await of a
+        // genuinely pure sibling in the same program loses them.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
+            public class W
+            {
+                async Task<int> Thrower() { await Async.DelayTicks(1); throw new Fault(1); }
+                async Task<int> B() { int v = await Thrower(); return v + 1; }
+                async Task<int> Pure() { await Async.DelayTicks(1); return 2; }
+                public async Task A()
+                {
+                    int x = await B();
+                    int y = await Pure();
+                    Use(x + y);
+                }
+                static void Use(int v) { }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // A's await of B checks; A's await of Pure does not - so exactly the
+        // B/Thrower await sites carry checks (2 inline + 2 resume)
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(cpp, @"if \(__r\.u\.IsException\(\)\)").Count);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(cpp, @"if \(_ASYNC_RES_IS_EXCEPTION\(__in\)\)").Count);
+    }
+
+    [Fact]
+    public void Transpile_RecursiveThrowFreeAsync_AnalysisConverges()
+    {
+        // A self-awaiting cycle without a throw resolves to "cannot throw"
+        // (and the fixpoint terminates).
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                public async Task<int> Count(int n)
+                {
+                    if (n == 0) { return 0; }
+                    await Async.DelayTicks(1);
+                    int v = await Count(n - 1);
+                    return v + 1;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.DoesNotContain("IsException", cpp);
+        Assert.DoesNotContain("_ASYNC_RES_IS_EXCEPTION", cpp);
+    }
+
+    [Fact]
+    public void Transpile_VirtualAwait_StaysConservative()
+    {
+        // Dynamic dispatch: any override could throw, so the checks stay.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public abstract class Dev
+            {
+                public abstract Task<int> Read();
+            }
+            public class W
+            {
+                public async Task M(Dev d) { int v = await d.Read(); Use(v); }
+                static void Use(int v) { }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("if (__r.u.IsException())", cpp);
+        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in))", cpp);
+    }
+
     [Fact]
     public void Transpile_FramelessTimeout_RawEncoded()
     {
