@@ -27,11 +27,13 @@ class CppImplementationGenerator : CppCodeGenerator
     // Async CFG lowering state (see BuildStates).
     private bool _planning;                 // pass 1: assign states + record refs, no emit
     private bool _closed;                   // current state ended in a return/transition
-    // A state-body instruction: the emitted C++ line plus the framed reads/writes it
-    // carries. The refs are parsed out of the rendered text itself (see Ref/ParseRefs):
-    // a use travels inside the string that consumes it, so it lands on whatever
-    // instruction that string is finally emitted into - misattribution is unrepresentable.
-    private readonly record struct Instr(string? Text, FrameRef[] Refs);
+    // A state-body instruction: either a rendered line (Text) or a deferred await-free
+    // statement (Stmt) that the backend renders after analysis. A text instruction's
+    // refs are parsed out of the rendered text itself (see Ref/ScanRefs); a deferred
+    // statement's refs come from a syntax walk (WalkRefs) - rendering happens once,
+    // at emission, when the slot coloring is final. Loop carries the enclosing lowered
+    // loop's transition targets for break/continue rendered inside the statement.
+    private readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null, (int brk, int cont)? Loop = null);
     private List<List<Instr>> _stateBodies = new();
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
@@ -429,8 +431,6 @@ class CppImplementationGenerator : CppCodeGenerator
         BuildStates(method);
         _recording = false;
         _stateSink = null;
-        _asyncSelf = null;
-        _inFreeFunction = false;
 
         // Analyze: liveness over the recorded refs, then slot coloring - framed
         // variables of the same type whose live ranges never overlap share one slot.
@@ -441,10 +441,6 @@ class CppImplementationGenerator : CppCodeGenerator
         // mode keeps a referenced-but-empty state as an unreachable stub.
         var referenced = new HashSet<int> { 0 };
         foreach (var e in _succ) referenced.UnionWith(e);
-
-
-        _inAsync = false;
-        _bareTaskMethod = false;
 
         // Frame struct (file-local to the .cpp). Header, then the caller frame and
         // the suspended flag (used by the completion trampoline), then - for an
@@ -457,6 +453,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_options.SplitAsyncStates)
         {
             WriteSplitStates(className, method, frameType, isStatic, selfDecl, extra, referenced);
+            EndAsyncContext();
             _packedReturnType = null;
             return;
         }
@@ -483,7 +480,8 @@ class CppImplementationGenerator : CppCodeGenerator
             WriteLine("{");
             _indent++;
             foreach (var instr in _stateBodies[i])
-                if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
+                if (instr.Stmt != null) RenderDeferred(instr);
+                else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
         }
@@ -493,6 +491,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent--;
         WriteLine("}");   // body
         _sb.AppendLine();
+        EndAsyncContext();
 
         // Step thunk: the spec's resume entry. Recovers the state from cont and (for
         // instance methods) the object from the frame, then runs the body.
@@ -575,7 +574,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
             else
                 foreach (var instr in states[i])
-                    if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
+                    if (instr.Stmt != null) RenderDeferred(instr);
+                    else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
             _sb.AppendLine();
@@ -938,6 +938,101 @@ class CppImplementationGenerator : CppCodeGenerator
     // then emission expands each sentinel to its final slot (ExpandRefs).
     private void SinkAdd(string line) => _stateSink!.Add(new Instr(line, ScanRefs(line)));
 
+    // Defers an await-free statement as an instruction the backend renders after
+    // analysis. Its analysis-relevant facts are captured now, from the syntax: the
+    // framed refs (WalkRefs), the transition edges of break/continue statements that
+    // bind to a lowered loop, and the backedge flag when it contains an intra-state
+    // loop or jump (mirroring the base generator's NoteBackedge sites).
+    private void DeferStatement(StatementSyntax stmt)
+    {
+        foreach (var j in stmt.DescendantNodesAndSelf().OfType<StatementSyntax>())
+        {
+            if (_loops.Count == 0) break;
+            if (j is BreakStatementSyntax && BindsToLoweredLoop(j)) RecordEdge(_loops.Peek().brk);
+            else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j)) RecordEdge(_loops.Peek().cont);
+        }
+        if (stmt.DescendantNodesAndSelf().Any(n => n is WhileStatementSyntax or DoStatementSyntax
+                or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
+            NoteBackedge();
+        var refs = WalkRefs(stmt);
+        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) CheckWalkRefs(stmt, refs);
+        _stateSink!.Add(new Instr(null, refs, stmt, _loops.Count > 0 ? _loops.Peek() : null));
+    }
+
+    // The framed refs a statement will render, derived from its syntax. The write
+    // role mirrors the render rules: a framed identifier that is the target of a
+    // simple `=`, or a framed declarator with an initializer, is a write; everything
+    // else (compound targets, ++/--, ref args) reads. The conditional flag mirrors
+    // GenerateEmbeddedStatement: a ref inside the embedded body of an if/loop or a
+    // switch section may not execute. nameof arguments never render, so no refs.
+    private FrameRef[] WalkRefs(StatementSyntax stmt)
+    {
+        if (_frameLocals.Count == 0) return Array.Empty<FrameRef>();
+        bool outerCond = _condDepth > 0;
+        var refs = new List<FrameRef>();
+        foreach (var node in stmt.DescendantNodesAndSelf(n => !IsNameofCall(n)))
+        {
+            if (node is IdentifierNameSyntax id)
+            {
+                if (_model.GetSymbolInfo(id).Symbol is not { } sym || !_frameLocals.Contains(sym)) continue;
+                bool write = id.Parent is AssignmentExpressionSyntax a && a.Left == id
+                    && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
+                refs.Add(new FrameRef(Slot(sym), write, outerCond || UnderConditional(id, stmt)));
+            }
+            else if (node is VariableDeclaratorSyntax { Initializer: not null } d
+                && _model.GetDeclaredSymbol(d) is { } ds && _frameLocals.Contains(ds))
+                refs.Add(new FrameRef(Slot(ds), true, outerCond || UnderConditional(d, stmt)));
+        }
+        return refs.ToArray();
+    }
+
+    private bool IsNameofCall(SyntaxNode n)
+        => n is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } inv
+        && _model.GetConstantValue(inv).HasValue;
+
+    // Whether `node` sits in a conditionally-executed position within `root`: the
+    // embedded body of an if/else/loop, or a switch section.
+    private static bool UnderConditional(SyntaxNode node, SyntaxNode root)
+    {
+        for (var n = node; n != root && n != null; n = n.Parent)
+        {
+            bool embedded = n.Parent switch
+            {
+                IfStatementSyntax i => n == i.Statement,
+                ElseClauseSyntax => true,
+                WhileStatementSyntax w => n == w.Statement,
+                DoStatementSyntax d => n == d.Statement,
+                ForStatementSyntax f => n == f.Statement,
+                ForEachStatementSyntax fe => n == fe.Statement,
+                SwitchSectionSyntax => true,
+                _ => false,
+            };
+            if (embedded) return true;
+        }
+        return false;
+    }
+
+    // CHECK_REFS=1: renders the statement into a scratch sink (build context, raw
+    // slots, sentinels) and asserts the walked refs match the rendered ones.
+    private void CheckWalkRefs(StatementSyntax stmt, FrameRef[] walked)
+    {
+        var scratch = new List<Instr>();
+        var prevSink = _stateSink;
+        var prevTemp = _tempN;
+        _stateSink = scratch;
+        GenerateStatement(stmt);
+        _stateSink = prevSink;
+        _tempN = prevTemp;
+        ResetLineDirective();
+        static string Key(FrameRef r) => $"{r.Name}|{(r.Write ? 'w' : 'r')}|{(r.Cond ? 'c' : 'u')}";
+        var a = walked.Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var b = scratch.SelectMany(i => i.Refs).Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        if (!a.SequenceEqual(b))
+            throw new TranspileException(
+                $"WalkRefs mismatch at {stmt.GetLocation().GetLineSpan()}: "
+                + $"walked=[{string.Join(",", a)}] rendered=[{string.Join(",", b)}]");
+    }
+
     // A structural successor edge: recorded when a transition to `target` is built,
     // so the CFG comes from the walk, not from scraping `__state = N` out of text.
     private void RecordEdge(int target)
@@ -971,6 +1066,32 @@ class CppImplementationGenerator : CppCodeGenerator
             i = end;
         }
         return refs.ToArray();
+    }
+
+    // Renders a deferred statement through the ordinary generator, now that the
+    // slot coloring is final: a framed identifier expands directly to its colored
+    // slot (Slot() post-analysis), so no sentinels are produced. The enclosing
+    // lowered loop's transition targets are restored for break/continue.
+    private void RenderDeferred(Instr instr)
+    {
+        if (instr.Loop is { } l)
+        {
+            _loops.Push(l);
+            GenerateStatement(instr.Stmt!);
+            _loops.Pop();
+        }
+        else
+            GenerateStatement(instr.Stmt!);
+    }
+
+    // The async render context stays live through body emission (deferred statements
+    // render then); reset only afterwards.
+    private void EndAsyncContext()
+    {
+        _asyncSelf = null;
+        _inFreeFunction = false;
+        _inAsync = false;
+        _bareTaskMethod = false;
     }
 
     // Renders an instruction for emission: each ref sentinel becomes the final
@@ -1053,7 +1174,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (!StatementContainsAwait(stmt) && !(_bareTaskMethod && ContainsReturnStatement(stmt)))
         {
             if (_planning) RecordRefs(stmt, _curState);
-            else GenerateStatement(stmt);
+            else DeferStatement(stmt);
             if (stmt is ReturnStatementSyntax or ThrowStatementSyntax) _closed = true;
             return;
         }
