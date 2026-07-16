@@ -37,13 +37,15 @@ typedef int32_t mono_signed_t;
 #define MONO_FREQUENCY 1000000
 #endif
 
-//! State of asynchronous function execution (1.x kernel/async.h, verbatim)
+//! State of asynchronous function execution. The 1.x per-unit Delay*/Sleep*
+//! kinds are collapsed: every time value is a raw Timeout (0 = infinite,
+//! relative ticks, or absolute | top bit), encoded at the await site by the
+//! constexpr Timeout factories - the scheduler decodes exactly one format.
 enum struct AsyncResult : intptr_t
 {
     Complete,
-    SleepTimeout, SleepUntil, SleepTicks, SleepSeconds, SleepMilliseconds,
-    DelayTimeout, DelayUntil, DelayTicks, DelaySeconds, DelayMilliseconds,
-    WaitMultiple,
+    Sleep,      //!< stay active; the value bounds the idle sleep (raw Timeout)
+    Delay,      //!< park until the deadline (raw Timeout)
 
     _WaitInvertedMask = 0x1,
     _WaitAcquireMask = 0x2,

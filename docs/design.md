@@ -135,11 +135,17 @@ The split:
   options): `_drEnter/_drSuspend/_drComplete/_drPropagate`, the frameless
   `WaitMask` family (the wait subscription goes straight to the TCB), and the
   `_drTaskRun` spawn macro — every behavior a thin forward into the C# kernel.
-- `components/kernel/Kernel.cs` — `TCB` + the 1.x `Scheduler::Run` algorithm ported:
-  three queues (active/delayed/waiting), the direct-resume `Continue`
-  trampoline, delay/wait dispatch with 1.x deadline-continuation semantics,
-  mask-wait checks with acquire/invert/timeout, and the spawn bookkeeping
-  (1.x `_DrSpawn`/`DirectTask`). A deliberate 2.0 simplification: with every
+- `components/kernel/Kernel.cs` — `TCB` + the scheduler, simplified from 1.x's
+  shape: **two queues** (a delayed task IS a waiting task without a
+  subscription, so delays and waits share the parked queue and one wake scan),
+  the direct-resume `Continue` trampoline, one deadline decode (every time
+  value is a **raw `Timeout`**, encoded at the await site by the constexpr
+  factories — the ms/sec conversions fold at C++ compile time and the
+  scheduler knows exactly two result kinds, `Sleep` and `Delay`), 1.x
+  deadline-continuation chaining, and mask-wait checks with
+  acquire/invert/timeout. Spawning parks the first suspension directly - no
+  replay stand-in, no spawn bookkeeping in the TCB. A deliberate 2.0
+  simplification: with every
   task root a transpiled method, the native `Delegate<>` machinery has no
   callers — a resume is a plain `{function pointer, frame}` pair, and the TCB
   is the **only kernel-visible activation type**: the scheduler never
@@ -166,10 +172,10 @@ stats/debug compiled out on both sides:
 
 | unit | 1.x C++ | 2.0 C# (transpiled) |
 |---|---|---|
-| core scheduler loop (`Run`) | 794 B | 568 B |
-| spawn/add path | ~70 B (+ inline `_DrSpawn` in app TUs) | 180 B |
+| core scheduler loop (`Run` + wake scan + park/deadline) | 794 B | 426 B |
+| spawn path | ~70 B (+ inline `_DrSpawn` in app TUs) | 86 B |
 | platform (`Mono`/`Start`/wrap ISR) | uncounted (shim) | 76 B |
-| **kernel text total** | **1424 B** | **850 B** |
+| **kernel text total** | **1424 B** | **668 B** |
 
 Read as a parity check, not a race: the 2.0 loop is a declared subset (no
 pre-sleep callbacks, `WaitMultiple`, ms/sec delay conversions, `onComplete`),

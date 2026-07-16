@@ -399,7 +399,7 @@ public class TranspilerTests
             """, "T.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("return _ASYNC_RES(5, AsyncResult::DelayMilliseconds);", cpp);
+        Assert.Contains("return _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(5)), AsyncResult::Delay);", cpp);
         Assert.DoesNotContain("__frame_T_Wait", cpp);   // no frame allocated
     }
 
@@ -1029,7 +1029,7 @@ public class TranspilerTests
         // (the caller's next2 continuation completes it on resume).
         Assert.DoesNotContain("_Next_body", header);
         Assert.Contains("async_res_t Timer::Next(_drState, void*)", cpp);
-        Assert.Contains("return _ASYNC_RES(NextTime(), AsyncResult::DelayUntil);", cpp);
+        Assert.Contains("return _ASYNC_RES(::Timeout::__raw_value(::Timeout::Absolute(NextTime())), AsyncResult::Delay);", cpp);
         Assert.DoesNotContain("_drSuspend", cpp);
     }
 
@@ -1232,8 +1232,8 @@ public class TranspilerTests
         // A delay/sleep/yield await is lowered to a direct scheduler suspend (a leaf
         // suspend via _drSuspend), not a child call - with the configured AsyncResult
         // kind and the awaited argument as the value.
-        Assert.Contains("return _drSuspend(&s1, __base, _ASYNC_RES(f.ms, AsyncResult::DelayMilliseconds));", cpp);
-        Assert.Contains("return _drSuspend(&s2, __base, _ASYNC_RES(0, AsyncResult::SleepTicks));", cpp);
+        Assert.Contains("return _drSuspend(&s1, __base, _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(f.ms)), AsyncResult::Delay));", cpp);
+        Assert.Contains("return _drSuspend(&s2, __base, _ASYNC_RES(0, AsyncResult::Sleep));", cpp);
     }
 
     [Fact]
@@ -1499,8 +1499,8 @@ public class TranspilerTests
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // The BCL spellings lower to the same scheduler suspends as MinuteOS.Async.
-        Assert.Contains("_ASYNC_RES(500, AsyncResult::DelayMilliseconds)", cpp);
-        Assert.Contains("_ASYNC_RES(0, AsyncResult::SleepTicks)", cpp);
+        Assert.Contains("_ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(500)), AsyncResult::Delay)", cpp);
+        Assert.Contains("_ASYNC_RES(0, AsyncResult::Sleep)", cpp);
     }
 
     [Fact]

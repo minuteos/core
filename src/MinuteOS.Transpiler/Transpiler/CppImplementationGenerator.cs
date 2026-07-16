@@ -603,7 +603,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)method.ExpressionBody!.Expression).Expression;
             }
             var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-            WriteLine($"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{kind});");
+            WriteLine($"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result});");
         }
         else if (method.ExpressionBody != null)
         {
@@ -642,7 +642,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (AsyncClassifier.IsSuspendIntrinsic(inv, _model, _options))
             {
                 var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-                return $"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{kind});";
+                return $"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result});";
             }
             if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
                 return $"return _ASYNC_RES((intptr_t)({TranslateExpression(inv.ArgumentList.Arguments[0].Expression)}), AsyncResult::Complete);";
@@ -1622,22 +1622,43 @@ class CppImplementationGenerator : CppCodeGenerator
         EmitLineDirective(inv);
         RecordEdge(after);
         Emit("f.__dr.suspended = true;");
+        var (result, factory) = SuspendLowering(kind);
         var argNode = inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null;
         List<object> arg = argNode == null ? P("0")
-            : kind.EndsWith("Timeout") ? P("::Timeout::__raw_value(", new ExprPart(argNode, PartMode.Plain), ")")
-            : P(new ExprPart(argNode, PartMode.Plain));
-        CloseParts(P($"return _drSuspend({ContRef(after)}, __base, _ASYNC_RES(", arg, $", AsyncResult::{kind}));"));
+            : factory == null ? P("::Timeout::__raw_value(", new ExprPart(argNode, PartMode.Plain), ")")
+            : P($"::Timeout::__raw_value(::Timeout::{factory}(", new ExprPart(argNode, PartMode.Plain), "))");
+        CloseParts(P($"return _drSuspend({ContRef(after)}, __base, _ASYNC_RES(", arg, $", AsyncResult::{result}));"));
         SwitchTo(after);
     }
 
-    // The single argument of a suspend intrinsic, raw-encoded for a Timeout kind
-    // (the frameless entry paths must apply the same encoding as the framed one).
+    // A suspend intrinsic's TypeMap kind ("DelayMilliseconds") names the
+    // scheduler result kind (Delay/Sleep) and the constexpr Timeout factory
+    // that raw-encodes its argument AT THE AWAIT SITE - unit conversions fold
+    // at C++ compile time and the scheduler decodes exactly one time format.
+    private static (string Result, string? Factory) SuspendLowering(string kind) => kind switch
+    {
+        "DelayTimeout" => ("Delay", null),                 // the argument IS a Timeout
+        "SleepTimeout" => ("Sleep", null),
+        "DelayUntil" => ("Delay", "Absolute"),
+        "SleepUntil" => ("Sleep", "Absolute"),
+        "DelayTicks" => ("Delay", "Ticks"),
+        "SleepTicks" => ("Sleep", "Ticks"),
+        "DelaySeconds" => ("Delay", "Seconds"),
+        "SleepSeconds" => ("Sleep", "Seconds"),
+        "DelayMilliseconds" => ("Delay", "Milliseconds"),
+        "SleepMilliseconds" => ("Sleep", "Milliseconds"),
+        _ => throw new TranspileException($"unknown suspend intrinsic kind '{kind}'"),
+    };
+
+    // The single argument of a suspend intrinsic, raw-Timeout-encoded (the
+    // frameless entry paths must apply the same encoding as the framed one).
     private string IntrinsicArg(InvocationExpressionSyntax inv, string kind)
     {
-        var arg = inv.ArgumentList.Arguments.Count > 0
-            ? TranslateExpression(inv.ArgumentList.Arguments[0].Expression)
-            : "0";
-        return kind.EndsWith("Timeout") ? $"::Timeout::__raw_value({arg})" : arg;
+        if (inv.ArgumentList.Arguments.Count == 0) return "0";
+        var arg = TranslateExpression(inv.ArgumentList.Arguments[0].Expression);
+        var factory = SuspendLowering(kind).Factory;
+        return factory == null ? $"::Timeout::__raw_value({arg})"
+            : $"::Timeout::__raw_value(::Timeout::{factory}({arg}))";
     }
 
     // A callee is "transpiled" if it is an async method defined in the source we are

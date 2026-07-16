@@ -84,6 +84,14 @@ items and their verdicts:
   MCU should ride mono time longer — such designs must use a different
   mechanism. The wraparound figures belong in user-facing docs as a notice.
 
+- **`Timeout` raw is THE time encoding.** The 1.x per-unit
+  `Delay*`/`Sleep*` result kinds are collapsed to `Delay` and `Sleep`, both
+  carrying a raw `Timeout` encoded at the await site by the constexpr
+  factories (`Timeout::Milliseconds(x)` folds at C++ compile time) - the
+  scheduler decodes exactly one format, shared with wait timeouts
+  (`DeadlineOf`). This also fixed the latent ms/sec-treated-as-ticks bug in
+  the seed's Delay branch.
+
 - **`Timeout` encoding stays.** One register-passable word; 0 = infinite,
   ≤ `MONO_SIGNED_MAX` = relative ticks, else absolute with the top bit as tag;
   constexpr, branch-cheap, wrap-correct. Its known edges get *compile-time

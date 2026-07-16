@@ -20,13 +20,13 @@ using MinuteOS.Attributes;
 public struct AsyncRes { }
 
 //! Result/wait type codes - values mirror minuteos/abi.h (ABI, change together).
+//! Every time value is a raw Timeout, encoded at the await site.
 [CppName("AsyncResult"), Include("minuteos/abi.h")]
 public enum AsyncResult : int
 {
     Complete = 0,
-    SleepTimeout = 1, SleepUntil = 2, SleepTicks = 3, SleepSeconds = 4, SleepMilliseconds = 5,
-    DelayTimeout = 6, DelayUntil = 7, DelayTicks = 8, DelaySeconds = 9, DelayMilliseconds = 10,
-    WaitMultiple = 11,
+    Sleep = 1,      // stay active; the value bounds the idle sleep
+    Delay = 2,      // park until the deadline
     Wait = 0x10, _WaitEnd = 0x17,
     Continue = 0x18,
 }
@@ -40,11 +40,6 @@ public unsafe class TCB
     public delegate*<void*, AsyncRes, AsyncRes> fn;   // current resume
     public void* arg;                                  // its frame (opaque)
     public AsyncRes res;                               // result delivered to fn on resume
-
-    // spawn bookkeeping (1.x DirectTask)
-    public AsyncRes firstResult;                       // first wait, captured synchronously, replayed once
-    public delegate*<void*, AsyncRes, AsyncRes> realFn;
-    public void* realArg;
 
     // wait bookkeeping (1.x Task::wait): the whole subscription lives here -
     // the task waits for the stimulus, not the frame (stashed by _drPrepareWait*)
@@ -67,10 +62,11 @@ public static unsafe class Kernel
 
     const uint TimeoutAbsoluteBit = 0x80000000;
 
-    // --- queues (1.x Scheduler fields) ---
+    // --- queues ---
+    // Two, not 1.x's three: a delayed task IS a waiting task without a
+    // subscription (ptr == null), so delays and waits share the parked queue.
     static TCB? active;
-    static TCB? delayed;
-    static TCB? waiting;
+    static TCB? parked;
     static TCB? current;
 
     //! The currently running task (used by the wait stash).
@@ -118,6 +114,7 @@ public static unsafe class Kernel
     {
         var t = Ptr.Construct<TCB>(TaskPool().Alloc());
         t.res = Res(0, AsyncResult.Complete);   // defined value for the first resume
+        t.until = 0;                            // first relative deadline chains from now
         return t;
     }
 
@@ -125,30 +122,16 @@ public static unsafe class Kernel
     public static TCB? _CurrentSwap(TCB? t) { var prev = current; current = t; return prev; }
 
     //! Finishes a spawn: drop the task if the method ran to completion inline,
-    //! otherwise stand in the one-shot replay and schedule it.
+    //! else park it exactly as the scheduler would - the leaf resume is already
+    //! registered (_SuspendLeaf) and the wake path delivers the result into it.
     public static TCB? _SpawnFinish(TCB? t, AsyncRes res)
     {
-        if (ResType(res) <= AsyncResult.Complete)
-        {
+        var type = ResType(res);
+        if (type <= AsyncResult.Complete)
             TaskPool().Free(Ptr.Of(t));    // completed (or threw) inline
-            return t;
-        }
-        t.firstResult = res;
-        t.realFn = t.fn;                    // the leaf resume _SuspendLeaf registered
-        t.realArg = t.arg;
-        t.fn = &_Replay;
-        t.arg = Ptr.Of(t);                  // smuggle the task through the frame arg
-        Add(t);
+        else
+            ParkFor(t, type, ResValue(res), Platform.Mono());
         return t;
-    }
-
-    //! Delivers the captured first wait to the scheduler once, then steps aside.
-    static AsyncRes _Replay(void* opaque, AsyncRes unused)
-    {
-        var t = Ptr.Cast<TCB>(opaque);
-        t.fn = t.realFn;
-        t.arg = t.realArg;
-        return t.firstResult;
     }
 
     //! The spawned method's linkage target: its completion result (or unhandled
@@ -158,18 +141,96 @@ public static unsafe class Kernel
         return res;
     }
 
-    //! Queues a task (1.x Scheduler::Add: onto delayed, due immediately).
-    static void Add(TCB? t)
+    //! Parks a task at the queue tail (subscription-order fairness for waits).
+    static void ParkAppend(TCB? t)
     {
-        uint now = Platform.Mono();
-        t.until = now == 0 ? 1u : now;
-        t.next = delayed;
-        delayed = t;
+        t.next = null;
+        if (parked == null) parked = t;
+        else { var w = parked; while (w.next != null) w = w.next; w.next = t; }
     }
 
-    // ---- the scheduler loop (1.x Scheduler::Run, minus stats/pre-sleep) ----
+    //! Parks a task for a suspension result: a wait's subscription is already
+    //! in the TCB with its raw timeout, a delay carries its raw deadline in the
+    //! value, and a first-suspension sleep parks due-now (it stays conceptually
+    //! runnable; the scheduler re-runs it next pass).
+    static void ParkFor(TCB? t, AsyncResult type, nint value, uint now)
+    {
+        if (type >= AsyncResult.Wait && type <= AsyncResult._WaitEnd)
+            t.until = DeadlineOf(t, t.waitTimeout, now);
+        else
+        {
+            t.ptr = null;                  // no subscription
+            t.until = type == AsyncResult.Delay
+                ? DeadlineOf(t, (uint)value, now)
+                : (now == 0 ? 1u : now);
+        }
+        ParkAppend(t);
+    }
+
+    //! Decodes a raw Timeout into an absolute deadline: 0 = none (park until a
+    //! subscription fires), absolute strips the tag, relative chains off the
+    //! task's previous deadline (or now), never lands in the past or on 0.
+    static uint DeadlineOf(TCB? t, uint raw, uint now)
+    {
+        if (raw == 0) return 0;
+        uint until = (raw & TimeoutAbsoluteBit) != 0
+            ? raw & ~TimeoutAbsoluteBit
+            : (t.until != 0 ? t.until + raw : now + raw);
+        if ((int)(until - now) < 0) until = now;
+        return until == 0 ? 1u : until;
+    }
+
+    //! One pass over the parked queue: wakes satisfied subscriptions and due
+    //! deadlines (delay elapsed or wait timed out). Returns 0 when anything
+    //! woke, else the nearest deadline as a sleep bound.
+    static int WakeScan(uint t)
+    {
+        int bound = 0x7FFFFFFF;
+        TCB? prev = null;
+        var task = parked;
+        while (task != null)
+        {
+            var nxt = task.next;
+            if (task.ptr != null && ((*task.ptr & task.mask) == task.expect) != task.invert)
+            {
+                if (task.acquire) *task.ptr ^= task.mask;
+                task.until = 0;                            // satisfied: chain resets
+                task.res = Res(1, AsyncResult.Complete);   // wait result -> true
+            }
+            else if (task.until != 0 && (int)(task.until - t) <= 0)
+            {
+                // due: delay elapsed, or wait timed out (the deadline stays,
+                // so a following relative timeout chains without drift)
+                task.res = Res(0, AsyncResult.Complete);   // wait result -> false
+            }
+            else
+            {
+                if (task.until != 0)
+                {
+                    int sleep = (int)(task.until - t);
+                    if (bound > sleep) bound = sleep;
+                }
+                prev = task;
+                task = nxt;
+                continue;
+            }
+
+            bound = 0;
+            if (prev == null) parked = nxt; else prev.next = nxt;
+            task.next = active;
+            active = task;
+            task = nxt;
+        }
+        return bound;
+    }
+
+    // ---- the scheduler loop ----
 
     //! Executes scheduled tasks; returns the tick time once none remain.
+    //! Per pass: run every active task and dispatch its result (free / park /
+    //! sleep-bound), then one wake scan; when nothing is runnable, arm the
+    //! platform (PreSleep) and re-scan so an ISR wake between the check and
+    //! the sleep is never lost, then sleep until the nearest deadline.
     public static uint Run()
     {
         for (; ; )
@@ -183,85 +244,39 @@ public static unsafe class Kernel
             while (task != null)
             {
                 current = task;
-                        AsyncRes res = task.fn(task.arg, task.res);
+                AsyncRes res = task.fn(task.arg, task.res);
                 // direct-resume trampoline: Continue re-invokes the repointed fn,
                 // delivering the completion result _ResumeWith parked in res
                 while (ResType(res) == AsyncResult.Continue) res = task.fn(task.arg, task.res);
                 var type = ResType(res);
-                nint value = ResValue(res);
-                int sleep = 0x7FFFFFFF;
+
+                if (type == AsyncResult.Sleep)
+                {
+                    // stays active (re-runs every pass); the value only bounds
+                    // the idle sleep - raw 0 (= Yield) forces an immediate pass
+                    uint raw = (uint)ResValue(res);
+                    int sleep = raw == 0 ? 0
+                        : (raw & TimeoutAbsoluteBit) != 0 ? (int)((raw & ~TimeoutAbsoluteBit) - t)
+                        : (int)raw;
+                    if (maxSleep > sleep) maxSleep = sleep;
+                    task.until = 0;
+                    prev = task;
+                    task = task.next;
+                    continue;
+                }
+
+                // everything else leaves the active queue
+                var moved = task;
+                task = task.next;
+                if (prev == null) active = task; else prev.next = task;
 
                 if (type == AsyncResult.Complete || (nint)type < 0)
                 {
-                            // finished (or unhandled exception - 1.x logs and completes)
-                    var dead = task;
-                    task = task.next;
-                    if (prev == null) active = task; else prev.next = task;
-                    TaskPool().Free(Ptr.Of(dead));
-                    continue;
+                    // finished (or unhandled exception - 1.x logs and completes)
+                    TaskPool().Free(Ptr.Of(moved));
                 }
-                else if (type == AsyncResult.SleepTicks) { sleep = (int)value; }
-                else if (type == AsyncResult.SleepUntil) { sleep = (int)((uint)value - t); }
-                else if (type >= AsyncResult.DelayTimeout && type <= AsyncResult.DelayMilliseconds)
-                {
-                    // unconditional delay: compute the deadline (ticks/until/timeout)
-                    bool relative = true;
-                    uint v = (uint)value;
-                    if (type == AsyncResult.DelayUntil) relative = false;
-                    else if (type == AsyncResult.DelayTimeout)
-                    {
-                        if (v == 0) v = 0x7FFFFFFF;                     // infinite: effectively forever
-                        else if ((v & TimeoutAbsoluteBit) != 0) { relative = false; v &= ~TimeoutAbsoluteBit; }
-                    }
-                    // DelayTicks stays relative as-is
-
-                            uint until = v;
-                    if (relative)
-                    {
-                        // continue where the previous delay ended, or from now
-                        until = task.until != 0 ? task.until + v : t + v;
-                    }
-                    if ((int)(until - t) < 0) until = t;                // never in the past
-                    task.until = until == 0 ? 1u : until;
-
-                    var moved = task;
-                    task = task.next;
-                    if (prev == null) active = task; else prev.next = task;
-                    moved.next = delayed;
-                    delayed = moved;
-                    continue;
-                }
-                else if (type >= AsyncResult.Wait && type <= AsyncResult._WaitEnd)
-                {
-                    // the subscription is already in the TCB (_drPrepareWait*);
-                    // the outcome is delivered through res on wake - the frame
-                    // is never touched
-                    uint rawTimeout = task.waitTimeout;
-                    if (rawTimeout == 0) task.until = 0;                // infinite
-                    else
-                    {
-                        uint until = (rawTimeout & TimeoutAbsoluteBit) != 0
-                            ? rawTimeout & ~TimeoutAbsoluteBit
-                            : (task.until != 0 ? task.until + rawTimeout : t + rawTimeout);
-                        if ((int)(until - t) < 0) until = t;
-                        task.until = until == 0 ? 1u : until;
-                    }
-
-                    var movedW = task;
-                    task = task.next;
-                    if (prev == null) active = task; else prev.next = task;
-                    // append to the waiting queue (order preserved, 1.x nextWaiting)
-                    movedW.next = null;
-                    if (waiting == null) waiting = movedW;
-                    else { var w = waiting; while (w.next != null) w = w.next; w.next = movedW; }
-                    continue;
-                }
-                // Sleep*/unknown fall through: bound the sleep, task stays active
-
-                task.until = 0;   // no continuation deadline unless it delayed again
-                if (maxSleep > sleep) maxSleep = sleep;
-                prev = task;
-                task = task.next;
+                else
+                    ParkFor(moved, type, ResValue(res), t);
             }
 
             // adjust for time spent running tasks
@@ -269,71 +284,20 @@ public static unsafe class Kernel
             t += spent;
             maxSleep -= (int)spent;
 
-            // promote due delayed tasks
-            prev = null;
-            task = delayed;
-            while (task != null)
-            {
-                int sleep = (int)(task.until - t);
-                var nxt = task.next;
-                if (sleep <= 0)
-                {
-                            if (prev == null) delayed = nxt; else prev.next = nxt;
-                    task.next = active;
-                    active = task;
-                }
-                else prev = task;
-                if (maxSleep > sleep) maxSleep = sleep;
-                task = nxt;
-            }
+            int bound = WakeScan(t);
+            if (maxSleep > bound) maxSleep = bound;
 
             if (maxSleep > 0)
             {
                 // going quiet: if nothing remains anywhere, the kernel is done
-                if (active == null && delayed == null && waiting == null)
+                if (active == null && parked == null)
                     return t;
                 Platform.PreSleep();
+                bound = WakeScan(t);   // after PreSleep, so no ISR wake is lost
+                if (maxSleep > bound) maxSleep = bound;
+                if (maxSleep > 0)
+                    Platform.Sleep(t, maxSleep);
             }
-
-            // check waiting tasks (after PreSleep so no wake is lost, 1.x ordering)
-            prev = null;
-            task = waiting;
-            while (task != null)
-            {
-                var nxt = task.next;
-                bool matched = ((*task.ptr & task.mask) == task.expect) != task.invert;
-                if (matched)
-                {
-                            maxSleep = 0;
-                    if (task.acquire) *task.ptr ^= task.mask;
-                    if (prev == null) waiting = nxt; else prev.next = nxt;
-                    task.next = active;
-                    active = task;
-                    task.until = 0;
-                    task.res = Res(1, AsyncResult.Complete);   // wait satisfied -> true
-                }
-                else if (task.until != 0 && (int)(task.until - t) <= 0)
-                {
-                    maxSleep = 0;
-                    if (prev == null) waiting = nxt; else prev.next = nxt;
-                    task.next = active;
-                    active = task;
-                    task.res = Res(0, AsyncResult.Complete);   // timed out -> false
-                }
-                else
-                {
-                    if (task.until != 0)
-                    {
-                        int sleep = (int)(task.until - t);
-                        if (maxSleep > sleep) maxSleep = sleep;
-                    }
-                    prev = task;
-                }
-                task = nxt;
-            }
-
-            if (maxSleep > 0)
-                Platform.Sleep(t, maxSleep);
         }
     }
 }
