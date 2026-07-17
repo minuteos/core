@@ -4238,6 +4238,53 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_AwaitFreeSwitch_DissolvesToDispatch()
+    {
+        // An await-free switch at block scope is an N-way DrDispatch over
+        // section blocks: the print is a real C++ switch (goto-case targets
+        // keep their __case_* label), section statements dissolve under the
+        // jump-scope disciplines - a splitting statement wraps, a declaration
+        // keeps the fold - and a section return closes in place.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                static void Use(int v) { }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    switch (a)
+                    {
+                        case 1:
+                            a = F(a) * 2;
+                            break;
+                        case 2:
+                        case 3:
+                            if (a > 2) goto case 1;
+                            return a;
+                        default:
+                            int d = F(a);
+                            Use(d);
+                            break;
+                    }
+                    return a + 1;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("switch (f.a)", cpp);
+        Assert.Matches(@"case 1:\s*__case_1:;", cpp);
+        Assert.Matches(@"case 2:\s*case 3:", cpp);
+        Assert.Contains("goto __case_1;", cpp);
+        // the section return closes in place; the declaration keeps the fold
+        Assert.Contains("return _drComplete(MemPoolGet<__frame_W_M>(), __base, (intptr_t)(f.a));", cpp);
+        Assert.Contains("int d = W::F(f.a);", cpp);
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it

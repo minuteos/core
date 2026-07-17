@@ -74,6 +74,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly Dictionary<ISymbol, int> _labelBlocks = new(SymbolEqualityComparer.Default);   // label symbol -> its block
     private readonly Dictionary<int, string> _labelOf = new();     // label block -> printed label name
     private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
+    private readonly Stack<(int After, Dictionary<string, int> Cases)> _blockSwitches = new();   // enclosing dissolved switches
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
     private int _curState;
@@ -1029,6 +1030,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _labelBlocks.Clear();
         _labelOf.Clear();
         _blockLoops.Clear();
+        _blockSwitches.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
         BeginBody(method.Body);   // per pass, so 2a and 2b emit identical temp names
@@ -1095,6 +1097,10 @@ class CppImplementationGenerator : CppCodeGenerator
                     case DrJump j: _succ[s].Add(j.Target); break;
                     case DrGoto g: _succ[s].Add(g.Target); break;
                     case DrBranch b: _succ[s].Add(b.True); _succ[s].Add(b.False); break;
+                    case DrDispatch d:
+                        foreach (var (_, t) in d.Sections) _succ[s].Add(t);
+                        if (!d.HasDefault) _succ[s].Add(d.After);
+                        break;
                     case DrSuspend sp: _succ[s].Add(sp.Resume); break;
                 }
             }
@@ -1134,6 +1140,21 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             if (stmt.DescendantNodesAndSelf().OfType<BreakStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().brk);
             if (stmt.DescendantNodesAndSelf().OfType<ContinueStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().cont);
+        }
+        // Inside a dissolved switch, a rendered break exits to its after block
+        // and a goto-case enters the matching section - over-approximate like
+        // the loop edges (a break bound to a nested construct adds a spurious
+        // outer edge; conservative).
+        if (_blockSwitches.Count > 0)
+        {
+            var (after, cases) = _blockSwitches.Peek();
+            if (stmt.DescendantNodesAndSelf().OfType<BreakStatementSyntax>().Any()) edges.Add(after);
+            foreach (var g in stmt.DescendantNodesAndSelf().OfType<GotoStatementSyntax>())
+                if (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
+                {
+                    var name = g.Expression != null ? CaseLabelName(TranslateExpression(g.Expression)) : "__case_default";
+                    if (cases.TryGetValue(name, out var target)) edges.Add(target);
+                }
         }
         // A goto rendered inside this statement can target an OUTER label - one
         // lowered (or about to be) to a label block; the edge rides here. A
@@ -1276,6 +1297,7 @@ class CppImplementationGenerator : CppCodeGenerator
         DrComplete c => c.Value,
         DrThrow t => t.Value,
         DrSuspend s => s.Wait,
+        DrDispatch d => d.Value,
         _ => null,
     };
 
@@ -1456,6 +1478,11 @@ class CppImplementationGenerator : CppCodeGenerator
                     WriteLine($"goto {_labelOf[gt.Target]};");
                     continue;   // anything after is source-level dead code
                 }
+                if (instr.Term is DrDispatch disp)
+                {
+                    s = PrintFoldedSwitch(instr, disp);
+                    goto next;
+                }
                 if (instr.Term is DrBranch w && _whileOf.TryGetValue(s, out var rewrite))
                 {
                     PrintFoldedWhile(instr, w, header: s, rewrite);
@@ -1607,6 +1634,38 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent--;
         WriteLine("}");
         return hb.False;
+    }
+
+    // The structured print of a dissolved switch: a real C++ switch, each
+    // section's chain under its case labels (goto-case targets get their
+    // __case_* label, as the deferred render emitted them). Section chains
+    // print under the jump-scope disciplines - case labels jump over them.
+    // Returns the after block.
+    private int PrintFoldedSwitch(Instr instr, DrDispatch d)
+    {
+        if (instr.Src != null) EmitLineDirective(instr.Src);
+        WriteLine($"switch ({ComposeParts(d.Value.ToArray())})");
+        WriteLine("{");
+        _indent++;
+        var jump = _jumpScope;
+        _jumpScope = true;
+        foreach (var (labels, target) in d.Sections)
+        {
+            foreach (var label in labels)
+            {
+                WriteLine(label == "default" ? "default:" : $"case {label}:");
+                var caseName = label == "default" ? "__case_default" : CaseLabelName(label);
+                if (d.GotoTargets.Contains(caseName))
+                    WriteLine($"{caseName}:;");
+            }
+            _indent++;
+            PrintChain(target, stop: -1);
+            _indent--;
+        }
+        _jumpScope = jump;
+        _indent--;
+        WriteLine("}");
+        return d.After;
     }
 
     // The structured print of a dissolved do: C++'s own do-while when the
@@ -1801,6 +1860,9 @@ class CppImplementationGenerator : CppCodeGenerator
                     return;
                 case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoStatement):
                     EmitInlineGoto(g);
+                    return;
+                case SwitchStatementSyntax sw:
+                    EmitInlineSwitch(sw);
                     return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
@@ -2135,6 +2197,71 @@ class CppImplementationGenerator : CppCodeGenerator
         var sym = _model.GetSymbolInfo(g.Expression!).Symbol as ILabelSymbol
             ?? throw new TranspileException($"could not resolve goto target at {g.GetLocation().GetLineSpan()}");
         CloseTerm(new DrGoto(LabelBlock(sym, g)), src: g);
+    }
+
+    // An await-free `switch` at block scope: the value evaluates once into an
+    // N-way DrDispatch, each section a block - real control flow to the
+    // analyses (C# sections never fall through, so a section block simply ends;
+    // its breaks and goto-cases ride the CFG as scanned edges). Sections share
+    // one C# declaration scope and their case labels jump over statements, so
+    // section lowering runs under the jump-scope disciplines (declarations keep
+    // the fold, splitting statements wrap).
+    private void EmitInlineSwitch(SwitchStatementSyntax sw)
+    {
+        var sections = new List<(string[] Labels, int Target)>();
+        var cases = new Dictionary<string, int>();
+        bool hasDefault = false;
+        foreach (var section in sw.Sections)
+        {
+            int block = NewBlock();
+            var labels = new List<string>();
+            foreach (var label in section.Labels)
+                switch (label)
+                {
+                    case CaseSwitchLabelSyntax c:
+                        var value = TranslateExpression(c.Value);
+                        labels.Add(value);
+                        cases[CaseLabelName(value)] = block;
+                        break;
+                    case DefaultSwitchLabelSyntax:
+                        labels.Add("default");
+                        hasDefault = true;
+                        cases["__case_default"] = block;
+                        break;
+                    default:
+                        // same contract as the deferred render: a pattern label
+                        // has no C++ switch equivalent
+                        throw new TranspileException(
+                            $"Pattern switch label '{label}' at {label.GetLocation().GetLineSpan()} " +
+                            "cannot be lowered to a C++ switch");
+                }
+            sections.Add((labels.ToArray(), block));
+        }
+        int after = NewBlock();
+
+        var gotoTargets = sw.DescendantNodes().OfType<GotoStatementSyntax>()
+            .Where(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
+            .Select(g => g.Expression != null ? CaseLabelName(TranslateExpression(g.Expression)) : "__case_default")
+            .ToHashSet();
+
+        RecordRefs(sw.Expression, _curState);
+        CloseTerm(new DrDispatch(P(new ExprPart(sw.Expression, PartMode.Plain)),
+            sections, hasDefault, after, gotoTargets), src: sw);
+
+        for (int si = 0; si < sw.Sections.Count; si++)
+        {
+            SwitchTo(sections[si].Target);
+            _blockSwitches.Push((after, cases));
+            var jump = _jumpScope;
+            _jumpScope = true;
+            EmitStmts(sw.Sections[si].Statements);
+            _jumpScope = jump;
+            _blockSwitches.Pop();
+            // C# forbids fallthrough: every path breaks, jumps or closes, so
+            // the block ends without a fallthrough terminator
+        }
+
+        SwitchTo(after);
     }
 
     // An arm's own block dissolves into its block state - the printer braces the
