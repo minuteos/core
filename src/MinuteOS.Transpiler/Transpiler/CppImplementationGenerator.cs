@@ -424,7 +424,7 @@ class CppImplementationGenerator : CppCodeGenerator
             WriteLine("{");
             _indent++;
             _inFreeFunction = true;
-            if (method.Body != null) GenerateBlock(method.Body);
+            if (method.Body != null) EmitSyncBodyViaIr(method.Body);
             _inFreeFunction = false;
             _indent--;
             WriteLine("}");
@@ -454,26 +454,27 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine("{");
         _indent++;
         if (method.Body != null)
-            EmitSyncBodyViaIr(method);
+            EmitSyncBodyViaIr(method.Body);
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
         _packedReturnType = null;
     }
 
-    // Builds the sync body through the same per-body IR the async lowering uses,
-    // then prints it in place (docs/tac-ir.md). One group (no await cut), no
-    // framing (a used parameter is a real argument, a local a plain C++ local),
-    // terminators rendered as plain returns - so the emitted text matches the
-    // base emitter's, but every evaluation step and control-flow edge is now an
-    // IR node the whole-program analyses can read.
-    private void EmitSyncBodyViaIr(MethodDeclarationSyntax method)
+    // Builds any synchronous body (method, constructor, operator, accessor)
+    // through the same per-body IR the async lowering uses, then prints it in
+    // place (docs/tac-ir.md). One group (no await cut), no framing (a used
+    // parameter is a real argument, a local a plain C++ local), terminators
+    // rendered as plain returns - so the emitted text matches the base
+    // emitter's, but every evaluation step and control-flow edge is now an IR
+    // node the whole-program analyses can read.
+    private void EmitSyncBodyViaIr(BlockSyntax body)
     {
         _syncBody = true;
         _localStates = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
         _recording = true;
-        BuildStates(method);
+        BuildStates(body, null);
         _recording = false;
         _stateSink = null;
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -536,7 +537,7 @@ class CppImplementationGenerator : CppCodeGenerator
         PopulateRawSlots(method);
         _tempSlot.Clear();
         _recording = true;
-        BuildStates(method);
+        BuildStates(method.Body, method.ExpressionBody?.Expression);
         _recording = false;
         _stateSink = null;
         DeriveCfg();
@@ -803,7 +804,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _localStates = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
         _recording = true;
-        BuildStates(method);
+        BuildStates(method.Body, method.ExpressionBody?.Expression);
         _recording = false;
         _stateSink = null;
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -1085,7 +1086,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // record which states each local is referenced in, then again to emit. Both
     // passes allocate states in the same order, so state numbers match.
 
-    private void BuildStates(MethodDeclarationSyntax method)
+    private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody)
     {
         _stateBodies = new();
         _group = new();
@@ -1101,7 +1102,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _blockSwitches.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
-        BeginBody(method.Body);   // per pass, so 2a and 2b emit identical temp names
+        BeginBody(body);   // per pass, so 2a and 2b emit identical temp names
         _condDepth = 0;
         _loops.Clear();
         _exprTempDecls.Clear();
@@ -1112,19 +1113,18 @@ class CppImplementationGenerator : CppCodeGenerator
         // the body needs no parameter handling - references to framed parameters go
         // through the frame like any other framed symbol.
 
-        if (method.Body != null)
-            EmitStmts(method.Body.Statements);
-        else if (_workerType != null && method.ExpressionBody != null)
+        if (body != null)
+            EmitStmts(body.Statements);
+        else if (_workerType != null && exprBody != null)
         {
             // a worker's expression body packs the value like a worker return
             // (its await stays inline); built from the in-tree expression - a
             // synthesized ReturnStatement would reparent it out of the tree
-            var e = method.ExpressionBody.Expression;
-            RecordRefs(e, _curState);
-            CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(e, PartMode.Plain), ")")));
+            RecordRefs(exprBody, _curState);
+            CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(exprBody, PartMode.Plain), ")")));
         }
-        else if (method.ExpressionBody != null)
-            EmitStatement(SyntaxFactoryReturn(method.ExpressionBody.Expression));
+        else if (exprBody != null)
+            EmitStatement(SyntaxFactoryReturn(exprBody));
 
         // A sync body falls off its end like the base emitter (no trailing
         // return); only the framed async lowering must complete the frame.
@@ -3129,7 +3129,7 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine("{");
         _indent++;
         if (ctor.Body != null)
-            GenerateBlock(ctor.Body);
+            EmitSyncBodyViaIr(ctor.Body);
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
@@ -3148,7 +3148,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         _inFreeFunction = true;
         if (op.Body != null)
-            GenerateBlock(op.Body);
+            EmitSyncBodyViaIr(op.Body);
         _inFreeFunction = false;
         _indent--;
         WriteLine("}");
@@ -3201,7 +3201,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine($"{type} {className}::{prop.Identifier.Text}(){constKw}");
                 WriteLine("{");
                 _indent++;
-                GenerateBlock(accessor.Body);
+                EmitSyncBodyViaIr(accessor.Body);
                 _indent--;
                 WriteLine("}");
                 _sb.AppendLine();
@@ -3213,7 +3213,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine($"void {className}::{prop.Identifier.Text}({type} value)");
                 WriteLine("{");
                 _indent++;
-                GenerateBlock(accessor.Body);
+                EmitSyncBodyViaIr(accessor.Body);
                 _indent--;
                 WriteLine("}");
                 _sb.AppendLine();

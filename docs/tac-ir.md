@@ -221,9 +221,15 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   the same framing-off walk with its awaits left INLINE (the `_wkYield`
   statement expression, never a state cut) and its terminators packing the
   worker result (`_ASYNC_RES(..., Complete)`); its expression body packs the
-  value directly (the base path reparented it out of the tree and threw).
-  Every lowering — framed async, sync, worker — now builds one per-body IR
-  for every body it is handed; the IR persists.
+  value directly (the base path reparented it out of the tree and threw). The
+  sync path is every synchronous body, not just methods: constructors, free
+  and member operators, and property accessors run the same walk (the base
+  `GenerateBlock` stays only as the deferred-atom renderer the IR itself
+  calls). So framed async, worker, and every synchronous body now build one
+  per-body IR. The one lowering still emitting its body through the base path
+  is FRAMELESS async - a distinct async shape (tail-suspend, no frame) whose
+  await handling the IR walk does not yet cover; it is the remaining inversion
+  debt. The IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)

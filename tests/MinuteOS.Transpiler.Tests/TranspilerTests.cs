@@ -100,6 +100,32 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_SyncMembers_BuildPerBodyIr()
+    {
+        // Constructors, operators, and property accessors are synchronous bodies
+        // too: they build the same per-body IR (docs/tac-ir.md), so their control
+        // flow dissolves into the IR shapes - no member kind left on the base
+        // emitter.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                int v;
+                public W(int n) { for (int i = 0; i < n; i++) v += i; }
+                public int Doubled { get { if (v > 0) return v * 2; return 0; } }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the constructor's for dissolves to the IR rewrite
+        Assert.Contains("W::W(int n)", cpp);
+        Assert.Contains("for (;; i++)", cpp);
+        Assert.Contains("if (!(i < n)) break;", cpp);
+        // the getter's if dissolves; a sync member returns plainly (no frame)
+        Assert.Contains("int W::Doubled() const", cpp);
+        Assert.Contains("return 0;", cpp);
+        Assert.DoesNotContain("_drComplete", cpp);
+    }
+
+    [Fact]
     public void Transpile_WorkerExpressionBody_PacksResult()
     {
         // A worker's expression body builds the IR too: the parameter rides the
