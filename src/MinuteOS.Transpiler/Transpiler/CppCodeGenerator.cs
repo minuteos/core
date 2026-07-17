@@ -200,22 +200,54 @@ class CppCodeGenerator
                     var wc = SplitExpr(whileStmt.Condition);
                     if (_tempN != nw) EmitLineDirective(whileStmt, force: true);
                     WriteLine($"if (!({wc})) break;");
+                    _continueRewrite.Push(null);
                     GenerateLoopBody(whileStmt.Statement);
+                    _continueRewrite.Pop();
                     _indent--;
                     WriteLine("}");
                 }
                 else
                 {
                     WriteLine($"while ({TranslateExpression(whileStmt.Condition)})");
+                    _continueRewrite.Push(null);
                     GenerateEmbeddedStatement(whileStmt.Statement);
+                    _continueRewrite.Pop();
                 }
                 break;
 
             case DoStatementSyntax doStmt:
                 NoteBackedge();
-                WriteLine("do");
-                GenerateEmbeddedStatement(doStmt.Statement);
-                WriteLine($"while ({TranslateExpression(doStmt.Condition)});");
+                // The do-while variant of the M2 rewrite (docs/tac-ir.md M3): the
+                // condition TACs at the loop tail, `continue` rewrites to a jump
+                // onto it (a synthesized label - what the block lowering prints).
+                // The body keeps its own brace scope, so the jump never crosses an
+                // initialization; the condition cannot reference body locals in
+                // either language, so the tighter scope changes nothing.
+                if (!_noSplit && ContainsInvocation(doStmt.Condition))
+                {
+                    var label = $"__cond{_condLabelN++}";
+                    WriteLine("for (;;)");
+                    WriteLine("{");
+                    _indent++;
+                    _continueRewrite.Push(label);
+                    GenerateEmbeddedStatement(doStmt.Statement);
+                    _continueRewrite.Pop();
+                    WriteLine($"{label}:;");
+                    int nd = _tempN;
+                    var dc = SplitExpr(doStmt.Condition);
+                    if (_tempN != nd) EmitLineDirective(doStmt, force: true);
+                    WriteLine($"if (!({dc})) break;");
+                    _indent--;
+                    WriteLine("}");
+                }
+                else
+                {
+                    WriteLine("do");
+                    _continueRewrite.Push(null);
+                    GenerateEmbeddedStatement(doStmt.Statement);
+                    _continueRewrite.Pop();
+                    WriteLine($"while ({TranslateExpression(doStmt.Condition)});");
+                }
                 break;
 
             case ForStatementSyntax forStmt:
@@ -237,7 +269,9 @@ class CppCodeGenerator
                     var fc = SplitExpr(forStmt.Condition);
                     if (_tempN != nf) EmitLineDirective(forStmt, force: true);
                     WriteLine($"if (!({fc})) break;");
+                    _continueRewrite.Push(null);
                     GenerateLoopBody(forStmt.Statement);
+                    _continueRewrite.Pop();
                     _indent--;
                     WriteLine("}");
                     _indent--;
@@ -247,7 +281,9 @@ class CppCodeGenerator
                 {
                     var forCond = forStmt.Condition != null ? TranslateExpression(forStmt.Condition) : "";
                     WriteLine($"for ({ForInit(forStmt)}; {forCond}; {forInc})");
+                    _continueRewrite.Push(null);
                     GenerateEmbeddedStatement(forStmt.Statement);
+                    _continueRewrite.Pop();
                 }
                 break;
             }
@@ -255,7 +291,9 @@ class CppCodeGenerator
             case ForEachStatementSyntax forEach:
                 NoteBackedge();
                 WriteLine($"for (auto {forEach.Identifier.Text} : {TranslateExpression(forEach.Expression)})");
+                _continueRewrite.Push(null);
                 GenerateEmbeddedStatement(forEach.Statement);
+                _continueRewrite.Pop();
                 break;
 
             case SwitchStatementSyntax switchStmt:
@@ -443,7 +481,17 @@ class CppCodeGenerator
     }
 
     protected virtual void GenerateBreak(BreakStatementSyntax stmt) => WriteLine("break;");
-    protected virtual void GenerateContinue(ContinueStatementSyntax stmt) => WriteLine("continue;");
+
+    // Inside a rewritten do-while body, `continue` must land on the tail
+    // condition - it rewrites to a jump onto its synthesized label. Every other
+    // enclosing loop pushed null, so plain `continue` stays plain.
+    protected virtual void GenerateContinue(ContinueStatementSyntax stmt)
+        => WriteLine(_continueRewrite.Count > 0 && _continueRewrite.Peek() is string l ? $"goto {l};" : "continue;");
+
+    // The continue target of each enclosing loop: a rewritten do-while's tail
+    // label, null where plain `continue` is correct.
+    private readonly Stack<string?> _continueRewrite = new();
+    protected int _condLabelN;   // synthesized-label counter, reset per body
 
     // Kernel exceptions are async-result values; only async methods can throw
     // (the async generator overrides this with the direct-resume lowering).
@@ -748,11 +796,12 @@ class CppCodeGenerator
     // scope) and in any body containing a plain goto/label, splitting is suppressed.
     protected bool _noSplit;
 
-    // Marks the start of a member body for the TAC lowering: temp numbering restarts
-    // and jump-carrying bodies suppress splitting entirely.
+    // Marks the start of a member body for the TAC lowering: temp and label
+    // numbering restart and jump-carrying bodies suppress splitting entirely.
     protected void BeginBody(SyntaxNode? body)
     {
         _tempN = 0;
+        _condLabelN = 0;
         _noSplit = body != null && body.DescendantNodes().Any(n =>
             (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
     }

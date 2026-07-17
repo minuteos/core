@@ -58,13 +58,17 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
    structure is built at all, and the owner-flow contract applies:
    **owner-typed values must not flow through folded conditional
    expressions — the ownership analysis errors**, it never guesses.
-2. ~~**Sync `while`/`for` conditions**~~ — SHIPPED (M2): a condition
-   containing a call rewrites to `for (;;) { <c as TAC>; if (!(t)) break; }`
-   (for-loops keep the incrementor in the header so `continue` stays
-   correct, and brace-wrap the hoisted init to preserve scope). Trivial
-   call-free conditions stay folded as a printing choice. `do`/`while`
-   stays folded (its `continue` targets the condition, which the rewrite
-   cannot reproduce without duplication - M3's blocks handle it).
+2. ~~**Sync `while`/`for`/`do` conditions**~~ — SHIPPED (M2; `do` at M3): a
+   condition containing a call rewrites to
+   `for (;;) { <c as TAC>; if (!(t)) break; }` (for-loops keep the
+   incrementor in the header so `continue` stays correct, and brace-wrap
+   the hoisted init to preserve scope). A `do`/`while` condition TACs at
+   the loop tail instead: `continue` rewrites to a jump onto its
+   synthesized label — what the block lowering prints — and the body keeps
+   its own brace scope so the jump crosses no initialization (neither
+   language lets the condition see body locals, so the tighter scope
+   changes nothing). Trivial call-free conditions stay folded as a
+   printing choice.
 3. ~~**`else if` conditions (sync)**~~ — dissolved in M1:
    `GenerateEmbeddedStatement` braces split statements, so an else-if's
    temps evaluate inside the else branch.

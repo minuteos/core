@@ -57,6 +57,44 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Tac_DoWhileCallCondition_RewritesWithTailLabel()
+    {
+        // A do-while condition with a call TACs at the loop tail (docs/tac-ir.md
+        // M3): `continue` must land on the condition, so it rewrites to a jump
+        // onto the synthesized label; the body keeps its own brace scope so the
+        // jump crosses no initialization. A nested plain loop's continue binds to
+        // that loop and stays plain; a call-free condition stays folded.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static bool Next() { return false; }
+                static void Use(int v) { }
+                public void M(int n)
+                {
+                    do
+                    {
+                        int fresh = n + 1;
+                        while (n > 0) { n--; if (n == 3) continue; }
+                        if (n == 1) continue;
+                        Use(fresh);
+                    } while (Next());
+                    do { n--; } while (n > 0);
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // rewritten: for(;;) + braced body + tail label + the condition guard
+        Assert.Contains("for (;;)", cpp);
+        Assert.Contains("__cond0:;", cpp);
+        Assert.Contains("if (!(Next())) break;", cpp);
+        // the do-level continue jumps to the condition; the nested one stays
+        Assert.Contains("goto __cond0;", cpp);
+        Assert.Contains("continue;", cpp);
+        // call-free condition stays folded
+        Assert.Contains("while (n > 0);", cpp);
+    }
+
+    [Fact]
     public void Transpile_Tac_CoalesceWithCallLeft_KeepsBranchPrint()
     {
         // ?? folds to `l ? l : r`, which reads the left value twice - free for a

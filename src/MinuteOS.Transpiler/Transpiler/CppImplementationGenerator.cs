@@ -1316,6 +1316,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var framed = new HashSet<string>(_frameLocals.Select(Slot));
         var backSnap = new HashSet<int>(_backedgeStates);
         var prevTemp = _tempN;
+        var prevLabel = _condLabelN;
         _recording = true;
         foreach (var state in _stateBodies)
             foreach (var instr in state)
@@ -1346,6 +1347,7 @@ class CppImplementationGenerator : CppCodeGenerator
             }
         _recording = false;
         _tempN = prevTemp;
+        _condLabelN = prevLabel;
         _backedgeStates.Clear();
         _backedgeStates.UnionWith(backSnap);
         ResetLineDirective();
