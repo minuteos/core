@@ -175,12 +175,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   construct's interior, so the structured folds stay single-entry. A
   goto/label pair crossing a suspension point — two C++ functions — now
   fails loud at the source; the deferred render used to emit that goto
-  into a function with no such label. Remaining: `switch` dissolves into
-  the block IR; the `if`/loop dissolution guards in goto-carrying bodies
-  lift (their folds must then wrap flushed temps); the jump-scope
-  declaration fold stays a C++ printing constraint (a goto may not cross
-  an initialized declaration) even under blocks; worker and sync
-  lowerings build the same per-body IR; the IR persists.
+  into a function with no such label. The structured dissolutions apply in
+  goto-carrying bodies too — label scoping makes them single-entry — with
+  the if-fold wrapping its flushed condition temps like any splitting
+  statement, and a label's fallthrough jump emitted even after a close
+  (the dead edge is conservative) so an arm-scoped label prints at its
+  source position, inside the braces where its arm locals live. What
+  remains deferred at block scope: `switch` statements (with their
+  sections), bare block statements, and everything inside a deferred
+  statement; the jump-scope declaration fold stays a C++ printing
+  constraint (a goto may not cross an initialized declaration) even under
+  blocks. Remaining: `switch` dissolves into the block IR; worker and
+  sync lowerings build the same per-body IR; the IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)

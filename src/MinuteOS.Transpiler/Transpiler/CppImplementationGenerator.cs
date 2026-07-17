@@ -73,7 +73,6 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly Dictionary<int, string> _foreachOf = new();   // header block -> iteration variable name
     private readonly Dictionary<ISymbol, int> _labelBlocks = new(SymbolEqualityComparer.Default);   // label symbol -> its block
     private readonly Dictionary<int, string> _labelOf = new();     // label block -> printed label name
-    private readonly HashSet<int> _printedBlocks = new();          // emission: blocks already printed by a chain
     private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
@@ -560,19 +559,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (states[i].Count == 0)
                 WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
             else
-            {
                 PrintChain(i, stop: -1);
-                // a label block whose fallthrough entry is dead (label after a
-                // return) is reached only by gotos - print it, labeled, after
-                // the main chain; its own chain may unlock further ones
-                for (int b = 0; b < states.Count; b++)
-                    if (_group[b] == _group[i] && _labelOf.ContainsKey(b) && !_printedBlocks.Contains(b))
-                    {
-                        WriteLine($"{_labelOf[b]}:;");
-                        PrintChain(b, stop: -1);
-                        b = -1;   // chains can print later-id labels; rescan
-                    }
-            }
             _indent--;
             WriteLine("}");
             _sb.AppendLine();
@@ -1041,7 +1028,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _foreachOf.Clear();
         _labelBlocks.Clear();
         _labelOf.Clear();
-        _printedBlocks.Clear();
         _blockLoops.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
@@ -1462,7 +1448,6 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         for (;;)
         {
-            _printedBlocks.Add(s);
             foreach (var instr in _stateBodies[s])
             {
                 if (instr.Term is DrGoto gt)
@@ -1519,11 +1504,14 @@ class CppImplementationGenerator : CppCodeGenerator
     // The structured print of an inline-if diamond: condition temps flush at
     // scope, then each arm's block chain prints braced (the deferred render's
     // GenerateEmbeddedStatement shape). An arm that closed (return/throw) never
-    // reaches the join, so its chain simply ends inside the braces.
+    // reaches the join, so its chain simply ends inside the braces. In a jump
+    // scope, flushed condition temps wrap the whole construct - a goto passes
+    // over a complete block; C# label scoping keeps any goto to an arm label
+    // inside the arm, so the wrap can never separate a goto from its target.
     private void PrintFoldedIf(Instr instr, DrBranch b, int join)
     {
         if (instr.Src != null) EmitLineDirective(instr.Src);
-        int n0 = _tempN;
+        int mark = _sb.Length, n0 = _tempN;
         var cond = ComposeParts(b.Cond.ToArray());
         if (instr.Src != null && _tempN != n0) EmitLineDirective(instr.Src, force: true);
         WriteLine($"if ({cond})");
@@ -1539,6 +1527,11 @@ class CppImplementationGenerator : CppCodeGenerator
             _indent++;
             PrintChain(b.False, join);
             _indent--;
+            WriteLine("}");
+        }
+        if (_jumpScope && _tempN != n0)
+        {
+            _sb.Insert(mark, $"{new string(' ', _indent * 4)}{{{Environment.NewLine}");
             WriteLine("}");
         }
     }
@@ -1788,19 +1781,19 @@ class CppImplementationGenerator : CppCodeGenerator
             // until statement-level blocks land.
             switch (stmt)
             {
-                case IfStatementSyntax i when !_jumpScope:
+                case IfStatementSyntax i:
                     EmitInlineIf(i);
                     return;
-                case WhileStatementSyntax w when !_jumpScope:
+                case WhileStatementSyntax w:
                     EmitInlineWhile(w);
                     return;
-                case ForStatementSyntax fr when !_jumpScope:
+                case ForStatementSyntax fr:
                     EmitInlineFor(fr);
                     return;
-                case DoStatementSyntax d when !_jumpScope:
+                case DoStatementSyntax d:
                     EmitInlineDo(d);
                     return;
-                case ForEachStatementSyntax fe when !_jumpScope:
+                case ForEachStatementSyntax fe:
                     EmitInlineForeach(fe);
                     return;
                 case LabeledStatementSyntax lab:
@@ -1935,9 +1928,9 @@ class CppImplementationGenerator : CppCodeGenerator
     // (docs/tac-ir.md M3): the same lowering shape as EmitIf, but the branch,
     // arms and join are same-group blocks the printer re-folds into structured
     // C++ - the analyses see real control flow (an arm write kills on its path)
-    // instead of an atomic instruction with conditional refs. Excluded in a
-    // jump-scope body: an opaque goto/label could re-enter mid-construct, which
-    // the block CFG cannot see - the whole-statement deferral stays sound there.
+    // instead of an atomic instruction with conditional refs. Sound in
+    // goto-carrying bodies too: gotos and labels are typed blocks, and C#
+    // label scoping means a goto can never enter the construct's interior.
     private void EmitInlineIf(IfStatementSyntax stmt)
     {
         int thenEntry = NewBlock();
@@ -2121,13 +2114,17 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // A labeled statement at block scope: the label becomes a block entry - a
     // real CFG node, so goto flow is analyzable and the state-scope backedge
-    // conservatism drops - printed as `name:;` at its source position.
+    // conservatism drops - printed as `name:;` at its source position. The
+    // fallthrough jump is emitted even after a close (`return; done: ...`):
+    // the dead edge is conservative for liveness, and it keeps the label at
+    // its source position in the printed chain - which arm-scoped labels
+    // require, since their statements may reference arm locals.
     private void EmitInlineLabel(LabeledStatementSyntax lab)
     {
         var sym = _model.GetDeclaredSymbol(lab)
             ?? throw new TranspileException($"could not resolve label at {lab.GetLocation().GetLineSpan()}");
         int block = LabelBlock(sym, lab);
-        if (!_closed) Goto(block);   // the unique fallthrough entry (prints the label)
+        Goto(block);
         SwitchTo(block);
         EmitStatement(lab.Statement);
     }
