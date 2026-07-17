@@ -129,9 +129,26 @@ class CppImplementationGenerator : CppCodeGenerator
                 _sb.AppendLine($"#include <{_options.WorkerRuntimeInclude}>");
             _sb.AppendLine();
             _sb.AppendLine("// pre-musttail toolchains (gcc < 15) warn-and-ignore the transition");
-            _sb.AppendLine("// attribute - tail calls then depend on the optimizer until upgraded");
+            _sb.AppendLine("// attribute - tail calls then depend on the optimizer until upgraded.");
+            _sb.AppendLine("// clang understands GCC diagnostic pragmas; the clang-only one is");
+            _sb.AppendLine("// guarded so gcc does not warn on it in turn (-Wunknown-pragmas).");
             _sb.AppendLine("#pragma GCC diagnostic ignored \"-Wattributes\"");
+            _sb.AppendLine("#if defined(__clang__)");
             _sb.AppendLine("#pragma clang diagnostic ignored \"-Wunknown-attributes\"");
+            _sb.AppendLine("#endif");
+        }
+        if (methods.Any(m => MemberMarkers.IsExternC(m.Method, _model)))
+        {
+            _sb.AppendLine();
+            _sb.AppendLine("// an [ExternC] definition may BE a compiler-recognized entry point -");
+            _sb.AppendLine("// memset's own loop must not become a call to memset - so builtin");
+            _sb.AppendLine("// pattern recognition is disabled on these functions (and only these:");
+            _sb.AppendLine("// callers still get their mem* calls opened up by the optimizer)");
+            _sb.AppendLine("#if defined(__clang__)");
+            _sb.AppendLine("#define __minute_externc extern \"C\" __attribute__((no_builtin))");
+            _sb.AppendLine("#else");
+            _sb.AppendLine("#define __minute_externc extern \"C\" __attribute__((__optimize__(\"no-tree-loop-distribute-patterns\")))");
+            _sb.AppendLine("#endif");
         }
         _sb.AppendLine();
 
@@ -292,7 +309,7 @@ class CppImplementationGenerator : CppCodeGenerator
                             // Members marked [Inline]/[Constexpr] - and generic methods
                             // (templates) - are emitted with their full body in the
                             // header, so they are skipped here.
-                            case MethodDeclarationSyntax method when method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && !MemberMarkers.IsInlinableBody(method, _model) && !MemberMarkers.IsDeferInline(method, _model):
+                            case MethodDeclarationSyntax method when method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model):
                                 methods.Add((ns, className, method));
                                 break;
 
@@ -340,7 +357,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var structName = prefix + str.Identifier.Text;
         foreach (var m in str.Members)
         {
-            if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && !MemberMarkers.IsInlinableBody(method, _model) && !MemberMarkers.IsDeferInline(method, _model))
+            if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model))
                 methods.Add((ns, structName, method));
             else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
                 ctors.Add((ns, structName, ctor));
@@ -359,6 +376,24 @@ class CppImplementationGenerator : CppCodeGenerator
         if (AsyncClassifier.IsAsync(method, _model))
         {
             GenerateAsyncMethodImpl(className, method);
+            return;
+        }
+
+        // [ExternC]: a free extern "C" function, the C# identifier as the symbol.
+        if (MemberMarkers.IsExternC(method, _model))
+        {
+            BeginBody(method.Body);
+            ResetLineDirective();
+            EmitLineDirective(method);
+            WriteLine($"__minute_externc {MapType(method.ReturnType)} {method.Identifier.Text}({GenerateParameterList(method.ParameterList)})");
+            WriteLine("{");
+            _indent++;
+            _inFreeFunction = true;
+            if (method.Body != null) GenerateBlock(method.Body);
+            _inFreeFunction = false;
+            _indent--;
+            WriteLine("}");
+            _sb.AppendLine();
             return;
         }
 

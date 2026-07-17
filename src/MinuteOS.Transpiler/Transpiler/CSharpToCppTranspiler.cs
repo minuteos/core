@@ -52,6 +52,11 @@ public partial class CSharpToCppTranspiler
             // Escape hatch: emit a static method as a C++ operator C# cannot overload (||, &&, ...).
             [System.AttributeUsage(System.AttributeTargets.Method)]
             internal sealed class OperatorAttribute : System.Attribute { public OperatorAttribute(string symbol) { } }
+            // A static method emitted as a free extern "C" function whose symbol is
+            // the C# method name verbatim - the linker-facing surface (libc entry
+            // points, __aeabi_ helpers) authored in the dialect.
+            [System.AttributeUsage(System.AttributeTargets.Method)]
+            internal sealed class ExternCAttribute : System.Attribute { }
             // Marks a native async_once (AsyncFrame& ABI); generated reference
             // assemblies define their own copy - hand-written stubs use this one.
             [System.AttributeUsage(System.AttributeTargets.Method)]
