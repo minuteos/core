@@ -112,7 +112,7 @@ class CppCodeGenerator
         => type.Contains("(*)") ? type.Replace("(*)", $"(*{name})") : $"{type} {name}";
 
     // A goto-case target label derived from the case value ('d' -> __case_d).
-    private static string CaseLabelName(string caseValue)
+    protected static string CaseLabelName(string caseValue)
         => "__case_" + new string(caseValue.Where(char.IsLetterOrDigit).ToArray());
 
     /// <summary>Resolves a type syntax to its symbol and maps it to C++.

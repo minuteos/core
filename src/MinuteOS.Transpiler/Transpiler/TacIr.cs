@@ -59,6 +59,13 @@ sealed record DrBranch(List<object> Cond, int True, int False) : DrTerm;
 sealed record DrComplete(List<object> Value) : DrTerm;
 sealed record DrThrow(string Type, List<object> Value) : DrTerm;
 sealed record DrSuspend(int Resume, List<object> Wait) : DrTerm;
+/// <summary>The N-way dispatch of a dissolved switch: Value evaluates once;
+/// each section is a block entered through its rendered case labels ("default"
+/// for the default label; GotoTargets lists the __case_* names some goto-case
+/// jumps to). Control reaches After past the labels when nothing matches and
+/// no default exists - otherwise only through the sections' breaks.</summary>
+sealed record DrDispatch(List<object> Value, IReadOnlyList<(string[] Labels, int Target)> Sections,
+    bool HasDefault, int After, IReadOnlySet<string> GotoTargets) : DrTerm;
 
 static class TacIr
 {

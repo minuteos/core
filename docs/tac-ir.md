@@ -180,13 +180,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   the if-fold wrapping its flushed condition temps like any splitting
   statement, and a label's fallthrough jump emitted even after a close
   (the dead edge is conservative) so an arm-scoped label prints at its
-  source position, inside the braces where its arm locals live. What
-  remains deferred at block scope: `switch` statements (with their
-  sections), bare block statements, and everything inside a deferred
-  statement; the jump-scope declaration fold stays a C++ printing
-  constraint (a goto may not cross an initialized declaration) even under
-  blocks. Remaining: `switch` dissolves into the block IR; worker and
-  sync lowerings build the same per-body IR; the IR persists.
+  source position, inside the braces where its arm locals live. `switch`
+  dissolves as an N-way `DrDispatch` over section blocks (the value
+  evaluates once; sections never fall through in C#, so a section block
+  simply ends; breaks and goto-cases ride the CFG as scanned edges,
+  over-approximate like the loop ones), printed as a real C++ switch with
+  goto-case targets keeping their `__case_*` labels; section statements
+  dissolve under the jump-scope disciplines, since case labels jump over
+  them. What remains deferred at block scope: bare block statements and
+  everything inside a deferred statement; the jump-scope declaration fold
+  stays a C++ printing constraint (a jump may not cross an initialized
+  declaration) even under blocks. Remaining: worker and sync lowerings
+  build the same per-body IR; the IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
