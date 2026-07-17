@@ -7,9 +7,10 @@ layer and typed state terminators shipped (the splitter and the async
 lowering build typed instructions, the state CFG derives from them, and
 printing — with folding — is a display decision); every await-free
 control-flow statement — down to the bare block — now dissolves into
-sub-state blocks the analyses read as real control flow, and the synchronous
-lowering builds that same per-body IR (framing off). What remains of the M3
-inversion is the roadmap below: the worker lowering adopts the same IR.
+sub-state blocks the analyses read as real control flow, and every lowering
+— framed async, synchronous, and stackful worker — builds that same per-body
+IR (framing off for the latter two). The M3 inversion is structurally
+complete; what remains is the analyses that consume it (memory.md Tier 0).
 Companion to `memory.md` (whose
 ownership/escape/read-before-write analyses are the main customer) and
 `emit-policy.md`.
@@ -216,8 +217,12 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   optimizer folds the reshaping back). The forms the IR emitters do not yet
   reproduce keep the base emitter (SyncBodyTacifiable): a `[Packed]` return
   and a `stackalloc` local — the recorded residue, shrinking as each is
-  tacified. Remaining: the WORKER lowering builds the same per-body IR;
-  the IR persists.
+  tacified. The WORKER lowering now builds it too: a stackful worker runs
+  linearly, so it takes the same framing-off walk with its awaits left INLINE
+  (the `_wkYield` statement expression, never a state cut) and its terminators
+  packing the worker result (`_ASYNC_RES(..., Complete)`); the same block-body
+  and stackalloc residue applies. Every lowering — framed async, sync, worker —
+  now builds one per-body IR; the IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)

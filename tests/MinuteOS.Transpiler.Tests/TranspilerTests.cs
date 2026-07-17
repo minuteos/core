@@ -66,6 +66,40 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Worker_BuildsPerBodyIr()
+    {
+        // A [Worker] body runs linearly on its own stack, so it builds the same
+        // per-body IR (docs/tac-ir.md) with framing off - control flow dissolves
+        // into the IR shapes - but its awaits stay INLINE (the stackful yield),
+        // never state cuts, and its terminators pack the worker result.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            public class W
+            {
+                [Worker] async Task<uint> Crunch(uint seed)
+                {
+                    uint acc = seed;
+                    for (uint i = 0; i < 3; i++)
+                    {
+                        acc = acc * 31 + i;
+                        await Async.DelayTicks(1000);
+                    }
+                    return acc;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the worker packs its result - not the framed _drComplete
+        Assert.Contains("return _ASYNC_RES((intptr_t)(acc), AsyncResult::Complete);", cpp);
+        Assert.DoesNotContain("_drComplete", cpp);
+        // the for dissolves into the IR rewrite; the await stays inline (_wkYield)
+        Assert.Matches(@"\{\s*unsigned i = 0;\s*for \(;; i\+\+\)", cpp);
+        Assert.Contains("_wkYield(", cpp);
+    }
+
+    [Fact]
     public void Transpile_Tac_TernaryWithCall_FoldsInPrint()
     {
         // A ?: whose arm hoists a call: the IR carries the diamond (arm steps

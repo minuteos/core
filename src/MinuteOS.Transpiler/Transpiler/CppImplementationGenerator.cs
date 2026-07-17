@@ -744,13 +744,18 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         WriteLine($"[[maybe_unused]] {wkType}& f = *({wkType}*)__base;");
         if (!isStatic) WriteLine($"[[maybe_unused]] auto* __self = f.__self;");
-        if (method.ExpressionBody != null)
-            GenerateReturn(SyntaxFactory.ReturnStatement(method.ExpressionBody.Expression));
-        else if (method.Body != null)
-            GenerateBlock(method.Body);
-        if (method.ExpressionBody == null
-            && method.Body?.Statements.LastOrDefault() is not (ReturnStatementSyntax or ThrowStatementSyntax))
-            WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
+        if (WorkerBodyTacifiable(method))
+            EmitWorkerBodyViaIr(method);
+        else
+        {
+            if (method.ExpressionBody != null)
+                GenerateReturn(SyntaxFactory.ReturnStatement(method.ExpressionBody.Expression));
+            else if (method.Body != null)
+                GenerateBlock(method.Body);
+            if (method.ExpressionBody == null
+                && method.Body?.Statements.LastOrDefault() is not (ReturnStatementSyntax or ThrowStatementSyntax))
+                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
+        }
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
@@ -777,6 +782,29 @@ class CppImplementationGenerator : CppCodeGenerator
         _workerType = null;
         _inFreeFunction = false;
         _asyncSelf = null;
+    }
+
+    // Whether a worker body routes through the per-body IR (docs/tac-ir.md).
+    // A block body only for now (an expression-bodied worker keeps the base
+    // return path), and no stackalloc local - the decl emitter's residue.
+    private bool WorkerBodyTacifiable(MethodDeclarationSyntax method)
+        => method.Body != null
+        && !method.Body.DescendantNodes().OfType<StackAllocArrayCreationExpressionSyntax>().Any();
+
+    // Builds a worker body through the per-body IR: like the sync path (one
+    // group, no framing, the body's awaits stay inline via TranslateAwait), but
+    // its terminators pack the worker result (RenderTerm's _workerType branch),
+    // and the fall-off close is the worker's `_ASYNC_RES(0, Complete)`.
+    private void EmitWorkerBodyViaIr(MethodDeclarationSyntax method)
+    {
+        _localStates = new(SymbolEqualityComparer.Default);
+        _tempSlot.Clear();
+        _recording = true;
+        BuildStates(method);
+        _recording = false;
+        _stateSink = null;
+        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        PrintChain(0, stop: -1);
     }
 
     // A worker-body await: call + yield-if-suspended as a statement expression.
@@ -1368,8 +1396,14 @@ class CppImplementationGenerator : CppCodeGenerator
             case DrComplete c when _syncBody:
                 RenderLine(c.Value.Count == 0 ? new object[] { "return;" } : P("return ", c.Value, ";").ToArray(), src);
                 break;
+            case DrComplete c when _workerType != null:
+                RenderLine(P("return _ASYNC_RES(", c.Value, ", AsyncResult::Complete);").ToArray(), src);
+                break;
             case DrComplete c:
                 RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
+                break;
+            case DrThrow t when _workerType != null:
+                RenderLine(P("return _ASYNC_RES(", t.Value, $", (AsyncResult)::kernel::ExceptionType({t.Type}));").ToArray(), src);
                 break;
             case DrThrow t:
                 RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({t.Type}));").ToArray(), src);
@@ -1890,8 +1924,10 @@ class CppImplementationGenerator : CppCodeGenerator
         // state. In a bare-Task method a `return <task>` is a return-await (a
         // suspend point), so a statement wrapping one must be state-lowered, not
         // emitted whole - otherwise the nested return reaches the plain generator
-        // and mis-calls the child with the wrong ABI.
-        if (!StatementContainsAwait(stmt) && !(_bareTaskMethod && ContainsReturnStatement(stmt)))
+        // and mis-calls the child with the wrong ABI. A worker runs linearly on
+        // its own stack, so its awaits are inline expressions (TranslateAwait),
+        // never state cuts - the whole body takes the await-free path.
+        if ((_workerType != null || !StatementContainsAwait(stmt)) && !(_bareTaskMethod && ContainsReturnStatement(stmt)))
         {
             // Straight-line statements are typed/parts instructions (docs/
             // tac-ir.md M3): a statement-position return closes the state as
@@ -1938,6 +1974,11 @@ class CppImplementationGenerator : CppCodeGenerator
                         // emitter's shape, no frame completion (RenderTerm folds it)
                         CloseTerm(r.Expression == null ? new DrComplete(P())
                             : new DrComplete(P(new ExprPart(r.Expression, PartMode.Root))), src: r);
+                    else if (_workerType != null)
+                        // a worker packs its result folded (the base worker emitter
+                        // uses the whole expression, so its await stays inline)
+                        CloseTerm(r.Expression == null ? new DrComplete(P("0"))
+                            : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Plain), ")")), src: r);
                     else
                         CloseTerm(r.Expression == null ? new DrComplete(P("0"))
                             : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Root), ")")), src: r);
