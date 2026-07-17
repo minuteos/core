@@ -21,7 +21,7 @@ under QEMU/Renode).
 | `src/` | .NET tooling: the transpiler (`MinuteOS.Transpiler{,.Cli}` → `minute-cs`) and the build-driver/debug stack (`MinuteOS.Build{,.Abstractions}`, `MinuteOS.Cli` → `mn`, `MinuteOS.Debug`) |
 | `tests/` | test suites for the tooling |
 | `tools/hwgen/` | CMSIS-header → C# register-block generator |
-| `docs/` | design contracts: `design.md`, `dialect.md`, `emit-policy.md`, `async-lowering/`, `abi-review.md`, `build.md`, `components.md`, `memory.md`; `driver/` holds the build-driver design records |
+| `docs/` | design contracts: `design.md`, `dialect.md`, `emit-policy.md`, `async-lowering/`, `abi-review.md`, `build.md`, `components.md`, `memory.md`, `tac-ir.md`, `workers.md`; `driver/` holds the build-driver design records |
 | `eng/` | repo engineering: `check-boot.sh` (the verification gate), `size-compare.sh`, emulator harness files |
 
 ## Building & verifying

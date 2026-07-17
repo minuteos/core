@@ -89,13 +89,41 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // the unbraced if body is braced around temp + assignment
-        Assert.Matches(@"if \(a > b\)\s*\{", cpp);
-        Assert.Matches(@"auto&& __t0 = a \* b;", cpp);
+        // the unbraced if body is braced around temp + assignment (the condition
+        // TAC's first, so it takes __t0; #line directives sit between)
+        Assert.Contains("auto&& __t0 = a > b;", cpp);
+        Assert.Matches(@"if \(__t0\)\s*\{", cpp);
+        Assert.Matches(@"auto&& __t1 = a \* b;", cpp);
         // inside the switch section: folded, no temp declaration to cross
         var switchPart = cpp[cpp.IndexOf("switch (a)")..];
         Assert.DoesNotContain("auto&&", switchPart);
         Assert.Contains("x = a * b;", switchPart);
+    }
+
+    [Fact]
+    public void Transpile_Tac_CompoundAssignAndNestedCalls_Split()
+    {
+        // M1 coverage (docs/tac-ir.md): a compound-assignment RHS splits, and an
+        // operand-position call into transpiled source hoists into its own temp -
+        // every call is a distinct instruction for flow analysis.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                uint n;
+                static uint F(uint v) { return v + 1; }
+                public void M(uint a)
+                {
+                    n += F(a) * 2;
+                    n = F(F(a));
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // n += F(a) * 2  ->  t0 = F(a); t1 = t0 * 2; n += t1
+        Assert.Matches(@"auto&& __t\d+ = F\(a\);", cpp);
+        Assert.Matches(@"n \+= __t\d+;", cpp);
+        // n = F(F(a))  ->  the inner call is its own instruction
+        Assert.Matches(@"auto&& __t\d+ = F\(a\);[\s\S]*?n = F\(__t\d+\);", cpp);
     }
 
     [Fact]
@@ -637,7 +665,7 @@ public class TranspilerTests
         // The for-loop is lowered to a header/body/increment state machine, not a
         // C++ for-loop, with the counter initialized/tested/incremented in the frame.
         Assert.Contains("f.i = 0;", cpp);
-        Assert.Contains("if (f.i < 4) {", cpp);
+        Assert.Contains("= f.i < 4;", cpp);   // loop-header condition TAC'd in its own state
         Assert.Contains("f.i++;", cpp);
         // The original C++ for-loop is gone, replaced by state transitions.
         Assert.DoesNotContain("for (int", cpp);
@@ -795,7 +823,7 @@ public class TranspilerTests
         Assert.Contains("void Clamp(int x);", header);
         Assert.Contains("Box::Box()", cpp);
         Assert.Contains("_v = 0;", cpp);
-        Assert.Contains("if (x < 0)", cpp);
+        Assert.Contains("= x < 0;", cpp);   // condition TAC'd (docs/tac-ir.md)
         // Expression-bodied setter still inlines, with the assignment intact.
         Assert.Contains("void Set(int x) { _v = x; }", header);
     }
@@ -828,7 +856,7 @@ public class TranspilerTests
         Assert.Contains("friend bool operator<(Timeout a, Timeout b);", header);
         Assert.DoesNotContain("operator< {", header);
         Assert.Contains("bool operator<(Timeout a, Timeout b)", cpp);
-        Assert.Contains("auto&& __t0 = a.value < b.value;", cpp);
+        Assert.Matches(@"auto&& __t\d+ = a\.value < b\.value;", cpp);
         Assert.Contains("return __t0;", cpp);
     }
 
@@ -1202,8 +1230,11 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // A friend operator is a free function, so a bare static-member reference is
         // qualified with its type (member lookup does not apply there).
-        Assert.Contains("auto&& __t0 = kernel::Timeout::Raw(a) == kernel::Timeout::Raw(b);", cpp);
-        Assert.Contains("return __t0;", cpp);
+        // calls are instructions: each Raw() hoists, then the comparison combines
+        Assert.Contains("auto&& __t0 = kernel::Timeout::Raw(a);", cpp);
+        Assert.Contains("auto&& __t1 = kernel::Timeout::Raw(b);", cpp);
+        Assert.Contains("auto&& __t2 = __t0 == __t1;", cpp);
+        Assert.Contains("return __t2;", cpp);
     }
 
     [Fact]
@@ -1310,7 +1341,7 @@ public class TranspilerTests
         // Marked members carry the marker and live (with their full body) in the header.
         Assert.Contains("constexpr bool IsInfinite() { return value == 0; }", header);
         Assert.Contains("static constexpr unsigned Clamp(unsigned v)", header);
-        Assert.Contains("if (v > 100)", header);                 // statement body rendered in header
+        Assert.Contains("= v > 100;", header);                    // statement body rendered in header (condition TAC'd)
         Assert.Contains("__attribute__((always_inline, artificial)) inline unsigned Hot()", header);
         // The attribute marker is consumed, not emitted as C++.
         Assert.DoesNotContain("Constexpr", header);
@@ -1431,7 +1462,7 @@ public class TranspilerTests
         // internal members land in the public section
         Assert.Contains("static bool Write(const void* src, size_t len, uint8_t*& p, Pool* pool);", header);
         // T? = T*: null compare, -> access, pointer locals stay value-typed via var rules
-        Assert.Contains("if (pool == NULL)", cpp);
+        Assert.Contains("= pool == NULL;", cpp);   // condition TAC'd
         Assert.Contains("pool->end", cpp);
         Assert.Contains("auto h = Handle(pool, q);", cpp);           // value construction, no new
     }

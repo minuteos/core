@@ -2035,7 +2035,10 @@ class CppImplementationGenerator : CppCodeGenerator
         else
         {
             RecordRefs(cond, _curState);
-            CloseParts(CondTransParts(P(new ExprPart(cond, PartMode.Plain)), trueState, falseState));
+            // Root mode TACs the condition at render time - sound for loop
+            // conditions too, because in this lowering a loop condition lives in
+            // its own state and re-evaluates per iteration (docs/tac-ir.md).
+            CloseParts(CondTransParts(P("(", new ExprPart(cond, PartMode.Root), ")"), trueState, falseState));
         }
     }
 

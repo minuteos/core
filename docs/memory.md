@@ -1,6 +1,9 @@
 # Dynamic allocation — static ownership (design sketch)
 
-**Status: deferred pending transpiler stabilization.** This records the agreed
+**Status: substrate program started** — the analyses below consume the TAC IR
+(`tac-ir.md`), whose milestone 1 (calls-as-instructions, condition/compound
+coverage) has shipped; the ownership tiers land on its M3 typed IR.
+Previously: This records the agreed
 direction so the design survives until the transpiler work frees up; nothing
 here is implemented. Companion to `abi-review.md` (whose transpiler-managed
 frame pools this composes with).

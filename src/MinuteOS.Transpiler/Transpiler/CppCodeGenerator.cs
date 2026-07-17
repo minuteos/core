@@ -167,7 +167,15 @@ class CppCodeGenerator
                 break;
 
             case IfStatementSyntax ifStmt:
-                WriteLine($"if ({TranslateExpression(ifStmt.Condition)})");
+            {
+                // The condition of a reached `if` evaluates unconditionally - TAC
+                // it. An else-if recurses through GenerateEmbeddedStatement, which
+                // braces split statements, so its temps evaluate inside the else
+                // branch - the hoisting stays conditional-correct.
+                int nc = _tempN;
+                var cond = SplitExpr(ifStmt.Condition);
+                if (_tempN != nc) EmitLineDirective(ifStmt, force: true);
+                WriteLine($"if ({cond})");
                 GenerateEmbeddedStatement(ifStmt.Statement);
                 if (ifStmt.Else != null)
                 {
@@ -175,6 +183,7 @@ class CppCodeGenerator
                     GenerateEmbeddedStatement(ifStmt.Else.Statement);
                 }
                 break;
+            }
 
             case WhileStatementSyntax whileStmt:
                 NoteBackedge();
@@ -480,6 +489,12 @@ class CppCodeGenerator
                 _stmtSplit = e is InvocationExpressionSyntax;
                 var r0 = TranslateExpression(e);
                 _stmtSplit = save;
+                // An operand-position call hoists into its own temp, so every call
+                // is a distinct instruction (a potential ownership-transfer point -
+                // docs/tac-ir.md). Only a transpiled callee: a native-mapped one may
+                // be a macro whose argument/evaluation semantics hoisting changes.
+                if (operand && e is InvocationExpressionSyntax hi && IsHoistableCall(hi))
+                    return EmitTemp(e, r0);
                 return Wrap(e, r0, operand);
             }
         }
@@ -813,10 +828,11 @@ class CppCodeGenerator
     // else is a plain C++ assignment.
     protected virtual string TranslateAssignment(AssignmentExpressionSyntax assign)
     {
-        // Statement-level splitting applies to a simple-`=` RHS only, and is
-        // consumed here so nothing nested (LHS, register operands) splits: a register
-        // RMW is volatile and must stay a single folded MODMASK.
-        var split = _stmtSplit && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken);
+        // Statement-level splitting applies to the RHS of `=` and the arithmetic/
+        // bitwise compound assignments (`??=` short-circuits - its RHS must stay
+        // folded), and is consumed here so nothing nested (LHS, register operands)
+        // splits: a register RMW is volatile and must stay a single folded MODMASK.
+        var split = _stmtSplit && !assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken);
         _stmtSplit = false;
 
         // Register-field write (X.R.F = v): one MODMASK over the field's Pos/Msk.
@@ -1004,25 +1020,30 @@ class CppCodeGenerator
     /// <summary>Translates an invocation's arguments; an argument to a
     /// [CppType]-pinned parameter casts to the pinned type (the C# side
     /// carries pointers as nint in async signatures).</summary>
+    // A call whose evaluation the TAC lowering may hoist or whose arguments it may
+    // split: one into transpiled source. A native-mapped callee ([CppName],
+    // config-mapped, or from a reference assembly) may be a MACRO, which can
+    // stringize its argument or (ASSERT in release) not evaluate it at all -
+    // hoisting would change behavior.
+    protected bool IsHoistableCall(InvocationExpressionSyntax invocation)
+        => _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee0
+            && callee0.DeclaringSyntaxReferences.Length > 0
+            && MemberMarkers.CppName(callee0) == null
+            && MemberMarkers.CppName(callee0.ContainingType) == null
+            && MappedFunction(invocation) == null;
+
     protected IEnumerable<string> TranslateArguments(InvocationExpressionSyntax invocation)
     {
         // Captured eagerly: the Select is lazy and the ambient flag may have been
         // switched (e.g. around the callee render) by the time the args materialize.
         // Only a by-value argument may split - ref/out needs the original lvalue.
-        // Only calls into transpiled source split: a native-mapped callee ([CppName],
-        // config-mapped, or from a reference assembly) may be a MACRO, which can
-        // stringize its argument or (ASSERT in release) not evaluate it at all -
-        // hoisting the argument would change behavior.
-        var split = _stmtSplit
-            && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee0
-            && callee0.DeclaringSyntaxReferences.Length > 0
-            && MemberMarkers.CppName(callee0) == null
-            && MemberMarkers.CppName(callee0.ContainingType) == null
-            && MappedFunction(invocation) == null;
+        var split = _stmtSplit && IsHoistableCall(invocation);
         return invocation.ArgumentList.Arguments.Select((a, i) =>
         {
+            // operand position: a call argument that is itself a call hoists
+            // into its own instruction (calls are instructions - docs/tac-ir.md)
             var text = split && a.RefKindKeyword.IsKind(SyntaxKind.None)
-                ? SplitExpr(a.Expression) : TranslateExpression(a.Expression);
+                ? SplitOperand(a.Expression) : TranslateExpression(a.Expression);
             if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
                 && i < callee.Parameters.Length
                 && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
