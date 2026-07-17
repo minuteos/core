@@ -50,6 +50,25 @@ class CppHeaderGenerator
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
     private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
+    private readonly List<(MethodDeclarationSyntax m, SemanticModel model)> _externC = new();
+
+    // [ExternC] is the linker-facing surface: a plain static, non-async,
+    // non-generic method with an out-of-line body - anything else has no single
+    // flat C symbol to pin.
+    private void ValidateExternC(MethodDeclarationSyntax method)
+    {
+        string? why =
+            !HasModifier(method, SyntaxKind.StaticKeyword) ? "must be static"
+            : method.Body == null ? "requires a statement body"
+            : AsyncClassifier.IsAsync(method, _model) ? "cannot be async"
+            : method.TypeParameterList != null || _inGenericType ? "cannot be generic"
+            : MemberMarkers.ForcesHeaderBody(method, _model) || MemberMarkers.IsDeferInline(method, _model)
+                ? "cannot be [Inline]/[Constexpr]/[DeferInline]"
+            : null;
+        if (why != null)
+            throw new TranspileException(
+                $"[ExternC] {method.Identifier.Text} {why} at {method.GetLocation().GetLineSpan()}");
+    }
 
     // Set when a [Packed] split was emitted: the header carries the two-word
     // register-return helpers (self-contained, ODR-guarded across headers).
@@ -376,6 +395,18 @@ class CppHeaderGenerator
         }
 
         WriteLine("};");
+
+        if (_externC.Count > 0)
+        {
+            _body.AppendLine();
+            foreach (var (m, model) in _externC)
+            {
+                UseModel(model);
+                WriteLine($"extern \"C\" {MapType(m.ReturnType)} {m.Identifier.Text}({GenerateParameterList(m.ParameterList)});");
+            }
+            UseModel(_fileModel);
+            _externC.Clear();
+        }
 
         foreach (var (decl, model) in memberSets) { UseModel(model); EmitTypeMacros(decl); }
         UseModel(_fileModel);
@@ -849,6 +880,15 @@ class CppHeaderGenerator
         if (AsyncClassifier.IsIntrinsicDefinition(method, _model, _options)
             || MemberMarkers.IsNativeStub(method, _model))
             return;
+
+        // [ExternC] leaves the class: declared after it at namespace scope
+        // (extern "C" is illegal on a member), defined free in the .cpp.
+        if (MemberMarkers.IsExternC(method, _model))
+        {
+            ValidateExternC(method);
+            _externC.Add((method, _model));
+            return;
+        }
 
         // [Operator("op")] escape hatch: emit the static method as a friend operator.
         if (MemberMarkers.OperatorToken(method, _model) is string op)

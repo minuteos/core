@@ -31,6 +31,17 @@ static class MemberMarkers
         && (HasAttribute(method, model, "MinuteOS.Attributes.ConstAttribute")
             || method.Modifiers.Any(m => m.IsKind(SyntaxKind.ReadOnlyKeyword)));
 
+    /// <summary>[ExternC]: a static method emitted as a free extern "C" function
+    /// named by the C# identifier verbatim (the linker-facing libc/EABI surface).</summary>
+    public static bool IsExternC(MemberDeclarationSyntax member, SemanticModel model)
+        => HasAttribute(member, model, "MinuteOS.Attributes.ExternCAttribute");
+
+    /// <summary>The flat C symbol an [ExternC] callee resolves to, or null.</summary>
+    public static string? ExternCName(ISymbol? symbol)
+        => symbol != null && symbol.GetAttributes().Any(a =>
+               a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ExternCAttribute")
+           ? symbol.Name : null;
+
     /// <summary>The exact C++ name from [CppName("...")] on a symbol, or null.</summary>
     public static string? CppName(ISymbol? symbol)
     {

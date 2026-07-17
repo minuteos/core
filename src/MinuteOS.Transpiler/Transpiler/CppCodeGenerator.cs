@@ -1109,6 +1109,8 @@ class CppCodeGenerator
         if (sym != null && _identifierOverrides.TryGetValue(sym, out var subst)) return subst;
         // [CppName] pins an exact native name (macro/typedef/global); no getter call.
         if (MemberMarkers.CppName(sym) is string cpp) return cpp;
+        // An [ExternC] reference is the flat C symbol - never type-qualified.
+        if (MemberMarkers.ExternCName(sym) is string flat) return flat;
         // A C# property maps to a C++ getter method, so a read is a call.
         var call = sym is IPropertySymbol ? "()" : "";
         // In a free friend operator, a bare static-member reference needs its type.
@@ -1264,6 +1266,10 @@ class CppCodeGenerator
             var accessOp = IsPointerReceiver(access.Expression) ? "->" : ".";
             return $"{recv}{accessOp}{cpp}";
         }
+
+        // An [ExternC] callee is the flat C symbol - the class qualifier dropped.
+        if (MemberMarkers.ExternCName(symbol) is string flat)
+            return flat;
 
         // Register-field read (E.F on a [RegisterFields] view): masked extract.
         // Fully parenthesized - `>>` binds looser than arithmetic around it.

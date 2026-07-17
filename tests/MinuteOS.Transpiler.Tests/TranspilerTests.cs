@@ -1364,6 +1364,53 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ExternC_EmitsFlatSymbolWithBuiltinGuard()
+    {
+        var result = _transpiler.Transpile("""
+            public static unsafe class Libc
+            {
+                [ExternC] public static void* memset(void* d, int c, [CppType("size_t")] uint n)
+                {
+                    byte* p = (byte*)d;
+                    while (n-- != 0) { *p++ = (byte)c; }
+                    return d;
+                }
+                [ExternC] public static void __aeabi_memclr(void* d, [CppType("size_t")] uint n)
+                {
+                    memset(d, 0, n);
+                }
+            }
+            """, "Libc.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // Declared free at namespace scope, not as a member; defined with the C#
+        // identifier as the flat C symbol, builtin recognition disabled (the
+        // definition may BE the builtin the optimizer would call from inside it).
+        Assert.Contains("extern \"C\" void* memset(void* d, int c, size_t n);", header);
+        Assert.DoesNotContain("static void* memset", header);
+        Assert.Contains("#define __minute_externc extern \"C\" __attribute__((no_builtin))", cpp);
+        Assert.Contains("__minute_externc void* memset(void* d, int c, size_t n)", cpp);
+        Assert.Contains("__minute_externc void __aeabi_memclr(void* d, size_t n)", cpp);
+        // A C# call to an [ExternC] method drops the class qualifier (the
+        // [CppType] pin casts the argument).
+        Assert.Contains("memset(d, 0, (size_t)(n));", cpp);
+        Assert.DoesNotContain("Libc::", cpp);
+    }
+
+    [Fact]
+    public void Transpile_ExternC_InstanceMethod_Throws()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class Bad
+            {
+                [ExternC] public void puts() { }
+            }
+            """, "Bad.cs"));
+        Assert.Contains("must be static", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_FriendAttribute_EmitsFriendDeclaration()
     {
         var result = _transpiler.Transpile("""
@@ -3296,9 +3343,10 @@ public class TranspilerTests
         // attribute - loop backedges must not depend on the optimizer
         Assert.Matches(@"\{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \}", cpp);
         Assert.DoesNotMatch(@"(?<!musttail\]\]) return s\d+\(__base, __in\);", cpp);
-        // pre-musttail toolchains warn on the attribute; the preamble silences them
+        // pre-musttail toolchains warn on the attribute; the preamble silences them.
+        // The clang-only pragma is guarded so gcc does not warn on it (-Wunknown-pragmas).
         Assert.Contains("#pragma GCC diagnostic ignored \"-Wattributes\"", cpp);
-        Assert.Contains("#pragma clang diagnostic ignored \"-Wunknown-attributes\"", cpp);
+        Assert.Contains("#if defined(__clang__)\n#pragma clang diagnostic ignored \"-Wunknown-attributes\"\n#endif", cpp);
     }
 
     [Fact]
