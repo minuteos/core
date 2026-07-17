@@ -71,6 +71,9 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly Dictionary<int, (int Header, int Inc, bool HasCond)> _forOf = new();   // init block -> for shape
     private readonly Dictionary<int, (int Footer, int After, bool Rewrite)> _doOf = new();  // body block -> do shape
     private readonly Dictionary<int, string> _foreachOf = new();   // header block -> iteration variable name
+    private readonly Dictionary<ISymbol, int> _labelBlocks = new(SymbolEqualityComparer.Default);   // label symbol -> its block
+    private readonly Dictionary<int, string> _labelOf = new();     // label block -> printed label name
+    private readonly HashSet<int> _printedBlocks = new();          // emission: blocks already printed by a chain
     private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
@@ -557,7 +560,19 @@ class CppImplementationGenerator : CppCodeGenerator
             if (states[i].Count == 0)
                 WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
             else
+            {
                 PrintChain(i, stop: -1);
+                // a label block whose fallthrough entry is dead (label after a
+                // return) is reached only by gotos - print it, labeled, after
+                // the main chain; its own chain may unlock further ones
+                for (int b = 0; b < states.Count; b++)
+                    if (_group[b] == _group[i] && _labelOf.ContainsKey(b) && !_printedBlocks.Contains(b))
+                    {
+                        WriteLine($"{_labelOf[b]}:;");
+                        PrintChain(b, stop: -1);
+                        b = -1;   // chains can print later-id labels; rescan
+                    }
+            }
             _indent--;
             WriteLine("}");
             _sb.AppendLine();
@@ -1024,6 +1039,9 @@ class CppImplementationGenerator : CppCodeGenerator
         _forOf.Clear();
         _doOf.Clear();
         _foreachOf.Clear();
+        _labelBlocks.Clear();
+        _labelOf.Clear();
+        _printedBlocks.Clear();
         _blockLoops.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
@@ -1089,6 +1107,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 switch (i.Term)
                 {
                     case DrJump j: _succ[s].Add(j.Target); break;
+                    case DrGoto g: _succ[s].Add(g.Target); break;
                     case DrBranch b: _succ[s].Add(b.True); _succ[s].Add(b.False); break;
                     case DrSuspend sp: _succ[s].Add(sp.Resume); break;
                 }
@@ -1130,6 +1149,15 @@ class CppImplementationGenerator : CppCodeGenerator
             if (stmt.DescendantNodesAndSelf().OfType<BreakStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().brk);
             if (stmt.DescendantNodesAndSelf().OfType<ContinueStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().cont);
         }
+        // A goto rendered inside this statement can target an OUTER label - one
+        // lowered (or about to be) to a label block; the edge rides here. A
+        // label declared within the statement itself is internal text.
+        foreach (var g in stmt.DescendantNodesAndSelf().OfType<GotoStatementSyntax>())
+            if (g.IsKind(SyntaxKind.GotoStatement)
+                && _model.GetSymbolInfo(g.Expression!).Symbol is ILabelSymbol ls
+                && !(ls.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl
+                     && decl.Span.Start >= stmt.Span.Start && decl.Span.End <= stmt.Span.End))
+                edges.Add(LabelBlock(ls, g));
         if (stmt.DescendantNodesAndSelf().Any(n => n is WhileStatementSyntax or DoStatementSyntax
                 or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
             NoteBackedge();
@@ -1434,8 +1462,15 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         for (;;)
         {
+            _printedBlocks.Add(s);
             foreach (var instr in _stateBodies[s])
             {
+                if (instr.Term is DrGoto gt)
+                {
+                    if (instr.Src != null) EmitLineDirective(instr.Src);
+                    WriteLine($"goto {_labelOf[gt.Target]};");
+                    continue;   // anything after is source-level dead code
+                }
                 if (instr.Term is DrBranch w && _whileOf.TryGetValue(s, out var rewrite))
                 {
                     PrintFoldedWhile(instr, w, header: s, rewrite);
@@ -1467,6 +1502,8 @@ class CppImplementationGenerator : CppCodeGenerator
                     if (j.Target == stop) return;
                     if (_forOf.TryGetValue(j.Target, out var ff)) { s = PrintFoldedFor(j.Target, ff); goto next; }
                     if (_doOf.TryGetValue(j.Target, out var dd)) { s = PrintFoldedDo(j.Target, dd); goto next; }
+                    // the unique fallthrough entry of a label block prints the label
+                    if (_labelOf.TryGetValue(j.Target, out var ln)) WriteLine($"{ln}:;");
                     s = j.Target;
                     goto next;
                 }
@@ -1766,6 +1803,12 @@ class CppImplementationGenerator : CppCodeGenerator
                 case ForEachStatementSyntax fe when !_jumpScope:
                     EmitInlineForeach(fe);
                     return;
+                case LabeledStatementSyntax lab:
+                    EmitInlineLabel(lab);
+                    return;
+                case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoStatement):
+                    EmitInlineGoto(g);
+                    return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
                     EmitParts(P(new ExprPart(es.Expression, PartMode.Stmt), ";"), src: es);
@@ -2054,6 +2097,47 @@ class CppImplementationGenerator : CppCodeGenerator
         if (!_closed) Goto(header);
 
         SwitchTo(after);
+    }
+
+    // The block a label symbol lowers to, created on first sight (a forward
+    // goto precedes its label). The block joins the group of whoever names it
+    // first; when label and goto end up in different groups the construct
+    // crosses a suspension point - two C++ functions - and fails loud (the
+    // deferred render used to emit that goto silently broken).
+    private int LabelBlock(ISymbol label, SyntaxNode at)
+    {
+        if (!_labelBlocks.TryGetValue(label, out var block))
+        {
+            block = NewBlock();
+            _labelBlocks[label] = block;
+            _labelOf[block] = label.Name;
+        }
+        if (_group[block] != _group[_curState])
+            throw new TranspileException(
+                $"goto/label '{label.Name}' crosses a suspension point at {at.GetLocation().GetLineSpan()} - "
+                + "a label and its gotos must sit between the same awaits");
+        return block;
+    }
+
+    // A labeled statement at block scope: the label becomes a block entry - a
+    // real CFG node, so goto flow is analyzable and the state-scope backedge
+    // conservatism drops - printed as `name:;` at its source position.
+    private void EmitInlineLabel(LabeledStatementSyntax lab)
+    {
+        var sym = _model.GetDeclaredSymbol(lab)
+            ?? throw new TranspileException($"could not resolve label at {lab.GetLocation().GetLineSpan()}");
+        int block = LabelBlock(sym, lab);
+        if (!_closed) Goto(block);   // the unique fallthrough entry (prints the label)
+        SwitchTo(block);
+        EmitStatement(lab.Statement);
+    }
+
+    // A plain goto at block scope: a typed jump printed as `goto label;`.
+    private void EmitInlineGoto(GotoStatementSyntax g)
+    {
+        var sym = _model.GetSymbolInfo(g.Expression!).Symbol as ILabelSymbol
+            ?? throw new TranspileException($"could not resolve goto target at {g.GetLocation().GetLineSpan()}");
+        CloseTerm(new DrGoto(LabelBlock(sym, g)), src: g);
     }
 
     // An arm's own block dissolves into its block state - the printer braces the
