@@ -26,14 +26,19 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Async CFG lowering state (see BuildStates).
     private bool _closed;                   // current state ended in a return/transition
-    // A state-body instruction: either a rendered line (Text) or a deferred await-free
-    // statement (Stmt) that the backend renders after analysis. A text instruction's
-    // refs are parsed out of the rendered text itself (see Ref/ScanRefs); a deferred
-    // statement's refs come from a syntax walk (WalkRefs) - rendering happens once,
-    // at emission, when the slot coloring is final. Loop carries the enclosing lowered
-    // loop's transition targets for break/continue rendered inside the statement.
+    // A state-body instruction: a rendered line (Text), a deferred await-free
+    // statement (Stmt) the backend renders after analysis, a deferred parts line
+    // (Line), or a typed terminator (Term - docs/tac-ir.md M3). A text
+    // instruction's refs are parsed out of the rendered text itself (see
+    // Ref/ScanRefs); a deferred statement's refs come from a syntax walk
+    // (WalkRefs); a parts/terminator instruction's from its parts - rendering
+    // happens once, at emission, when the slot coloring is final. Loop carries
+    // the enclosing lowered loop's transition targets for break/continue
+    // rendered inside the statement. Edges carries transition targets embedded
+    // in the instruction (break/continue jumps, await linkage) - the state CFG
+    // derives from Edges plus the terminators (DeriveCfg), nowhere else.
     private readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null,
-        (int brk, int cont)? Loop = null, object[]? Line = null);
+        (int brk, int cont)? Loop = null, object[]? Line = null, DrTerm? Term = null, int[]? Edges = null);
 
     // A deferred-line part: a raw frame-slot access (rendered as its colored slot) or
     // an expression rendered by the backend in the given mode. Strings pass verbatim.
@@ -62,10 +67,12 @@ class CppImplementationGenerator : CppCodeGenerator
     // ---- Structural liveness analysis (pass 2a) ----
     // The frame-slot analysis reads roles and control-flow directly from the state
     // walk instead of regex-scraping the emitted C++: as each state line is appended
-    // its framed reads/writes are captured onto the instruction, and every transition
-    // records a successor edge. `_recording` is on only during the analysis pass.
+    // its framed reads/writes are captured onto the instruction; the successor
+    // edges derive from the recorded instruction stream itself (DeriveCfg).
+    // `_recording` is on only during the analysis pass.
     private bool _recording;
-    private List<HashSet<int>> _succ = new();                            // per state: successor edges
+    private List<HashSet<int>> _succ = new();                            // per state: successor edges (derived)
+    private readonly HashSet<int> _resumeStates = new();                 // states entered by a suspension resume (their __in is a result)
     private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
     private string? _frameType;         // the active framed-async frame struct (pool + linkage sites)
 
@@ -460,6 +467,7 @@ class CppImplementationGenerator : CppCodeGenerator
         BuildStates(method);
         _recording = false;
         _stateSink = null;
+        DeriveCfg();
 
         // The framing decision falls out of the walk: a local referenced in >= 2
         // states cannot live in a single case scope; a used parameter is always framed
@@ -535,6 +543,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 foreach (var instr in states[i])
                     if (instr.Stmt != null) RenderDeferred(instr);
                     else if (instr.Line != null) RenderLine(instr.Line);
+                    else if (instr.Term != null) RenderTerm(instr.Term);
                     else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
@@ -897,7 +906,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (Environment.GetEnvironmentVariable("DUMP_COLOR") != null)
         {
             for (int s = 0; s < n; s++)
-                Console.Error.WriteLine($"s{s}: succ=[{string.Join(",", succ[s])}] gen=[{string.Join(",", gen[s])}] kill=[{string.Join(",", kill[s])}] liveIn=[{string.Join(",", liveIn[s])}] liveOut=[{string.Join(",", liveOut[s])}]");
+                Console.Error.WriteLine($"s{s}{(_resumeStates.Contains(s) ? "(resume)" : "")}: succ=[{string.Join(",", succ[s])}] gen=[{string.Join(",", gen[s])}] kill=[{string.Join(",", kill[s])}] liveIn=[{string.Join(",", liveIn[s])}] liveOut=[{string.Join(",", liveOut[s])}]");
         }
 
         // Interference from per-instruction defs and uses (replacing the M1 line-
@@ -994,8 +1003,8 @@ class CppImplementationGenerator : CppCodeGenerator
     private void BuildStates(MethodDeclarationSyntax method)
     {
         _stateBodies = new();
-        _succ = new();
         _backedgeStates.Clear();
+        _resumeStates.Clear();
         BeginBody(method.Body);   // per pass, so 2a and 2b emit identical temp names
         _condDepth = 0;
         _loops.Clear();
@@ -1013,7 +1022,7 @@ class CppImplementationGenerator : CppCodeGenerator
             EmitStatement(SyntaxFactoryReturn(method.ExpressionBody.Expression));
 
         if (!_closed)
-            Close(Complete("0"));
+            CloseTerm(new DrComplete(P("0")));
     }
 
     // Expression-bodied async: handle its single expression as a return.
@@ -1028,8 +1037,28 @@ class CppImplementationGenerator : CppCodeGenerator
     private int NewState()
     {
         _stateBodies.Add(new List<Instr>());
-        _succ.Add(new());
         return _stateBodies.Count - 1;
+    }
+
+    // The state CFG, derived from the recorded instruction stream: terminator
+    // targets plus per-instruction embedded edges (break/continue jumps, await
+    // linkage). Derivation - instead of recording at build sites - attaches
+    // every edge to the instruction that carries it, so an edge can never land
+    // on the wrong state (decomposition moves branches across states).
+    private void DeriveCfg()
+    {
+        _succ = _stateBodies.Select(_ => new HashSet<int>()).ToList();
+        for (int s = 0; s < _stateBodies.Count; s++)
+            foreach (var i in _stateBodies[s])
+            {
+                if (i.Edges != null) _succ[s].UnionWith(i.Edges);
+                switch (i.Term)
+                {
+                    case DrJump j: _succ[s].Add(j.Target); break;
+                    case DrBranch b: _succ[s].Add(b.True); _succ[s].Add(b.False); break;
+                    case DrSuspend sp: _succ[s].Add(sp.Resume); break;
+                }
+            }
     }
 
     private void SwitchTo(int state)
@@ -1052,17 +1081,19 @@ class CppImplementationGenerator : CppCodeGenerator
     // loop or jump (mirroring the base generator's NoteBackedge sites).
     private void DeferStatement(StatementSyntax stmt)
     {
+        var edges = new HashSet<int>();
         foreach (var j in stmt.DescendantNodesAndSelf().OfType<StatementSyntax>())
         {
             if (_loops.Count == 0) break;
-            if (j is BreakStatementSyntax && BindsToLoweredLoop(j)) RecordEdge(_loops.Peek().brk);
-            else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j)) RecordEdge(_loops.Peek().cont);
+            if (j is BreakStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().brk);
+            else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().cont);
         }
         if (stmt.DescendantNodesAndSelf().Any(n => n is WhileStatementSyntax or DoStatementSyntax
                 or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
             NoteBackedge();
         RecordRefs(stmt, _curState);   // per-local state counts for the framing decision
-        _stateSink!.Add(new Instr(null, WalkRefs(stmt), stmt, _loops.Count > 0 ? _loops.Peek() : null));
+        _stateSink!.Add(new Instr(null, WalkRefs(stmt), stmt, _loops.Count > 0 ? _loops.Peek() : null,
+            Edges: edges.Count > 0 ? edges.ToArray() : null));
     }
 
     // The framed refs a statement will render, derived from its syntax. The write
@@ -1120,13 +1151,6 @@ class CppImplementationGenerator : CppCodeGenerator
         return false;
     }
 
-    // A structural successor edge: recorded when a transition to `target` is built,
-    // so the CFG comes from the walk, not from scraping `__state = N` out of text.
-    private void RecordEdge(int target)
-    {
-        if (_recording) _succ[_curState].Add(target);
-    }
-
     private const char RefOpen = '\x01', RefClose = '\x02';
 
     // Renders a framed-slot access. At emission (recording off) it is the plain
@@ -1182,19 +1206,52 @@ class CppImplementationGenerator : CppCodeGenerator
         return l;
     }
 
-    // The conditional transition around a deferred condition (records its edges
-    // and carries musttail - see CondTrans).
-    private List<object> CondTransParts(List<object> cond, int t, int f)
-    {
-        RecordEdge(t); RecordEdge(f);
-        return P("if (", cond, $") {{ {_options.Backend.MustTail} return s{t}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{f}(__base, __in); }}");
-    }
-
-    // Appends a deferred line (rendered at emission, post-coloring).
-    private void EmitParts(List<object> parts)
-        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray()));
+    // Appends a deferred line (rendered at emission, post-coloring). Edges
+    // carries transition targets embedded in the line (await call linkage).
+    private void EmitParts(List<object> parts, int[]? edges = null)
+        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray(), Edges: edges));
 
     private void CloseParts(List<object> parts) { EmitParts(parts); _closed = true; }
+
+    // Closes the state with a typed terminator (docs/tac-ir.md M3); its operand
+    // parts carry the refs, its targets feed the derived CFG.
+    private void CloseTerm(DrTerm term)
+    {
+        var parts = term switch
+        {
+            DrBranch b => b.Cond,
+            DrComplete c => c.Value,
+            DrSuspend s => s.Wait,
+            _ => null,
+        };
+        _stateSink!.Add(new Instr(null, parts != null ? PartsRefs(parts) : Array.Empty<FrameRef>(), Term: term));
+        _closed = true;
+    }
+
+    // The terminator printer: transitions tail-call the target state function,
+    // forwarding `__in` (only a resume state ever reads it; forwarding keeps the
+    // signature uniform for free). Every transition carries the backend's
+    // musttail attribute: loop backedges between states must be tail calls at
+    // ANY optimization level (states share the _drState signature, so the
+    // attribute's constraints always hold).
+    private void RenderTerm(DrTerm term)
+    {
+        switch (term)
+        {
+            case DrJump j:
+                WriteLine(Trans(j.Target));
+                break;
+            case DrBranch b:
+                RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray());
+                break;
+            case DrComplete c:
+                RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray());
+                break;
+            case DrSuspend s:
+                RenderLine(P($"return _drSuspend({ContRef(s.Resume)}, __base, ", s.Wait, ");").ToArray());
+                break;
+        }
+    }
 
     // Renders a deferred line: expression parts may first flush TAC temp lines of
     // their own, then the composed line is written.
@@ -1257,7 +1314,6 @@ class CppImplementationGenerator : CppCodeGenerator
     private void ValidateRefs()
     {
         var framed = new HashSet<string>(_frameLocals.Select(Slot));
-        var succSnap = _succ.Select(x => new HashSet<int>(x)).ToList();
         var backSnap = new HashSet<int>(_backedgeStates);
         var prevTemp = _tempN;
         _recording = true;
@@ -1290,7 +1346,6 @@ class CppImplementationGenerator : CppCodeGenerator
             }
         _recording = false;
         _tempN = prevTemp;
-        _succ = succSnap;
         _backedgeStates.Clear();
         _backedgeStates.UnionWith(backSnap);
         ResetLineDirective();
@@ -1350,36 +1405,20 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_stateSink != null) _backedgeStates.Add(_curState);
     }
 
-    private void Emit(string line) => SinkAdd(line);
-    private void Close(string line) { SinkAdd(line); _closed = true; }
+    // Emits a rendered text line (its edges, if any, embedded transitions).
+    private void Emit(string line, int[]? edges = null)
+        => _stateSink!.Add(new Instr(line, ScanRefs(line), Edges: edges));
 
-    // Transitions tail-call the target state function, forwarding `__in` (only a
-    // resume state ever reads it; forwarding keeps the signature uniform for free).
-    // Every transition carries the backend's musttail attribute: loop backedges
-    // between states must be tail calls at ANY optimization level, not just when
-    // the optimizer feels like it (states share the _drState signature, so the
-    // attribute's constraints always hold).
-    // The helpers record the structural edges themselves, in the state that emits
-    // the branch - decomposition can carry a condition across many states, so a
-    // caller-side RecordEdge before decomposing would land on the wrong state and
-    // sever the liveness paths the slot coloring depends on.
+    // The rendered transition string (see RenderTerm for the musttail rationale);
+    // used by the terminator printer and by break/continue jumps embedded inside
+    // deferred statement renders.
     private string Trans(int t)
         => $"{_options.Backend.MustTail} return s{t}(__base, __in);";
-    private string CondTrans(string cond, int t, int f)
-    {
-        RecordEdge(t); RecordEdge(f);
-        return $"if ({cond}) {{ {_options.Backend.MustTail} return s{t}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{f}(__base, __in); }}";
-    }
     private string ContRef(int t)
         => $"&s{t}";
 
-    // An unconditional transition to `target`: records the structural successor edge
-    // and closes the state with the mode-appropriate transition.
-    private void Goto(int target)
-    {
-        RecordEdge(target);
-        Close(Trans(target));
-    }
+    // An unconditional transition to `target`.
+    private void Goto(int target) => CloseTerm(new DrJump(target));
 
     private void EmitStmts(IEnumerable<StatementSyntax> stmts)
     {
@@ -1449,7 +1488,7 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 var v = bi.ArgumentList.Arguments[0].Expression;
                 RecordRefs(v, _curState);
-                CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", new ExprPart(v, PartMode.Plain), "));"));
+                CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(v, PartMode.Plain), ")")));
                 return;
             }
             EmitAwaitInvocation(bi, AwaitKind.Return, lhs: null, declLocal: null);
@@ -1457,7 +1496,7 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         if (_bareTaskMethod && _model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
         {
-            Close(Complete("0"));
+            CloseTerm(new DrComplete(P("0")));
             return;
         }
         // Any other expression here is a task value, not a result value - completing
@@ -1469,11 +1508,11 @@ class CppImplementationGenerator : CppCodeGenerator
         if (ExprContainsAwait(expr))
         {
             var v = DecomposeTop(expr);
-            CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", v, "));"));
+            CloseTerm(new DrComplete(P("(intptr_t)(", v, ")")));
             return;
         }
         RecordRefs(expr, _curState);
-        CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", new ExprPart(expr, PartMode.Plain), "));"));
+        CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(expr, PartMode.Plain), ")")));
     }
 
     private void EmitIf(IfStatementSyntax stmt)
@@ -1565,7 +1604,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (stmt.Condition != null)
             EmitConditionBranch(stmt.Condition, body, after);
         else
-        { RecordEdge(body); RecordEdge(after); Close(CondTrans("true", body, after)); }
+            CloseTerm(new DrBranch(P("true"), body, after));
 
         SwitchTo(body);
         _loops.Push((after, inc));
@@ -1626,13 +1665,14 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             EmitIntrinsicSuspend(inv, suspendKind);
             if (kind == AwaitKind.Return)
-                Close(Complete("0"));
+                CloseTerm(new DrComplete(P("0")));
             return;
         }
 
         bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
         bool transpiled = !asyncOnce && IsTranspiledCallee(inv);
         int resume = NewState(), cont = NewState();
+        _resumeStates.Add(resume);
 
         // Per-local state counts: a transpiled/async_once child evaluates its
         // arguments once (first-call state only), the result arrives in our waitResult
@@ -1674,29 +1714,30 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // The result-consumption tail every await shape shares: complete with the
     // value, branch on it, or store it and continue. `brace` closes the __r
-    // block on the inline path.
+    // block on the inline path (after a terminator: both terminator paths
+    // return, so the trailing brace just closes the scope).
     private void EmitAwaitResult(string value, AwaitKind kind, List<object>? store, (int T, int F)? branch, int cont, bool brace)
     {
-        var close = brace ? " }" : "";
-        if (kind == AwaitKind.Return) { Close(Complete(value) + close); return; }
-        if (kind == AwaitKind.Branch) { RecordEdge(branch!.Value.T); RecordEdge(branch.Value.F); Close(CondTrans(value, branch.Value.T, branch.Value.F) + close); return; }
+        if (kind == AwaitKind.Return) { CloseTerm(new DrComplete(P(value))); if (brace) Emit("}"); return; }
+        if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(value), branch!.Value.T, branch.Value.F)); if (brace) Emit("}"); return; }
         if (store != null)
-            EmitParts(P(store, $" {value};{close}"));
+            EmitParts(P(store, $" {value};{(brace ? " }" : "")}"));
         else if (brace) Emit("}");
-        RecordEdge(cont);
         Goto(cont);
     }
 
     // The awaited call line: callee and arguments stay deferred syntax, rendered by
     // the backend (their refs, receiver included, ride on this instruction).
-    // linkageArgs carries the call linkage (`&sN, __base`) for a transpiled callee,
-    // or is empty for a frameless intrinsic (async_once) call.
-    private void EmitAwaitCall(InvocationExpressionSyntax inv, string linkageArgs)
+    // linkageArgs carries the call linkage (`&sN, __base`) for a transpiled callee -
+    // resumeEdge is the state that linkage targets - or is empty for a frameless
+    // intrinsic (async_once) call.
+    private void EmitAwaitCall(InvocationExpressionSyntax inv, string linkageArgs, int? resumeEdge = null)
         => EmitParts(linkageArgs.Length > 0
             ? P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
                 $"({linkageArgs}", new ExprPart(inv, PartMode.AwaitArgs), ") };")
             : P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
-                "(", new ExprPart(inv, PartMode.CallArgs), ") };"));
+                "(", new ExprPart(inv, PartMode.CallArgs), ") };"),
+            resumeEdge is int r ? new[] { r } : null);
 
     // Await of a transpiled child: our resume state and frame ride the call as its
     // linkage (a return address), so the child - never re-called, args evaluated
@@ -1709,8 +1750,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         bool canThrow = ThrowAnalysis?.CanThrow(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol) ?? true;
         var suspend = childSelfRegisters ? "__r.p" : $"_drSuspend({ContRef(resume)}, __base, __r.p)";
-        RecordEdge(resume);
-        EmitAwaitCall(inv, $"{ContRef(resume)}, __base");
+        EmitAwaitCall(inv, $"{ContRef(resume)}, __base", resume);
         if (canThrow) Emit($"if (__r.u.IsException()) {Propagate("__r.p")}");
         Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return {suspend}; }}");
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
@@ -1740,9 +1780,9 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         bool direct = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
-        RecordEdge(resume);
-        EmitAwaitCall(inv, direct ? "" : $"{ContRef(resume)}, __base");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return _drSuspend({ContRef(resume)}, __base, __r.p); }}");
+        EmitAwaitCall(inv, direct ? "" : $"{ContRef(resume)}, __base", direct ? null : resume);
+        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return _drSuspend({ContRef(resume)}, __base, __r.p); }}",
+            new[] { resume });
         EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
@@ -1771,17 +1811,17 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitIntrinsicSuspend(InvocationExpressionSyntax inv, string kind)
     {
         int after = NewState();
+        _resumeStates.Add(after);
         RecordRefs(inv, _curState);
 
         EmitLineDirective(inv);
-        RecordEdge(after);
         Emit("f.__dr.suspended = true;");
         var (result, factory) = SuspendLowering(kind);
         var argNode = inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null;
         List<object> arg = argNode == null ? P("0")
             : factory == null ? P("::Timeout::__raw_value(", new ExprPart(argNode, PartMode.Plain), ")")
             : P($"::Timeout::__raw_value(::Timeout::{factory}(", new ExprPart(argNode, PartMode.Plain), "))");
-        CloseParts(P($"return _drSuspend({ContRef(after)}, __base, _ASYNC_RES(", arg, $", AsyncResult::{result}));"));
+        CloseTerm(new DrSuspend(after, P("_ASYNC_RES(", arg, $", AsyncResult::{result})")));
         SwitchTo(after);
     }
 
@@ -1922,15 +1962,14 @@ class CppImplementationGenerator : CppCodeGenerator
                 int rightState = NewState(), done = NewState();
                 var l = Decompose(bin.Left, awaitsFollow: false);
                 AssignLive(tmp, P("(", l, ")"));   // the left result is consumed here
-                // && evaluates the right side only when the left is true; || only when false
-                RecordEdge(rightState); RecordEdge(done);
-                // the short-circuit branches on the left result (a read of the temp)
-                CloseParts(isAnd ? CondTransParts(P(new SlotPart(tmp, false)), rightState, done)
-                    : CondTransParts(P(new SlotPart(tmp, false)), done, rightState));
+                // && evaluates the right side only when the left is true; || only
+                // when false - the short-circuit branches on the left result (a
+                // read of the temp)
+                CloseTerm(isAnd ? new DrBranch(P(new SlotPart(tmp, false)), rightState, done)
+                    : new DrBranch(P(new SlotPart(tmp, false)), done, rightState));
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
                 AssignLive(tmp, P("(", r, ")"));
-                RecordEdge(done);
                 Goto(done);
                 SwitchTo(done);
                 return P(new SlotPart(tmp, false));
@@ -1941,15 +1980,12 @@ class CppImplementationGenerator : CppCodeGenerator
                 var tmp = NewExprTemp(cond);
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
                 var c = Decompose(cond.Condition, awaitsFollow: false);
-                RecordEdge(whenTrue); RecordEdge(whenFalse);
-                CloseParts(CondTransParts(P("(", c, ")"), whenTrue, whenFalse));
+                CloseTerm(new DrBranch(P("(", c, ")"), whenTrue, whenFalse));
                 SwitchTo(whenTrue);
                 AssignLive(tmp, P("(", Decompose(cond.WhenTrue, awaitsFollow: false), ")"));
-                RecordEdge(done);
                 Goto(done);
                 SwitchTo(whenFalse);
                 AssignLive(tmp, P("(", Decompose(cond.WhenFalse, awaitsFollow: false), ")"));
-                RecordEdge(done);
                 Goto(done);
                 SwitchTo(done);
                 return P(new SlotPart(tmp, false));
@@ -2039,7 +2075,7 @@ class CppImplementationGenerator : CppCodeGenerator
             case ReturnStatementSyntax { Expression: { } re }:
             {
                 var v = DecomposeTop(re);
-                CloseParts(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, (intptr_t)(", v, "));"));
+                CloseTerm(new DrComplete(P("(intptr_t)(", v, ")")));
                 return true;
             }
         }
@@ -2058,10 +2094,10 @@ class CppImplementationGenerator : CppCodeGenerator
         if (TryEmitConditionAwait(cond, trueState, falseState)) return;
         if (ExprContainsAwait(cond))
         {
-            // the decomposition moves the branch to a later state; CondTransParts
-            // records the edges there, where the branch actually lives
+            // the decomposition moves the branch to a later state; the terminator
+            // lands there, where the branch actually lives (and so do its edges)
             var c = DecomposeTop(cond);
-            CloseParts(CondTransParts(P("(", c, ")"), trueState, falseState));
+            CloseTerm(new DrBranch(P("(", c, ")"), trueState, falseState));
         }
         else
         {
@@ -2069,7 +2105,7 @@ class CppImplementationGenerator : CppCodeGenerator
             // Root mode TACs the condition at render time - sound for loop
             // conditions too, because in this lowering a loop condition lives in
             // its own state and re-evaluates per iteration (docs/tac-ir.md).
-            CloseParts(CondTransParts(P("(", new ExprPart(cond, PartMode.Root), ")"), trueState, falseState));
+            CloseTerm(new DrBranch(P("(", new ExprPart(cond, PartMode.Root), ")"), trueState, falseState));
         }
     }
 
@@ -2405,7 +2441,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateBreak(BreakStatementSyntax stmt)
     {
         if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-        { RecordEdge(_loops.Peek().brk); WriteLine($"{{ {Trans(_loops.Peek().brk)} }}"); }
+            WriteLine($"{{ {Trans(_loops.Peek().brk)} }}");   // edge: DeferStatement's pre-scan
         else
             base.GenerateBreak(stmt);
     }
@@ -2413,7 +2449,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateContinue(ContinueStatementSyntax stmt)
     {
         if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
-        { RecordEdge(_loops.Peek().cont); WriteLine($"{{ {Trans(_loops.Peek().cont)} }}"); }
+            WriteLine($"{{ {Trans(_loops.Peek().cont)} }}");   // edge: DeferStatement's pre-scan
         else
             base.GenerateContinue(stmt);
     }

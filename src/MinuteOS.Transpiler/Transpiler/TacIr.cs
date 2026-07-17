@@ -42,6 +42,20 @@ sealed record TacCond(int Dst, TacShape Shape, string CppType, IReadOnlyList<Tac
 sealed record TacArm(IReadOnlyList<TacInstr> Steps, TacVal Value);
 enum TacShape { And, Or, Coalesce, Conditional }
 
+// ===== State-machine terminators (the framed async lowering) =====
+// The typed closes of a state's instruction stream: transitions (jump/
+// branch), complete, and the leaf suspend (docs/tac-ir.md M3). Operand
+// expressions are deferred parts lines rendered post-coloring by the
+// backend; the state CFG is DERIVED from these terminators plus
+// per-instruction linkage edges - never hand-recorded at build sites.
+// `throw` and the deferred await-free statement bodies stay text until the
+// statement-level blocks land.
+abstract record DrTerm;
+sealed record DrJump(int Target) : DrTerm;
+sealed record DrBranch(List<object> Cond, int True, int False) : DrTerm;
+sealed record DrComplete(List<object> Value) : DrTerm;
+sealed record DrSuspend(int Resume, List<object> Wait) : DrTerm;
+
 static class TacIr
 {
     public static readonly IReadOnlyDictionary<int, TacInstr> NoDefs = new Dictionary<int, TacInstr>();

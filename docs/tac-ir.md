@@ -3,9 +3,10 @@
 Status: PROGRAM STARTED — milestones 1 (splitter coverage) and 2 (lowering:
 loop-condition rewrite, short-circuit/`?:`/`??` expansion; analysis:
 per-instruction defs/uses interference) shipped; milestone 3's expression
-layer shipped (the splitter builds typed instructions, printing them — with
-folding — is a display decision); the rest of the M3 inversion is the
-roadmap below. Companion to `memory.md` (whose
+layer and typed state terminators shipped (the splitter and the async
+lowering build typed instructions, the state CFG derives from them, and
+printing — with folding — is a display decision); the rest of the M3
+inversion is the roadmap below. Companion to `memory.md` (whose
 ownership/escape/read-before-write analyses are the main customer) and
 `emit-policy.md`.
 
@@ -89,13 +90,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   diamonds folded back into their source operator (single-use pure temps
   re-folded as a display decision; fold refused where it would drop or
   re-evaluate work, see residue item 1). This recovered M2's +4 B branch
-  layout cost. Remaining: statement-level basic blocks (the goto/switch and
-  `auto&&`-jump constraints then move into the printer where they belong,
-  and `do`/`while` conditions split); states become resume-tagged block
-  groups with `suspend`, `resume`, `complete`, `throw` as typed
-  instructions; all three lowerings (framed, worker, sync) build the same
-  persisted per-body IR. Ownership/escape/read-before-write (memory.md
-  Tier 0) land on that.
+  layout cost. State terminators SHIPPED: the framed lowering's closes are
+  typed instructions (`DrJump`/`DrBranch`/`DrComplete`/`DrSuspend`, printed
+  by `RenderTerm`), states entered by a suspension resume carry the resume
+  tag, and the state CFG is DERIVED from the instruction stream (terminator
+  targets + per-instruction linkage/jump edges) — build sites can no longer
+  record an edge onto the wrong state. Remaining: statement-level basic
+  blocks (the deferred await-free statement bodies dissolve — `throw` and
+  in-statement `complete` become typed, the goto/switch and `auto&&`-jump
+  constraints move into the printer where they belong, and `do`/`while`
+  conditions split); sub-state blocks under the resume-tagged groups; all
+  three lowerings (framed, worker, sync) build the same persisted per-body
+  IR. Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
 
