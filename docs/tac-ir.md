@@ -214,15 +214,16 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   structured shapes and every step is an IR node the analyses can read. The
   emitted text reshapes (the for prints the rewrite, an if braces its arm)
   but the -Os output is size-neutral (boot image `.text` unchanged, the
-  optimizer folds the reshaping back). The forms the IR emitters do not yet
-  reproduce keep the base emitter (SyncBodyTacifiable): a `[Packed]` return
-  and a `stackalloc` local — the recorded residue, shrinking as each is
-  tacified. The WORKER lowering now builds it too: a stackful worker runs
-  linearly, so it takes the same framing-off walk with its awaits left INLINE
-  (the `_wkYield` statement expression, never a state cut) and its terminators
-  packing the worker result (`_ASYNC_RES(..., Complete)`); the same block-body
-  and stackalloc residue applies. Every lowering — framed async, sync, worker —
-  now builds one per-body IR; the IR persists.
+  optimizer folds the reshaping back). Every sync form builds the IR - no
+  base-emitter fallback: a `[Packed]` return prints its pack2/memcpy shape as
+  a terminator's verbatim parts, and a `stackalloc` local its bare array. The
+  WORKER lowering builds it too: a stackful worker runs linearly, so it takes
+  the same framing-off walk with its awaits left INLINE (the `_wkYield`
+  statement expression, never a state cut) and its terminators packing the
+  worker result (`_ASYNC_RES(..., Complete)`); its expression body packs the
+  value directly (the base path reparented it out of the tree and threw).
+  Every lowering — framed async, sync, worker — now builds one per-body IR
+  for every body it is handed; the IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)

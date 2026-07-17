@@ -454,26 +454,12 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine("{");
         _indent++;
         if (method.Body != null)
-        {
-            if (SyncBodyTacifiable(method)) EmitSyncBodyViaIr(method);
-            else GenerateBlock(method.Body);
-        }
+            EmitSyncBodyViaIr(method);
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
         _packedReturnType = null;
     }
-
-    // Whether a synchronous body routes through the per-body IR (docs/tac-ir.md):
-    // the async lowering's structural emitters cover a narrower language surface
-    // than sync bodies use, so the forms they do not yet reproduce byte-for-byte
-    // stay on the base emitter - a packed return (the return lowering keeps the
-    // async intptr shape) and a stackalloc local (rendered as a bare array by the
-    // base decl path). The residue shrinks as those forms are tacified.
-    private bool SyncBodyTacifiable(MethodDeclarationSyntax method)
-        => _packedReturnType == null
-        && method.Body != null
-        && !method.Body.DescendantNodes().OfType<StackAllocArrayCreationExpressionSyntax>().Any();
 
     // Builds the sync body through the same per-body IR the async lowering uses,
     // then prints it in place (docs/tac-ir.md). One group (no await cut), no
@@ -779,18 +765,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         WriteLine($"[[maybe_unused]] {wkType}& f = *({wkType}*)__base;");
         if (!isStatic) WriteLine($"[[maybe_unused]] auto* __self = f.__self;");
-        if (WorkerBodyTacifiable(method))
-            EmitWorkerBodyViaIr(method);
-        else
-        {
-            if (method.ExpressionBody != null)
-                GenerateReturn(SyntaxFactory.ReturnStatement(method.ExpressionBody.Expression));
-            else if (method.Body != null)
-                GenerateBlock(method.Body);
-            if (method.ExpressionBody == null
-                && method.Body?.Statements.LastOrDefault() is not (ReturnStatementSyntax or ThrowStatementSyntax))
-                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
-        }
+        EmitWorkerBodyViaIr(method);
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
@@ -818,13 +793,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _inFreeFunction = false;
         _asyncSelf = null;
     }
-
-    // Whether a worker body routes through the per-body IR (docs/tac-ir.md).
-    // A block body only for now (an expression-bodied worker keeps the base
-    // return path), and no stackalloc local - the decl emitter's residue.
-    private bool WorkerBodyTacifiable(MethodDeclarationSyntax method)
-        => method.Body != null
-        && !method.Body.DescendantNodes().OfType<StackAllocArrayCreationExpressionSyntax>().Any();
 
     // Builds a worker body through the per-body IR: like the sync path (one
     // group, no framing, the body's awaits stay inline via TranslateAwait), but
@@ -1146,6 +1114,15 @@ class CppImplementationGenerator : CppCodeGenerator
 
         if (method.Body != null)
             EmitStmts(method.Body.Statements);
+        else if (_workerType != null && method.ExpressionBody != null)
+        {
+            // a worker's expression body packs the value like a worker return
+            // (its await stays inline); built from the in-tree expression - a
+            // synthesized ReturnStatement would reparent it out of the tree
+            var e = method.ExpressionBody.Expression;
+            RecordRefs(e, _curState);
+            CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(e, PartMode.Plain), ")")));
+        }
         else if (method.ExpressionBody != null)
             EmitStatement(SyntaxFactoryReturn(method.ExpressionBody.Expression));
 
@@ -1427,6 +1404,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 break;
             case DrBranch b:
                 RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray(), src);
+                break;
+            case DrComplete c when _syncBody && _packedReturnType != null:
+                RenderLine(c.Value.ToArray(), src);   // the pack2/memcpy shape, verbatim
                 break;
             case DrComplete c when _syncBody:
                 RenderLine(c.Value.Count == 0 ? new object[] { "return;" } : P("return ", c.Value, ";").ToArray(), src);
@@ -2004,7 +1984,11 @@ class CppImplementationGenerator : CppCodeGenerator
                     return;
                 case ReturnStatementSyntax r:
                     RecordRefs(r, _curState);
-                    if (_syncBody)
+                    if (_syncBody && _packedReturnType != null && r.Expression != null)
+                        // a packed impl: RenderTerm prints these parts verbatim (the
+                        // pack2/memcpy shape), matching the base PackedReturn
+                        CloseTerm(new DrComplete(PackedReturnParts(r.Expression)), src: r);
+                    else if (_syncBody)
                         // a plain return: `return;` or `return <split>;` - the base
                         // emitter's shape, no frame completion (RenderTerm folds it)
                         CloseTerm(r.Expression == null ? new DrComplete(P())
@@ -2122,6 +2106,15 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var v in ld.Declaration.Variables)
         {
             RecordRefs(v, _curState);
+            // `byte* buf = stackalloc byte[16]` is a local array; the C# variable
+            // is the decayed pointer (the base decl path's shape).
+            if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
+                && sa.Type is ArrayTypeSyntax saArr)
+            {
+                EmitParts(P($"{MapType(saArr.ElementType)} {v.Identifier.Text}[",
+                    new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain), "];"), src: ld);
+                continue;
+            }
             var sym = _model.GetDeclaredSymbol(v);
             var t = ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type);
             var unframed = Declare(t, v.Identifier.Text);   // fn-pointer decls need the name inside the (*)
@@ -3248,6 +3241,23 @@ class CppImplementationGenerator : CppCodeGenerator
 
         return $"{{ auto&& __v = {TranslateExpression(expr)}; "
              + $"return __minute_pack2((uintptr_t)__v.{fields![0].Name}, (uintptr_t)__v.{fields![1].Name}); }}";
+    }
+
+    // PackedReturn as deferred IR parts: the same three shapes, but the value
+    // is an ExprPart rendered post-analysis (a terminator carries no eager
+    // text). RenderTerm prints these verbatim for a packed sync body.
+    private List<object> PackedReturnParts(ExpressionSyntax expr)
+    {
+        var fields = AllInstanceFields(_packedReturnSymbol);
+        bool decomposable = _packedReturnWords == 2 && fields is { Count: 2 } && fields.All(IsWordField);
+        if (!decomposable)
+            return P("{ auto&& __v = ", new ExprPart(expr, PartMode.Plain),
+                "; __minute_packed2 __p {}; __builtin_memcpy(&__p, &__v, sizeof __v); return __p; }");
+        if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.DefaultLiteralExpression)
+            || expr is DefaultExpressionSyntax)
+            return P("return __minute_pack2(0, 0);");
+        return P("{ auto&& __v = ", new ExprPart(expr, PartMode.Plain),
+            $"; return __minute_pack2((uintptr_t)__v.{fields![0].Name}, (uintptr_t)__v.{fields![1].Name}); }}");
     }
 
     private static List<IFieldSymbol>? AllInstanceFields(ITypeSymbol? type)
