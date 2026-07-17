@@ -100,6 +100,25 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_WorkerExpressionBody_PacksResult()
+    {
+        // A worker's expression body builds the IR too: the parameter rides the
+        // wcb (f.x), the result packs folded. (The base path reparented the
+        // expression out of the syntax tree - so this shape used to throw.)
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            public class W
+            {
+                [Worker] async Task<uint> Twice(uint x) => x * 2;
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("return _ASYNC_RES((intptr_t)(f.x * 2), AsyncResult::Complete);", cpp);
+    }
+
+    [Fact]
     public void Transpile_Tac_TernaryWithCall_FoldsInPrint()
     {
         // A ?: whose arm hoists a call: the IR carries the diamond (arm steps
