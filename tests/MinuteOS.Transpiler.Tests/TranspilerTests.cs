@@ -95,6 +95,36 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Tac_GotoInAccessorBody_IsAJumpScope()
+    {
+        // Property accessors (like frameless/worker bodies) render without going
+        // through the method entry points, so they must open their own body:
+        // otherwise the jump-scope fact leaks from the previous member and a
+        // goto-carrying accessor splits unwrapped - the goto then crosses the
+        // temp initializations (ill-formed C++).
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                int x;
+                static int F(int v) { return v + 1; }
+                public int P
+                {
+                    get
+                    {
+                        if (x > 0) goto done;
+                        x = F(x) * 2;
+                        done: return x;
+                    }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the split statement is brace-wrapped, so the goto passes over a block
+        Assert.Matches(@"\{\s*(#[^\n]*\n)?\s*auto&& __t\d+ = F\(x\);[\s\S]*?x = __t\d+;\s*\}", cpp);
+        Assert.Contains("goto done;", cpp);
+    }
+
+    [Fact]
     public void Transpile_Tac_CoalesceWithCallLeft_KeepsBranchPrint()
     {
         // ?? folds to `l ? l : r`, which reads the left value twice - free for a

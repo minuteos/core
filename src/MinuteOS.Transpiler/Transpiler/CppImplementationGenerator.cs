@@ -584,6 +584,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _inAsync = true;
         _framelessAsync = true;
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        BeginBody(method.Body);   // else temp numbering/jump-scope leak from the previous member
 
         var entryParms = GenerateParameterList(method.ParameterList);
         // A forwarder passes its call linkage through, so it names the parameters.
@@ -665,6 +666,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var name = method.Identifier.Text;
         var wkType = $"__wk_{className.Replace("::", "_")}_{name}";
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        BeginBody(method.Body);   // else temp numbering/jump-scope leak from the previous member
         _workerType = wkType;
         _inFreeFunction = true;
         _asyncSelf = isStatic ? null : "__self";
@@ -2265,6 +2267,11 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var accessor in prop.AccessorList.Accessors)
         {
             if (accessor.Body == null) continue;
+            // Each accessor is its own body: without this, temp/label numbering and
+            // the jump-scope fact leak from the previously generated member - a
+            // goto-carrying accessor would split unwrapped, and the jump would
+            // cross the temp initializations.
+            BeginBody(accessor.Body);
 
             if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
             {
