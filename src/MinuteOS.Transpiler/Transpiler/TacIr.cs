@@ -9,9 +9,9 @@ namespace MinuteOS.Transpiler;
 // `auto&&` temp; a branch diamond (&&/||/??/?:) folds back into its source
 // operator when that loses nothing (temps are single-use by construction, so
 // inlining duplicates no work), else prints as the explicit branch. Analyses
-// read the structure, never the printed text. Statement-level blocks and the
-// async instruction set (suspend/resume/complete/throw over resume-tagged
-// block groups) are the remaining M3 roadmap.
+// read the structure, never the printed text. Sub-state basic blocks under
+// the resume-tagged groups (dissolving the deferred control-flow statements)
+// are the remaining M3 roadmap.
 
 /// <summary>An operand: a numbered `__tN` temp or an already-rendered leaf
 /// atom (Primary: re-embedding under an operator needs no parentheses).</summary>
@@ -44,16 +44,17 @@ enum TacShape { And, Or, Coalesce, Conditional }
 
 // ===== State-machine terminators (the framed async lowering) =====
 // The typed closes of a state's instruction stream: transitions (jump/
-// branch), complete, and the leaf suspend (docs/tac-ir.md M3). Operand
-// expressions are deferred parts lines rendered post-coloring by the
-// backend; the state CFG is DERIVED from these terminators plus
+// branch), complete, throw, and the leaf suspend (docs/tac-ir.md M3).
+// Operand expressions are deferred parts lines rendered post-coloring by
+// the backend; the state CFG is DERIVED from these terminators plus
 // per-instruction linkage edges - never hand-recorded at build sites.
-// `throw` and the deferred await-free statement bodies stay text until the
-// statement-level blocks land.
+// Await-free control-flow statements stay deferred syntax (with their
+// embedded returns/throws) until statement-level blocks land.
 abstract record DrTerm;
 sealed record DrJump(int Target) : DrTerm;
 sealed record DrBranch(List<object> Cond, int True, int False) : DrTerm;
 sealed record DrComplete(List<object> Value) : DrTerm;
+sealed record DrThrow(string Type, List<object> Value) : DrTerm;
 sealed record DrSuspend(int Resume, List<object> Wait) : DrTerm;
 
 static class TacIr

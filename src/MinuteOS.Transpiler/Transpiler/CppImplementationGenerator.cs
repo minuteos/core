@@ -36,9 +36,13 @@ class CppImplementationGenerator : CppCodeGenerator
     // the enclosing lowered loop's transition targets for break/continue
     // rendered inside the statement. Edges carries transition targets embedded
     // in the instruction (break/continue jumps, await linkage) - the state CFG
-    // derives from Edges plus the terminators (DeriveCfg), nowhere else.
+    // derives from Edges plus the terminators (DeriveCfg), nowhere else. Src
+    // carries the source statement of a statement-position parts/terminator
+    // instruction: its render owes the statement disciplines (#line directive,
+    // the jump-scope wrap) the deferred path gets from GenerateStatement.
     private readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null,
-        (int brk, int cont)? Loop = null, object[]? Line = null, DrTerm? Term = null, int[]? Edges = null);
+        (int brk, int cont)? Loop = null, object[]? Line = null, DrTerm? Term = null, int[]? Edges = null,
+        StatementSyntax? Src = null);
 
     // A deferred-line part: a raw frame-slot access (rendered as its colored slot) or
     // an expression rendered by the backend in the given mode. Strings pass verbatim.
@@ -54,6 +58,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         Operand,      // SplitOperand: TAC-lowered, parenthesized if non-primary
         Root,         // SplitExpr: TAC-lowered, unparenthesized root
+        Stmt,         // statement-position expression: the statement-level split set applies
         Plain,        // TranslateExpression as-is
         AwaitCallee,  // TranslateAwaitCallee
         AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
@@ -542,8 +547,7 @@ class CppImplementationGenerator : CppCodeGenerator
             else
                 foreach (var instr in states[i])
                     if (instr.Stmt != null) RenderDeferred(instr);
-                    else if (instr.Line != null) RenderLine(instr.Line);
-                    else if (instr.Term != null) RenderTerm(instr.Term);
+                    else if (instr.Line != null || instr.Term != null) RenderInstr(instr);
                     else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             _indent--;
             WriteLine("}");
@@ -1210,23 +1214,27 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Appends a deferred line (rendered at emission, post-coloring). Edges
     // carries transition targets embedded in the line (await call linkage).
-    private void EmitParts(List<object> parts, int[]? edges = null)
-        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray(), Edges: edges));
+    private void EmitParts(List<object> parts, int[]? edges = null, StatementSyntax? src = null)
+        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray(), Edges: edges, Src: src));
 
     private void CloseParts(List<object> parts) { EmitParts(parts); _closed = true; }
 
+    // The operand parts a terminator carries (null for a plain jump).
+    private static List<object>? TermParts(DrTerm term) => term switch
+    {
+        DrBranch b => b.Cond,
+        DrComplete c => c.Value,
+        DrThrow t => t.Value,
+        DrSuspend s => s.Wait,
+        _ => null,
+    };
+
     // Closes the state with a typed terminator (docs/tac-ir.md M3); its operand
     // parts carry the refs, its targets feed the derived CFG.
-    private void CloseTerm(DrTerm term)
+    private void CloseTerm(DrTerm term, StatementSyntax? src = null)
     {
-        var parts = term switch
-        {
-            DrBranch b => b.Cond,
-            DrComplete c => c.Value,
-            DrSuspend s => s.Wait,
-            _ => null,
-        };
-        _stateSink!.Add(new Instr(null, parts != null ? PartsRefs(parts) : Array.Empty<FrameRef>(), Term: term));
+        var parts = TermParts(term);
+        _stateSink!.Add(new Instr(null, parts != null ? PartsRefs(parts) : Array.Empty<FrameRef>(), Term: term, Src: src));
         _closed = true;
     }
 
@@ -1236,7 +1244,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // musttail attribute: loop backedges between states must be tail calls at
     // ANY optimization level (states share the _drState signature, so the
     // attribute's constraints always hold).
-    private void RenderTerm(DrTerm term)
+    private void RenderTerm(DrTerm term, StatementSyntax? src = null)
     {
         switch (term)
         {
@@ -1244,21 +1252,26 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine(Trans(j.Target));
                 break;
             case DrBranch b:
-                RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray());
+                RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray(), src);
                 break;
             case DrComplete c:
-                RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray());
+                RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
+                break;
+            case DrThrow t:
+                RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({t.Type}));").ToArray(), src);
                 break;
             case DrSuspend s:
-                RenderLine(P($"return _drSuspend({ContRef(s.Resume)}, __base, ", s.Wait, ");").ToArray());
+                RenderLine(P($"return _drSuspend({ContRef(s.Resume)}, __base, ", s.Wait, ");").ToArray(), src);
                 break;
         }
     }
 
     // Renders a deferred line: expression parts may first flush TAC temp lines of
-    // their own, then the composed line is written.
-    private void RenderLine(object[] parts)
+    // their own, then the composed line is written - re-asserting the statement's
+    // #line first when temps flushed (each temp carried its own directive).
+    private void RenderLine(object[] parts, StatementSyntax? src = null)
     {
+        int n0 = _tempN;
         var sb = new System.Text.StringBuilder();
         foreach (var p in parts)
             sb.Append(p switch
@@ -1270,6 +1283,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 ExprPart ep => RenderPart(ep),
                 _ => throw new InvalidOperationException(),
             });
+        if (src != null && _tempN != n0) EmitLineDirective(src, force: true);
         if (sb.Length > 0) WriteLine(sb.ToString());
     }
 
@@ -1280,6 +1294,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         PartMode.Operand => SplitOperand((ExpressionSyntax)ep.Node),
         PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node),
+        PartMode.Stmt => StmtExpr((ExpressionSyntax)ep.Node),
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
         PartMode.AwaitCallee => TranslateAwaitCallee((ExpressionSyntax)ep.Node),
         PartMode.AwaitArgs => ((InvocationExpressionSyntax)ep.Node).ArgumentList.Arguments.Count > 0
@@ -1288,6 +1303,17 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.CallArgs => string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node)),
         _ => throw new InvalidOperationException(),
     };
+
+    // A statement-position expression render: the statement-level split set
+    // applies (simple-`=` RHS, by-value arguments), exactly as GenerateStatement
+    // renders an expression statement.
+    private string StmtExpr(ExpressionSyntax e)
+    {
+        _stmtSplit = true;
+        var s = TranslateExpression(e);
+        _stmtSplit = false;
+        return s;
+    }
 
     // Renders a parts line to a string in build context (slot parts as sentinels),
     // for the CHECK_REFS comparison.
@@ -1323,7 +1349,9 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var state in _stateBodies)
             foreach (var instr in state)
             {
-                if (instr.Stmt == null && instr.Line == null) continue;
+                // a terminator's operand parts validate exactly like a line's
+                var parts = instr.Line ?? (instr.Term != null ? TermParts(instr.Term)?.ToArray() : null);
+                if (instr.Stmt == null && parts == null) continue;
                 var scratch = new List<Instr>();
                 var prevSink = _stateSink;
                 _stateSink = scratch;
@@ -1335,7 +1363,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     if (instr.Loop != null) _loops.Pop();
                 }
                 else
-                    line = RenderScratch(new List<object>(instr.Line!));
+                    line = RenderScratch(new List<object>(parts!));
                 _stateSink = prevSink;
                 static string Key(FrameRef r) => $"{r.Name}|{(r.Write ? 'w' : 'r')}";
                 var walked = instr.Refs.Where(r => framed.Contains(r.Name))
@@ -1353,6 +1381,26 @@ class CppImplementationGenerator : CppCodeGenerator
         _backedgeStates.Clear();
         _backedgeStates.UnionWith(backSnap);
         ResetLineDirective();
+    }
+
+    // Renders a parts/terminator instruction with the statement disciplines a
+    // statement-position instruction (Src set) owes: its #line directive first,
+    // and - in a jump scope - a brace wrap when the render flushed temp
+    // declarations, so a goto or case label passes over a complete block
+    // (mirroring GenerateStatement). Sound because every temp-flushing line is
+    // self-contained; the lines that open a scope a later instruction closes
+    // (the await call lines) render Plain parts only, so they never flush.
+    private void RenderInstr(Instr instr)
+    {
+        if (instr.Src != null) EmitLineDirective(instr.Src);
+        int mark = _sb.Length, n0 = _tempN;
+        if (instr.Term != null) RenderTerm(instr.Term, instr.Src);
+        else RenderLine(instr.Line!, instr.Src);
+        if (_jumpScope && _tempN != n0 && _sb.Length > mark)
+        {
+            _sb.Insert(mark, $"{new string(' ', _indent * 4)}{{{Environment.NewLine}");
+            WriteLine("}");
+        }
     }
 
     // Renders a deferred statement through the ordinary generator, now that the
@@ -1446,15 +1494,34 @@ class CppImplementationGenerator : CppCodeGenerator
             return;
         }
 
-        // Await-free statements (including await-free control flow) are emitted as
-        // ordinary C++ within the current state. In a bare-Task method a `return
-        // <task>` is a return-await (a suspend point), so a statement wrapping one
-        // must be state-lowered, not emitted whole - otherwise the nested return
-        // reaches the plain generator and mis-calls the child with the wrong ABI.
+        // Await-free statements are emitted as ordinary C++ within the current
+        // state. In a bare-Task method a `return <task>` is a return-await (a
+        // suspend point), so a statement wrapping one must be state-lowered, not
+        // emitted whole - otherwise the nested return reaches the plain generator
+        // and mis-calls the child with the wrong ABI.
         if (!StatementContainsAwait(stmt) && !(_bareTaskMethod && ContainsReturnStatement(stmt)))
         {
+            // Straight-line statements are typed/parts instructions (docs/
+            // tac-ir.md M3): a statement-position return closes the state as
+            // DrComplete, a throw as DrThrow, an expression statement is a
+            // rendered parts line. Control-flow statements stay deferred syntax
+            // until statement-level blocks land.
+            switch (stmt)
+            {
+                case ExpressionStatementSyntax es:
+                    RecordRefs(es, _curState);
+                    EmitParts(P(new ExprPart(es.Expression, PartMode.Stmt), ";"), src: es);
+                    return;
+                case ReturnStatementSyntax r:
+                    RecordRefs(r, _curState);
+                    CloseTerm(r.Expression == null ? new DrComplete(P("0"))
+                        : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Root), ")")), src: r);
+                    return;
+                case ThrowStatementSyntax th:
+                    EmitSyncThrow(th);
+                    return;
+            }
             DeferStatement(stmt);
-            if (stmt is ReturnStatementSyntax or ThrowStatementSyntax) _closed = true;
             return;
         }
 
@@ -1517,6 +1584,19 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         RecordRefs(expr, _curState);
         CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(expr, PartMode.Plain), ")")));
+    }
+
+    // `throw new ExType(value)` at state scope: the typed close (DrThrow,
+    // docs/tac-ir.md M3). The value keeps the folded render, matching the
+    // in-control-flow throw path (GenerateThrow).
+    private void EmitSyncThrow(ThrowStatementSyntax t)
+    {
+        var parts = ExceptionParts(t)
+            ?? throw new TranspileException(
+                $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
+        RecordRefs(t, _curState);
+        CloseTerm(new DrThrow(parts.Type, parts.Value != null
+            ? P("(intptr_t)(", new ExprPart(parts.Value, PartMode.Plain), ")") : P("0")), src: t);
     }
 
     private void EmitIf(IfStatementSyntax stmt)
