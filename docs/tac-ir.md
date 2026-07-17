@@ -126,12 +126,27 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   `#line` mapping and the jump-scope temp wrap apply to every parts/
   terminator render — which also closed a hole where a temp-flushing parts
   line or terminator in a jump scope emitted unwrapped — and `CHECK_REFS`
-  now validates terminator operands like any parts line. Remaining: the
-  await-free control-flow statements dissolve into sub-state basic blocks
-  under the resume-tagged groups (dissolving the jump-scope declaration
-  fold); worker and sync lowerings build the same per-body IR; the IR
-  persists. Ownership/escape/read-before-write (memory.md Tier 0) land on
-  that.
+  now validates terminator operands like any parts line. Sub-state blocks
+  SHIPPED for the await-free `if`: it lowers exactly like the awaiting one
+  (branch, arms, join) into blocks — CFG states carrying a group tag — so
+  the analyses see real control flow (an arm write kills on its path,
+  liveness runs the ordinary fixpoint) instead of an atomic instruction
+  with conditional refs; the framing decision counts distinct groups, so a
+  local crossing blocks of one group stays a plain C++ local. The printer
+  re-folds each group into structured C++ inside its root's state function
+  (the join is recorded at build, not pattern-matched) — blocks cost no
+  transitions and the emitted text matches the old deferred render.
+  Arm-position blocks dissolve (the fold braces them, preserving C# scope);
+  a BARE block statement stays deferred — dissolving it would flatten two
+  same-named locals from disjoint C# blocks into one function scope. In a
+  jump-scope body the `if` also stays deferred: an opaque goto/label could
+  re-enter mid-construct, which the block CFG cannot see. The backedge
+  all-pairs rule is unchanged but now block-local — a deferred loop flags
+  only the block that contains it. Remaining: loops, switch and goto
+  dissolve into the same block IR (and with them the jump-scope residues,
+  declaration fold included); worker and sync lowerings build the same
+  per-body IR; the IR persists. Ownership/escape/read-before-write
+  (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
 

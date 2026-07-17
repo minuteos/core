@@ -65,6 +65,8 @@ class CppImplementationGenerator : CppCodeGenerator
         CallArgs,     // joined TranslateArguments, no leading comma (frameless call)
     }
     private List<List<Instr>> _stateBodies = new();
+    private List<int> _group = new();       // per state: its inline group root (own id for a root/plain state)
+    private readonly Dictionary<int, int> _joinOf = new();   // branch-holding state -> structured join (inline if)
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
     private int _curState;
@@ -510,11 +512,13 @@ class CppImplementationGenerator : CppCodeGenerator
         DeriveCfg();
 
         // The framing decision falls out of the walk: a local referenced in >= 2
-        // states cannot live in a single case scope; a used parameter is always framed
-        // (the body runs in a separate function, so the entry snapshots it).
+        // state GROUPS cannot live in one state function (blocks of a group print
+        // inline in their root's function, so crossing blocks costs nothing); a
+        // used parameter is always framed (the body runs in a separate function,
+        // so the entry snapshots it).
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         foreach (var (sym, states) in _localStates)
-            if (states.Count >= (sym is IParameterSymbol ? 1 : 2))
+            if (states.Select(s => _group[s]).Distinct().Count() >= (sym is IParameterSymbol ? 1 : 2))
                 _frameLocals.Add(sym);
         if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
 
@@ -562,14 +566,17 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         WriteLine($"_DrLink __dr;{selfDecl}{extra}");
         for (int i = 0; i < states.Count; i++)
-            if (states[i].Count > 0 || referenced.Contains(i))
+            if (_group[i] == i && (states[i].Count > 0 || referenced.Contains(i)))
                 WriteLine($"static async_res_t s{i}(void* __base, async_res_t __in);");
         _indent--;
         WriteLine("};");
         _sb.AppendLine();
 
+        // Only group roots become state functions; member blocks print inline
+        // through the chain (PrintChain re-folds the structured shapes).
         for (int i = 0; i < states.Count; i++)
         {
+            if (_group[i] != i) continue;
             if (states[i].Count == 0 && !referenced.Contains(i)) continue;   // orphan (e.g. a Return-await's cont)
             ResetLineDirective();
             WriteLine($"async_res_t {frameType}::s{i}(void* __base, [[maybe_unused]] async_res_t __in)");
@@ -580,10 +587,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (states[i].Count == 0)
                 WriteLine("for (;;) { }   // referenced but empty: must be unreachable");
             else
-                foreach (var instr in states[i])
-                    if (instr.Stmt != null) RenderDeferred(instr);
-                    else if (instr.Line != null || instr.Term != null) RenderInstr(instr);
-                    else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
+                PrintChain(i, stop: -1);
             _indent--;
             WriteLine("}");
             _sb.AppendLine();
@@ -1044,6 +1048,8 @@ class CppImplementationGenerator : CppCodeGenerator
     private void BuildStates(MethodDeclarationSyntax method)
     {
         _stateBodies = new();
+        _group = new();
+        _joinOf.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
         BeginBody(method.Body);   // per pass, so 2a and 2b emit identical temp names
@@ -1078,7 +1084,19 @@ class CppImplementationGenerator : CppCodeGenerator
     private int NewState()
     {
         _stateBodies.Add(new List<Instr>());
+        _group.Add(_stateBodies.Count - 1);
         return _stateBodies.Count - 1;
+    }
+
+    // A sub-state block (docs/tac-ir.md M3): a state in the CFG - the analyses
+    // see it as any other node - but printed inline in its group root's state
+    // function, so it costs no transition. Group membership is transitive: a
+    // block opened while lowering inside a block joins the same function.
+    private int NewBlock()
+    {
+        int s = NewState();
+        _group[s] = _group[_curState];
+        return s;
     }
 
     // The state CFG, derived from the recorded instruction stream: terminator
@@ -1307,6 +1325,13 @@ class CppImplementationGenerator : CppCodeGenerator
     private void RenderLine(object[] parts, StatementSyntax? src = null)
     {
         int n0 = _tempN;
+        var line = ComposeParts(parts);
+        if (src != null && _tempN != n0) EmitLineDirective(src, force: true);
+        if (line.Length > 0) WriteLine(line);
+    }
+
+    private string ComposeParts(object[] parts)
+    {
         var sb = new System.Text.StringBuilder();
         foreach (var p in parts)
             sb.Append(p switch
@@ -1318,8 +1343,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 ExprPart ep => RenderPart(ep),
                 _ => throw new InvalidOperationException(),
             });
-        if (src != null && _tempN != n0) EmitLineDirective(src, force: true);
-        if (sb.Length > 0) WriteLine(sb.ToString());
+        return sb.ToString();
     }
 
     private string SlotText(string raw)
@@ -1416,6 +1440,65 @@ class CppImplementationGenerator : CppCodeGenerator
         _backedgeStates.Clear();
         _backedgeStates.UnionWith(backSnap);
         ResetLineDirective();
+    }
+
+    // Prints a chain of same-group blocks inline: a structured branch (one with
+    // a recorded join) folds back into if/else with each arm chained up to the
+    // join, a same-group jump either ends an arm (the join is the current stop)
+    // or links the chain, and everything else renders as an ordinary
+    // instruction (a cross-group jump is a real musttail transition).
+    private void PrintChain(int s, int stop)
+    {
+        for (;;)
+        {
+            foreach (var instr in _stateBodies[s])
+            {
+                if (instr.Term is DrBranch b && _joinOf.TryGetValue(s, out var join))
+                {
+                    PrintFoldedIf(instr, b, join);
+                    s = join;
+                    goto next;
+                }
+                if (instr.Term is DrJump j && _group[j.Target] == _group[s])
+                {
+                    if (j.Target == stop) return;
+                    s = j.Target;
+                    goto next;
+                }
+                if (instr.Stmt != null) RenderDeferred(instr);
+                else if (instr.Line != null || instr.Term != null) RenderInstr(instr);
+                else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
+            }
+            return;   // block closed without a chain link (complete/throw/transition)
+            next: ;
+        }
+    }
+
+    // The structured print of an inline-if diamond: condition temps flush at
+    // scope, then each arm's block chain prints braced (the deferred render's
+    // GenerateEmbeddedStatement shape). An arm that closed (return/throw) never
+    // reaches the join, so its chain simply ends inside the braces.
+    private void PrintFoldedIf(Instr instr, DrBranch b, int join)
+    {
+        if (instr.Src != null) EmitLineDirective(instr.Src);
+        int n0 = _tempN;
+        var cond = ComposeParts(b.Cond.ToArray());
+        if (instr.Src != null && _tempN != n0) EmitLineDirective(instr.Src, force: true);
+        WriteLine($"if ({cond})");
+        WriteLine("{");
+        _indent++;
+        PrintChain(b.True, join);
+        _indent--;
+        WriteLine("}");
+        if (b.False != join)
+        {
+            WriteLine("else");
+            WriteLine("{");
+            _indent++;
+            PrintChain(b.False, join);
+            _indent--;
+            WriteLine("}");
+        }
     }
 
     // Renders a parts/terminator instruction with the statement disciplines a
@@ -1543,6 +1626,9 @@ class CppImplementationGenerator : CppCodeGenerator
             // until statement-level blocks land.
             switch (stmt)
             {
+                case IfStatementSyntax i when !_jumpScope:
+                    EmitInlineIf(i);
+                    return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
                     EmitParts(P(new ExprPart(es.Expression, PartMode.Stmt), ";"), src: es);
@@ -1663,6 +1749,49 @@ class CppImplementationGenerator : CppCodeGenerator
             else
                 Emit($"{unframed};");
         }
+    }
+
+    // An await-free `if` at state scope dissolves into sub-state blocks
+    // (docs/tac-ir.md M3): the same lowering shape as EmitIf, but the branch,
+    // arms and join are same-group blocks the printer re-folds into structured
+    // C++ - the analyses see real control flow (an arm write kills on its path)
+    // instead of an atomic instruction with conditional refs. Excluded in a
+    // jump-scope body: an opaque goto/label could re-enter mid-construct, which
+    // the block CFG cannot see - the whole-statement deferral stays sound there.
+    private void EmitInlineIf(IfStatementSyntax stmt)
+    {
+        int thenEntry = NewBlock();
+        int elseEntry = stmt.Else != null ? NewBlock() : -1;
+        int join = NewBlock();
+
+        RecordRefs(stmt.Condition, _curState);
+        _joinOf[_curState] = join;
+        CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition, PartMode.Root)),
+            thenEntry, elseEntry >= 0 ? elseEntry : join), src: stmt);
+
+        SwitchTo(thenEntry);
+        EmitArm(stmt.Statement);
+        if (!_closed) Goto(join);
+
+        if (elseEntry >= 0)
+        {
+            SwitchTo(elseEntry);
+            EmitArm(stmt.Else!.Statement);
+            if (!_closed) Goto(join);
+        }
+
+        SwitchTo(join);
+    }
+
+    // An arm's own block dissolves into its block state - the printer braces the
+    // arm, so its declarations keep their C# scope. A BARE block statement in a
+    // statement list stays deferred instead (DeferStatement): dissolving it
+    // would flatten its scope into the state function, where two same-named
+    // locals from disjoint C# blocks collide as C++ locals.
+    private void EmitArm(StatementSyntax s)
+    {
+        if (s is BlockSyntax b) EmitStmts(b.Statements);
+        else EmitStatement(s);
     }
 
     private void EmitIf(IfStatementSyntax stmt)
