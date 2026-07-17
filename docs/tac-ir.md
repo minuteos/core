@@ -140,13 +140,22 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   a BARE block statement stays deferred — dissolving it would flatten two
   same-named locals from disjoint C# blocks into one function scope. In a
   jump-scope body the `if` also stays deferred: an opaque goto/label could
-  re-enter mid-construct, which the block CFG cannot see. The backedge
-  all-pairs rule is unchanged but now block-local — a deferred loop flags
-  only the block that contains it. Remaining: loops, switch and goto
-  dissolve into the same block IR (and with them the jump-scope residues,
-  declaration fold included); worker and sync lowerings build the same
-  per-body IR; the IR persists. Ownership/escape/read-before-write
-  (memory.md Tier 0) land on that.
+  re-enter mid-construct, which the block CFG cannot see. The await-free
+  `while` dissolves the same way (header/body/after blocks): its backedge
+  is a real CFG cycle, so the all-pairs backedge rule no longer applies to
+  a dissolved loop — the rule tightened exactly as M2 anticipated — and
+  only a loop still deferred inside a block flags that block. Plain
+  break/continue in a dissolved body render as plain C++ bound to the
+  printed loop, and their control transfer rides the CFG as edges on the
+  deferred statement containing them (over-approximate for an internal
+  break — conservative, never unsound). The printer keeps the deferred
+  render's M2 condition shapes: call-free folds as `while (c)`, a call
+  condition prints the for(;;)-rewrite with its TAC inside the loop.
+  Remaining: for/do/foreach loops, switch and goto dissolve into the same
+  block IR (and with them the jump-scope residues, declaration fold
+  included); worker and sync lowerings build the same per-body IR; the IR
+  persists. Ownership/escape/read-before-write (memory.md Tier 0) land on
+  that.
 
 ## Invariants (hold at every milestone)
 

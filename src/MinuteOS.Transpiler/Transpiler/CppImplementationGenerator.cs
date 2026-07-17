@@ -67,6 +67,8 @@ class CppImplementationGenerator : CppCodeGenerator
     private List<List<Instr>> _stateBodies = new();
     private List<int> _group = new();       // per state: its inline group root (own id for a root/plain state)
     private readonly Dictionary<int, int> _joinOf = new();   // branch-holding state -> structured join (inline if)
+    private readonly Dictionary<int, bool> _whileOf = new(); // loop-header block -> rewrite style (call condition)
+    private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
     private int _curState;
@@ -1050,6 +1052,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _stateBodies = new();
         _group = new();
         _joinOf.Clear();
+        _whileOf.Clear();
+        _blockLoops.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
         BeginBody(method.Body);   // per pass, so 2a and 2b emit identical temp names
@@ -1146,6 +1150,14 @@ class CppImplementationGenerator : CppCodeGenerator
             if (_loops.Count == 0) break;
             if (j is BreakStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().brk);
             else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().cont);
+        }
+        // Inside a dissolved (block) loop, a contained break/continue renders
+        // plain but transfers control across blocks - over-approximated edges
+        // (an internal break adds a spurious one; conservative, never unsound).
+        if (_blockLoops.Count > 0)
+        {
+            if (stmt.DescendantNodesAndSelf().OfType<BreakStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().brk);
+            if (stmt.DescendantNodesAndSelf().OfType<ContinueStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().cont);
         }
         if (stmt.DescendantNodesAndSelf().Any(n => n is WhileStatementSyntax or DoStatementSyntax
                 or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
@@ -1453,6 +1465,12 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             foreach (var instr in _stateBodies[s])
             {
+                if (instr.Term is DrBranch w && _whileOf.TryGetValue(s, out var rewrite))
+                {
+                    PrintFoldedWhile(instr, w, header: s, rewrite);
+                    s = w.False;   // the after block
+                    goto next;
+                }
                 if (instr.Term is DrBranch b && _joinOf.TryGetValue(s, out var join))
                 {
                     PrintFoldedIf(instr, b, join);
@@ -1496,6 +1514,38 @@ class CppImplementationGenerator : CppCodeGenerator
             WriteLine("{");
             _indent++;
             PrintChain(b.False, join);
+            _indent--;
+            WriteLine("}");
+        }
+    }
+
+    // The structured print of a dissolved while: the deferred render's two M2
+    // shapes. A call-free condition folds as `while (cond)`; a call condition
+    // prints the for(;;)-rewrite so its TAC re-evaluates inside the loop. The
+    // body chain ends on its backedge (stop = header); plain break/continue
+    // inside bind to the printed loop.
+    private void PrintFoldedWhile(Instr instr, DrBranch b, int header, bool rewrite)
+    {
+        if (instr.Src != null) EmitLineDirective(instr.Src);
+        if (rewrite)
+        {
+            WriteLine("for (;;)");
+            WriteLine("{");
+            _indent++;
+            int n0 = _tempN;
+            var cond = ComposeParts(b.Cond.ToArray());
+            if (instr.Src != null && _tempN != n0) EmitLineDirective(instr.Src, force: true);
+            WriteLine($"if (!({cond})) break;");
+            PrintChain(b.True, stop: header);
+            _indent--;
+            WriteLine("}");
+        }
+        else
+        {
+            WriteLine($"while ({ComposeParts(b.Cond.ToArray())})");
+            WriteLine("{");
+            _indent++;
+            PrintChain(b.True, stop: header);
             _indent--;
             WriteLine("}");
         }
@@ -1628,6 +1678,9 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 case IfStatementSyntax i when !_jumpScope:
                     EmitInlineIf(i);
+                    return;
+                case WhileStatementSyntax w when !_jumpScope:
+                    EmitInlineWhile(w);
                     return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
@@ -1781,6 +1834,39 @@ class CppImplementationGenerator : CppCodeGenerator
         }
 
         SwitchTo(join);
+    }
+
+    // An await-free `while` at state scope dissolves like the awaiting one
+    // (EmitWhile's shape) into same-group blocks: the header re-evaluates the
+    // condition per iteration, the body's backedge is a real CFG cycle - so the
+    // all-pairs backedge rule does not apply to a dissolved loop; only a loop
+    // still deferred inside a block flags that block. break/continue in the
+    // body render as plain C++ (they bind to the printed loop), so their
+    // control transfer must ride the CFG as edges: DeferStatement adds them
+    // for any deferred statement containing one (over-approximate for an
+    // internal break - extra edges are conservative for liveness, never
+    // unsound). The condition mirrors the deferred render's M2 choice: a
+    // call-free condition stays folded (`while (c)`), a call condition prints
+    // as the for(;;)-rewrite with its TAC inside the loop.
+    private void EmitInlineWhile(WhileStatementSyntax stmt)
+    {
+        int header = NewBlock(), body = NewBlock(), after = NewBlock();
+        Goto(header);
+
+        SwitchTo(header);
+        RecordRefs(stmt.Condition, _curState);
+        bool rewrite = ContainsInvocation(stmt.Condition);
+        _whileOf[header] = rewrite;
+        CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition, rewrite ? PartMode.Root : PartMode.Plain)),
+            body, after), src: stmt);
+
+        SwitchTo(body);
+        _blockLoops.Push((after, header));
+        EmitArm(stmt.Statement);
+        _blockLoops.Pop();
+        if (!_closed) Goto(header);
+
+        SwitchTo(after);
     }
 
     // An arm's own block dissolves into its block state - the printer braces the
