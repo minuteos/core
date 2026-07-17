@@ -1520,6 +1520,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 case ThrowStatementSyntax th:
                     EmitSyncThrow(th);
                     return;
+                case LocalDeclarationStatementSyntax ld:
+                    EmitSyncDecl(ld);
+                    return;
             }
             DeferStatement(stmt);
             return;
@@ -1597,6 +1600,34 @@ class CppImplementationGenerator : CppCodeGenerator
         RecordRefs(t, _curState);
         CloseTerm(new DrThrow(parts.Type, parts.Value != null
             ? P("(intptr_t)(", new ExprPart(parts.Value, PartMode.Plain), ")") : P("0")), src: t);
+    }
+
+    // Statement-position declarations are parts instructions, the same shape as
+    // the for-loop init path (EmitForInit): a framed local renders as its slot
+    // store, an unframed one as a typed local. The initializer joins the split
+    // set (sync bodies split it since M1; the async deferral had kept it
+    // folded) - except in a jump scope, where the declaration must stay one
+    // foldable statement (the recorded residue: braces would hide it from the
+    // statements that follow).
+    private void EmitSyncDecl(LocalDeclarationStatementSyntax ld)
+    {
+        RejectUsingDeclaration(ld);
+        var mode = _jumpScope ? PartMode.Plain : PartMode.Root;
+        foreach (var v in ld.Declaration.Variables)
+        {
+            RecordRefs(v, _curState);
+            var sym = _model.GetDeclaredSymbol(v);
+            var t = ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type);
+            var unframed = $"{t} {v.Identifier.Text}";
+            if (v.Initializer != null)
+                EmitParts(sym != null
+                    ? P(new DeclPart(sym, unframed), " = ", new ExprPart(v.Initializer.Value, mode), ";")
+                    : P(unframed, " = ", new ExprPart(v.Initializer.Value, mode), ";"), src: ld);
+            else if (sym != null)
+                EmitParts(P(new BareDeclPart(sym, unframed + ";")), src: ld);
+            else
+                Emit($"{unframed};");
+        }
     }
 
     private void EmitIf(IfStatementSyntax stmt)
@@ -2591,6 +2622,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
     {
         if (!_inAsync) { base.GenerateLocalDeclaration(local); return; }
+        RejectUsingDeclaration(local);   // the async paths must fail as loud as the base
         foreach (var v in local.Declaration.Variables)
         {
             var declared = _model.GetDeclaredSymbol(v);
