@@ -71,6 +71,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly Dictionary<int, (int Header, int Inc, bool HasCond)> _forOf = new();   // init block -> for shape
     private readonly Dictionary<int, (int Footer, int After, bool Rewrite)> _doOf = new();  // body block -> do shape
     private readonly Dictionary<int, string> _foreachOf = new();   // header block -> iteration variable name
+    private readonly Dictionary<int, int> _blockOf = new();   // bare-block body entry -> after block (braced print)
     private readonly Dictionary<ISymbol, int> _labelBlocks = new(SymbolEqualityComparer.Default);   // label symbol -> its block
     private readonly Dictionary<int, string> _labelOf = new();     // label block -> printed label name
     private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
@@ -1062,6 +1063,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _forOf.Clear();
         _doOf.Clear();
         _foreachOf.Clear();
+        _blockOf.Clear();
         _labelBlocks.Clear();
         _labelOf.Clear();
         _blockLoops.Clear();
@@ -1549,6 +1551,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     if (j.Target == stop) return;
                     if (_forOf.TryGetValue(j.Target, out var ff)) { s = PrintFoldedFor(j.Target, ff); goto next; }
                     if (_doOf.TryGetValue(j.Target, out var dd)) { s = PrintFoldedDo(j.Target, dd); goto next; }
+                    if (_blockOf.TryGetValue(j.Target, out var ba)) { s = PrintFoldedBlock(j.Target, ba); goto next; }
                     // the unique fallthrough entry of a label block prints the label
                     if (_labelOf.TryGetValue(j.Target, out var ln)) WriteLine($"{ln}:;");
                     s = j.Target;
@@ -1750,6 +1753,23 @@ class CppImplementationGenerator : CppCodeGenerator
         return d.After;
     }
 
+    // The structured print of a dissolved bare block: braces around its chain,
+    // keeping the block's locals in their own C++ scope. The braces are also a
+    // fresh scope no enclosing case label or goto can jump into, so the body
+    // prints without the jump-scope disciplines. Returns the after block.
+    private int PrintFoldedBlock(int body, int after)
+    {
+        var jump = _jumpScope;
+        _jumpScope = false;
+        WriteLine("{");
+        _indent++;
+        PrintChain(body, stop: after);
+        _indent--;
+        WriteLine("}");
+        _jumpScope = jump;
+        return after;
+    }
+
     // Renders a parts/terminator instruction with the statement disciplines a
     // statement-position instruction (Src set) owes: its #line directive first,
     // and - in a jump scope - a brace wrap when the render flushed temp
@@ -1898,6 +1918,9 @@ class CppImplementationGenerator : CppCodeGenerator
                     return;
                 case SwitchStatementSyntax sw:
                     EmitInlineSwitch(sw);
+                    return;
+                case BlockSyntax bl:
+                    EmitInlineBlock(bl);
                     return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
@@ -2300,14 +2323,36 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     // An arm's own block dissolves into its block state - the printer braces the
-    // arm, so its declarations keep their C# scope. A BARE block statement in a
-    // statement list stays deferred instead (DeferStatement): dissolving it
-    // would flatten its scope into the state function, where two same-named
-    // locals from disjoint C# blocks collide as C++ locals.
+    // arm, so its declarations keep their C# scope without a second brace pair.
+    // A BARE block statement in a statement list gets its own braced sub-state
+    // (EmitInlineBlock) so those declarations keep their scope too.
     private void EmitArm(StatementSyntax s)
     {
         if (s is BlockSyntax b) EmitStmts(b.Statements);
         else EmitStatement(s);
+    }
+
+    // A BARE await-free block statement dissolves into its own sub-state block
+    // (docs/tac-ir.md M3): the printer braces it, so its locals keep their C#
+    // block scope instead of colliding with a sibling block's same-named local
+    // in the flattened function scope - the reason a bare block stayed deferred.
+    // The braces introduce a fresh scope no outer case label or goto can jump
+    // into (C# forbids a goto entering a block), so the body is not itself
+    // jump-scoped - its declarations split like any state-scope declaration.
+    private void EmitInlineBlock(BlockSyntax b)
+    {
+        int body = NewBlock(), after = NewBlock();
+        _blockOf[body] = after;
+        Goto(body);
+
+        SwitchTo(body);
+        var jump = _jumpScope;
+        _jumpScope = false;
+        EmitStmts(b.Statements);
+        _jumpScope = jump;
+        if (!_closed) Goto(after);
+
+        SwitchTo(after);
     }
 
     private void EmitIf(IfStatementSyntax stmt)
