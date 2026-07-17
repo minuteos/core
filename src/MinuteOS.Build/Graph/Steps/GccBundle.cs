@@ -117,7 +117,7 @@ public sealed class GccCompileStep : IGraphStep
                 ? new[] { source, pchArtifact }
                 : [source];
 
-            var compiler = lang == SourceLanguage.C ? "gcc" : "g++";
+            var compiler = lang == SourceLanguage.C ? ctx.Toolchain.CC : ctx.Toolchain.CXX;
             var args = new List<string> { "-c", sourcePath };
             GccFlags.AppendCompileFlags(args, settings, config, [], extraIncludes, Path.GetDirectoryName(sourcePath)!, lang);
             if (lang == SourceLanguage.Cpp && config.Pch != null &&
@@ -202,7 +202,8 @@ public sealed class GccLinkStep : IGraphStep
         var imageArtifact = Artifact.File(output, ("kind", "image"), ("format", format));
 
         var args = new List<string> { "-o", output };
-        args.AddRange(s.List("gcc.arch-flags"));
+        var dialect = MinuteOS.Build.Steps.GccFlags.Dialect(s);
+        args.AddRange(s.List($"{dialect}.arch-flags"));
         args.AddRange(objects.Order());
 
         var ld = s.Scalar("gcc.ld-script");
@@ -217,7 +218,7 @@ public sealed class GccLinkStep : IGraphStep
         foreach (var dir in libDirs)
             args.AddRange(["-L", dir]);
 
-        args.AddRange(s.List("gcc.link-flags"));
+        args.AddRange(s.List($"{dialect}.link-flags"));
         args.Add("-Wl,--gc-sections");
 
         yield return new BuildAction("link", ctx.Inputs, [imageArtifact], async actx =>

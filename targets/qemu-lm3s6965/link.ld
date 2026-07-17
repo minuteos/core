@@ -2,6 +2,11 @@
  * (__data_load/__data_start/__data_end, __bss_start/__bss_end, __stack_end).
  * .data has distinct load (flash) and run (RAM) addresses, so the reset
  * handler's copy is real and testable. */
+/* The Cortex-M boots through the vector table, so the ELF entry is cosmetic;
+ * pinning it to the reset handler (mangled name, same one the Renode harness
+ * resolves) points it somewhere meaningful and stops both GNU ld and lld
+ * warning about a missing _start under -nostdlib. */
+ENTRY(_ZN7Startup12ResetHandlerEv)
 MEMORY
 {
   FLASH (rx)  : ORIGIN = 0x00000000, LENGTH = 256K

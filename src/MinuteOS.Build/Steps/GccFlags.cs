@@ -35,25 +35,41 @@ internal static class GccFlags
 
         args.AddRange(["-MMD", "-MP"]);
 
-        args.AddRange(s.List("gcc.arch-flags"));
+        // The dialect keys its own flag lists (gcc.arch-flags / clang.arch-flags,
+        // ...): no cross-toolchain merging - a target states each toolchain's
+        // flags explicitly and only the active dialect's are read.
+        var d = Dialect(s);
+        args.AddRange(s.List($"{d}.arch-flags"));
 
         args.AddRange(["-g", "-Wall", "-fmessage-length=0", "-fno-exceptions", "-fdata-sections", "-ffunction-sections"]);
 
         if (config.Config == "Debug")
-            args.Add("-O0");
+            // -Og, not -O0: the worker svc asm clobbers r7, so gcc keeps -O0's
+            // frame pointer and rejects the asm ("r7 cannot be used"); -Og omits
+            // it. -Og is also the async loops' debug floor - the state-transition
+            // tail calls the split emission needs come from the optimizer on a
+            // pre-15 gcc (musttail is warn-ignored), and -O0 does none.
+            args.Add("-Og");
         else
-            args.AddRange(["-O3", "-Os"]);
+            // Size-optimized release. clang's -Oz (aggressive: outliner, no
+            // size-increasing loop transforms) beats -Os by ~9% on the kernel
+            // tree; gcc has no useful -Oz, so it keeps its blessed -Os (the
+            // trailing flag wins - -O3 is the historical spelling, a no-op).
+            args.AddRange(d == "clang" ? ["-Oz"] : ["-O3", "-Os"]);
 
         if (language == SourceLanguage.C)
         {
             args.Add("-std=gnu11");
-            args.AddRange(s.List("gcc.c-flags"));
+            args.AddRange(s.List($"{d}.c-flags"));
         }
         else if (language == SourceLanguage.Cpp)
         {
             args.AddRange(["-std=gnu++17", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit"]);
-            args.AddRange(s.List("gcc.cxx-flags"));
+            args.AddRange(s.List($"{d}.cxx-flags"));
         }
         // Assembly (.S): no -std / language flags.
     }
+
+    /// <summary>The flag-list namespace the active toolchain reads.</summary>
+    public static string Dialect(Settings s) => s.Scalar("gcc.dialect") ?? "gcc";
 }

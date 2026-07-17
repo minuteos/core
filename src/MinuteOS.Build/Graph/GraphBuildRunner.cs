@@ -27,7 +27,7 @@ public sealed class GraphBuildRunner : IBuildRunner
                 $"Expected a {nameof(BuildConfiguration)} from {nameof(BuildConfiguration)}.Create.", nameof(config));
 
         options ??= new BuildOptions();
-        var toolchain = new Toolchain(config.Settings.Scalar("gcc.toolchain-prefix") ?? "", _logger);
+        var toolchain = Toolchain.For(config.Settings, _logger);
         return GraphRunner.BuildAsync(concrete, toolchain, _logger, options, _stepFactories, cancellationToken);
     }
 }

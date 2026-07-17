@@ -43,7 +43,7 @@ Absent → the heuristic above applies.
 - `[ExternC]` on a static method → a free `extern "C"` function whose symbol is
   the C# identifier verbatim, declared after the class in the header and defined
   out-of-line - the linker-facing surface (libc entry points, `__aeabi_` helpers)
-  authored in the dialect (`components/libc`). The definition is emitted with
+  authored in the dialect (`components/cs-libc`). The definition is emitted with
   builtin recognition disabled (clang `no_builtin`, gcc
   `optimize("no-tree-loop-distribute-patterns")`): it may *be* the builtin, and
   memset's own loop must not become a call to memset. C# calls to it drop the

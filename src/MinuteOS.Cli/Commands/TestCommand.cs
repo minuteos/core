@@ -97,7 +97,7 @@ public class TestCommand : LoggingCommand
             Logger.LogInformation("Discovered {Count} test suite(s).", suites.Count);
             Logger.LogInformation("");
 
-            var toolchain = new Toolchain(baseConfig.Settings.Scalar("gcc.toolchain-prefix") ?? "", Logger);
+            var toolchain = Toolchain.For(baseConfig.Settings, Logger);
 
             foreach (var suite in suites)
             {

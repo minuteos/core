@@ -19,7 +19,9 @@
 Run all of these before committing transpiler/emission changes:
 
 1. `dotnet test` — all suites.
-2. `eng/check-boot.sh` — QEMU boot `RESULT:PASS` + clang armv7m syntax pass.
+2. `eng/check-boot.sh` — QEMU boot `RESULT:PASS` on every installed toolchain
+   (gcc `arm-none-eabi-` and/or clang/LLVM; both build the same `-nostdlib`
+   image through mn).
 3. Host g++ `-fsyntax-only` over a transpiled `components samples/boot` tree
    (same include set as check-boot).
 4. `CHECK_REFS=1` transpile of the same tree — the ref self-validation

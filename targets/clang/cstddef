@@ -1,0 +1,13 @@
+// Freestanding shim for clang-only builds (no arm-none-eabi libc/libstdc++).
+// Just enough of the C++ library surface for the emitted tree - see
+// target.yaml beside this file.
+#pragma once
+#include <stddef.h>
+
+namespace std
+{
+    using ::size_t;
+    using ::ptrdiff_t;
+    using ::max_align_t;
+    typedef decltype(nullptr) nullptr_t;
+}

@@ -49,7 +49,7 @@ public class RunCommand : LoggingCommand
         }
 
         // Build the primary output through the task-graph engine.
-        var toolchain = new Toolchain(config.Settings.Scalar("gcc.toolchain-prefix") ?? "", Logger);
+        var toolchain = Toolchain.For(config.Settings, Logger);
         var parallelism = Jobs > 0 ? Jobs : Environment.ProcessorCount;
         if (!await MinuteOS.Build.Graph.GraphRunner.BuildAsync(config, toolchain, Logger,
                 new BuildOptions { Parallelism = parallelism }, cancellationToken: cancellationToken))

@@ -1,0 +1,12 @@
+# Toolchain target: flip the cortex-m build from the GNU cross toolchain to
+# stock clang/LLVM. The bare-metal link model (nostdlib, the libc floor, the
+# pinned entry) lives on the cortex-m targets and applies to both dialects -
+# this target only changes *which* compiler runs. It carries the three C++
+# headers the tree includes (cstddef/cstdint/new) so a clang-only environment
+# with no arm libstdc++ is self-sufficient; clang ships the C headers itself.
+settings:
+  gcc.dialect: clang
+  # clang keeps r7 as the frame pointer at -Os (gcc omits it), and the worker
+  # svc asm (components/cortex-m/native/worker.h) clobbers r7 - freeing it makes
+  # that sound rather than relying on the optimizer's frame-pointer default.
+  clang.cxx-flags: [-fomit-frame-pointer]

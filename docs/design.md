@@ -113,6 +113,25 @@ touch flash at runtime and want the RAM back).
    RAM (`0xDEADBEF0` at the `.data` base, `2` in `.bss`) — no semihosting in
    the loop.
 
+Both builds go through the **mn driver** with the same project; the two
+toolchains are peers. The image links `-nostdlib` — no libc, libgcc or startup
+objects — and the C#-authored `cs-libc` component (`[ExternC]` mem*/`__aeabi_` —
+see `docs/emit-policy.md`) supplies the flat symbols the compiler emits calls
+to. `gcc` (the `arm-none-eabi-` GNU toolchain) is the default dialect;
+`targets/clang` flips it to stock clang/LLVM (`gcc.dialect: clang`, lld, the
+three C++ header shims for an environment with no arm libstdc++). The bare-metal
+link model — `-nostdlib`, the libc floor, the entry pinned in the shared linker
+script — lives on the `cortex-m` targets and applies to both; only the compiler
+binary and clang's self-sufficiency headers differ. `check-boot.sh` runs
+whichever toolchains are installed, and the same QEMU/Renode gates apply to each
+image.
+
+Deliberately not `-ffreestanding`: the fake libc is libc-semantics-compatible,
+so callers keep the builtin optimizations (small mem* calls open up into
+loads/stores; the reset handler's copy loops fold into mem*/`__aeabi_` calls) —
+only the `[ExternC]` definitions themselves compile with builtins off, so
+memset's own loop cannot collapse into a call to memset.
+
 ## The kernel: the 1.x scheduler authored in C#
 
 `components/kernel/` is the go/no-go answer: **the minuteOS cooperative tickless
@@ -222,8 +241,11 @@ async_res_t in)`, and:
   runs an armv7m clang syntax pass over every TU when clang is present).
 
 **Compiler comparison** (full image, same sources, both boot & PASS in QEMU):
-gcc `-O3 -Os` 4354 B text vs **clang `-Oz` 4138 B (−5%)** — measure per
-project; the one flag that matters when mixing with the GNU toolchain is
+the driver picks the size flag per dialect (`GccFlags`) — gcc `-Os` (4170 B
+text) vs **clang `-Oz` (3874 B, −7%)**. clang's `-Oz` (machine outliner, no
+size-increasing loop transforms) is a real win over `-Os`; gcc has no useful
+`-Oz`, so it keeps `-Os` (`-O3 -Os` is the historical spelling — the trailing
+flag wins). The one flag that matters when mixing with the GNU toolchain is
 `-fshort-enums` (arm-none-eabi's EABI default; without it the enum-size ABI
 mismatch produces an image that links and then hangs).
 
@@ -235,8 +257,11 @@ clang compiles every state→state transition to a plain `b` at `-O0`; the
 only `bl`s into state functions are the bounded single-hop entry→s0 calls.
 gcc enforces from 15 on — older gcc warn-ignores the attribute (the
 generated preamble suppresses the noise) and degrades to optimizer-provided
-tail calls, so on a pre-15 gcc the practical debug floor remains `-O1`
-(sibling-call optimization). A gcc-13 `-Og` image still boots and PASSes.
+tail calls, so on a pre-15 gcc the practical debug floor is `-Og`, which the
+driver uses for `Debug` (`GccFlags`). `-Og` also omits the frame pointer the
+worker svc asm needs freed — `-O0` keeps r7 and gcc rejects the asm outright
+(`r7 cannot be used`), so `-O0` never was a valid profile here. A gcc-13 `-Og`
+image boots and PASSes.
 
 The same change grew the lowering: **awaits as loop/if conditions** now work —
 `while (await Async.WaitMask(...))`, `for (...; await X(...); i++)`, including

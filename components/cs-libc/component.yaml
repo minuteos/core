@@ -1,0 +1,5 @@
+# The droppable libc, authored in the dialect: the few flat C symbols the
+# compiler emits calls to on its own (mem* and the __aeabi_ variants). Enough
+# to link freestanding with no libc/libgcc at all (targets/clang); linked into
+# a GNU build it overrides the newlib copies (object beats archive).
+requires: []
