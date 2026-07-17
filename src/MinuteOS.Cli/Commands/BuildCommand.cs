@@ -94,7 +94,7 @@ public class BuildCommand : LoggingCommand
                 continue;
             }
 
-            var toolchain = new Toolchain(config.Settings.Scalar("gcc.toolchain-prefix") ?? "", Logger);
+            var toolchain = Toolchain.For(config.Settings, Logger);
             var options = new BuildOptions
             {
                 Parallelism = Jobs > 0 ? Jobs : Environment.ProcessorCount,

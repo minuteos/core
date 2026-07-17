@@ -1,5 +1,7 @@
 # Cortex-M architectural support: the C#-authored startup (reset handler,
 # .data/.bss init), the architectural surface (Vec slots, SysTickRegs), and
-# the worker context switch (native/minuteos/worker.h).
-requires: []
+# the worker context switch (native/minuteos/worker.h). Requires the libc
+# floor: bare-metal cortex-m links -nostdlib (no newlib/libgcc), so the
+# mem*/__aeabi_ helpers the compiler emits calls to come from there.
+requires: [cs-libc]
 native: [native]

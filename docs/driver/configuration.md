@@ -52,8 +52,9 @@ configurations:
 ```
 
 A **configuration** selects a target, a set of components, and may override any
-setting. `config` picks the optimization/define profile (`Debug` → `-O0` +
-`DEBUG`, `Release`/`Trace` → `-O3 -Os`, `Trace` also defines `TRACE`).
+setting. `config` picks the optimization/define profile (`Debug` → `-Og` +
+`DEBUG`, `Release`/`Trace` → size-optimized: gcc `-Os`, clang `-Oz`; `Trace`
+also defines `TRACE`).
 
 ## `component.yaml`
 
@@ -111,6 +112,8 @@ precedence) into an opaque key→value(s) bag the steps read. Conventions:
 | `gcc.link-dirs` | `-L` search dirs (relative → resolved against target/component dirs) |
 | `gcc.ld-script` | linker script (resolved against target/component dirs) |
 | `gcc.primary-ext` | primary output extension |
+| `gcc.dialect` | `gcc` (default) or `clang`: selects the program set (`clang++`, `llvm-objcopy`, ...) and which `<dialect>.*` flag lists the gcc steps read |
+| `clang.arch-flags` / `clang.c-flags` / `clang.cxx-flags` / `clang.link-flags` | the clang dialect's flag lists — no cross-toolchain merging, each dialect's flags are stated explicitly (see `targets/clang`); the clang dialect ignores `gcc.toolchain-prefix` (one binary, cross-compiles via `--target`) |
 
 `kind` for a bare tag is `<value>`; near-universal keys (`defines`,
 `include-dirs`) are flat, toolchain-specific keys are namespaced (`gcc.*`).

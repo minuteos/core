@@ -59,7 +59,7 @@ public abstract class DeviceCommandBase : LoggingCommand
 
         if (build)
         {
-            var toolchain = new Toolchain(config.Settings.Scalar("gcc.toolchain-prefix") ?? "", Logger);
+            var toolchain = Toolchain.For(config.Settings, Logger);
             var options = new BuildOptions { Parallelism = Jobs > 0 ? Jobs : Environment.ProcessorCount };
             if (!await GraphRunner.BuildAsync(config, toolchain, Logger, options, cancellationToken: cancellationToken))
                 return null;

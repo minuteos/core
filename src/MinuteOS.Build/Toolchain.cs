@@ -4,24 +4,36 @@ using Microsoft.Extensions.Logging;
 namespace MinuteOS.Build;
 
 /// <summary>
-/// GCC-based <see cref="IToolchain"/>: program names + process execution.
+/// GCC-based <see cref="IToolchain"/>: program names + process execution. The
+/// clang dialect (<c>gcc.dialect: clang</c>) swaps the program set to stock
+/// clang/LLVM (clang++, llvm-objcopy, ...) - the compile/link steps stay the
+/// same, reading <c>clang.*</c> flag lists instead of <c>gcc.*</c>.
 /// </summary>
 public class Toolchain : IToolchain
 {
     private readonly ILogger _logger;
+    private readonly bool _clang;
     public string Prefix { get; }
 
-    public string CC => Prefix + "gcc";
-    public string CXX => Prefix + "g++";
-    public string ObjCopy => Prefix + "objcopy";
-    public string ObjDump => Prefix + "objdump";
-    public string Size => Prefix + "size";
+    // The clang dialect ignores gcc.toolchain-prefix: clang is one binary that
+    // cross-compiles via --target, the prefix names a GNU sysroot installation.
+    public string CC => _clang ? "clang" : Prefix + "gcc";
+    public string CXX => _clang ? "clang++" : Prefix + "g++";
+    public string ObjCopy => _clang ? "llvm-objcopy" : Prefix + "objcopy";
+    public string ObjDump => _clang ? "llvm-objdump" : Prefix + "objdump";
+    public string Size => _clang ? "llvm-size" : Prefix + "size";
 
-    public Toolchain(string prefix = "", ILogger? logger = null)
+    public Toolchain(string prefix = "", ILogger? logger = null, string dialect = "gcc")
     {
         Prefix = prefix;
+        _clang = dialect == "clang";
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
     }
+
+    /// <summary>The toolchain a settings bag names (prefix + dialect).</summary>
+    public static Toolchain For(Settings settings, ILogger? logger = null)
+        => new(settings.Scalar("gcc.toolchain-prefix") ?? "", logger,
+               settings.Scalar("gcc.dialect") ?? "gcc");
 
     public async Task<CompilationResult> SizeAsync(string elfPath, CancellationToken cancellationToken = default)
     {

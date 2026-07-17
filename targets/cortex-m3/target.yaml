@@ -1,3 +1,4 @@
 requires: [cortex-m]
 settings:
   gcc.arch-flags: [-mcpu=cortex-m3, -mthumb]
+  clang.arch-flags: [--target=armv7m-none-eabi, -mcpu=cortex-m3, -mthumb]

@@ -1,5 +1,6 @@
 requires: [cortex-m3]
 components: [platform-emu]
 settings:
+  # Shared by both linkers (lld reads GNU linker scripts); carries ENTRY and
+  # the .data flash-load / RAM-run split the reset handler's copy depends on.
   gcc.ld-script: link.ld
-  gcc.link-flags: [-nostartfiles, --specs=nosys.specs]
