@@ -52,6 +52,9 @@ enum TacShape { And, Or, Coalesce, Conditional }
 // embedded returns/throws) until statement-level blocks land.
 abstract record DrTerm;
 sealed record DrJump(int Target) : DrTerm;
+/// <summary>A source-level goto to a label block: the same CFG edge as a jump,
+/// but printed as `goto label;` - never folded into a chain.</summary>
+sealed record DrGoto(int Target) : DrTerm;
 sealed record DrBranch(List<object> Cond, int True, int False) : DrTerm;
 sealed record DrComplete(List<object> Value) : DrTerm;
 sealed record DrThrow(string Type, List<object> Value) : DrTerm;

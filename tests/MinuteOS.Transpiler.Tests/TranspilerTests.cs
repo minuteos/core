@@ -4187,6 +4187,66 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_StateScopeGotoAndLabels_AreBlocks()
+    {
+        // Labels at state scope are block entries and plain gotos typed jumps
+        // (docs/tac-ir.md M3): the CFG carries the real goto flow, labels print
+        // at their source position, and a label whose fallthrough is dead
+        // (after a return) still prints - reached only by gotos.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    if (a > 9) goto done;
+                    back:
+                    a = F(a) * 2;
+                    if (a < 100) goto back;
+                    return a;
+                    done:
+                    a = 0;
+                    return a;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("back:;", cpp);
+        Assert.Contains("goto back;", cpp);
+        Assert.Contains("goto done;", cpp);
+        // the dead-fallthrough label prints after the main chain, then its body
+        Assert.Matches(@"done:;\s*(?:#line[^\n]*\n)?\s*f\.a = 0;", cpp);
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Async_GotoAcrossSuspension_Throws()
+    {
+        // The deferred render used to emit this goto into a different state
+        // function - C++ that cannot compile; the block lowering rejects it at
+        // the source instead.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                async Task<int> M(int a)
+                {
+                    back:
+                    a = a + 1;
+                    await Async.DelayTicks(1);
+                    if (a < 3) goto back;
+                    return a;
+                }
+            }
+            """, "W.cs"));
+        Assert.Contains("crosses a suspension point", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it

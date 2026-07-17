@@ -165,11 +165,23 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   header block carries the source expression as its branch operand — the
   CFG re-reads it per iteration, over-approximating the range-for's single
   evaluation (conservative) — and the print is the native range-for with
-  the body chain braced. Remaining: switch and goto dissolve into the
-  same block IR (and with them the jump-scope residues, declaration fold
-  included); worker and sync lowerings build the same per-body IR; the IR
-  persists. Ownership/escape/read-before-write (memory.md Tier 0) land on
-  that.
+  the body chain braced. Plain gotos and labels at block scope are typed:
+  a label is a block entry (its unique fallthrough jump prints the label
+  at its source position; a label whose fallthrough is dead prints after
+  the main chain, reached only by gotos) and a goto is a `DrGoto` jump —
+  the CFG carries the real flow, so the state-scope backedge conservatism
+  drops to gotos still rendered inside deferred statements (which carry
+  their target edge). C# label scoping guarantees a goto never enters a
+  construct's interior, so the structured folds stay single-entry. A
+  goto/label pair crossing a suspension point — two C++ functions — now
+  fails loud at the source; the deferred render used to emit that goto
+  into a function with no such label. Remaining: `switch` dissolves into
+  the block IR; the `if`/loop dissolution guards in goto-carrying bodies
+  lift (their folds must then wrap flushed temps); the jump-scope
+  declaration fold stays a C++ printing constraint (a goto may not cross
+  an initialized declaration) even under blocks; worker and sync
+  lowerings build the same per-body IR; the IR persists.
+  Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
 
