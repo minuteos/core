@@ -5,8 +5,11 @@ loop-condition rewrite, short-circuit/`?:`/`??` expansion; analysis:
 per-instruction defs/uses interference) shipped; milestone 3's expression
 layer and typed state terminators shipped (the splitter and the async
 lowering build typed instructions, the state CFG derives from them, and
-printing — with folding — is a display decision); the rest of the M3
-inversion is the roadmap below. Companion to `memory.md` (whose
+printing — with folding — is a display decision); every await-free
+control-flow statement — down to the bare block — now dissolves into
+sub-state blocks the analyses read as real control flow. What remains of
+the M3 inversion is the roadmap below: the worker and sync lowerings adopt
+the same per-body IR. Companion to `memory.md` (whose
 ownership/escape/read-before-write analyses are the main customer) and
 `emit-policy.md`.
 
@@ -81,7 +84,11 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
    a *local declaration* in these scopes keeps its initializer folded —
    braces would hide the declaration from the statements that follow (switch
    sections share one C# declaration scope, goto-body locals stay visible
-   past the label) — until statement-level blocks land.
+   past the label). This is a permanent C++ printing constraint, not a
+   coverage debt: a jump may not cross an initialized declaration, so the
+   declaration cannot split in place and cannot be braced. (A declaration
+   inside a *nested* block is not in the jump scope — the block's braces
+   already stop the jump — so it splits normally.)
 
 ## Roadmap
 
@@ -137,9 +144,9 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   (the join is recorded at build, not pattern-matched) — blocks cost no
   transitions and the emitted text matches the old deferred render.
   Arm-position blocks dissolve (the fold braces them, preserving C# scope);
-  a BARE block statement stays deferred — dissolving it would flatten two
-  same-named locals from disjoint C# blocks into one function scope. In a
-  jump-scope body the `if` also stays deferred: an opaque goto/label could
+  a BARE block statement dissolves into its own braced sub-state block
+  (SHIPPED, the last block-scope construct — see the end of this section).
+  In a jump-scope body the `if` also stays deferred: an opaque goto/label could
   re-enter mid-construct, which the block CFG cannot see. The await-free
   `while` dissolves the same way (header/body/after blocks): its backedge
   is a real CFG cycle, so the all-pairs backedge rule no longer applies to
@@ -187,10 +194,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   over-approximate like the loop ones), printed as a real C++ switch with
   goto-case targets keeping their `__case_*` labels; section statements
   dissolve under the jump-scope disciplines, since case labels jump over
-  them. What remains deferred at block scope: bare block statements and
-  everything inside a deferred statement; the jump-scope declaration fold
-  stays a C++ printing constraint (a jump may not cross an initialized
-  declaration) even under blocks. Remaining: worker and sync lowerings
+  them. A BARE block statement — the last deferred block-scope construct —
+  dissolves into its own sub-state the printer braces: its locals keep their
+  C# block scope instead of colliding with a sibling block's same-named local
+  in the flattened function scope (the collision that kept it deferred), and
+  the analyses see the body's statements rather than one atomic instruction.
+  The braces are a fresh scope no enclosing case label or goto can enter
+  (C# forbids a goto crossing into a block), so the body is not itself
+  jump-scoped — its declarations split like any state-scope declaration.
+  What remains deferred at block scope: everything inside a deferred
+  statement (atomic by construction); the jump-scope declaration fold stays a
+  C++ printing constraint (a jump may not cross an initialized declaration)
+  even under blocks. Remaining: worker and sync lowerings
   build the same per-body IR; the IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 

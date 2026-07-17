@@ -9,9 +9,10 @@ namespace MinuteOS.Transpiler;
 // `auto&&` temp; a branch diamond (&&/||/??/?:) folds back into its source
 // operator when that loses nothing (temps are single-use by construction, so
 // inlining duplicates no work), else prints as the explicit branch. Analyses
-// read the structure, never the printed text. Sub-state basic blocks under
-// the resume-tagged groups (dissolving the deferred control-flow statements)
-// are the remaining M3 roadmap.
+// read the structure, never the printed text. The async lowering dissolves
+// every await-free control-flow statement - down to the bare block - into
+// sub-state basic blocks under the resume-tagged groups; the worker and sync
+// lowerings adopting the same per-body IR are the remaining M3 roadmap.
 
 /// <summary>An operand: a numbered `__tN` temp or an already-rendered leaf
 /// atom (Primary: re-embedding under an operator needs no parentheses).</summary>

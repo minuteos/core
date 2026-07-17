@@ -4285,6 +4285,52 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_AwaitFreeBareBlock_DissolvesToBracedSubState()
+    {
+        // The last deferred construct at block scope (docs/tac-ir.md M3): an
+        // await-free bare block is its own braced sub-state, so two disjoint
+        // same-named locals stay distinct C++ locals - the collision that kept
+        // it deferred - and the analyses see the body's statements instead of
+        // one atomic instruction. Inside the braces the body is not jump-scoped
+        // (no outer case label can enter), so a declaration splits; a section's
+        // bare block still lets its case label pass over the whole block.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                static void Use(int v) { }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    switch (a)
+                    {
+                        case 1:
+                            { int x = a * 2; Use(x); }
+                            break;
+                        default:
+                            { int x = a; Use(x); }
+                            return a;
+                    }
+                    { int x = F(a); Use(x); }
+                    return a;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // three disjoint bare blocks each brace their own `int x` - no collision
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(cpp, @"int x = ").Count);
+        // a case label passes over the braced block, whose body splits inside it
+        Assert.Matches(@"case 1:\s*\{", cpp);
+        Assert.Contains("auto&& __t0 = f.a * 2;", cpp);
+        // the state-scope bare block braces its body too
+        Assert.Matches(@"\{\s*#line \d+ ""W.cs""\s*int x = W::F\(f.a\);\s*W::Use\(x\);\s*\}", cpp);
+        // blocks fold into the resume state's function - no transitions
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it
