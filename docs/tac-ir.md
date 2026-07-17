@@ -1,7 +1,8 @@
 # The TAC IR — one substrate for flow analysis
 
-Status: PROGRAM STARTED — milestone 1 (splitter coverage) shipped; the typed
-IR and printing separation are the roadmap below. Companion to `memory.md`
+Status: PROGRAM STARTED — milestone 1 (splitter coverage) and milestone 2's
+lowering half (loop-condition rewrite, short-circuit/`?:`/`??` expansion)
+shipped; the analysis half of M2 and the typed IR are the roadmap below. Companion to `memory.md`
 (whose ownership/escape/read-before-write analyses are the main customer)
 and `emit-policy.md`.
 
@@ -41,26 +42,24 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
 
 ## The folded residue (deliberate, with analysis contracts)
 
-1. **Short-circuit `&&`/`||`/`??` and `?:`** — control flow inside an
-   expression. Expanding them into explicit branches is the *async*
-   decomposition's job when awaits force it; for await-free expressions,
-   expansion inside one state would either force temps into frame slots
-   (if split into states) or need sub-state basic blocks (see roadmap).
-   Until expanded, the analysis contract is the memory.md philosophy:
-   **owner-typed values must not flow through folded conditional
-   expressions — the ownership analysis errors** ("rewrite as if/else"),
-   it never guesses. Non-owner dataflow through the folded residue is
-   handled conservatively (all refs, no kill).
-2. **Sync `while`/`for` conditions** — hoisting a temp above the loop
-   breaks per-iteration re-evaluation. The M2 rewrite keeps semantics:
-   `while (c)` → `for (;;) { <c as TAC>; if (!t) break; body }`, and
-   `for (i; c; inc)` → `i; for (;; inc) { <c as TAC>; if (!t) break; body }`
-   (the header incrementor keeps `continue` correct). Only needed when the
-   condition contains a call or owner flow; trivial conditions may stay
-   folded as a printing choice.
-3. **`else if` conditions (sync)** — hoisting above the `else` evaluates
-   unconditionally; expansion needs the nested-`else { if }` print shape.
-   M2, same rewrite family.
+1. ~~**Short-circuit `&&`/`||`/`??` and `?:`**~~ — SHIPPED (M2): in split
+   positions they expand into explicit branches around TAC with a declared
+   typed temp assigned per branch (a plain local - no frame slot), so the
+   conditionally-evaluated side really is conditional and visible as
+   instructions. In non-split contexts (lambda bodies, register RMWs) they
+   stay folded, where the owner-flow contract applies: **owner-typed values
+   must not flow through folded conditional expressions — the ownership
+   analysis errors**, it never guesses.
+2. ~~**Sync `while`/`for` conditions**~~ — SHIPPED (M2): a condition
+   containing a call rewrites to `for (;;) { <c as TAC>; if (!(t)) break; }`
+   (for-loops keep the incrementor in the header so `continue` stays
+   correct, and brace-wrap the hoisted init to preserve scope). Trivial
+   call-free conditions stay folded as a printing choice. `do`/`while`
+   stays folded (its `continue` targets the condition, which the rewrite
+   cannot reproduce without duplication - M3's blocks handle it).
+3. ~~**`else if` conditions (sync)**~~ — dissolved in M1:
+   `GenerateEmbeddedStatement` braces split statements, so an else-if's
+   temps evaluate inside the else branch.
 4. **goto/label bodies and switch sections** — C++ forbids jumping over
    `auto&&` declarations, so splitting is suppressed there today. This is a
    *printing* constraint, not an IR one; it dissolves in M3.
@@ -69,11 +68,9 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
 
 - **M1 (shipped)**: coverage above; every call an instruction; conditions
   split where sound; analyses unchanged but seeing finer refs.
-- **M2**: loop-condition rewrite; `else if` nesting; short-circuit/`?:`
-  expansion for await-free expressions *within* a state (sub-state
-  structured emission — plain C++ `if/else` around TAC, temps stay locals);
-  per-instruction defs/uses replace the interval heuristic in slot-coloring
-  interference.
+- **M2** (lowering half shipped): loop-condition rewrite ✓, short-circuit/
+  `?:`/`??` expansion ✓. Remaining: per-instruction defs/uses replace the
+  interval heuristic in slot-coloring interference.
 - **M3 (the inversion)**: a typed instruction set (`assign`, `unop/binop`,
   `call`, `branch`, `suspend`, `resume`, `complete`, `throw`) over sub-state
   basic blocks; states become resume-tagged block groups; all three
@@ -91,4 +88,6 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   only be *added* to the split set with a soundness argument (this file).
 - `-Os` output is byte-comparable before/after splitting changes (the
   optimizer folds temps back); the boot gate and size-compare enforce this
-  in practice.
+  in practice. Branch *expansion* may shift codegen by a few bytes (an
+  if/else is not always laid out like the folded ternary - kernel: +4 B at
+  M2); M3's printer re-folds where the difference matters.

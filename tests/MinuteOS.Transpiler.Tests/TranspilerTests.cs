@@ -7,12 +7,14 @@ public class TranspilerTests
     private readonly CSharpToCppTranspiler _transpiler = new(new TranspilerOptions());
 
     [Fact]
-    public void Transpile_Tac_SplitsCompoundExpressionButNotShortCircuit()
+    public void Transpile_Tac_SplitsCompoundExpression_AndExpandsShortCircuit()
     {
         // Expressions lower to TAC: one-primitive-per-statement plain-local temps
         // (left-deep, matching evaluation order), which the optimizer folds back
-        // (verified -Os-behaviorally-identical). Short-circuit operators must NOT be
-        // split - that would evaluate the right side unconditionally.
+        // (verified -Os-behaviorally-identical). A short-circuit operator must not
+        // evaluate its right side unconditionally - so it EXPANDS into an explicit
+        // branch around TAC (docs/tac-ir.md M2): control flow never hides inside
+        // an instruction.
         var result = _transpiler.Transpile("""
             public class W
             {
@@ -25,9 +27,11 @@ public class TranspilerTests
         Assert.Contains("auto&& __t0 = a * b;", cpp);
         Assert.Contains("auto&& __t1 = __t0 + c;", cpp);
         Assert.Contains("int x = __t1;", cpp);
-        // short-circuit stays folded (an opaque root, rendered exactly as before) - not split
-        Assert.Contains("bool y = a && b;", cpp);
-        Assert.DoesNotMatch(@"auto&& __t\d+ = a;", cpp);
+        // && becomes a declared bool temp + a branch: b evaluates only when a holds
+        Assert.Contains("bool __t0 = a;", cpp);
+        Assert.Matches(@"if \(__t0\)\s*\{\s*__t0 = b;\s*\}", cpp);
+        Assert.Contains("bool y = __t0;", cpp);
+        Assert.DoesNotContain("a && b", cpp);
     }
 
     [Fact]

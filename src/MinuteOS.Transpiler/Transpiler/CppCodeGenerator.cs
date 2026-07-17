@@ -187,8 +187,28 @@ class CppCodeGenerator
 
             case WhileStatementSyntax whileStmt:
                 NoteBackedge();
-                WriteLine($"while ({TranslateExpression(whileStmt.Condition)})");
-                GenerateEmbeddedStatement(whileStmt.Statement);
+                // A condition with a call rewrites so the condition is TAC inside
+                // the loop, re-evaluated per iteration (docs/tac-ir.md M2);
+                // `continue` lands on the loop top = the condition. Trivial
+                // conditions stay folded as a printing choice.
+                if (!_noSplit && ContainsInvocation(whileStmt.Condition))
+                {
+                    WriteLine("for (;;)");
+                    WriteLine("{");
+                    _indent++;
+                    int nw = _tempN;
+                    var wc = SplitExpr(whileStmt.Condition);
+                    if (_tempN != nw) EmitLineDirective(whileStmt, force: true);
+                    WriteLine($"if (!({wc})) break;");
+                    GenerateLoopBody(whileStmt.Statement);
+                    _indent--;
+                    WriteLine("}");
+                }
+                else
+                {
+                    WriteLine($"while ({TranslateExpression(whileStmt.Condition)})");
+                    GenerateEmbeddedStatement(whileStmt.Statement);
+                }
                 break;
 
             case DoStatementSyntax doStmt:
@@ -199,12 +219,38 @@ class CppCodeGenerator
                 break;
 
             case ForStatementSyntax forStmt:
+            {
                 NoteBackedge();
-                var forCond = forStmt.Condition != null ? TranslateExpression(forStmt.Condition) : "";
                 var forInc = string.Join(", ", forStmt.Incrementors.Select(TranslateExpression));
-                WriteLine($"for ({ForInit(forStmt)}; {forCond}; {forInc})");
-                GenerateEmbeddedStatement(forStmt.Statement);
+                if (!_noSplit && forStmt.Condition != null && ContainsInvocation(forStmt.Condition))
+                {
+                    // brace-wrapped so the hoisted init keeps for-scope; the
+                    // incrementor stays in the header so `continue` runs it
+                    WriteLine("{");
+                    _indent++;
+                    if (forStmt.Declaration != null || forStmt.Initializers.Count > 0)
+                        WriteLine($"{ForInit(forStmt)};");
+                    WriteLine($"for (;; {forInc})");
+                    WriteLine("{");
+                    _indent++;
+                    int nf = _tempN;
+                    var fc = SplitExpr(forStmt.Condition);
+                    if (_tempN != nf) EmitLineDirective(forStmt, force: true);
+                    WriteLine($"if (!({fc})) break;");
+                    GenerateLoopBody(forStmt.Statement);
+                    _indent--;
+                    WriteLine("}");
+                    _indent--;
+                    WriteLine("}");
+                }
+                else
+                {
+                    var forCond = forStmt.Condition != null ? TranslateExpression(forStmt.Condition) : "";
+                    WriteLine($"for ({ForInit(forStmt)}; {forCond}; {forInc})");
+                    GenerateEmbeddedStatement(forStmt.Statement);
+                }
                 break;
+            }
 
             case ForEachStatementSyntax forEach:
                 NoteBackedge();
@@ -344,6 +390,22 @@ class CppCodeGenerator
     // overrides it to flag the current state as containing an intra-state backedge.
     protected virtual void NoteBackedge() { }
 
+    // Does the expression call anything? (the rewrite trigger; descends whole -
+    // a lambda-contained call triggers the rewrite harmlessly, folding rules
+    // inside the lambda are unaffected)
+    protected static bool ContainsInvocation(ExpressionSyntax e)
+        => e.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any();
+
+    // A rewritten loop's body statements land inside the braces we already
+    // opened (no extra brace level for a block body).
+    private void GenerateLoopBody(StatementSyntax stmt)
+    {
+        _condDepth++;
+        if (stmt is BlockSyntax block) GenerateBlock(block);
+        else GenerateStatement(stmt);
+        _condDepth--;
+    }
+
     protected void GenerateEmbeddedStatement(StatementSyntax stmt)
     {
         _condDepth++;
@@ -477,6 +539,55 @@ class CppCodeGenerator
                     or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
                     or SyntaxKind.LogicalNotExpression:
                 return EmitTemp(u, $"{u.OperatorToken.Text}{SplitExpr(u.Operand, operand: true)}");
+            // Short-circuit and conditional expressions expand into explicit
+            // branches around TAC (docs/tac-ir.md M2): control flow never hides
+            // inside an instruction, and the conditionally-evaluated side really
+            // is conditional in the emitted code. The temp is a declared typed
+            // local (assigned per branch), so it stays a plain local.
+            case BinaryExpressionSyntax sc when sc.Kind() is SyntaxKind.LogicalAndExpression
+                    or SyntaxKind.LogicalOrExpression:
+            {
+                bool isAnd = sc.IsKind(SyntaxKind.LogicalAndExpression);
+                var l = SplitExpr(sc.Left, operand: true);
+                var t = DeclareTemp(sc, "bool", l);
+                WriteLine($"if ({(isAnd ? t : $"!{t}")})");
+                WriteLine("{");
+                _indent++;
+                WriteLine($"{t} = {SplitExpr(sc.Right, operand: true)};");
+                _indent--;
+                WriteLine("}");
+                return t;
+            }
+            case BinaryExpressionSyntax co when co.IsKind(SyntaxKind.CoalesceExpression):
+            {
+                var l = SplitExpr(co.Left, operand: true);
+                var t = DeclareTemp(co, ExprCppType(co), l);
+                WriteLine($"if (!{t})");
+                WriteLine("{");
+                _indent++;
+                WriteLine($"{t} = {SplitExpr(co.Right, operand: true)};");
+                _indent--;
+                WriteLine("}");
+                return t;
+            }
+            case ConditionalExpressionSyntax ce:
+            {
+                var c = SplitExpr(ce.Condition, operand: true);
+                var t = DeclareTemp(ce, ExprCppType(ce), value: null);
+                WriteLine($"if ({c})");
+                WriteLine("{");
+                _indent++;
+                WriteLine($"{t} = {SplitExpr(ce.WhenTrue, operand: true)};");
+                _indent--;
+                WriteLine("}");
+                WriteLine("else");
+                WriteLine("{");
+                _indent++;
+                WriteLine($"{t} = {SplitExpr(ce.WhenFalse, operand: true)};");
+                _indent--;
+                WriteLine("}");
+                return t;
+            }
             case CastExpressionSyntax c:
                 return EmitTemp(c, $"({MapType(c.Type)}){SplitExpr(c.Expression, operand: true)}");
             default:
@@ -540,6 +651,27 @@ class CppCodeGenerator
             or SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression
             or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression
             or SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression;
+
+    // The C++ type of an expression, for branch-assigned temps (auto&& needs an
+    // initializer; these are assigned per branch). A nullable class type is a
+    // pointer, same rule as MapType(TypeSyntax).
+    private string ExprCppType(ExpressionSyntax e)
+    {
+        var t = _model.GetTypeInfo(e).Type
+            ?? throw new TranspileException(
+                $"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}");
+        return _typeMapper.MapType(t);
+    }
+
+    // A declared (typed) TAC temp - branch-assigned expansions can't use auto&&.
+    private string DeclareTemp(ExpressionSyntax node, string type, string? value)
+    {
+        var name = $"__t{_tempN++}";
+        EmitLineDirective(node, force: true);
+        int col = node.GetLocation().GetLineSpan().StartLinePosition.Character;
+        WriteRaw($"{new string(' ', col)}{type} {name}{(value != null ? $" = {value}" : "")};");
+        return name;
+    }
 
     private string EmitTemp(ExpressionSyntax node, string rhs)
     {
