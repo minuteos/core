@@ -68,6 +68,8 @@ class CppImplementationGenerator : CppCodeGenerator
     private List<int> _group = new();       // per state: its inline group root (own id for a root/plain state)
     private readonly Dictionary<int, int> _joinOf = new();   // branch-holding state -> structured join (inline if)
     private readonly Dictionary<int, bool> _whileOf = new(); // loop-header block -> rewrite style (call condition)
+    private readonly Dictionary<int, (int Header, int Inc, bool HasCond)> _forOf = new();   // init block -> for shape
+    private readonly Dictionary<int, (int Footer, int After, bool Rewrite)> _doOf = new();  // body block -> do shape
     private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
@@ -1018,6 +1020,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _group = new();
         _joinOf.Clear();
         _whileOf.Clear();
+        _forOf.Clear();
+        _doOf.Clear();
         _blockLoops.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
@@ -1445,6 +1449,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 if (instr.Term is DrJump j && _group[j.Target] == _group[s])
                 {
                     if (j.Target == stop) return;
+                    if (_forOf.TryGetValue(j.Target, out var ff)) { s = PrintFoldedFor(j.Target, ff); goto next; }
+                    if (_doOf.TryGetValue(j.Target, out var dd)) { s = PrintFoldedDo(j.Target, dd); goto next; }
                     s = j.Target;
                     goto next;
                 }
@@ -1492,6 +1498,9 @@ class CppImplementationGenerator : CppCodeGenerator
     private void PrintFoldedWhile(Instr instr, DrBranch b, int header, bool rewrite)
     {
         if (instr.Src != null) EmitLineDirective(instr.Src);
+        // deferred continues inside bind to THIS printed loop, not an outer
+        // rewrite-do's synthesized label
+        _continueRewrite.Push(null);
         if (rewrite)
         {
             WriteLine("for (;;)");
@@ -1514,6 +1523,91 @@ class CppImplementationGenerator : CppCodeGenerator
             _indent--;
             WriteLine("}");
         }
+        _continueRewrite.Pop();
+    }
+
+    // The structured print of a dissolved for: always the M2 rewrite shape -
+    // outer braces keep the init scoped (a sibling loop may declare the same
+    // name), the inc block's lines render into the for(;;) header where plain
+    // `continue` runs them, the condition TACs inside the loop. Returns the
+    // after block, where the enclosing chain continues.
+    private int PrintFoldedFor(int init, (int Header, int Inc, bool HasCond) f)
+    {
+        var hInstr = _stateBodies[f.Header].First(i => i.Term is DrBranch);
+        var hb = (DrBranch)hInstr.Term!;
+
+        WriteLine("{");
+        _indent++;
+        foreach (var instr in _stateBodies[init])
+            if (instr.Term == null) RenderInstr(instr);
+        var incs = string.Join(", ", _stateBodies[f.Inc].Where(i => i.Line != null)
+            .Select(i => ComposeParts(i.Line!)));
+        WriteLine($"for (;; {incs})");
+        WriteLine("{");
+        _indent++;
+        if (f.HasCond)
+        {
+            if (hInstr.Src != null) EmitLineDirective(hInstr.Src);
+            int n0 = _tempN;
+            var cond = ComposeParts(hb.Cond.ToArray());
+            if (hInstr.Src != null && _tempN != n0) EmitLineDirective(hInstr.Src, force: true);
+            WriteLine($"if (!({cond})) break;");
+        }
+        _continueRewrite.Push(null);
+        PrintChain(hb.True, stop: f.Inc);
+        _continueRewrite.Pop();
+        _indent--;
+        WriteLine("}");
+        _indent--;
+        WriteLine("}");
+        return hb.False;
+    }
+
+    // The structured print of a dissolved do: C++'s own do-while when the
+    // condition stayed folded (its `continue` already targets the condition),
+    // else the M3 tail rewrite - body braced so the synthesized-label goto
+    // crosses no initialization, deferred continues render as that goto.
+    // Returns the after block.
+    private int PrintFoldedDo(int body, (int Footer, int After, bool Rewrite) d)
+    {
+        var fInstr = _stateBodies[d.Footer].First(i => i.Term is DrBranch);
+        var fb = (DrBranch)fInstr.Term!;
+
+        if (!d.Rewrite)
+        {
+            WriteLine("do");
+            WriteLine("{");
+            _indent++;
+            _continueRewrite.Push(null);
+            PrintChain(body, stop: d.Footer);
+            _continueRewrite.Pop();
+            _indent--;
+            WriteLine("}");
+            WriteLine($"while ({ComposeParts(fb.Cond.ToArray())});");
+        }
+        else
+        {
+            var label = $"__cond{_condLabelN++}";
+            WriteLine("for (;;)");
+            WriteLine("{");
+            _indent++;
+            _continueRewrite.Push(label);
+            WriteLine("{");
+            _indent++;
+            PrintChain(body, stop: d.Footer);
+            _indent--;
+            WriteLine("}");
+            _continueRewrite.Pop();
+            WriteLine($"{label}:;");
+            if (fInstr.Src != null) EmitLineDirective(fInstr.Src);
+            int n0 = _tempN;
+            var cond = ComposeParts(fb.Cond.ToArray());
+            if (fInstr.Src != null && _tempN != n0) EmitLineDirective(fInstr.Src, force: true);
+            WriteLine($"if (!({cond})) break;");
+            _indent--;
+            WriteLine("}");
+        }
+        return d.After;
     }
 
     // Renders a parts/terminator instruction with the statement disciplines a
@@ -1646,6 +1740,12 @@ class CppImplementationGenerator : CppCodeGenerator
                     return;
                 case WhileStatementSyntax w when !_jumpScope:
                     EmitInlineWhile(w);
+                    return;
+                case ForStatementSyntax fr when !_jumpScope:
+                    EmitInlineFor(fr);
+                    return;
+                case DoStatementSyntax d when !_jumpScope:
+                    EmitInlineDo(d);
                     return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
@@ -1830,6 +1930,82 @@ class CppImplementationGenerator : CppCodeGenerator
         EmitArm(stmt.Statement);
         _blockLoops.Pop();
         if (!_closed) Goto(header);
+
+        SwitchTo(after);
+    }
+
+    // An await-free `for` at state scope: the init gets its own block - the
+    // printer braces the whole construct around it, so a for-scoped declaration
+    // cannot collide with a sibling loop's - then header/body/inc/after, the
+    // incrementors as parts lines in the inc block (the backedge path the
+    // analyses see; the printer renders them into the for(;;) header, where
+    // plain `continue` runs them). The dissolved for always prints the
+    // brace-wrapped rewrite shape - reconstructing the folded for-header from
+    // blocks is display sugar the printer does not attempt.
+    private void EmitInlineFor(ForStatementSyntax stmt)
+    {
+        int init = NewBlock();
+        Goto(init);
+        SwitchTo(init);
+        if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
+        foreach (var ini in stmt.Initializers)
+        {
+            RecordRefs(ini, _curState);
+            EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
+        }
+
+        int header = NewBlock(), body = NewBlock(), inc = NewBlock(), after = NewBlock();
+        _forOf[init] = (header, inc, stmt.Condition != null);
+        Goto(header);
+
+        SwitchTo(header);
+        if (stmt.Condition != null)
+        {
+            RecordRefs(stmt.Condition, _curState);
+            CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition,
+                ContainsInvocation(stmt.Condition) ? PartMode.Root : PartMode.Plain)), body, after), src: stmt);
+        }
+        else
+            CloseTerm(new DrBranch(P("true"), body, after), src: stmt);
+
+        SwitchTo(body);
+        _blockLoops.Push((after, inc));
+        EmitArm(stmt.Statement);
+        _blockLoops.Pop();
+        if (!_closed) Goto(inc);
+
+        SwitchTo(inc);
+        foreach (var incr in stmt.Incrementors)
+        {
+            RecordRefs(incr, _curState);
+            EmitParts(P(new ExprPart(incr, PartMode.Plain)));   // no ';' - the printer comma-joins these
+        }
+        Goto(header);
+
+        SwitchTo(after);
+    }
+
+    // An await-free `do` at state scope: body first, the condition in a footer
+    // block the backedge branches from - `continue` targets the footer, which
+    // the trivial print satisfies with C++'s own do-while continue and the
+    // rewrite print with the synthesized-label goto (as the deferred render
+    // does), so the tail condition is never skipped.
+    private void EmitInlineDo(DoStatementSyntax stmt)
+    {
+        int body = NewBlock(), footer = NewBlock(), after = NewBlock();
+        _doOf[body] = (footer, after, ContainsInvocation(stmt.Condition));
+        Goto(body);
+
+        SwitchTo(body);
+        _blockLoops.Push((after, footer));
+        EmitArm(stmt.Statement);
+        _blockLoops.Pop();
+        if (!_closed) Goto(footer);
+
+        SwitchTo(footer);
+        RecordRefs(stmt.Condition, _curState);
+        CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition,
+            ContainsInvocation(stmt.Condition) ? PartMode.Root : PartMode.Plain)), body, after), src: stmt);
 
         SwitchTo(after);
     }

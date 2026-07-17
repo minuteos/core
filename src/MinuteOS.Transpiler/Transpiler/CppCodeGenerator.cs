@@ -510,8 +510,9 @@ class CppCodeGenerator
         => WriteLine(_continueRewrite.Count > 0 && _continueRewrite.Peek() is string l ? $"goto {l};" : "continue;");
 
     // The continue target of each enclosing loop: a rewritten do-while's tail
-    // label, null where plain `continue` is correct.
-    private readonly Stack<string?> _continueRewrite = new();
+    // label, null where plain `continue` is correct. The async block printer
+    // pushes around its folded loop chains for the same binding.
+    protected readonly Stack<string?> _continueRewrite = new();
     protected int _condLabelN;   // synthesized-label counter, reset per body
 
     // Kernel exceptions are async-result values; only async methods can throw

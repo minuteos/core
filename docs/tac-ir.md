@@ -151,8 +151,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   break — conservative, never unsound). The printer keeps the deferred
   render's M2 condition shapes: call-free folds as `while (c)`, a call
   condition prints the for(;;)-rewrite with its TAC inside the loop.
-  Remaining: for/do/foreach loops, switch and goto dissolve into the same
-  block IR (and with them the jump-scope residues, declaration fold
+  `for` and `do` dissolve the same way: a for's init is its own block and
+  the print braces the whole construct (sibling loops may declare the same
+  counter), the incrementors ride the inc block — the backedge path the
+  analyses see — and render into the for(;;) header where plain `continue`
+  runs them; the dissolved for always prints that rewrite shape
+  (reconstructing the folded for-header from blocks is display sugar the
+  printer does not attempt). A dissolved do keeps C++'s native do-while
+  when its condition stays folded, else the M3 tail rewrite — body braced,
+  continues become the synthesized-label goto, and a loop print pushes its
+  own continue binding so a nested loop inside a rewrite-do never inherits
+  the outer label. Remaining: foreach, switch and goto dissolve into the
+  same block IR (and with them the jump-scope residues, declaration fold
   included); worker and sync lowerings build the same per-body IR; the IR
   persists. Ownership/escape/read-before-write (memory.md Tier 0) land on
   that.

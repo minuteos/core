@@ -626,7 +626,11 @@ public class TranspilerTests
             """, "W.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("for (int i = 0; i < 3; i++)", cpp);   // framed method
+        // framed method: the dissolved for prints the brace-wrapped rewrite
+        // shape, the counter a plain scoped local
+        Assert.Contains("int i = 0;", cpp);
+        Assert.Contains("for (;; i++)", cpp);
+        Assert.Contains("if (!(i < 3)) break;", cpp);
         Assert.Contains("for (int i = 0; i < n; i++)", cpp);   // frameless method
         Assert.DoesNotContain("f.i = 0", cpp);                 // never force-framed
     }
@@ -4050,6 +4054,55 @@ public class TranspilerTests
         Assert.Matches(@"if \(__t\d+\)\s*\{\s*break;\s*\}", cpp);
         // call condition prints the rewrite, TAC inside the loop
         Assert.Matches(@"for \(;;\)\s*\{\s*if \(!\(W::P\(f\.a\)\)\) break;", cpp);
+        // everything folds into the resume state's single function
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Async_AwaitFreeDoAndFor_DissolveToBlocks()
+    {
+        // Dissolved do/for at state scope keep the deferred render's contracts:
+        // a call-conditioned do prints the tail rewrite - `continue` (even from
+        // inside a dissolved arm) becomes the synthesized-label goto, so the
+        // condition is never skipped - while a folded condition keeps C++'s own
+        // do-while; a loop nested inside a rewrite-do binds its plain continue
+        // to itself, not the outer label. A for's init is braced with the loop,
+        // so sibling loops may declare the same counter.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static void Use(int v) { }
+                static bool P(int v) { return v > 0; }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    do
+                    {
+                        if (a > 5) { a = a - 3; continue; }
+                        while (a > 0) { a = a - 1; continue; }
+                    }
+                    while (P(a));
+                    do { Use(a); } while (a < 3);
+                    for (int i = 0; i < 3; i++) { Use(i); }
+                    for (int i = 9; P(i); i = i - 1) { Use(i); }
+                    return a;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // rewrite-do: continue from the arm block goes to the tail label
+        Assert.Matches(@"f\.a = __t\d+;\s*goto __cond0;", cpp);
+        Assert.Contains("__cond0:;", cpp);
+        Assert.Contains("if (!(W::P(f.a))) break;", cpp);
+        // the nested while keeps its own plain continue
+        Assert.Matches(@"f\.a = __t\d+;\s*continue;", cpp);
+        // trivial do keeps the native form
+        Assert.Matches(@"do\s*\{\s*(?:#line[^\n]*\n)?\s*W::Use\(f\.a\);\s*\}\s*(?:#line[^\n]*\n)?\s*while \(f\.a < 3\);", cpp);
+        // sibling fors redeclare the counter inside their own brace scopes
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(cpp, @"int i = ").Count);
+        Assert.Contains("if (!(W::P(i))) break;", cpp);
         // everything folds into the resume state's single function
         Assert.DoesNotContain("static async_res_t s2", cpp);
     }
