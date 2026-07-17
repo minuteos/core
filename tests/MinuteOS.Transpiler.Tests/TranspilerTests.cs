@@ -4156,6 +4156,37 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_AwaitFreeForeach_DissolvesToBlocks()
+    {
+        // A dissolved foreach prints the native range-for; its body is block IR
+        // (the arm if folds inside), the iteration variable a plain local.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static void Use(int v) { }
+                static readonly int[] table = { 1, 2, 3 };
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    foreach (var v in table)
+                    {
+                        if (v == a) break;
+                        Use(v);
+                    }
+                    return a;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("for (auto v : W::table)", cpp);
+        Assert.Matches(@"if \(__t\d+\)\s*\{\s*break;\s*\}", cpp);
+        Assert.DoesNotContain("f.v", cpp);
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it

@@ -70,6 +70,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly Dictionary<int, bool> _whileOf = new(); // loop-header block -> rewrite style (call condition)
     private readonly Dictionary<int, (int Header, int Inc, bool HasCond)> _forOf = new();   // init block -> for shape
     private readonly Dictionary<int, (int Footer, int After, bool Rewrite)> _doOf = new();  // body block -> do shape
+    private readonly Dictionary<int, string> _foreachOf = new();   // header block -> iteration variable name
     private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
     private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
@@ -1057,6 +1058,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _whileOf.Clear();
         _forOf.Clear();
         _doOf.Clear();
+        _foreachOf.Clear();
         _blockLoops.Clear();
         _backedgeStates.Clear();
         _resumeStates.Clear();
@@ -1475,6 +1477,20 @@ class CppImplementationGenerator : CppCodeGenerator
                     s = w.False;   // the after block
                     goto next;
                 }
+                if (instr.Term is DrBranch fe && _foreachOf.TryGetValue(s, out var iterName))
+                {
+                    if (instr.Src != null) EmitLineDirective(instr.Src);
+                    WriteLine($"for (auto {iterName} : {ComposeParts(fe.Cond.ToArray())})");
+                    WriteLine("{");
+                    _indent++;
+                    _continueRewrite.Push(null);
+                    PrintChain(fe.True, stop: s);
+                    _continueRewrite.Pop();
+                    _indent--;
+                    WriteLine("}");
+                    s = fe.False;
+                    goto next;
+                }
                 if (instr.Term is DrBranch b && _joinOf.TryGetValue(s, out var join))
                 {
                     PrintFoldedIf(instr, b, join);
@@ -1782,6 +1798,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 case DoStatementSyntax d when !_jumpScope:
                     EmitInlineDo(d);
                     return;
+                case ForEachStatementSyntax fe when !_jumpScope:
+                    EmitInlineForeach(fe);
+                    return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
                     EmitParts(P(new ExprPart(es.Expression, PartMode.Stmt), ";"), src: es);
@@ -2041,6 +2060,33 @@ class CppImplementationGenerator : CppCodeGenerator
         RecordRefs(stmt.Condition, _curState);
         CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition,
             ContainsInvocation(stmt.Condition) ? PartMode.Root : PartMode.Plain)), body, after), src: stmt);
+
+        SwitchTo(after);
+    }
+
+    // An await-free `foreach` at state scope: the range-for's iteration is
+    // opaque (the header advances its own iterator), so the header block
+    // carries the source expression as its branch operand - the CFG re-reads
+    // it per iteration, an over-approximation of the range-for's single
+    // evaluation that is conservative for liveness. The iteration variable is
+    // declared by the printed header and never crosses the group, so it stays
+    // a plain local.
+    private void EmitInlineForeach(ForEachStatementSyntax stmt)
+    {
+        int header = NewBlock(), body = NewBlock(), after = NewBlock();
+        Goto(header);
+
+        SwitchTo(header);
+        RecordRefs(stmt.Expression, _curState);
+        if (_model.GetDeclaredSymbol(stmt) is ILocalSymbol iter) Add(iter, _curState);
+        _foreachOf[header] = stmt.Identifier.Text;
+        CloseTerm(new DrBranch(P(new ExprPart(stmt.Expression, PartMode.Plain)), body, after), src: stmt);
+
+        SwitchTo(body);
+        _blockLoops.Push((after, header));
+        EmitArm(stmt.Statement);
+        _blockLoops.Pop();
+        if (!_closed) Goto(header);
 
         SwitchTo(after);
     }
