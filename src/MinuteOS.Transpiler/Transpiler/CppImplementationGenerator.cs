@@ -11,6 +11,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // Async translation state: inside an async body, framed locals are referenced
     // via 'f.'; everything else stays a plain C++ local or parameter.
     private bool _inAsync;
+    private bool _syncBody;         // synchronous body built through the per-body IR (no frame, no await cut)
     private bool _framelessAsync;   // frameless specialization: returns emit Complete inline
     private bool _forwardAsync;     // bare Task-returning forwarder: returns forward the task
     private bool _bareTaskMethod;   // framed bare-Task method: `return <task>` is a return-await
@@ -453,11 +454,45 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine("{");
         _indent++;
         if (method.Body != null)
-            GenerateBlock(method.Body);
+        {
+            if (SyncBodyTacifiable(method)) EmitSyncBodyViaIr(method);
+            else GenerateBlock(method.Body);
+        }
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
         _packedReturnType = null;
+    }
+
+    // Whether a synchronous body routes through the per-body IR (docs/tac-ir.md):
+    // the async lowering's structural emitters cover a narrower language surface
+    // than sync bodies use, so the forms they do not yet reproduce byte-for-byte
+    // stay on the base emitter - a packed return (the return lowering keeps the
+    // async intptr shape) and a stackalloc local (rendered as a bare array by the
+    // base decl path). The residue shrinks as those forms are tacified.
+    private bool SyncBodyTacifiable(MethodDeclarationSyntax method)
+        => _packedReturnType == null
+        && method.Body != null
+        && !method.Body.DescendantNodes().OfType<StackAllocArrayCreationExpressionSyntax>().Any();
+
+    // Builds the sync body through the same per-body IR the async lowering uses,
+    // then prints it in place (docs/tac-ir.md). One group (no await cut), no
+    // framing (a used parameter is a real argument, a local a plain C++ local),
+    // terminators rendered as plain returns - so the emitted text matches the
+    // base emitter's, but every evaluation step and control-flow edge is now an
+    // IR node the whole-program analyses can read.
+    private void EmitSyncBodyViaIr(MethodDeclarationSyntax method)
+    {
+        _syncBody = true;
+        _localStates = new(SymbolEqualityComparer.Default);
+        _tempSlot.Clear();
+        _recording = true;
+        BuildStates(method);
+        _recording = false;
+        _stateSink = null;
+        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        PrintChain(0, stop: -1);
+        _syncBody = false;
     }
 
     // Emits the direct-resume coroutine lowering (see docs/async-lowering).
@@ -1086,7 +1121,9 @@ class CppImplementationGenerator : CppCodeGenerator
         else if (method.ExpressionBody != null)
             EmitStatement(SyntaxFactoryReturn(method.ExpressionBody.Expression));
 
-        if (!_closed)
+        // A sync body falls off its end like the base emitter (no trailing
+        // return); only the framed async lowering must complete the frame.
+        if (!_closed && !_syncBody)
             CloseTerm(new DrComplete(P("0")));
     }
 
@@ -1362,6 +1399,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 break;
             case DrBranch b:
                 RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray(), src);
+                break;
+            case DrComplete c when _syncBody:
+                RenderLine(c.Value.Count == 0 ? new object[] { "return;" } : P("return ", c.Value, ";").ToArray(), src);
                 break;
             case DrComplete c:
                 RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
@@ -1928,10 +1968,21 @@ class CppImplementationGenerator : CppCodeGenerator
                     return;
                 case ReturnStatementSyntax r:
                     RecordRefs(r, _curState);
-                    CloseTerm(r.Expression == null ? new DrComplete(P("0"))
-                        : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Root), ")")), src: r);
+                    if (_syncBody)
+                        // a plain return: `return;` or `return <split>;` - the base
+                        // emitter's shape, no frame completion (RenderTerm folds it)
+                        CloseTerm(r.Expression == null ? new DrComplete(P())
+                            : new DrComplete(P(new ExprPart(r.Expression, PartMode.Root))), src: r);
+                    else
+                        CloseTerm(r.Expression == null ? new DrComplete(P("0"))
+                            : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Root), ")")), src: r);
                     return;
                 case ThrowStatementSyntax th:
+                    if (_syncBody)
+                        // kernel exceptions are async results; a sync throw is the
+                        // same loud rejection the base emitter raises
+                        throw new TranspileException(
+                            $"throw outside an async method at {th.GetLocation().GetLineSpan()} - kernel exceptions are async results");
                     EmitSyncThrow(th);
                     return;
                 case LocalDeclarationStatementSyntax ld:
@@ -2032,7 +2083,7 @@ class CppImplementationGenerator : CppCodeGenerator
             RecordRefs(v, _curState);
             var sym = _model.GetDeclaredSymbol(v);
             var t = ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type);
-            var unframed = $"{t} {v.Identifier.Text}";
+            var unframed = Declare(t, v.Identifier.Text);   // fn-pointer decls need the name inside the (*)
             if (v.Initializer != null)
                 EmitParts(sym != null
                     ? P(new DeclPart(sym, unframed), " = ", new ExprPart(v.Initializer.Value, mode), ";")

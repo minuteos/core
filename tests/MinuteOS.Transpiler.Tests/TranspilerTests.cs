@@ -34,6 +34,38 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Sync_BuildsPerBodyIr()
+    {
+        // A synchronous body routes through the same per-body IR as the async
+        // lowering (docs/tac-ir.md): one group, no frame, terminators printed
+        // as plain returns. Control flow dissolves into the IR's structured
+        // shapes (the for prints the rewrite, the if braces its arm) - so the
+        // whole-program analyses see real control flow, and the -Os output is
+        // size-neutral (the optimizer folds the reshaping back).
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static int Sum(int n)
+                {
+                    int s = 0;
+                    for (int i = 0; i < n; i++) s += i;
+                    return s;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // a plain sync return - not the framed _drComplete / intptr shape
+        Assert.Contains("return s;", cpp);
+        Assert.DoesNotContain("_drComplete", cpp);
+        Assert.DoesNotContain("intptr_t", cpp);
+        // the for dissolves into the IR's brace-wrapped rewrite (its init scoped)
+        Assert.Matches(@"\{\s*int i = 0;\s*for \(;; i\+\+\)", cpp);
+        Assert.Contains("if (!(i < n)) break;", cpp);
+        // a sync method is one function, no state machine
+        Assert.DoesNotContain("__frame_W_Sum", cpp);
+    }
+
+    [Fact]
     public void Transpile_Tac_TernaryWithCall_FoldsInPrint()
     {
         // A ?: whose arm hoists a call: the IR carries the diamond (arm steps
