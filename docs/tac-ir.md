@@ -1,10 +1,11 @@
 # The TAC IR — one substrate for flow analysis
 
-Status: PROGRAM STARTED — milestone 1 (splitter coverage) and milestone 2's
-lowering half (loop-condition rewrite, short-circuit/`?:`/`??` expansion)
-shipped; the analysis half of M2 and the typed IR are the roadmap below. Companion to `memory.md`
-(whose ownership/escape/read-before-write analyses are the main customer)
-and `emit-policy.md`.
+Status: PROGRAM STARTED — milestone 1 (splitter coverage) and milestone 2
+(lowering: loop-condition rewrite, short-circuit/`?:`/`??` expansion;
+analysis: per-instruction defs/uses interference) shipped; the typed IR (M3)
+is the roadmap below. Companion to `memory.md` (whose
+ownership/escape/read-before-write analyses are the main customer) and
+`emit-policy.md`.
 
 ## Purpose
 
@@ -68,9 +69,13 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
 
 - **M1 (shipped)**: coverage above; every call an instruction; conditions
   split where sound; analyses unchanged but seeing finer refs.
-- **M2** (lowering half shipped): loop-condition rewrite ✓, short-circuit/
-  `?:`/`??` expansion ✓. Remaining: per-instruction defs/uses replace the
-  interval heuristic in slot-coloring interference.
+- **M2 (shipped)**: loop-condition rewrite ✓, short-circuit/`?:`/`??`
+  expansion ✓, per-instruction defs/uses replaced the interval heuristic in
+  slot-coloring interference ✓ — a mid-state kill now splits a live range
+  (values on either side of it can share a slot), and every framed
+  parameter is a def at entry (the seeding stores), which also fixed a
+  latent clobber: a parameter dead at entry could previously share the slot
+  of an entry-live one and the seeding order overwrote it.
 - **M3 (the inversion)**: a typed instruction set (`assign`, `unop/binop`,
   `call`, `branch`, `suspend`, `resume`, `complete`, `throw`) over sub-state
   basic blocks; states become resume-tagged block groups; all three

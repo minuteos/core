@@ -358,7 +358,7 @@ public class TranspilerTests
 
         // 'a' is used (await argument) and 'x' crosses the await, so both are framed -
         // and they share one slot: 'a' dies as the await call consumes it, 'x' is born
-        // by the store after it (interval-based intra-state interference). The frame
+        // by the store after it (per-instruction intra-state interference). The frame
         // is an opaque record headed by the _DrLink call linkage - no AsyncFrame.
         Assert.Contains("_DrLink __dr; Probe* __self; int _a_x;", cpp);
         // Direct-resume entry takes the caller's linkage; it seeds the frame and
@@ -631,7 +631,7 @@ public class TranspilerTests
             """, "P.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // interval-based interference: 'a' dies as the first call consumes it, 'x' is
+        // per-instruction interference: 'a' dies as the first call consumes it, 'x' is
         // born by the store after it and dies computing use1, 'y' is born at the
         // second store. Three framed vars, disjoint live ranges -> ONE slot.
         Assert.Contains("_DrLink __dr; P* __self; int _a_x_y;", cpp);
@@ -3287,6 +3287,104 @@ public class TranspilerTests
         Assert.Contains("int z;", cpp);
         Assert.Contains("int y;", cpp);
         Assert.DoesNotContain("_z_y", cpp);   // z and y must not be merged
+    }
+
+    // ===== M2 analysis half: per-instruction defs/uses interference =====
+
+    [Fact]
+    public void Transpile_MidStateKill_SplitsLiveRange_AllowsSlotSharing()
+    {
+        // Within one state: x's old value dies (Use), u is reborn and dies, then x
+        // is redefined. The line-interval heuristic saw x spanning u's whole range
+        // and kept them apart; per-instruction liveness sees the kill split x's
+        // range (and u's dead first store keep u out of the state's live-in), so
+        // the two never co-live and share one slot.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                int Seed() => 1;
+                void Use(int v) { }
+                async Task<int> A() { await Async.DelayTicks(1); return 1; }
+                public async Task M()
+                {
+                    int u = Seed();          // dead store: overwritten before any read
+                    int x = await A();
+                    Use(x);                  // x's old range ends
+                    u = Seed();              // u reborn...
+                    Use(u);                  // ...and dies
+                    x = Seed();              // x redefined - the mid-state kill
+                    await Async.DelayTicks(1);
+                    Use(x);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int _u_x;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_ParameterDeadAtEntry_StillConflictsWithEntryLiveVars()
+    {
+        // The entry seeds EVERY framed parameter into the frame, so each seeding
+        // store is a def at entry - even for p, whose first body access is a write.
+        // Without an entry def, p's only def site sees q long dead and the two
+        // merge; the entry then seeds q first and p second into the shared slot,
+        // and state 0 reads p's value where q's was expected.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                int Seed() => 1;
+                void Use(int v) { }
+                public async Task M(int q, int p)
+                {
+                    Use(q);
+                    await Async.DelayTicks(1);
+                    p = Seed();
+                    await Async.DelayTicks(1);
+                    Use(p);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int q;", cpp);
+        Assert.Contains("int p;", cpp);
+        Assert.DoesNotContain("_q_p", cpp);
+        Assert.DoesNotContain("_p_q", cpp);
+    }
+
+    [Fact]
+    public void Transpile_DeadStore_StillConflictsWithValuesLiveAcrossIt()
+    {
+        // v's final store is never read (a dead def), but it executes - it must
+        // not land in a slot holding another value that is live across it.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                int Seed() => 1;
+                void Use(int v) { }
+                public async Task M()
+                {
+                    int w = Seed();
+                    int v = Seed();
+                    Use(v);
+                    await Async.DelayTicks(1);
+                    v = Seed();              // dead store, w live across it
+                    await Async.DelayTicks(1);
+                    Use(w);
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int w;", cpp);
+        Assert.Contains("int v;", cpp);
+        Assert.DoesNotContain("_w_v", cpp);
+        Assert.DoesNotContain("_v_w", cpp);
     }
 
     [Fact]

@@ -841,34 +841,37 @@ class CppImplementationGenerator : CppCodeGenerator
         var names = vars.Select(v => v.name).ToHashSet();
         int n = _succ.Count;
 
-        // The CFG (successor edges) and per-state framed reads/writes were captured
+        // The CFG (successor edges) and per-instruction framed refs were captured
         // structurally by the analysis pass (2a) as it walked - edges at each
-        // transition, roles at each reference. A write is a state-level kill only when
-        // it definitely executes; a reference under await-free conditional control
-        // flow counts as a ref but never truncates liveness. Refs stay grouped per
-        // emitted line so a value that dies mid-state can share a slot with one born
-        // later in the same state.
+        // transition, roles at each reference. Per state, the ordered instructions
+        // that carry any framed refs are the def/use substrate the liveness and
+        // interference run on. An instruction is atomic: a deferred statement may
+        // interleave reads and writes of several variables internally, so its refs
+        // stand together.
         var succ = _succ;
-        var reads = new List<HashSet<string>>();
-        var writes = new List<HashSet<string>>();
-        var refLines = new List<Dictionary<string, (int First, int Last)>>();
+        var stateRefs = new List<FrameRef[][]>();
+        for (int s = 0; s < n; s++)
+            stateRefs.Add(_stateBodies[s]
+                .Select(i => i.Refs.Where(r => names.Contains(r.Name)).ToArray())
+                .Where(rs => rs.Length > 0).ToArray());
+
+        // Per-state gen/kill from the instruction walk. A write kills only when it
+        // definitely executes (not under await-free conditional control flow); a
+        // read generates upstream liveness unless an earlier instruction already
+        // killed its name. In a backedge state (an intra-state loop/goto re-executes
+        // earlier instructions) order is meaningless, so every use generates.
+        var gen = new List<HashSet<string>>();
+        var kill = new List<HashSet<string>>();
         for (int s = 0; s < n; s++)
         {
-            reads.Add(new()); writes.Add(new()); refLines.Add(new());
-            // The per-line ref groups are the instructions that carry any refs, in
-            // order - the same grouping the old parallel per-line scrape produced.
-            var lines = _stateBodies[s].Where(i => i.Refs.Length > 0).Select(i => i.Refs).ToList();
-            for (int li = 0; li < lines.Count; li++)
+            gen.Add(new()); kill.Add(new());
+            bool ordered = !_backedgeStates.Contains(s);
+            foreach (var refs in stateRefs[s])
             {
-                int lineNo = li + 1;
-                foreach (var r in lines[li])
-                {
-                    if (!names.Contains(r.Name)) continue;
-                    refLines[s][r.Name] = refLines[s].TryGetValue(r.Name, out var span)
-                        ? (span.First, lineNo) : (lineNo, lineNo);
-                    if (r.Write && !r.Cond) writes[s].Add(r.Name);
-                    else reads[s].Add(r.Name);
-                }
+                foreach (var r in refs)
+                    if ((!r.Write || r.Cond) && !(ordered && kill[s].Contains(r.Name))) gen[s].Add(r.Name);
+                foreach (var r in refs)
+                    if (r.Write && !r.Cond) kill[s].Add(r.Name);
             }
         }
 
@@ -884,8 +887,8 @@ class CppImplementationGenerator : CppCodeGenerator
             {
                 var outSet = new HashSet<string>();
                 foreach (var t in succ[s]) outSet.UnionWith(liveIn[t]);
-                var inSet = new HashSet<string>(reads[s]);
-                foreach (var v in outSet) if (!writes[s].Contains(v)) inSet.Add(v);
+                var inSet = new HashSet<string>(gen[s]);
+                foreach (var v in outSet) if (!kill[s].Contains(v)) inSet.Add(v);
                 if (!outSet.SetEquals(liveOut[s])) { liveOut[s] = outSet; changed = true; }
                 if (!inSet.SetEquals(liveIn[s])) { liveIn[s] = inSet; changed = true; }
             }
@@ -894,37 +897,64 @@ class CppImplementationGenerator : CppCodeGenerator
         if (Environment.GetEnvironmentVariable("DUMP_COLOR") != null)
         {
             for (int s = 0; s < n; s++)
-                Console.Error.WriteLine($"s{s}: succ=[{string.Join(",", succ[s])}] reads=[{string.Join(",", reads[s])}] writes=[{string.Join(",", writes[s])}] liveIn=[{string.Join(",", liveIn[s])}] liveOut=[{string.Join(",", liveOut[s])}]");
+                Console.Error.WriteLine($"s{s}: succ=[{string.Join(",", succ[s])}] gen=[{string.Join(",", gen[s])}] kill=[{string.Join(",", kill[s])}] liveIn=[{string.Join(",", liveIn[s])}] liveOut=[{string.Join(",", liveOut[s])}]");
         }
 
-        // Interference: per state, each variable occupies a line-index interval -
-        // from the state entry when live-in (or its first reference), to the state
-        // exit when live-out (or its last reference). Two variables conflict when
-        // their intervals overlap in any state. This lets a value that dies mid-state
-        // share a slot with one born later in the same state (sequential decomposed
-        // expressions), while boundary-live pairs still conflict as before.
+        // Interference from per-instruction defs and uses (replacing the M1 line-
+        // interval heuristic): walking a state's instructions backward from its
+        // live-out, every write conflicts with what is live after its instruction
+        // and with the instruction's other refs (atomicity again), then
+        // unconditional writes kill and uses revive. A kill splits a live range, so
+        // a value redefined after another dies can share its slot even with
+        // references between them; a dead store still conflicts with everything
+        // live across it (the store executes regardless of who reads it).
         var conflict = names.ToDictionary(x => x, _ => new HashSet<string>());
+        void Interfere(string a, string b)
+        {
+            if (a != b) { conflict[a].Add(b); conflict[b].Add(a); }
+        }
+        void InterfereAll(HashSet<string> set)
+        {
+            var arr = set.ToList();
+            for (int i = 0; i < arr.Count; i++)
+                for (int j = i + 1; j < arr.Count; j++)
+                    Interfere(arr[i], arr[j]);
+        }
         for (int s = 0; s < n; s++)
         {
-            var intervals = new List<(string name, int start, int end)>();
-            foreach (var name in names)
+            if (_backedgeStates.Contains(s))
             {
-                bool isIn = liveIn[s].Contains(name), isOut = liveOut[s].Contains(name);
-                bool hasRef = refLines[s].TryGetValue(name, out var span);
-                if (!isIn && !isOut && !hasRef) continue;
-                int start = isIn ? 0 : span.First;
-                int end = isOut ? int.MaxValue : (hasRef ? span.Last : 0);
-                // An await-free loop or goto inside the state re-executes earlier
-                // lines after later ones, so line spans are meaningless there:
-                // anything referenced in such a state conflicts with everything live.
-                if (hasRef && _backedgeStates.Contains(s)) { start = 0; end = int.MaxValue; }
-                intervals.Add((name, start, end));
+                // re-execution defeats the ordered walk: everything referenced or
+                // live in the state interferes pairwise
+                var all = new HashSet<string>(liveIn[s]);
+                all.UnionWith(liveOut[s]);
+                foreach (var refs in stateRefs[s]) foreach (var r in refs) all.Add(r.Name);
+                InterfereAll(all);
+                continue;
             }
-            for (int i = 0; i < intervals.Count; i++)
-                for (int j = i + 1; j < intervals.Count; j++)
-                    if (intervals[i].start <= intervals[j].end && intervals[j].start <= intervals[i].end)
-                    { conflict[intervals[i].name].Add(intervals[j].name); conflict[intervals[j].name].Add(intervals[i].name); }
+            var live = new HashSet<string>(liveOut[s]);
+            for (int k = stateRefs[s].Length - 1; k >= 0; k--)
+            {
+                var refs = stateRefs[s][k];
+                foreach (var w in refs)
+                {
+                    if (!w.Write) continue;
+                    foreach (var v in live) Interfere(w.Name, v);
+                    foreach (var o in refs) Interfere(w.Name, o.Name);
+                }
+                foreach (var r in refs) if (r.Write && !r.Cond) live.Remove(r.Name);
+                foreach (var r in refs) if (!r.Write || r.Cond) live.Add(r.Name);
+            }
         }
+
+        // The entry seeds every framed parameter into the frame before state 0
+        // runs - each seeding store is a def at entry, so parameters interfere
+        // with each other and with everything live into state 0 (a parameter dead
+        // at entry must still not land in a slot the seeding order then clobbers).
+        var entryLive = new HashSet<string>(liveIn[0]);
+        foreach (var (sym, name, _) in vars)
+            if (sym is IParameterSymbol) entryLive.Add(name);
+        InterfereAll(entryLive);
 
         // Greedy coloring: reuse the first same-typed slot with no conflicting member.
         var slots = new List<(string type, List<string> members)>();
@@ -1313,7 +1343,8 @@ class CppImplementationGenerator : CppCodeGenerator
     private readonly Dictionary<string, string> _slotByRaw = new();
 
     // The base generator emits an await-free loop/goto into the current state: its
-    // backedge re-executes earlier lines, so line-interval reasoning is unsound there.
+    // backedge re-executes earlier instructions, so ordered def/use reasoning is
+    // unsound there.
     protected override void NoteBackedge()
     {
         if (_stateSink != null) _backedgeStates.Add(_curState);
