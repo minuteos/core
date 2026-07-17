@@ -164,10 +164,10 @@ public class TranspilerTests
     public void Transpile_Tac_BracesSingleStatementPositions_AndSkipsJumpScopes()
     {
         // A split statement is several statements: an unbraced if body must gain braces
-        // (or only the first temp binds to the condition). Splitting is suppressed where
-        // C++ forbids jumping over a declaration: switch sections (case labels would
-        // cross the temp; braces would break C#'s shared section scope) and native-mapped
-        // callees (a macro like release-ASSERT may not evaluate its argument at all).
+        // (or only the first temp binds to the condition). In a switch section a case
+        // label may pass over the statement, and C++ forbids jumping over a declaration:
+        // the section's splitting statement gets a brace scope of its own, so the jump
+        // passes over a complete block instead of crossing the temps.
         var result = _transpiler.Transpile("""
             public class W
             {
@@ -189,10 +189,105 @@ public class TranspilerTests
         Assert.Contains("auto&& __t0 = a > b;", cpp);
         Assert.Matches(@"if \(__t0\)\s*\{", cpp);
         Assert.Matches(@"auto&& __t1 = a \* b;", cpp);
-        // inside the switch section: folded, no temp declaration to cross
+        // inside the switch section: split, brace-wrapped, closed before break
         var switchPart = cpp[cpp.IndexOf("switch (a)")..];
-        Assert.DoesNotContain("auto&&", switchPart);
-        Assert.Contains("x = a * b;", switchPart);
+        Assert.Matches(@"case 1:\s*(?:#line[^\n]*\n)?\s*\{[\s\S]*?auto&& __t\d+ = a \* b;[\s\S]*?x = __t\d+;\s*\}\s*break;", switchPart);
+    }
+
+    [Fact]
+    public void Transpile_Tac_GotoLabelBody_SplitsWrapped()
+    {
+        // A body containing a plain goto/label no longer suppresses splitting
+        // (docs/tac-ir.md residue item 4): each splitting statement brace-wraps
+        // its temps, so the goto passes over complete blocks and never crosses an
+        // auto&& initialization. The label itself stays outside the wrap.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                int x;
+                public void M(int a, int b)
+                {
+                    if (a > 0) goto done;
+                    x = F(a) * b;
+                    done:
+                    x = a + b;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("goto done;", cpp);
+        // the skipped statement splits inside its own brace scope
+        Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = F\(a\);[\s\S]*?x = __t\d+;\s*\}", cpp);
+        // the label sits at scope level; the labeled statement's temps wrap after it
+        Assert.Matches(@"done:;\s*(?:#line[^\n]*\n)?\s*\{[\s\S]*?auto&& __t\d+ = a \+ b;[\s\S]*?x = __t\d+;\s*\}", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Tac_SwitchSectionDeclaration_StaysFoldedAndVisible()
+    {
+        // C# switch sections share one declaration scope: braces around a section
+        // declaration would hide it from the statements that follow, so it keeps
+        // its initializer folded and unwrapped (the deliberate remainder of
+        // residue item 4) - while a later non-declaration statement in the same
+        // section splits inside its own braces.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                int x;
+                public void M(int a, int b)
+                {
+                    switch (a)
+                    {
+                        default:
+                            break;
+                        case 1:
+                            int y = a * b;
+                            x = y + F(a);
+                            break;
+                    }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // declaration folded, at section scope (no brace opens before it)
+        Assert.Matches(@"case 1:\s*(?:#line[^\n]*\n)?\s*int y = a \* b;", cpp);
+        // the later statement sees y and splits wrapped
+        Assert.Matches(@"int y = a \* b;\s*(?:#line[^\n]*\n)?\s*\{[\s\S]*?auto&& __t\d+ = F\(a\);[\s\S]*?x = __t\d+;\s*\}", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Tac_GotoCaseTarget_LabelOutsideWrap()
+    {
+        // goto case jumps to the synthesized __case_* label, emitted right after
+        // the case label - outside any wrap - so the jump lands before the target
+        // section's brace-wrapped temps and crosses no initialization.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                int x;
+                public void M(int a)
+                {
+                    switch (a)
+                    {
+                        case 1:
+                            x = F(a) * 2;
+                            goto case 2;
+                        case 2:
+                            x = x + 1;
+                            break;
+                    }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("goto __case_2;", cpp);
+        // the target label directly follows its case label, before any brace
+        Assert.Matches(@"case 2:\s*__case_2:;", cpp);
+        // the source section's split statement closed its wrap before the goto
+        Assert.Matches(@"\{[\s\S]*?auto&& __t\d+ = F\(a\);[\s\S]*?x = __t\d+;\s*\}\s*(?:#line[^\n]*\n)?\s*goto __case_2;", cpp);
     }
 
     [Fact]

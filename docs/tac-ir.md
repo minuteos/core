@@ -72,9 +72,16 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
 3. ~~**`else if` conditions (sync)**~~ — dissolved in M1:
    `GenerateEmbeddedStatement` braces split statements, so an else-if's
    temps evaluate inside the else branch.
-4. **goto/label bodies and switch sections** — C++ forbids jumping over
-   `auto&&` declarations, so splitting is suppressed there today. This is a
-   *printing* constraint, not an IR one; it dissolves in M3.
+4. ~~**goto/label bodies and switch sections**~~ — SHIPPED (M3, printer
+   wrap): the blanket suppression dissolved. A statement in a jump scope
+   whose lowering emits temps is brace-wrapped — `{ <temps> <statement> }` —
+   so a case label or goto passes over a complete block instead of crossing
+   an `auto&&` initialization (the loop-condition rewrites already confine
+   their temps inside the `for (;;)` block they open). The honest remainder:
+   a *local declaration* in these scopes keeps its initializer folded —
+   braces would hide the declaration from the statements that follow (switch
+   sections share one C# declaration scope, goto-body locals stay visible
+   past the label) — until statement-level blocks land.
 
 ## Roadmap
 
@@ -99,13 +106,16 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   by `RenderTerm`), states entered by a suspension resume carry the resume
   tag, and the state CFG is DERIVED from the instruction stream (terminator
   targets + per-instruction linkage/jump edges) — build sites can no longer
-  record an edge onto the wrong state. Remaining: statement-level basic
-  blocks (the deferred await-free statement bodies dissolve — `throw` and
-  in-statement `complete` become typed, the goto/switch and `auto&&`-jump
-  constraints move into the printer where they belong, and `do`/`while`
-  conditions split); sub-state blocks under the resume-tagged groups; all
-  three lowerings (framed, worker, sync) build the same persisted per-body
-  IR. Ownership/escape/read-before-write (memory.md Tier 0) land on that.
+  record an edge onto the wrong state. The goto/switch `auto&&`-jump
+  constraint MOVED into the printer where it belongs (residue item 4: a
+  splitting statement brace-wraps its temps; declarations in those scopes
+  keep the fold until statement-level blocks land). Remaining:
+  statement-level basic blocks (the deferred await-free statement bodies
+  dissolve — `throw` and in-statement `complete` become typed, and the
+  jump-scope declaration fold dissolves); sub-state blocks under the
+  resume-tagged groups; all three lowerings (framed, worker, sync) build
+  the same persisted per-body IR. Ownership/escape/read-before-write
+  (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
 

@@ -143,6 +143,15 @@ class CppCodeGenerator
     protected void GenerateStatement(StatementSyntax stmt)
     {
         EmitLineDirective(stmt);
+        // Jump scope: a case label or goto may pass over this statement, and C++
+        // forbids jumping over an initialized declaration - so a statement whose
+        // lowering emits temps gets its own brace scope, and the jump passes over
+        // a complete block. Only these kinds emit temps at statement scope (the
+        // loop rewrites confine theirs inside the for(;;) block they open); whether
+        // one actually splits is known only after rendering, so: mark, render,
+        // wrap if temps appeared.
+        bool wrap = _jumpScope && stmt is ExpressionStatementSyntax or ReturnStatementSyntax or IfStatementSyntax;
+        int wrapMark = _sb.Length, wrapN = _tempN;
         switch (stmt)
         {
             case ReturnStatementSyntax ret:
@@ -163,7 +172,13 @@ class CppCodeGenerator
             }
 
             case LocalDeclarationStatementSyntax local:
+                // A jump-scope declaration must stay visible to the statements after
+                // it (switch sections share one C# declaration scope, goto-body locals
+                // are visible past the label), so braces are not an option: its
+                // initializer keeps the fold - the recorded residue (docs/tac-ir.md).
+                _noSplit = _jumpScope;
                 GenerateLocalDeclaration(local);
+                _noSplit = false;
                 break;
 
             case IfStatementSyntax ifStmt:
@@ -191,7 +206,7 @@ class CppCodeGenerator
                 // the loop, re-evaluated per iteration (docs/tac-ir.md M2);
                 // `continue` lands on the loop top = the condition. Trivial
                 // conditions stay folded as a printing choice.
-                if (!_noSplit && ContainsInvocation(whileStmt.Condition))
+                if (ContainsInvocation(whileStmt.Condition))
                 {
                     WriteLine("for (;;)");
                     WriteLine("{");
@@ -223,7 +238,7 @@ class CppCodeGenerator
                 // The body keeps its own brace scope, so the jump never crosses an
                 // initialization; the condition cannot reference body locals in
                 // either language, so the tighter scope changes nothing.
-                if (!_noSplit && ContainsInvocation(doStmt.Condition))
+                if (ContainsInvocation(doStmt.Condition))
                 {
                     var label = $"__cond{_condLabelN++}";
                     WriteLine("for (;;)");
@@ -254,7 +269,7 @@ class CppCodeGenerator
             {
                 NoteBackedge();
                 var forInc = string.Join(", ", forStmt.Incrementors.Select(TranslateExpression));
-                if (!_noSplit && forStmt.Condition != null && ContainsInvocation(forStmt.Condition))
+                if (forStmt.Condition != null && ContainsInvocation(forStmt.Condition))
                 {
                     // brace-wrapped so the hoisted init keeps for-scope; the
                     // incrementor stays in the header so `continue` runs it
@@ -336,14 +351,13 @@ class CppCodeGenerator
                     }
                     _indent++;
                     _condDepth++;   // only the matched section runs
-                    // No splitting here: a temp declaration would be crossed by
-                    // the later case labels, and braces would break C#'s shared
-                    // declaration space across sections.
-                    var noSplit = _noSplit;
-                    _noSplit = true;
+                    // Case labels cross anything declared at section scope, and the
+                    // sections share one C# declaration space - jump-scope rules.
+                    var jump = _jumpScope;
+                    _jumpScope = true;
                     foreach (var s in section.Statements)
                         GenerateStatement(s);
-                    _noSplit = noSplit;
+                    _jumpScope = jump;
                     _condDepth--;
                     _indent--;
                 }
@@ -416,6 +430,13 @@ class CppCodeGenerator
                 // and misbehaves (a dropped do-while cost a debugging session).
                 throw new TranspileException(
                     $"Unsupported statement '{stmt.Kind()}' at {stmt.GetLocation().GetLineSpan()}");
+        }
+        // A CHECK_REFS scratch render goes to the state sink, not _sb - wrapping is
+        // meaningless there (only refs are compared), so _sb must have grown.
+        if (wrap && _tempN != wrapN && _sb.Length > wrapMark)
+        {
+            _sb.Insert(wrapMark, $"{new string(' ', _indent * 4)}{{{Environment.NewLine}");
+            WriteLine("}");
         }
     }
 
@@ -791,18 +812,24 @@ class CppCodeGenerator
     // RMWs, unsafe intrinsics).
     protected bool _stmtSplit;
 
-    // Splitting introduces declarations, which C++ forbids jumping over: inside a
-    // switch section (case labels cross them; braces would break C#'s shared section
-    // scope) and in any body containing a plain goto/label, splitting is suppressed.
+    // Splitting introduces declarations, which C++ forbids jumping over. A jump
+    // scope - a switch section, or a body containing a plain goto/label - handles
+    // that per statement (GenerateStatement): a splitting statement brace-wraps
+    // its temps, a local declaration keeps its initializer folded.
+    protected bool _jumpScope;
+
+    // Render fully folded (no TAC structure): set around a jump-scope
+    // declaration's initializer, where neither temps nor braces are legal.
     protected bool _noSplit;
 
     // Marks the start of a member body for the TAC lowering: temp and label
-    // numbering restart and jump-carrying bodies suppress splitting entirely.
+    // numbering restart; a body carrying plain jumps becomes a jump scope.
     protected void BeginBody(SyntaxNode? body)
     {
         _tempN = 0;
         _condLabelN = 0;
-        _noSplit = body != null && body.DescendantNodes().Any(n =>
+        _noSplit = false;
+        _jumpScope = body != null && body.DescendantNodes().Any(n =>
             (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
     }
 
