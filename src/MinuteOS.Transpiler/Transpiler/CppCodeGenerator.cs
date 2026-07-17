@@ -504,92 +504,118 @@ class CppCodeGenerator
 
     // ===== expressions =====
 
-    // TAC lowering of an expression: split into one-primitive-per-statement plain-local
-    // temps (`auto&& __tN = ...;`), left-deep so evaluation order and value match the
-    // folded form - the optimizer folds them straight back (verified -Os-identical).
-    // Only pure, order-neutral node kinds split; anything with control flow or side
-    // effects (calls, &&/||/??, ?:, ++/--, assignments) stays an opaque leaf emitted folded.
-    // Returns a safe-to-embed atom: a temp name, or a leaf rendering - parenthesized
+    // TAC lowering of an expression: build typed instructions (docs/tac-ir.md M3 -
+    // the splitter builds, printing is a separate display decision), left-deep so
+    // evaluation order and value match the folded form - the optimizer folds the
+    // printed temps straight back (verified -Os-identical). A linear step prints
+    // immediately as a debug-mapped `auto&&` temp; a branch diamond's arms are
+    // captured unprinted and the printer folds the diamond back into its source
+    // operator (or prints the explicit branch when folding could re-evaluate).
+    // Returns a safe-to-embed atom: a temp name, or a rendering - parenthesized
     // only in operand position (a root atom lands in an assignment/argument/return
     // slot, where parens would be pure churn against the folded form).
-    protected string SplitExpr(ExpressionSyntax e) => SplitExpr(e, operand: false);
+    protected string SplitExpr(ExpressionSyntax e) => TacIr.Val(SplitVal(e, operand: false), TacIr.NoDefs, operand: false);
 
     /// <summary>Operand-position TAC lowering: the returned atom re-embeds into a
     /// parent operator, so an opaque leaf is parenthesized unless primary. Used by the
     /// async decomposition for its pure sub-lowerings.</summary>
-    protected string SplitOperand(ExpressionSyntax e) => SplitExpr(e, operand: true);
+    protected string SplitOperand(ExpressionSyntax e) => TacIr.Val(SplitVal(e, operand: true), TacIr.NoDefs, operand: true);
 
-    private string SplitExpr(ExpressionSyntax e, bool operand)
+    // While building a diamond arm, steps are captured here instead of printing -
+    // they run conditionally, so they must not print at statement scope.
+    private List<TacInstr>? _tacCapture;
+
+    private TacVal SplitVal(ExpressionSyntax e, bool operand)
     {
-        if (_noSplit) return Wrap(e, TranslateExpression(e), operand);
+        if (_noSplit) return Leaf(e, TranslateExpression(e));
         // A compile-time-constant subexpression has no runtime step to observe, and
         // splitting it only perturbs the backend - fold it whole.
-        if (_model.GetConstantValue(e).HasValue) return Wrap(e, TranslateExpression(e), operand);
+        if (_model.GetConstantValue(e).HasValue) return Leaf(e, TranslateExpression(e));
         switch (e)
         {
             case ParenthesizedExpressionSyntax p:
-                return SplitExpr(p.Expression, operand);
+                return SplitVal(p.Expression, operand);
             case BinaryExpressionSyntax b when IsSplittableBinary(b):
             {
-                var l = SplitExpr(b.Left, operand: true);
-                var r = SplitExpr(b.Right, operand: true);
-                return EmitTemp(b, $"{l} {b.OperatorToken.Text} {r}");
+                var l = SplitVal(b.Left, operand: true);
+                var r = SplitVal(b.Right, operand: true);
+                return EmitStep(new TacBin(_tempN++, b.OperatorToken.Text, l, r, b));
             }
             case PrefixUnaryExpressionSyntax u when u.Kind() is SyntaxKind.UnaryMinusExpression
                     or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
                     or SyntaxKind.LogicalNotExpression:
-                return EmitTemp(u, $"{u.OperatorToken.Text}{SplitExpr(u.Operand, operand: true)}");
-            // Short-circuit and conditional expressions expand into explicit
-            // branches around TAC (docs/tac-ir.md M2): control flow never hides
-            // inside an instruction, and the conditionally-evaluated side really
-            // is conditional in the emitted code. The temp is a declared typed
-            // local (assigned per branch), so it stays a plain local.
+                return EmitStep(new TacUn(_tempN++, u.OperatorToken.Text, SplitVal(u.Operand, operand: true), u));
+            // Short-circuit and conditional expressions become branch diamonds:
+            // the conditionally-evaluated side is captured as an arm, so control
+            // flow never hides inside an instruction. Whether the diamond prints
+            // as its source operator or as an explicit branch is the printer's
+            // call (folding is a display decision - docs/tac-ir.md M3).
             case BinaryExpressionSyntax sc when sc.Kind() is SyntaxKind.LogicalAndExpression
                     or SyntaxKind.LogicalOrExpression:
             {
                 bool isAnd = sc.IsKind(SyntaxKind.LogicalAndExpression);
-                var l = SplitExpr(sc.Left, operand: true);
-                var t = DeclareTemp(sc, "bool", l);
-                WriteLine($"if ({(isAnd ? t : $"!{t}")})");
-                WriteLine("{");
-                _indent++;
-                WriteLine($"{t} = {SplitExpr(sc.Right, operand: true)};");
-                _indent--;
-                WriteLine("}");
-                return t;
+                var left = CaptureArm(sc.Left);
+                int dst = _tempN++;
+                var arm = CaptureArm(sc.Right);
+                return EmitCond(new TacCond(dst, isAnd ? TacShape.And : TacShape.Or, "bool",
+                    left.Steps, left.Value, arm, null, CanFold: true, sc));
             }
             case BinaryExpressionSyntax co when co.IsKind(SyntaxKind.CoalesceExpression):
             {
-                var l = SplitExpr(co.Left, operand: true);
-                var t = DeclareTemp(co, ExprCppType(co), l);
-                WriteLine($"if (!{t})");
-                WriteLine("{");
-                _indent++;
-                WriteLine($"{t} = {SplitExpr(co.Right, operand: true)};");
-                _indent--;
-                WriteLine("}");
-                return t;
+                var left = CaptureArm(co.Left);
+                int dst = _tempN++;
+                var arm = CaptureArm(co.Right);
+                // The fold prints the left value twice; only a plain storage read
+                // whose repetition is free may fold - a temp's definition would be
+                // inlined (and evaluated) twice, anything else could re-evaluate.
+                bool canFold = left.Value is TacLeaf
+                    && _model.GetSymbolInfo(co.Left).Symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol;
+                return EmitCond(new TacCond(dst, TacShape.Coalesce, ExprCppType(co),
+                    left.Steps, left.Value, arm, null, canFold, co));
             }
             case ConditionalExpressionSyntax ce:
             {
-                var c = SplitExpr(ce.Condition, operand: true);
-                var t = DeclareTemp(ce, ExprCppType(ce), value: null);
-                WriteLine($"if ({c})");
-                WriteLine("{");
-                _indent++;
-                WriteLine($"{t} = {SplitExpr(ce.WhenTrue, operand: true)};");
-                _indent--;
-                WriteLine("}");
-                WriteLine("else");
-                WriteLine("{");
-                _indent++;
-                WriteLine($"{t} = {SplitExpr(ce.WhenFalse, operand: true)};");
-                _indent--;
-                WriteLine("}");
-                return t;
+                var cond = CaptureArm(ce.Condition);
+                int dst = _tempN++;
+                var whenTrue = CaptureArm(ce.WhenTrue);
+                var whenFalse = CaptureArm(ce.WhenFalse);
+                return EmitCond(new TacCond(dst, TacShape.Conditional, ExprCppType(ce),
+                    cond.Steps, cond.Value, whenTrue, whenFalse, CanFold: true, ce));
             }
             case CastExpressionSyntax c:
-                return EmitTemp(c, $"({MapType(c.Type)}){SplitExpr(c.Expression, operand: true)}");
+                return EmitStep(new TacCast(_tempN++, MapType(c.Type), SplitVal(c.Expression, operand: true), c));
+            // An operand-position call is its own instruction (a potential
+            // ownership-transfer point - docs/tac-ir.md), built structured -
+            // callee text plus typed argument values - so its argument steps stay
+            // visible to the printer's fold. Only a transpiled callee: a
+            // native-mapped one may be a macro whose argument/evaluation
+            // semantics hoisting changes, and the intrinsic surfaces (Ptr/Va/
+            // Unsafe/KernelTask) have their own renderings.
+            case InvocationExpressionSyntax hi when operand && IsHoistableCall(hi)
+                && (_model.GetSymbolInfo(hi).Symbol as IMethodSymbol)?.ContainingType.ToDisplayString()
+                    is not ("MinuteOS.Ptr" or "MinuteOS.Va" or "MinuteOS.KernelTask"
+                        or "System.Runtime.CompilerServices.Unsafe"):
+            {
+                var save = _stmtSplit;
+                _stmtSplit = false;
+                var callee = TranslateExpression(hi.Expression);
+                _stmtSplit = save;
+                var callArgs = new List<TacArg>();
+                var sym = _model.GetSymbolInfo(hi).Symbol as IMethodSymbol;
+                for (int ai = 0; ai < hi.ArgumentList.Arguments.Count; ai++)
+                {
+                    var a = hi.ArgumentList.Arguments[ai];
+                    // only a by-value argument may split - ref/out needs the lvalue
+                    var v = a.RefKindKeyword.IsKind(SyntaxKind.None)
+                        ? SplitVal(a.Expression, operand: true)
+                        : Leaf(a.Expression, TranslateExpression(a.Expression));
+                    string? pin = sym != null && ai < sym.Parameters.Length
+                        && sym.Parameters[ai].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
+                        ? MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) : null;
+                    callArgs.Add(new TacArg(v, pin));
+                }
+                return EmitStep(new TacCall(_tempN++, callee, callArgs, hi));
+            }
             default:
             {
                 // Opaque leaf: fold it. Statement-level splitting propagates only into an
@@ -600,25 +626,115 @@ class CppCodeGenerator
                 _stmtSplit = e is InvocationExpressionSyntax;
                 var r0 = TranslateExpression(e);
                 _stmtSplit = save;
-                // An operand-position call hoists into its own temp, so every call
-                // is a distinct instruction (a potential ownership-transfer point -
-                // docs/tac-ir.md). Only a transpiled callee: a native-mapped one may
-                // be a macro whose argument/evaluation semantics hoisting changes.
-                if (operand && e is InvocationExpressionSyntax hi && IsHoistableCall(hi))
-                    return EmitTemp(e, r0);
-                return Wrap(e, r0, operand);
+                return Leaf(e, r0);
             }
         }
     }
 
-    // In operand position, parenthesize unless the expression is primary, so
-    // re-embedding in a parent operator can't change precedence.
-    private static string Wrap(ExpressionSyntax e, string rendered, bool operand)
-        => !operand || e is IdentifierNameSyntax or LiteralExpressionSyntax
+    // A rendered leaf atom; Primary mirrors the C++ grammar (re-embedding a
+    // primary expression under an operator can't change precedence).
+    private static TacVal Leaf(ExpressionSyntax e, string rendered)
+        => new TacLeaf(rendered, e is IdentifierNameSyntax or LiteralExpressionSyntax
             or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax
             or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
-            or ThisExpressionSyntax or ParenthesizedExpressionSyntax
-            ? rendered : $"({rendered})";
+            or ThisExpressionSyntax or ParenthesizedExpressionSyntax);
+
+    private TacVal EmitStep(TacInstr i)
+    {
+        if (_tacCapture != null) _tacCapture.Add(i);
+        else PrintStep(i, TacIr.NoDefs);
+        return new TacTemp(i.Dst);
+    }
+
+    private TacVal EmitCond(TacCond c)
+    {
+        if (_tacCapture != null) { _tacCapture.Add(c); return new TacTemp(c.Dst); }
+        if (TacIr.Foldable(c)) return new TacLeaf(TacIr.Fold(c, TacIr.NoDefs), Primary: false);
+        PrintCondBranches(c, TacIr.NoDefs);
+        return new TacTemp(c.Dst);
+    }
+
+    private TacArm CaptureArm(ExpressionSyntax e)
+    {
+        var prev = _tacCapture;
+        var buf = new List<TacInstr>();
+        _tacCapture = buf;
+        var v = SplitVal(e, operand: true);
+        _tacCapture = prev;
+        return new TacArm(buf, v);
+    }
+
+    // ===== The TAC printer (the display half of the build/print split) =====
+
+    // One linear step: re-assert the sub-expression's line (the compiler
+    // auto-increments per physical line, so several primitives from one C# line
+    // would otherwise drift), then indent so the first token sits at the
+    // sub-expression's C# column: GCC records that physical column into the DWARF
+    // line table, so a debugger steps to the exact C# line:column. Whitespace +
+    // #line are invisible to codegen (-Os unchanged). auto&& binds the result
+    // without copying or decaying it - for a user-defined operator returning a
+    // class type, plain `auto` would add a copy the folded form never made.
+    private void PrintStep(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs)
+    {
+        EmitLineDirective(i.Source, force: true);
+        int col = i.Source.GetLocation().GetLineSpan().StartLinePosition.Character;
+        WriteRaw($"{new string(' ', col)}auto&& __t{i.Dst} = {TacIr.Rhs(i, defs)};");
+    }
+
+    // The explicit-branch print of a diamond that must not fold (a step consumed
+    // outside the value graph, or a ?? whose left re-read could re-evaluate):
+    // the Pre steps print unconditionally, then a declared typed local assigned
+    // per path - branch-assigned, so it can't be auto&&.
+    private void PrintCondBranches(TacCond c, IReadOnlyDictionary<int, TacInstr> outer)
+    {
+        var defs = PrintSteps(c.Pre, outer);
+        var cond = TacIr.Val(c.Cond, defs, operand: true);
+        EmitLineDirective(c.Source, force: true);
+        int col = c.Source.GetLocation().GetLineSpan().StartLinePosition.Character;
+        var init = c.Shape == TacShape.Conditional ? "" : $" = {cond}";
+        WriteRaw($"{new string(' ', col)}{c.CppType} __t{c.Dst}{init};");
+        WriteLine($"if ({c.Shape switch
+        {
+            TacShape.And => $"__t{c.Dst}",
+            TacShape.Or or TacShape.Coalesce => $"!__t{c.Dst}",
+            _ => cond,
+        }})");
+        PrintArm(c.WhenTrue, c.Dst, defs);
+        if (c.WhenFalse != null)
+        {
+            WriteLine("else");
+            PrintArm(c.WhenFalse, c.Dst, defs);
+        }
+    }
+
+    // Prints a step list - foldable nested diamonds fold into their consumers,
+    // everything else prints in order - and returns the fold map for rendering
+    // values over it.
+    private Dictionary<int, TacInstr> PrintSteps(IReadOnlyList<TacInstr> steps, IReadOnlyDictionary<int, TacInstr> outer)
+    {
+        var defs = new Dictionary<int, TacInstr>(outer);
+        foreach (var s in steps)
+        {
+            if (s is TacCond nested)
+            {
+                if (TacIr.Foldable(nested)) defs[nested.Dst] = nested;
+                else PrintCondBranches(nested, defs);
+            }
+            else
+                PrintStep(s, defs);
+        }
+        return defs;
+    }
+
+    private void PrintArm(TacArm a, int dst, IReadOnlyDictionary<int, TacInstr> outer)
+    {
+        WriteLine("{");
+        _indent++;
+        var defs = PrintSteps(a.Steps, outer);
+        WriteLine($"__t{dst} = {TacIr.Val(a.Value, defs, operand: true)};");
+        _indent--;
+        WriteLine("}");
+    }
 
     // Statement-level splitting is active for the expression being rendered: set around
     // an expression-statement's root render, consumed by TranslateAssignment (simple-`=`
@@ -661,34 +777,6 @@ class CppCodeGenerator
             ?? throw new TranspileException(
                 $"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}");
         return _typeMapper.MapType(t);
-    }
-
-    // A declared (typed) TAC temp - branch-assigned expansions can't use auto&&.
-    private string DeclareTemp(ExpressionSyntax node, string type, string? value)
-    {
-        var name = $"__t{_tempN++}";
-        EmitLineDirective(node, force: true);
-        int col = node.GetLocation().GetLineSpan().StartLinePosition.Character;
-        WriteRaw($"{new string(' ', col)}{type} {name}{(value != null ? $" = {value}" : "")};");
-        return name;
-    }
-
-    private string EmitTemp(ExpressionSyntax node, string rhs)
-    {
-        // auto&& binds to the (lifetime-extended) result without copying or decaying it -
-        // for a user-defined operator returning a class type, plain `auto` would add a
-        // copy the folded form never made. The temp only feeds arithmetic or an
-        // assignment, so its becoming a named lvalue can't change overload resolution.
-        var name = $"__t{_tempN++}";
-        // Re-assert the sub-expression's line (the compiler auto-increments per physical
-        // line, so several primitives from one C# line would otherwise drift), then
-        // indent so the first token sits at the sub-expression's C# column: GCC records
-        // that physical column into the DWARF line table, so a debugger steps to the
-        // exact C# line:column. Whitespace + #line are invisible to codegen (-Os unchanged).
-        EmitLineDirective(node, force: true);
-        int col = node.GetLocation().GetLineSpan().StartLinePosition.Character;
-        WriteRaw($"{new string(' ', col)}auto&& {name} = {rhs};");
-        return name;
     }
 
     // Emits a line verbatim (no structural indent) - used for TAC primitives whose

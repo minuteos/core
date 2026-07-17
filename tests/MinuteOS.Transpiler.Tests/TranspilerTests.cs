@@ -7,14 +7,15 @@ public class TranspilerTests
     private readonly CSharpToCppTranspiler _transpiler = new(new TranspilerOptions());
 
     [Fact]
-    public void Transpile_Tac_SplitsCompoundExpression_AndExpandsShortCircuit()
+    public void Transpile_Tac_SplitsCompoundExpression_AndFoldsShortCircuitInPrint()
     {
-        // Expressions lower to TAC: one-primitive-per-statement plain-local temps
-        // (left-deep, matching evaluation order), which the optimizer folds back
-        // (verified -Os-behaviorally-identical). A short-circuit operator must not
-        // evaluate its right side unconditionally - so it EXPANDS into an explicit
-        // branch around TAC (docs/tac-ir.md M2): control flow never hides inside
-        // an instruction.
+        // Expressions lower to typed TAC instructions (docs/tac-ir.md M3): the
+        // splitter builds one-step-per-primitive structure, printing is a display
+        // decision. Linear steps print as debug-mapped auto&& temps (left-deep,
+        // matching evaluation order - the optimizer folds them back, verified
+        // -Os-identical). A short-circuit diamond keeps its branch structure in
+        // the IR but the printer folds it back into the source operator - the
+        // right side stays conditionally evaluated by the operator itself.
         var result = _transpiler.Transpile("""
             public class W
             {
@@ -27,11 +28,63 @@ public class TranspilerTests
         Assert.Contains("auto&& __t0 = a * b;", cpp);
         Assert.Contains("auto&& __t1 = __t0 + c;", cpp);
         Assert.Contains("int x = __t1;", cpp);
-        // && becomes a declared bool temp + a branch: b evaluates only when a holds
-        Assert.Contains("bool __t0 = a;", cpp);
-        Assert.Matches(@"if \(__t0\)\s*\{\s*__t0 = b;\s*\}", cpp);
-        Assert.Contains("bool y = __t0;", cpp);
-        Assert.DoesNotContain("a && b", cpp);
+        // the && diamond prints folded - no temp, no branch statement
+        Assert.Contains("bool y = a && b;", cpp);
+        Assert.DoesNotContain("if (__t", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Tac_TernaryWithCall_FoldsInPrint()
+    {
+        // A ?: whose arm hoists a call: the IR carries the diamond (arm steps
+        // conditional), the printer folds it back to a ternary - the branch shape
+        // an if/else would print costs real bytes against the folded select
+        // (kernel +4 B at M2, recovered here - docs/tac-ir.md M3).
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static uint F(uint v) { return v + 1; }
+                uint x;
+                public void M(uint a, bool c)
+                {
+                    x = c ? F(a) : 0;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("x = c ? F(a) : 0;", cpp);
+        Assert.DoesNotContain("if (c)", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Tac_CoalesceWithCallLeft_KeepsBranchPrint()
+    {
+        // ?? folds to `l ? l : r`, which reads the left value twice - free for a
+        // plain storage read, wrong for a call (re-evaluation). A call-valued
+        // left keeps the explicit branch: one evaluation, assigned per path.
+        var result = _transpiler.Transpile("""
+            public class N { }
+            public class W
+            {
+                static N? Probe() { return null; }
+                static N? Fallback() { return new N(); }
+                public N? M(N? given)
+                {
+                    N? r = Probe() ?? Fallback();
+                    N? s = given ?? Fallback();
+                    return r;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // call-left: hoisted once, branch-assigned - never called twice
+        Assert.Contains("auto&& __t0 = Probe();", cpp);
+        Assert.Contains("N* __t1 = __t0;", cpp);
+        // the arm's call is its own conditional step inside the branch
+        Assert.Matches(@"if \(!__t1\)\s*\{[\s\S]*?auto&& __t2 = Fallback\(\);[\s\S]*?__t1 = __t2;\s*\}", cpp);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(cpp, @"Probe\(\);"));
+        // parameter-left: re-reading is free, the printer folds
+        Assert.Contains("N* s = given ? given : Fallback();", cpp);
     }
 
     [Fact]

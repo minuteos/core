@@ -1,9 +1,11 @@
 # The TAC IR — one substrate for flow analysis
 
-Status: PROGRAM STARTED — milestone 1 (splitter coverage) and milestone 2
-(lowering: loop-condition rewrite, short-circuit/`?:`/`??` expansion;
-analysis: per-instruction defs/uses interference) shipped; the typed IR (M3)
-is the roadmap below. Companion to `memory.md` (whose
+Status: PROGRAM STARTED — milestones 1 (splitter coverage) and 2 (lowering:
+loop-condition rewrite, short-circuit/`?:`/`??` expansion; analysis:
+per-instruction defs/uses interference) shipped; milestone 3's expression
+layer shipped (the splitter builds typed instructions, printing them — with
+folding — is a display decision); the rest of the M3 inversion is the
+roadmap below. Companion to `memory.md` (whose
 ownership/escape/read-before-write analyses are the main customer) and
 `emit-policy.md`.
 
@@ -43,14 +45,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
 
 ## The folded residue (deliberate, with analysis contracts)
 
-1. ~~**Short-circuit `&&`/`||`/`??` and `?:`**~~ — SHIPPED (M2): in split
-   positions they expand into explicit branches around TAC with a declared
-   typed temp assigned per branch (a plain local - no frame slot), so the
-   conditionally-evaluated side really is conditional and visible as
-   instructions. In non-split contexts (lambda bodies, register RMWs) they
-   stay folded, where the owner-flow contract applies: **owner-typed values
-   must not flow through folded conditional expressions — the ownership
-   analysis errors**, it never guesses.
+1. ~~**Short-circuit `&&`/`||`/`??` and `?:`**~~ — SHIPPED (M2, print
+   re-folded at M3): in split positions they build branch diamonds — the
+   conditionally-evaluated side is a captured arm, distinct instructions to
+   analysis. Since M3's expression layer the *print* folds the diamond back
+   into its source operator (swallowing its single-use condition-side
+   steps); the explicit-branch print remains for a diamond the fold cannot
+   express — an arm step consumed outside the value graph (a temp embedded
+   in an opaquely-rendered leaf), or a `??` whose left re-read could
+   re-evaluate. In non-split contexts (lambda bodies, register RMWs) no
+   structure is built at all, and the owner-flow contract applies:
+   **owner-typed values must not flow through folded conditional
+   expressions — the ownership analysis errors**, it never guesses.
 2. ~~**Sync `while`/`for` conditions**~~ — SHIPPED (M2): a condition
    containing a call rewrites to `for (;;) { <c as TAC>; if (!(t)) break; }`
    (for-loops keep the incrementor in the header so `continue` stays
@@ -76,14 +82,20 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   parameter is a def at entry (the seeding stores), which also fixed a
   latent clobber: a parameter dead at entry could previously share the slot
   of an entry-live one and the seeding order overwrote it.
-- **M3 (the inversion)**: a typed instruction set (`assign`, `unop/binop`,
-  `call`, `branch`, `suspend`, `resume`, `complete`, `throw`) over sub-state
-  basic blocks; states become resume-tagged block groups; all three
-  lowerings (framed, worker, sync) build the same IR; **emission becomes a
-  printer** that re-folds single-use pure temps for readability — folding is
-  a display decision, analysis never loses structure. The goto/switch and
-  `auto&&`-jump constraints move into the printer where they belong.
-  Ownership/escape/read-before-write (memory.md Tier 0) land on this.
+- **M3 (the inversion)** — expression layer SHIPPED: the splitter builds
+  typed instructions (`TacIr.cs`: bin/un/cast steps, structured `call`
+  steps carrying argument values, branch diamonds for `&&`/`||`/`??`/`?:`)
+  and the printer renders them — linear steps as the debug-mapped temps,
+  diamonds folded back into their source operator (single-use pure temps
+  re-folded as a display decision; fold refused where it would drop or
+  re-evaluate work, see residue item 1). This recovered M2's +4 B branch
+  layout cost. Remaining: statement-level basic blocks (the goto/switch and
+  `auto&&`-jump constraints then move into the printer where they belong,
+  and `do`/`while` conditions split); states become resume-tagged block
+  groups with `suspend`, `resume`, `complete`, `throw` as typed
+  instructions; all three lowerings (framed, worker, sync) build the same
+  persisted per-body IR. Ownership/escape/read-before-write (memory.md
+  Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
 
@@ -95,4 +107,5 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   optimizer folds temps back); the boot gate and size-compare enforce this
   in practice. Branch *expansion* may shift codegen by a few bytes (an
   if/else is not always laid out like the folded ternary - kernel: +4 B at
-  M2); M3's printer re-folds where the difference matters.
+  M2); M3's printer re-folds where the difference matters (the +4 B came
+  back at the M3 expression layer - kernel 668 B, the pre-M2 number).
