@@ -161,7 +161,11 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   when its condition stays folded, else the M3 tail rewrite — body braced,
   continues become the synthesized-label goto, and a loop print pushes its
   own continue binding so a nested loop inside a rewrite-do never inherits
-  the outer label. Remaining: foreach, switch and goto dissolve into the
+  the outer label. `foreach` dissolves with an opaque iteration: the
+  header block carries the source expression as its branch operand — the
+  CFG re-reads it per iteration, over-approximating the range-for's single
+  evaluation (conservative) — and the print is the native range-for with
+  the body chain braced. Remaining: switch and goto dissolve into the
   same block IR (and with them the jump-scope residues, declaration fold
   included); worker and sync lowerings build the same per-body IR; the IR
   persists. Ownership/escape/read-before-write (memory.md Tier 0) land on
