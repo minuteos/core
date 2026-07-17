@@ -4247,6 +4247,45 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_GotoBody_DissolvesStructuredConstructs()
+    {
+        // A goto-carrying body no longer defers its structured statements: the
+        // if dissolves (its flushed condition temps wrap the whole construct),
+        // arm-scoped labels print at their source position inside the arm
+        // braces - even after a close, via the unconditional fallthrough jump -
+        // so their statements can reference arm locals.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                static void Use(int v) { }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    if (a > 0)
+                    {
+                        int v = F(a);
+                        if (v > 3) goto l2;
+                        goto l3;
+                        l2: Use(v);
+                        l3: Use(v + 1);
+                    }
+                    return a;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the outer if folds with its cond temp wrapped
+        Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t0 = f\.a > 0;\s*(?:#line[^\n]*\n)?\s*if \(__t0\)", cpp);
+        // the dead-fallthrough arm label prints in place, its statement using the arm local
+        Assert.Matches(@"goto l3;\s*(?:#line[^\n]*\n)?\s*l2:;\s*(?:#line[^\n]*\n)?\s*W::Use\(v\);", cpp);
+        Assert.Contains("l3:;", cpp);
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it
