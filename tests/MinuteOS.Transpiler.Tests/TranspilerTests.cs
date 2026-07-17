@@ -4009,6 +4009,52 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_AwaitFreeWhile_DissolvesToBlocks()
+    {
+        // An await-free `while` at state scope is header/body/after blocks with
+        // a real CFG backedge - no all-pairs backedge rule for a dissolved
+        // loop. The printer keeps the deferred render's two M2 shapes: a
+        // call-free condition folds as `while (c)`, a call condition prints the
+        // for(;;)-rewrite with its TAC inside the loop; plain break/continue
+        // bind to the printed loop.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static void Use(int v) { }
+                static bool P(int v) { return v > 0; }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    int i = 0;
+                    while (i < a)
+                    {
+                        if (P(i)) { i = i + 2; continue; }
+                        Use(i);
+                        if (i > 10) break;
+                        i = i + 1;
+                    }
+                    while (P(a)) { a = a - 1; }
+                    return a + i;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // trivial condition folds; i stays a plain local across all the blocks
+        Assert.Contains("while (i < f.a)", cpp);
+        Assert.Contains("int i = 0;", cpp);
+        Assert.DoesNotContain("f.i", cpp);
+        // plain break/continue inside the printed loop
+        Assert.Matches(@"i = __t\d+;\s*continue;", cpp);
+        Assert.Matches(@"if \(__t\d+\)\s*\{\s*break;\s*\}", cpp);
+        // call condition prints the rewrite, TAC inside the loop
+        Assert.Matches(@"for \(;;\)\s*\{\s*if \(!\(W::P\(f\.a\)\)\) break;", cpp);
+        // everything folds into the resume state's single function
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it
