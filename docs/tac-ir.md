@@ -109,12 +109,21 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   record an edge onto the wrong state. The goto/switch `auto&&`-jump
   constraint MOVED into the printer where it belongs (residue item 4: a
   splitting statement brace-wraps its temps; declarations in those scopes
-  keep the fold until statement-level blocks land). Remaining:
-  statement-level basic blocks (the deferred await-free statement bodies
-  dissolve — `throw` and in-statement `complete` become typed, and the
-  jump-scope declaration fold dissolves); sub-state blocks under the
-  resume-tagged groups; all three lowerings (framed, worker, sync) build
-  the same persisted per-body IR. Ownership/escape/read-before-write
+  keep the fold until statement-level blocks land). Straight-line statement
+  instructions SHIPPED: an await-free expression statement at state scope
+  is a parts instruction the printer renders at statement level, a
+  statement-position `return` closes its state as `DrComplete` and a
+  `throw` as the typed `DrThrow` terminator (its value keeps the folded
+  render, matching the in-control-flow throw — throw values are not in the
+  split set). The statement disciplines ride the instruction (`Src`): the
+  `#line` mapping and the jump-scope temp wrap apply to every parts/
+  terminator render — which also closed a hole where a temp-flushing parts
+  line or terminator in a jump scope emitted unwrapped — and `CHECK_REFS`
+  now validates terminator operands like any parts line. Remaining: the
+  await-free control-flow statements and local declarations dissolve into
+  sub-state basic blocks under the resume-tagged groups (dissolving the
+  jump-scope declaration fold); worker and sync lowerings build the same
+  per-body IR; the IR persists. Ownership/escape/read-before-write
   (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)

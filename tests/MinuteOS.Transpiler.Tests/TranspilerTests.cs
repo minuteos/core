@@ -3858,6 +3858,66 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_StatementPositionThrow_IsTypedClose()
+    {
+        // A straight-line throw at state scope is a typed terminator (DrThrow,
+        // docs/tac-ir.md M3), like the completes - not text inside a deferred
+        // statement; the preceding expression statement is a rendered parts line.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
+            public class W
+            {
+                async Task<int> M(int x)
+                {
+                    await Async.DelayTicks(1);
+                    Use(x);
+                    throw new Fault(x + 1);
+                }
+                static void Use(int v) { }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("Use(f.x);", cpp);
+        Assert.Contains("return _drThrow(MemPoolGet<__frame_W_M>(), __base, (intptr_t)(f.x + 1), ::kernel::ExceptionType(Fault));", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Async_JumpScopeStateInstructions_WrapTheirTemps()
+    {
+        // In a jump-scope async body, a statement-position parts line or
+        // terminator whose render flushes TAC temps brace-wraps them (the
+        // discipline GenerateStatement applies to deferred statements), so the
+        // goto passes over complete blocks and never crosses an auto&&
+        // initialization.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    if (a > 0) goto skip;
+                    a = F(a) * 2;
+                    skip:
+                    a = a + 1;
+                    return F(a) * 3;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("goto skip;", cpp);
+        // the expression statement's temps split inside their own brace scope
+        Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = W::F\(f\.a\);[\s\S]*?f\.a = __t\d+;\s*\}", cpp);
+        // the return terminator's temps wrap too, the complete inside the block
+        Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = W::F\(f\.a\);[\s\S]*?return _drComplete\(MemPoolGet<__frame_W_M>\(\), __base, \(intptr_t\)\(__t\d+\)\);\s*\}", cpp);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it
