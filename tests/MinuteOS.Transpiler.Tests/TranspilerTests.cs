@@ -820,11 +820,13 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // The body runs in a separate function with no access to the entry's args, so
         // every used parameter is framed and snapshotted by the entry. 'sum' lives in a
-        // single state, so it stays a plain C++ local computed from the framed params.
+        // single state, so it stays a plain C++ local computed from the framed params
+        // (through the declaration initializer's TAC step).
         Assert.Contains("_DrLink __dr; Probe* __self; int _a_x; int b;", cpp);
         Assert.Contains("__f->_a_x = a;", cpp);
         Assert.Contains("__f->b = b;", cpp);
-        Assert.Contains("int sum = f._a_x + f.b;", cpp);
+        Assert.Contains("auto&& __t0 = f._a_x + f.b;", cpp);
+        Assert.Contains("int sum = __t0;", cpp);
     }
 
     [Fact]
@@ -853,8 +855,8 @@ public class TranspilerTests
         Assert.Contains("_DrLink __dr; P* __self; int _a_x_y;", cpp);
         Assert.Contains("__f->_a_x_y = a;", cpp);               // 'a' seeded into the shared slot
         Assert.Contains("f._a_x_y = __r.u.value;", cpp);        // 'x'/'y' reuse it
-        Assert.Contains("auto&& __t0 = f._a_x_y + 2;", cpp);    // return reads 'y' from it (TAC temp)
-        Assert.Contains("(intptr_t)(__t0)", cpp);
+        Assert.Contains("auto&& __t1 = f._a_x_y + 2;", cpp);    // return reads 'y' from it (TAC temp)
+        Assert.Contains("(intptr_t)(__t1)", cpp);
     }
 
     [Fact]
@@ -3915,6 +3917,71 @@ public class TranspilerTests
         Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = W::F\(f\.a\);[\s\S]*?f\.a = __t\d+;\s*\}", cpp);
         // the return terminator's temps wrap too, the complete inside the block
         Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = W::F\(f\.a\);[\s\S]*?return _drComplete\(MemPoolGet<__frame_W_M>\(\), __base, \(intptr_t\)\(__t\d+\)\);\s*\}", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Async_StatementPositionDeclarations_AreInstructions()
+    {
+        // Statement-position declarations in an async body are parts
+        // instructions: a framed local renders as its slot store, and the
+        // initializer joins the split set (sync bodies split it since M1; the
+        // deferral had kept it folded). In a jump scope the declaration stays
+        // one foldable statement (the recorded residue, docs/tac-ir.md).
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static int F(int v) { return v + 1; }
+                async Task<int> M(int a)
+                {
+                    int x = F(a) + 2;
+                    await Async.DelayTicks(1);
+                    return x;
+                }
+                async Task<int> J(int a)
+                {
+                    await Async.DelayTicks(1);
+                    if (a > 0) goto skip;
+                    a = a + 1;
+                    skip:
+                    int y = F(a) + 2;
+                    return y;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // x crosses the await -> framed; its initializer splits, capped by the slot store
+        Assert.Contains("auto&& __t0 = W::F(f.a);", cpp);
+        Assert.Contains("auto&& __t1 = __t0 + 2;", cpp);
+        Assert.Contains("f.x = __t1;", cpp);
+        // in the jump-scope body the declaration keeps its initializer folded
+        Assert.Contains("int y = W::F(f.a) + 2;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Async_UsingDeclaration_Throws()
+    {
+        // The await-free deferral used to slip an async `using var` past the
+        // rejection - a silent leak; the declaration instruction fails loud.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class R : System.IDisposable
+            {
+                public void Dispose() { }
+                public static R Open() { return null!; }
+            }
+            public class W
+            {
+                async Task M()
+                {
+                    using var r = R.Open();
+                    await Async.DelayTicks(1);
+                }
+            }
+            """, "W.cs"));
+        Assert.Contains("`using` declarations are not supported", ex.Message);
     }
 
     [Fact]

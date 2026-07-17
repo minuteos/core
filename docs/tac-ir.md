@@ -115,16 +115,23 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   statement-position `return` closes its state as `DrComplete` and a
   `throw` as the typed `DrThrow` terminator (its value keeps the folded
   render, matching the in-control-flow throw — throw values are not in the
-  split set). The statement disciplines ride the instruction (`Src`): the
+  split set). Statement-position local declarations are parts instructions
+  (the for-init shape), and their initializers now actually split in async
+  bodies — the deferral had kept them folded while sync bodies split them
+  since M1, an unrecorded divergence — except in a jump scope, where the
+  declaration stays one foldable statement (residue item 4 unchanged); the
+  declaration instruction also restored the `using`-declaration rejection
+  the async deferral was skipping. The statement disciplines ride the
+  instruction (`Src`): the
   `#line` mapping and the jump-scope temp wrap apply to every parts/
   terminator render — which also closed a hole where a temp-flushing parts
   line or terminator in a jump scope emitted unwrapped — and `CHECK_REFS`
   now validates terminator operands like any parts line. Remaining: the
-  await-free control-flow statements and local declarations dissolve into
-  sub-state basic blocks under the resume-tagged groups (dissolving the
-  jump-scope declaration fold); worker and sync lowerings build the same
-  per-body IR; the IR persists. Ownership/escape/read-before-write
-  (memory.md Tier 0) land on that.
+  await-free control-flow statements dissolve into sub-state basic blocks
+  under the resume-tagged groups (dissolving the jump-scope declaration
+  fold); worker and sync lowerings build the same per-body IR; the IR
+  persists. Ownership/escape/read-before-write (memory.md Tier 0) land on
+  that.
 
 ## Invariants (hold at every milestone)
 
