@@ -3937,6 +3937,78 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Async_AwaitFreeIf_DissolvesToInlineBlocks()
+    {
+        // An await-free `if` at state scope is sub-state blocks (docs/tac-ir.md
+        // M3): the analyses see real branch/join control flow, and the printer
+        // re-folds the group into structured C++ inside ONE state function - no
+        // transitions between the blocks, and a local crossing blocks of one
+        // group stays a plain C++ local (the framing decision counts groups).
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static void Use(int v) { }
+                async Task<int> N(int a)
+                {
+                    await Async.DelayTicks(1);
+                    int v = a + 1;
+                    if (v > 2) Use(v);
+                    if (a > 0) return v;
+                    return v + a;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // v spans the branch blocks and both returns, all in state 1's group
+        Assert.Contains("int v = __t0;", cpp);
+        Assert.DoesNotContain("f.v", cpp);
+        // the arm's return closes its block inside the folded braces
+        Assert.Matches(@"if \(__t2\)\s*\{\s*return _drComplete\(MemPoolGet<__frame_W_N>\(\), __base, \(intptr_t\)\(v\)\);\s*\}", cpp);
+        // blocks are not state functions: only the entry and the resume exist
+        Assert.Contains("static async_res_t s1", cpp);
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
+    public void Transpile_Async_InlineIfArms_KeepScopeAndNest()
+    {
+        // Arm blocks print braced, so disjoint same-named arm locals stay
+        // distinct C++ locals, and nested/else-if chains fold recursively.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static void Use(int v) { }
+                async Task<int> M(int a)
+                {
+                    await Async.DelayTicks(1);
+                    if (a > 0)
+                    {
+                        int w = a * 2;
+                        if (w > 4) Use(w);
+                        else if (a == 1) Use(a);
+                        else { int q = w + 1; Use(q); }
+                    }
+                    else
+                    {
+                        int w = a - 2;
+                        Use(w);
+                    }
+                    return a;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(cpp, @"int w = __t\d+;").Count);
+        Assert.Matches(@"int q = __t\d+;", cpp);
+        // the whole construct folds into the resume state's function
+        Assert.DoesNotContain("static async_res_t s2", cpp);
+    }
+
+    [Fact]
     public void Transpile_TransitiveThrow_PropagatesThroughAwaitChain()
     {
         // A awaits B awaits the thrower: B can deliver the exception it
