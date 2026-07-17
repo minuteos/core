@@ -7,9 +7,10 @@ layer and typed state terminators shipped (the splitter and the async
 lowering build typed instructions, the state CFG derives from them, and
 printing — with folding — is a display decision); every await-free
 control-flow statement — down to the bare block — now dissolves into
-sub-state blocks the analyses read as real control flow. What remains of
-the M3 inversion is the roadmap below: the worker and sync lowerings adopt
-the same per-body IR. Companion to `memory.md` (whose
+sub-state blocks the analyses read as real control flow, and the synchronous
+lowering builds that same per-body IR (framing off). What remains of the M3
+inversion is the roadmap below: the worker lowering adopts the same IR.
+Companion to `memory.md` (whose
 ownership/escape/read-before-write analyses are the main customer) and
 `emit-policy.md`.
 
@@ -205,8 +206,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   What remains deferred at block scope: everything inside a deferred
   statement (atomic by construction); the jump-scope declaration fold stays a
   C++ printing constraint (a jump may not cross an initialized declaration)
-  even under blocks. Remaining: worker and sync lowerings
-  build the same per-body IR; the IR persists.
+  even under blocks. The SYNC lowering now builds the same per-body IR:
+  a synchronous body routes through the async walk with framing off (one
+  group, no await cut, a used parameter a real argument) and terminators
+  printed as plain returns, so its control flow dissolves into the same
+  structured shapes and every step is an IR node the analyses can read. The
+  emitted text reshapes (the for prints the rewrite, an if braces its arm)
+  but the -Os output is size-neutral (boot image `.text` unchanged, the
+  optimizer folds the reshaping back). The forms the IR emitters do not yet
+  reproduce keep the base emitter (SyncBodyTacifiable): a `[Packed]` return
+  and a `stackalloc` local — the recorded residue, shrinking as each is
+  tacified. Remaining: the WORKER lowering builds the same per-body IR;
+  the IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
