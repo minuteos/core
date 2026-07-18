@@ -189,7 +189,7 @@ are where the lowerings differ:
 | `DrRaw` | a verbatim `return …;` its parts already spell | `[Packed]` return, frameless forward, frameless tail suspend |
 | `DrThrow` | `_ASYNC_RES(v, ExceptionType)` · `_drThrow(...)` | worker / frameless / framed |
 | `DrJump` / `DrGoto` / `DrBranch` | fold target, `goto`, or a `musttail` state transition | dissolved control flow |
-| `DrSuspend` | `_drSuspend(&resume, …)` | framed suspension points |
+| `DrSuspend` | `f.__dr.suspended = true; _drSuspend(&resume, …)` | framed suspension points |
 | `DrDispatch` | a real C++ `switch` | dissolved switch |
 
 Only **framed async** builds separate state functions and runs the framing /
