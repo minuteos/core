@@ -63,4 +63,91 @@ static class AsyncClassifier
         var m = (IMethodSymbol)model.GetSymbolInfo(inv).Symbol!;
         return options.TypeMap.SuspendIntrinsics[$"{m.ContainingType.ToDisplayString()}.{m.Name}"];
     }
+
+    public static bool TryGetSuspendIntrinsic(InvocationExpressionSyntax inv, SemanticModel model,
+        TranspilerOptions options, out string kind)
+    {
+        kind = "";
+        if (model.GetSymbolInfo(inv).Symbol is not IMethodSymbol m) return false;
+        return options.TypeMap.SuspendIntrinsics.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out kind!);
+    }
+
+    // A suspend intrinsic's TypeMap kind ("DelayMilliseconds") names the
+    // scheduler result kind (Delay/Sleep) and the constexpr Timeout factory
+    // that raw-encodes its argument AT THE AWAIT SITE - unit conversions fold
+    // at compile time and the scheduler decodes exactly one time format.
+    public static (string Result, string? Factory) SuspendLowering(string kind) => kind switch
+    {
+        "DelayTimeout" => ("Delay", null),                 // the argument IS a Timeout
+        "SleepTimeout" => ("Sleep", null),
+        "DelayUntil" => ("Delay", "Absolute"),
+        "SleepUntil" => ("Sleep", "Absolute"),
+        "DelayTicks" => ("Delay", "Ticks"),
+        "SleepTicks" => ("Sleep", "Ticks"),
+        "DelaySeconds" => ("Delay", "Seconds"),
+        "SleepSeconds" => ("Sleep", "Seconds"),
+        "DelayMilliseconds" => ("Delay", "Milliseconds"),
+        "SleepMilliseconds" => ("Sleep", "Milliseconds"),
+        _ => throw new TranspileException($"unknown suspend intrinsic kind '{kind}'"),
+    };
+
+    // A callee is "transpiled" if it is an async method defined in the source we are
+    // transpiling; anything imported from a reference assembly (native C++) is not.
+    public static bool IsTranspiledCallee(InvocationExpressionSyntax inv, SemanticModel model)
+    {
+        if (model.GetSymbolInfo(inv).Symbol is not IMethodSymbol m)
+            throw new TranspileException(
+                $"Could not resolve awaited callee '{inv.Expression}' at {inv.GetLocation().GetLineSpan()}");
+        // Any Task-returning method defined in this compilation presents the
+        // transpiled AsyncFrame& ABI - including bare-Task forwarders without
+        // the async keyword (IsAsync is false for those). Native stubs
+        // ([CppName] members/types) keep the native AsyncFrame** ABI.
+        if (m.DeclaringSyntaxReferences.Length == 0) return false;
+        if (MemberMarkers.CppName(m) != null || MemberMarkers.CppName(m.ContainingType) != null) return false;
+        if (m.IsAsync) return true;
+        return m.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax decl
+            && IsAsync(decl, model.Compilation.GetSemanticModel(decl.SyntaxTree));
+    }
+
+    // The ABI class of a bare-Task forward: a middle-end fact - the walk
+    // validates it when it closes the state (a native child or an unsupported
+    // return is a hole in the program, failed loud at the source; must agree
+    // with the oracle's AllForwardsFrameless). The spelling of each class is
+    // the back end's (ForwardReturnParts).
+    public static (ForwardKind Kind, InvocationExpressionSyntax? Inv) ClassifyForward(
+        ExpressionSyntax expr, SemanticModel model, TranspilerOptions options)
+    {
+        if (expr is InvocationExpressionSyntax inv && model.GetSymbolInfo(inv).Symbol is IMethodSymbol m)
+        {
+            if (IsSuspendIntrinsic(inv, model, options))
+                return (ForwardKind.Intrinsic, inv);
+            if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
+                return (ForwardKind.FromResult, inv);
+            // An async_once intrinsic is a frameless call - nothing to link.
+            if (IsAsyncOnce(m))
+                return (ForwardKind.AsyncOnce, inv);
+            // A native async child - a metadata method or a [CppName] stub - has
+            // no transpiled linkage to pass through: v2 has no native async ABI.
+            if (m.ReturnType.Name is "Task" or "ValueTask"
+                && (m.DeclaringSyntaxReferences.Length == 0
+                    || MemberMarkers.CppName(m) != null || MemberMarkers.CppName(m.ContainingType) != null))
+                throw new TranspileException(
+                    $"forwarding to a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
+                    + "v2 has no native async ABI; a bare Task-returning method must forward to transpiled source, "
+                    + "a suspend intrinsic, or an [AsyncOnce] wait");
+            // A transpiled async child: our call linkage passes straight through,
+            // so the child completes directly into the original caller.
+            if (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask"))
+                return (ForwardKind.Transpiled, inv);
+        }
+        if (model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
+            return (ForwardKind.CompletedTask, null);
+
+        throw new TranspileException(
+            $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
+            + "method must forward to an async method, a suspend intrinsic, or Task.FromResult/CompletedTask");
+    }
 }
+
+/// <summary>The ABI class of a bare-Task forward (AsyncClassifier.ClassifyForward).</summary>
+enum ForwardKind { Intrinsic, FromResult, AsyncOnce, Transpiled, CompletedTask }

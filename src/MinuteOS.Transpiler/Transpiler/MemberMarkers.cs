@@ -276,4 +276,24 @@ static class MemberMarkers
             }
         return false;
     }
+
+    /// <summary>Deconstructs `throw new ExType(value)` for an [Exception] type;
+    /// null value expression means 0. The type stays syntax - its C++ spelling
+    /// is a print-time decision (MapType at the render sites).</summary>
+    public static (TypeSyntax Type, ExpressionSyntax? Value)? ExceptionParts(ThrowStatementSyntax t, SemanticModel model)
+    {
+        if (t.Expression is ObjectCreationExpressionSyntax oc
+            && IsExceptionType(model.GetTypeInfo(oc.Type).Type))
+            return (oc.Type, oc.ArgumentList?.Arguments.FirstOrDefault()?.Expression);
+        return null;
+    }
+
+    // The dialect has no dispose semantics, so a `using` declaration would silently
+    // leak; reject it everywhere a local declaration is lowered.
+    public static void RejectUsingDeclaration(LocalDeclarationStatementSyntax local)
+    {
+        if (local.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
+            throw new TranspileException(
+                $"`using` declarations are not supported at {local.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
+    }
 }

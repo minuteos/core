@@ -530,29 +530,9 @@ class CppCodeGenerator
         => throw new TranspileException(
             $"throw outside an async method at {t.GetLocation().GetLineSpan()} - kernel exceptions are async results");
 
-    /// <summary>Deconstructs `throw new ExType(value)` for an [Exception] type;
-    /// null value expression means 0. The type stays syntax - its C++ spelling
-    /// is a print-time decision (MapType at the render sites).</summary>
-    protected (TypeSyntax Type, ExpressionSyntax? Value)? ExceptionParts(ThrowStatementSyntax t)
-    {
-        if (t.Expression is ObjectCreationExpressionSyntax oc
-            && MemberMarkers.IsExceptionType(_model.GetTypeInfo(oc.Type).Type))
-            return (oc.Type, oc.ArgumentList?.Arguments.FirstOrDefault()?.Expression);
-        return null;
-    }
-
-    // The dialect has no dispose semantics, so a `using` declaration would silently
-    // leak; reject it everywhere a local declaration is lowered.
-    protected static void RejectUsingDeclaration(LocalDeclarationStatementSyntax local)
-    {
-        if (local.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
-            throw new TranspileException(
-                $"`using` declarations are not supported at {local.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
-    }
-
     protected virtual void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
     {
-        RejectUsingDeclaration(local);
+        MemberMarkers.RejectUsingDeclaration(local);
         var type = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
         foreach (var v in local.Declaration.Variables)
         {

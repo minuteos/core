@@ -4,7 +4,7 @@ namespace MinuteOS.Transpiler.Tests;
 
 public class TranspilerTests
 {
-    private readonly CSharpToCppTranspiler _transpiler = new(new TranspilerOptions());
+    private readonly TranspilerDriver _transpiler = new(new TranspilerOptions());
 
     [Fact]
     public void Transpile_Tac_SplitsCompoundExpression_AndFoldsShortCircuitInPrint()
@@ -1084,7 +1084,7 @@ public class TranspilerTests
     [Fact]
     public void Transpile_HeaderOnly_NoImplFile()
     {
-        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions { HeaderOnly = true });
+        var transpiler = new TranspilerDriver(new TranspilerOptions { HeaderOnly = true });
         var result = transpiler.Transpile("""
             public class Foo
             {
@@ -1102,7 +1102,7 @@ public class TranspilerTests
         var typeMap = TypeMap.CreateDefault();
         typeMap.Primitives["string"] = "MyString";
 
-        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions { TypeMap = typeMap });
+        var transpiler = new TranspilerDriver(new TranspilerOptions { TypeMap = typeMap });
         var result = transpiler.Transpile("""
             public class Foo
             {
@@ -1339,7 +1339,7 @@ public class TranspilerTests
             """);
         var options = new TranspilerOptions();
         options.ReferencePaths.Add(dll);
-        var result = new CSharpToCppTranspiler(options).Transpile("""
+        var result = new TranspilerDriver(options).Transpile("""
             using System.Threading.Tasks;
             namespace app;
             public class Driver
@@ -1372,7 +1372,7 @@ public class TranspilerTests
             """);
         var options = new TranspilerOptions();
         options.ReferencePaths.Add(dll);
-        var ex = Assert.Throws<TranspileException>(() => new CSharpToCppTranspiler(options).Transpile("""
+        var ex = Assert.Throws<TranspileException>(() => new TranspilerDriver(options).Transpile("""
             using System.Threading.Tasks;
             namespace dev;
             public class Device
@@ -1439,7 +1439,7 @@ public class TranspilerTests
                 public async Task Next() { await DelayUntil(NextTime()); }
             }
             """);
-        var result = new CSharpToCppTranspiler(new TranspilerOptions()).Transpile(new[] { main });
+        var result = new TranspilerDriver(new TranspilerOptions()).Transpile(new[] { main });
 
         var header = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         var cpp = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
@@ -1473,7 +1473,7 @@ public class TranspilerTests
                 public uint Delay(uint ms) { return FromMs(ms); }
             }
             """);
-        var result = new CSharpToCppTranspiler(new TranspilerOptions()).Transpile(new[] { main, deps });
+        var result = new TranspilerDriver(new TranspilerOptions()).Transpile(new[] { main, deps });
 
         var header = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         var cpp = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
@@ -1811,7 +1811,7 @@ public class TranspilerTests
     [Fact]
     public void Transpile_LineDirectives_MapDiagnosticsToCsSource()
     {
-        var result = new CSharpToCppTranspiler(new TranspilerOptions()).Transpile(new[] { new SourceFile("src/Gauge.cs", """
+        var result = new TranspilerDriver(new TranspilerOptions()).Transpile(new[] { new SourceFile("src/Gauge.cs", """
             namespace app;
             public class Gauge
             {
@@ -1842,7 +1842,7 @@ public class TranspilerTests
     public void Transpile_LineDirectives_CanBeDisabled()
     {
         var options = new TranspilerOptions { LineDirectives = false };
-        var result = new CSharpToCppTranspiler(options).Transpile("""
+        var result = new TranspilerDriver(options).Transpile("""
             namespace app;
             public class Gauge
             {
@@ -2404,7 +2404,7 @@ public class TranspilerTests
     [Fact]
     public void Transpile_RootNamespace_IsIncludePathRoot()
     {
-        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions { RootNamespace = "ported" });
+        var transpiler = new TranspilerDriver(new TranspilerOptions { RootNamespace = "ported" });
         var results = transpiler.Transpile(new[]
         {
             new SourceFile("base/A.cs", "namespace p; public class A { public const int X = 1; }"),
@@ -2899,7 +2899,7 @@ public class TranspilerTests
         // Each state is a static member of the (befriended) frame struct with the
         // _drState shape, transitions are tail calls forwarding __in, and there is
         // no step thunk and no AsyncSpec.
-        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions
+        var transpiler = new TranspilerDriver(new TranspilerOptions
         {
             AsyncRuntimeInclude = "kernel2/async_transpiled.h",
             AsyncAbiInclude = "kernel2/abi.h",
@@ -2940,7 +2940,7 @@ public class TranspilerTests
         // A C#-first tree (minuteos2) supplies its own async ABI floor: the runtime
         // include (emitted .cpp) and the ABI include (emitted headers) both follow
         // options; the defaults stay 1.x-interop (kernel/async_transpiled.h, kernel/async.h).
-        var transpiler = new CSharpToCppTranspiler(new TranspilerOptions
+        var transpiler = new TranspilerDriver(new TranspilerOptions
         {
             AsyncRuntimeInclude = "kernel2/async_transpiled.h",
             AsyncAbiInclude = "kernel2/abi.h",
@@ -3051,7 +3051,7 @@ public class TranspilerTests
     public void Transpile_Backend_ControlsAttributeSpelling()
     {
         var opts = new TranspilerOptions { Backend = new FakeBackend() };
-        var result = new CSharpToCppTranspiler(opts).Transpile("""
+        var result = new TranspilerDriver(opts).Transpile("""
             using MinuteOS.Attributes;
             public static unsafe class S
             {
@@ -3220,12 +3220,12 @@ public class TranspilerTests
 
         static string Emitted(TranspileResult r) => string.Concat(r.OutputFiles.Select(f => f.Content));
 
-        var withSym = new CSharpToCppTranspiler(new TranspilerOptions { PreprocessorSymbols = ["Ckernel"] })
+        var withSym = new TranspilerDriver(new TranspilerOptions { PreprocessorSymbols = ["Ckernel"] })
             .Transpile(src, "Feature.cs");
         Assert.Contains("return 1;", Emitted(withSym));
         Assert.DoesNotContain("return 0;", Emitted(withSym));
 
-        var without = new CSharpToCppTranspiler(new TranspilerOptions())
+        var without = new TranspilerDriver(new TranspilerOptions())
             .Transpile(src, "Feature.cs");
         Assert.Contains("return 0;", Emitted(without));
     }
@@ -3480,7 +3480,7 @@ public class TranspilerTests
 
     // ===== review regressions: split-state emission =====
 
-    private static CSharpToCppTranspiler SplitTranspiler() => new(new TranspilerOptions
+    private static TranspilerDriver SplitTranspiler() => new(new TranspilerOptions
     {
         AsyncRuntimeInclude = "kernel2/async_transpiled.h",
         AsyncAbiInclude = "kernel2/abi.h",
@@ -3681,7 +3681,7 @@ public class TranspilerTests
         var map = TypeMap.CreateDefault();
         int before = map.Includes.Values.Count(v => v == "kernel/async.h");
         Assert.True(before > 0);
-        _ = new CSharpToCppTranspiler(new TranspilerOptions
+        _ = new TranspilerDriver(new TranspilerOptions
         {
             TypeMap = map,
             AsyncAbiInclude = "custom/abi.h",

@@ -16,7 +16,7 @@ index into them.
 - **Roslyn is the front end.** The transpiler never parses C# itself. It builds
   a real `CSharpCompilation` with a full semantic model and **fails hard** if
   the input does not compile — a missing reference or unresolved symbol aborts
-  transpilation, it never guesses (`CSharpToCppTranspiler`).
+  transpilation, it never guesses (`TranspilerDriver`).
 - **Whole-program.** All input files compile as one unit, so cross-file symbols
   resolve; `[Init]`/`[Handler]` collection and the can-throw closure see the
   entire program.
@@ -29,7 +29,7 @@ index into them.
 
 ## Top-level pipeline
 
-`CSharpToCppTranspiler.Transpile(files)` orchestrates the whole run.
+`TranspilerDriver.Transpile(files)` orchestrates the whole run.
 
 ```mermaid
 flowchart TD
@@ -69,7 +69,7 @@ attribute, placement attributes).
 
 The pipeline and its layer boundary — everything above the bar is reusable
 by a different back end, everything below it is C++. The driver
-(`CSharpToCppTranspiler`) sequences the phases: the per-body middle end runs
+(`TranspilerDriver`) sequences the phases: the per-body middle end runs
 to completion for **every body of the program** before any back-end emission
 starts, and `DUMP_IR=1` dumps each analyzed IR at that boundary (`TacDump` —
 rendered from the IR and C# source text alone; if the dumper ever needed a
@@ -108,11 +108,11 @@ it emits at all.
   any file is emitted.
 - **Per-body middle end** — every body lowers through the same walk into the
   per-body IR, a real object (`BodyIr`): the instruction stream over the
-  sub-state CFG with its structural annotations. The driver runs this phase
-  (`BuildBodies`) over **every out-of-line body of the program** before any
-  emission; the emitters consume the stashed, analyzed IRs, each print
-  resuming the render state exactly where its build left it. The analyses
-  read only the IR:
+  sub-state CFG with its structural annotations. The walk lives in its own
+  middle-end class, `BodyIrBuilder` — no type mapper, no renderer, no base
+  class from the render side — and the driver runs one over **every
+  out-of-line body of the program** before any emission; the emitters consume
+  the built bodies. The analyses read only the IR:
   CFG derivation (`BodyIr.DeriveCfg`), the continuation structure and
   realization evidence (`BodyIr.DeriveRealization`), the framing decision
   (`BodyIr.ComputeFrameLocals`), and liveness/interference (`TacLiveness` —
@@ -122,8 +122,9 @@ it emits at all.
   `[Worker]`, an authoring choice read off the marker. The memory.md Tier-0
   analyses (ownership / escape / read-before-write) belong at this seam,
   reading the same substrate.
-- **Back end** — C++ realization and print, in `CppImplementationGenerator`:
-  the realization — NoSuspend / TailSuspend / Forward / Framed — is derived
+- **Back end** — C++ realization and print, behind one seam (`CppEmitter`:
+  emit policy, the type mapper, both generators, the whole-program units —
+  the only backend-aware construction in the driver). The realization — NoSuspend / TailSuspend / Forward / Framed — is derived
   from the built IR's continuation structure, and decides only how things
   render: which terminator text closes a body, whether a frame struct and
   state functions exist at all, and the frame *layout* (slot coloring over the
@@ -146,17 +147,14 @@ tokens) or neutral punctuation — the honest remainder until the expression
 layer itself is fully typed (`TacIr`'s instruction records are that layer's
 substrate; extending them across statement parts is the recorded next step).
 
-One more residue, recorded rather than hidden: the walk that lowers syntax
-into `BodyIr` is hosted inside `CppImplementationGenerator`, because it shares
-the expression-render substrate with the print pass (the build/print passes
-must produce identical temp names — the `CHECK_REFS` harness scratch-renders
-instructions through the same machinery). The walk makes no realization
-decisions and spells no target text; its home is a mechanical residue, not a
-layering one. Not every body enters this pipeline, and that is recorded,
-not implied away: `[ExternC]` definitions and header-emitted full bodies
+Not every body enters this pipeline, and that is recorded, not implied away:
+`[ExternC]` definitions and header-emitted full bodies
 (`[Inline]`/`[Constexpr]`/generic templates) still lower through the base
 emitter — coverage debts; single-`return` header-inlined bodies carry no
-control flow and live entirely in the shared expression layer.
+control flow and live entirely in the shared expression layer. The
+`CHECK_REFS` harness remains deliberately cross-layer: it scratch-renders the
+IR through the back end and compares against the refs the walk recorded —
+that is its job, validating that the two layers agree.
 
 ## The per-body IR
 
@@ -282,12 +280,14 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 
 | File | Role |
 |---|---|
-| `CSharpToCppTranspiler.cs` | orchestration: Roslyn compile, fail-hard gate, phase sequencing (every body's middle end before any emission), per-file + whole-program emit |
+| `TranspilerDriver.cs` | the driver: sequences front end (Roslyn compile, fail-hard gate), whole-program + per-body middle end, then the back end — no target logic of its own |
 | `AsyncClassifier.cs` | front-end async facts: is-async, awaited-callee ABI class (intrinsic / async_once) |
 | `AsyncRealization.cs` | back-end syntactic oracle: predicts the realization (Framed / NoSuspend / TailSuspend / Forward) for cross-body ABI questions; the emitter derives the same from the IR and asserts agreement |
 | `ThrowAnalyzer.cs` | whole-program can-throw closure (elides await-site exception checks) |
 | `CppCodeGenerator.cs` | shared base: expression translation + `SplitExpr`, deferred-atom statement emission |
-| `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, the syntax→IR walk (hosted here — see "Compiler phases"), realization + print |
+| `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, realization + print, consuming the built bodies |
+| `BodyIrBuilder.cs` | the per-body middle end: the syntax→IR walk — target-free, no render machinery |
+| `CppEmitter.cs` | the back end's front door: emit policy, generators, whole-program units — the driver's single backend seam |
 | `BodyIr.cs` | the per-body IR object (states, groups, fold shapes, CFG) and its analyses: DeriveCfg, DeriveRealization, ComputeFrameLocals |
 | `CppHeaderGenerator.cs` | the `.h` side: declarations, inline bodies, includes |
 | `TacIr.cs` | the typed TAC instructions and `DrTerm` terminators, and the fold-to-C++ printer helpers |

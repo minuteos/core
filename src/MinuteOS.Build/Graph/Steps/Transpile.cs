@@ -59,7 +59,7 @@ public sealed class CsScanStep : IGraphStep
 
 /// <summary>
 /// In-process C#→C++ transpilation as a graph step. Consumes the whole-program
-/// <c>cs-source</c> set in one <see cref="CSharpToCppTranspiler"/> pass (the
+/// <c>cs-source</c> set in one <see cref="TranspilerDriver"/> pass (the
 /// [Init]/[Handler] collection and init ordering are whole-program by design)
 /// and produces the generated <c>cpp-source</c> units + a <c>header-dir</c> via
 /// <see cref="ActionResult.ProducedArtifacts"/> (dynamic outputs). The action
@@ -131,7 +131,7 @@ public sealed class TranspileStep : IGraphStep
             IReadOnlyList<TranspileResult> results;
             try
             {
-                results = new CSharpToCppTranspiler(options).Transpile(sources);
+                results = new TranspilerDriver(options).Transpile(sources);
             }
             catch (TranspileException ex)
             {

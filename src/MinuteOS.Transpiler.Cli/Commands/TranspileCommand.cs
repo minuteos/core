@@ -110,7 +110,7 @@ class TranspileCommand
 
         if (AsyncInclude != null) options.AsyncRuntimeInclude = AsyncInclude;
         if (AsyncAbiInclude != null) options.AsyncAbiInclude = AsyncAbiInclude;
-        var transpiler = new CSharpToCppTranspiler(options);
+        var transpiler = new TranspilerDriver(options);
 
         var inputs = new List<SourceFile>(files.Count);
         foreach (var (fullPath, relativePath) in files)
