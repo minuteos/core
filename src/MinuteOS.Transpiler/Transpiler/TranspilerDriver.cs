@@ -327,20 +327,22 @@ public partial class TranspilerDriver
         // whose callee can never throw skip propagation checks.
         var throwAnalysis = ThrowAnalyzer.Build(compilation, _options);
 
-        // The back-end seam: the only backend-aware line in the driver.
-        // Swapping the target means swapping this construction.
-        var backEnd = new CppEmitter(_options, files, throwAnalysis);
-
         // Per-body middle end: every body of the program lowers into its
         // analyzed BodyIr before any emission starts - scoped by front-end
-        // facts alone (BodyIrBuilder.BuildAll); the back end is not consulted.
-        // DUMP_IR=1 dumps each analyzed IR here, before a character of C++
-        // exists.
+        // facts alone (MiddleEnd.BuildAll); the back end is not consulted.
+        // Cross-body questions (a callee's realization) resolve within the
+        // middle end from built IRs, demand-building across files. DUMP_IR=1
+        // dumps each analyzed IR here, before a character of C++ exists.
+        var middleEnd = new MiddleEnd(compilation, _options, throwAnalysis);
+
+        // The back-end seam: the only backend-aware line in the driver.
+        // Swapping the target means swapping this construction.
+        var backEnd = new CppEmitter(_options, files, throwAnalysis) { MiddleEnd = middleEnd };
+
         for (int i = 0; i < files.Count; i++)
         {
             var model = compilation.GetSemanticModel(trees[i]);
-            var root = trees[i].GetCompilationUnitRoot();
-            backEnd.AttachBodies(i, model, new BodyIrBuilder(model, _options, throwAnalysis).BuildAll(root));
+            backEnd.AttachBodies(i, model, middleEnd.BuildAll(trees[i].GetCompilationUnitRoot()));
         }
 
         // Back end: emission consumes the analyzed bodies.

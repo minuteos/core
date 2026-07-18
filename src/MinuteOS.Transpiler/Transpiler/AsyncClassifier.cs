@@ -7,10 +7,10 @@ namespace MinuteOS.Transpiler;
 /// <summary>
 /// FRONT-END facts about async methods and awaitables: is a method async at
 /// all, and what ABI class does an awaited callee present (suspend intrinsic /
-/// async_once / transpiled). The async SHAPE is no longer decided here - it
-/// falls out of the per-body IR in the back end, with AsyncRealization as the
-/// syntactic oracle for cross-body ABI questions. The one authoring-level
-/// async decision, [Worker], is read by MemberMarkers.
+/// async_once / transpiled). The async SHAPE is never decided here - it is
+/// derived from the per-body IR, cross-body questions included
+/// (MiddleEnd.ShapeOf / SuspendsFrameless). The one authoring-level async
+/// decision, [Worker], is read by MemberMarkers.
 /// </summary>
 static class AsyncClassifier
 {

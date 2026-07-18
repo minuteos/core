@@ -3984,6 +3984,54 @@ public class TranspilerTests
         Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
     }
 
+    [Fact]
+    public void Transpile_FramelessChildInLaterFile_DemandBuildsAcrossFiles()
+    {
+        // The parent's file builds first; the callee's realization is demanded
+        // from its not-yet-built file - the middle end builds it across trees.
+        var results = new TranspilerDriver(new TranspilerOptions()).Transpile(new[]
+        {
+            new SourceFile("Parent.cs", """
+                using System.Threading.Tasks;
+                using MinuteOS;
+                public class P
+                {
+                    void Work() { }
+                    public async Task Run() { await C.Child(); Work(); }
+                }
+                """),
+            new SourceFile("Child.cs", """
+                using System.Threading.Tasks;
+                using MinuteOS;
+                public class C
+                {
+                    public static async Task Child() => await Async.DelayTicks(10);
+                }
+                """),
+        });
+        var cpp = results[0].OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // the TailSuspend child does not self-register; the parent must
+        Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
+    }
+
+    [Fact]
+    public void Transpile_MutualAsyncRecursion_BothFramed()
+    {
+        // Building Ping demands Pong's realization, which demands Ping's -
+        // mid-build on the chain of a transpiled await, so provably Framed.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public class R
+            {
+                public async Task Ping(int n) { if (n > 0) { await Pong(n - 1); } }
+                public async Task Pong(int n) { if (n > 0) { await Ping(n - 1); } }
+            }
+            """, "R.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("friend struct __frame_R_Ping;", header);
+        Assert.Contains("friend struct __frame_R_Pong;", header);
+    }
+
     // ===== [Worker] stackful lowering =====
 
     [Fact]

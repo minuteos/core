@@ -24,6 +24,10 @@ sealed partial class CppEmitter
     private readonly SemanticModel?[] _models;
     private readonly Dictionary<SyntaxTree, int> _fileOfTree = new();
 
+    /// <summary>The program-wide middle end - the source of every cross-body
+    /// realization answer (frame friendship in headers).</summary>
+    public required MiddleEnd MiddleEnd { get; init; }
+
     internal CppEmitter(TranspilerOptions options, IReadOnlyList<SourceFile> files, ThrowAnalyzer? throwAnalysis)
     {
         _options = options;
@@ -78,6 +82,8 @@ sealed partial class CppEmitter
             // header-inline bodies print from the same built IRs as the .cpp
             // ones - one path, two placements
             BuiltBodyRenderer = RenderBuiltBody,
+            // frame friendship follows the callee's IR-derived realization
+            ShapeOf = MiddleEnd.ShapeOf,
         };
         result.OutputFiles.Add(new OutputFile
         {
