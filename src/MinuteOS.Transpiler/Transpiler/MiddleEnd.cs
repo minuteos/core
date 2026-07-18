@@ -95,11 +95,18 @@ sealed class MiddleEnd
     /// register the leaf, exactly as for an async_once. A Framed child
     /// allocates its own frame and self-registers. Follows forward chains,
     /// reading each link's forwards off its built IR's DrForward closes.</summary>
-    public bool SuspendsFrameless(IMethodSymbol? m, int depth = 0)
+    public bool SuspendsFrameless(IMethodSymbol? m)
+        => SuspendsFrameless(m, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+    private bool SuspendsFrameless(IMethodSymbol? m, HashSet<IMethodSymbol> chain)
     {
-        if (m == null || depth > 4 || m.DeclaringSyntaxReferences.Length == 0) return false;
+        // A forward cycle (m forwards, eventually, back to itself) never reaches a
+        // suspend intrinsic, so it never suspends frameless - the chain set breaks
+        // it soundly, and unlike a fixed depth cap it cannot truncate a long-but-
+        // real chain into a wrong `false` (a dropped suspension leaf, a hang).
+        if (m == null || !chain.Add(m)) return false;
         if (MemberMarkers.CppName(m) != null || AsyncClassifier.IsAsyncOnce(m)) return false;
-        if (m.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax decl) return false;
+        if (BodyDeclaration(m) is not MethodDeclarationSyntax decl) return false;
         switch (ShapeOf(decl))
         {
             case AsyncShape.TailSuspend:
@@ -110,11 +117,22 @@ sealed class MiddleEnd
                     foreach (var instr in state)
                         if (instr.Term is DrForward { Expr: InvocationExpressionSyntax inv }
                             && (AsyncClassifier.IsSuspendIntrinsic(inv, model, _options)
-                                || SuspendsFrameless(model.GetSymbolInfo(inv).Symbol as IMethodSymbol, depth + 1)))
+                                || SuspendsFrameless(model.GetSymbolInfo(inv).Symbol as IMethodSymbol, chain)))
                             return true;
                 return false;
             default:
                 return false;   // Framed self-registers; NoSuspend never suspends
         }
+    }
+
+    // The declaration carrying the body: for a partial method that is the
+    // implementing part, not the bodiless defining part DeclaringSyntaxReferences
+    // may list first (whose empty IR would misclassify the callee's realization).
+    private static MethodDeclarationSyntax? BodyDeclaration(IMethodSymbol m)
+    {
+        foreach (var r in m.DeclaringSyntaxReferences)
+            if (r.GetSyntax() is MethodDeclarationSyntax { } d && (d.Body != null || d.ExpressionBody != null))
+                return d;
+        return null;
     }
 }
