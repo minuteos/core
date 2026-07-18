@@ -473,6 +473,52 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_UnsafeBlock_DissolvesToPlainScope()
+    {
+        // The dialect wraps pointer work in `unsafe {}` only because await
+        // cannot share an unsafe context (docs/dialect.md "Async + pointers");
+        // C++ is all unsafe, so the wrapper emits as the plain block it wraps.
+        var result = _transpiler.Transpile("""
+            public class Foo
+            {
+                public int M()
+                {
+                    int r = 1;
+                    unsafe
+                    {
+                        int v = r + 1;
+                        r = v;
+                    }
+                    return r;
+                }
+            }
+            """, "Foo.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.DoesNotContain("unsafe", cpp);
+        // the same braced sub-state shape a bare block prints
+        Assert.Matches(@"\{\s*(?:#line[^\n]*\n\s*)*auto&& __t\d+ = r \+ 1;", cpp);
+        Assert.Matches(@"int v = __t\d+;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_TryStatement_FailsHard()
+    {
+        // Rendering just the try block would silently drop the handlers.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class Foo
+            {
+                public int M()
+                {
+                    try { return 1; }
+                    catch { return 2; }
+                }
+            }
+            """, "Foo.cs"));
+
+        Assert.Contains("try/catch is not supported", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_StaticVsInstanceAccess_ResolvedSemantically()
     {
         // A PascalCase *local* must use '.', not '::' - only a real type uses '::'.

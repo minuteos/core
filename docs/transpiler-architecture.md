@@ -156,11 +156,14 @@ IRs through `CppEmitter`'s render seam — a header may even inline a member
 merged from another file's partial, routed to that tree's generator — and
 `[ExternC]` bodies print from the IR like every sync body. The middle end is
 scoped by front-end facts alone (`BodyIrBuilder.BuildAll`); the back end is
-no longer consulted before it runs. What remains, recorded: `unsafe`/`try`
-statements are deferred atoms inside the IR (their dissolution is the
-remaining tac-ir.md residue), and the constexpr-constructor init-list hoist
-renders its post-hoist statement remainder through the statement renderer (a
-C++ printing transform over a statement subset). Two things are print
+no longer consulted before it runs. `unsafe` statements dissolve in the walk
+into the plain block they wrap (C# demands the wrapper only because await
+cannot share an unsafe context — docs/dialect.md); `try` is rejected loud at
+build (no dialect surface exists for catch/finally). What remains, recorded:
+the constexpr-constructor init-list hoist renders its post-hoist statement
+remainder through the statement renderer (a C++ printing transform over a
+statement subset — the only path where nested statement bodies still render
+from syntax). Two things are print
 *vocabulary*, not second paths: expression leaves (the shared TacIr
 expression layer) and the deferred-atom render. The `CHECK_REFS` harness is
 deliberately cross-layer: it scratch-renders the IR through the back end and
@@ -215,9 +218,12 @@ liveness / slot-coloring analyses (a value that lives across a suspension needs
 a heap-frame slot). Sync, worker, and frameless bodies are a **single group**
 printed inline in one function with framing off — the same walk, no frame.
 
-`GenerateBlock` (the base `CppCodeGenerator`) is no longer a body emitter
-anywhere: it survives only as the renderer the IR path calls back into for a
-**deferred atom** — an `unsafe`/`try`/bare nested block the IR keeps opaque.
+A **deferred atom** — a statement the IR keeps as opaque syntax for the
+renderer — is now always a leaf (`break`, `continue`, `goto case`, …): every
+compound statement either dissolves into the CFG or is rejected loud, so the
+IR path never renders a nested statement body from syntax. `GenerateBlock`
+(the base `CppCodeGenerator`) survives only under the constexpr-constructor
+statement-remainder render above.
 
 ## Member dispatch (the impl generator)
 
