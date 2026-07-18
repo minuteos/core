@@ -78,6 +78,15 @@ sealed class MiddleEnd
         _building.Add(member);
         var built = new BodyIrBuilder(Model(member.SyntaxTree), _options, _throwAnalysis, this).Build(member);
         _building.Remove(member);
+        // The mid-build sentinel (ShapeOf) answered a cross-body query for this
+        // member with Framed on the reasoning that a member reached mid-build sits
+        // on a transpiled-await demand chain, so it awaits a transpiled callee and
+        // is provably Framed. Assert it, so a future realization category or a new
+        // build-time ShapeOf caller that breaks the reasoning fails loud here
+        // rather than as a silent wrong ABI answer (a dropped leaf, a hang).
+        if (_sentinelServed.Remove(member) && built?.Shape is { } s and not AsyncShape.Framed)
+            throw new TranspileException(
+                $"internal: {member.GetLocation().GetLineSpan()} was resolved Framed mid-build but finalized {s}");
         return _built[member] = built;
     }
 
@@ -87,7 +96,14 @@ sealed class MiddleEnd
     /// transpiled await, so it awaits a transpiled callee - and a tail
     /// suspend's sole await is an intrinsic, never a transpiled callee.</summary>
     public AsyncShape? ShapeOf(SyntaxNode decl)
-        => _building.Contains(decl) ? AsyncShape.Framed : Get(decl)?.Shape;
+    {
+        if (!_building.Contains(decl)) return Get(decl)?.Shape;
+        _sentinelServed.Add(decl);   // Get asserts this member finalizes Framed
+        return AsyncShape.Framed;
+    }
+    // Members served the mid-build Framed sentinel, checked against their final
+    // realization when the build completes (Get).
+    private readonly HashSet<SyntaxNode> _sentinelServed = new();
 
     /// <summary>A transpiled child that suspends without a frame of its own (a
     /// TailSuspend, or a bare-Task forward chain ending in a suspend

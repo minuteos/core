@@ -124,11 +124,16 @@ it emits at all.
   realization evidence (`BodyIr.DeriveRealization`), the framing decision
   (`BodyIr.ComputeFrameLocals`), and liveness/interference (`TacLiveness` —
   the live-in of a resume state is exactly what survives that suspension).
-  The middle end makes exactly **one** async decision: whether a body's awaits
-  are flow breaks (state cuts) or inline yields — the latter only for a
-  `[Worker]`, an authoring choice read off the marker. The memory.md Tier-0
-  analyses (ownership / escape / read-before-write) belong at this seam,
-  reading the same substrate.
+  The middle end makes one **shape** decision per body: whether its awaits are
+  flow breaks (state cuts) or inline yields — the latter only for a `[Worker]`,
+  an authoring choice read off the marker. It also resolves the cross-body ABI
+  question a transpiled await needs — whether the callee suspends without
+  self-registering (`MiddleEnd.SuspendsFrameless`, read off the callee's own
+  derived realization) — and records the answer as the await's suspend-handoff
+  instruction; this is an ABI fact, not a realization *choice* (the choice
+  still falls out of each body's IR). The memory.md Tier-0 analyses (ownership
+  / escape / read-before-write) belong at this seam, reading the same
+  substrate.
 - **Back end** — C++ realization and print, behind one seam (`CppEmitter`:
   emit policy, the type mapper, both generators, the whole-program units —
   the only backend-aware construction in the driver). The realization — NoSuspend / TailSuspend / Forward / Framed — is derived
@@ -289,8 +294,12 @@ cross-body ABI question:
 
 Every one of these builds the per-body IR through the same walk. What differs
 between them is only **framing** (does the body need a heap frame across a
-suspension) and **how the terminators render** — realization is a print-side
-choice.
+suspension) and **how the terminators render** — a body's own realization is a
+print-side choice derived from its IR. The one realization fact that must be
+known *during* a caller's walk is a transpiled callee's suspend-handoff (does
+it self-register its leaf), because it shapes the await instruction the caller
+records; the middle end answers it from the callee's derived realization
+(`MiddleEnd.SuspendsFrameless`) — the same single source, consulted early.
 
 ## Shared base: `CppCodeGenerator`
 
