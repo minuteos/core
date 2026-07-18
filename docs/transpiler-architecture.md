@@ -67,6 +67,32 @@ attribute, placement attributes).
 
 ## Compiler phases
 
+The per-member pipeline and its layer boundary — everything left of the bar
+is reusable by a different back end, everything right of it is C++:
+
+```mermaid
+flowchart LR
+    subgraph FE["Front end"]
+        syn["Roslyn syntax + semantics<br/>AsyncClassifier facts<br/>[Worker] marker"]
+    end
+    subgraph ME["Middle end — target-independent"]
+        walk["the ONE walk<br/>awaits are flow breaks<br/>(inline yields for a worker)"]
+        ir["BodyIr<br/>typed payloads, no target text"]
+        an["analyses<br/>DeriveCfg · ComputeFrameLocals<br/>TacLiveness · continuation structure"]
+        walk --> ir --> an
+    end
+    subgraph BE["C++ back end"]
+        real["realization<br/>NoSuspend / TailSuspend / Forward / Framed<br/>(AsyncRealization oracle asserted equal)"]
+        layout["frame layout<br/>slot coloring over the interference"]
+        print["print<br/>ExpandPart + terminator spelling"]
+        real --> layout --> print
+    end
+    syn --> walk
+    an -- "analyzed IR" --> real
+```
+
+Per member, the left of the bar completes before the right emits anything.
+
 - **Front end** — Roslyn: parse + a fully-resolved semantic model.
   `AsyncClassifier` reads the front-end async facts: is a method async at all,
   and what ABI class an awaited callee presents (suspend intrinsic /
