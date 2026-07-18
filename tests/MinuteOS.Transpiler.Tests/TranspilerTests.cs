@@ -3710,6 +3710,93 @@ public class TranspilerTests
         Assert.DoesNotContain("\"(contptr_t)&s3\"", cpp);
     }
 
+    // ===== interpolated strings (docs/interpolated-strings.md) =====
+
+    // The handler surface a handler-targeted interpolation binds to. Roslyn does the
+    // binding; the transpiler re-emits the ctor + Append* sequence it validated.
+    private const string InterpHandler = """
+        using System.Runtime.CompilerServices;
+        public class Uart { }
+        [InterpolatedStringHandler]
+        public ref struct LogHandler
+        {
+            public LogHandler(int literalLength, int formattedCount, Uart port) { }
+            public void AppendLiteral(string s) { }
+            public void AppendFormatted<T>(T value) { }
+            public void AppendFormatted<T>(T value, int alignment) { }
+            public void AppendFormatted<T>(T value, string format) { }
+            public void AppendFormatted<T>(T value, int alignment, string format) { }
+        }
+        """;
+
+    [Fact]
+    public void Transpile_InterpolatedString_LowersToHandlerAppendSequence()
+    {
+        // The allocation-free lowering: a stack handler built with the two
+        // synthesized constants (+ the [InterpolatedStringHandlerArgument] value),
+        // the literal/hole run appended in order, then the temp handed to the sink.
+        // {{ok}} collapses to {ok}; {n,4:X} threads alignment then format.
+        var result = _transpiler.Transpile(InterpHandler + """
+
+            public class C
+            {
+                Uart port;
+                static void Log(Uart port, [InterpolatedStringHandlerArgument("port")] LogHandler message) { }
+                public void M(int n)
+                {
+                    Log(port, $"tick={n,4:X} done {{ok}}");
+                }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("LogHandler __ish0(15, 1, port);", cpp);
+        Assert.Contains("__ish0.AppendLiteral(\"tick=\");", cpp);
+        Assert.Contains("__ish0.AppendFormatted(n, 4, \"X\");", cpp);
+        Assert.Contains("__ish0.AppendLiteral(\" done {ok}\");", cpp);
+        Assert.Contains("Log(port, __ish0);", cpp);
+    }
+
+    [Fact]
+    public void Transpile_InterpolatedString_ConstantFoldsToLiteral()
+    {
+        // Every hole a constant: the whole interpolation is a compile-time constant
+        // string, so it folds to a plain literal - no handler, no append run.
+        var result = _transpiler.Transpile("""
+            public class C
+            {
+                const string Prefix = "sys";
+                public string F;
+                public void M() { F = $"{Prefix}/const"; }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("\"sys/const\"", cpp);
+        Assert.DoesNotContain("__ish", cpp);
+    }
+
+    [Fact]
+    public void Transpile_InterpolatedString_NoHandlerTarget_Throws()
+    {
+        // A string-typed interpolation would need a heap string - none on -nostdlib.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class C { public string F; public void M(int n) { F = $"{n}"; } }
+            """, "C.cs"));
+        Assert.Contains("C.cs", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_InterpolatedString_BoolReturningAppend_Throws()
+    {
+        // Conditional (bool-returning) appends are a recorded debt - fail loud.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Runtime.CompilerServices;
+            [InterpolatedStringHandler] public ref struct H
+            { public H(int a, int b) { } public bool AppendLiteral(string s) => true; public bool AppendFormatted<T>(T v) => true; }
+            public class C { static void Log(H h) { } public void M(int n) { Log($"x{n}"); } }
+            """, "C.cs"));
+        Assert.Contains("conditional appends", ex.Message);
+    }
+
     [Fact]
     public void Transpile_SplitAsyncStates_BaseCallGoesThroughSelf()
     {

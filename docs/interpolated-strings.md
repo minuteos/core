@@ -1,9 +1,9 @@
 # Interpolated strings
 
-`$"tick={n}"` is C# sugar the transpiler currently rejects (it falls into the
-catch-all unsupported-expression throw in `CppCodeGenerator.TranslateExpression`).
-This is the contract for making it useful — **status: design, not yet
-implemented**.
+`$"tick={n}"` was C# sugar the transpiler rejected (it fell into the catch-all
+unsupported-expression throw in `CppCodeGenerator.TranslateExpression`). This is
+the contract for making it useful — **status: implemented** (the handler
+lowering and the constant fold; the recorded debts below still throw loud).
 
 ## The constraint
 
@@ -129,17 +129,30 @@ Carried deliberately; each fails loud, none emits silently-wrong code:
   handler type). Legal C# but needs the same materialization outside a call;
   deferred until the in-call path is proven.
 
+## Where it lives
+
+`CppCodeGenerator`: `TranslateExpression` routes an interpolation to
+`TranslateInterpolatedString` (constant fold, else the reject); `SplitVal`
+routes the handler case to `MaterializeInterpolation`, which emits the ctor +
+append run through `WriteRaw` (routed to the async state sink like every other
+TAC step) and returns the handler temp as a primary leaf. `HandlerThreadArgs`
+/ `ThreadArg` read `[InterpolatedStringHandlerArgument]`; `LiteralRun` collapses
+the doubled braces `ValueText` leaves; `CppStringLiteral` re-escapes.
+
 ## Verification
 
 Per `CLAUDE.md`, an emission change ships with exact-string tests and clears
-the gates. For this feature:
+the gates:
 
-- Exact-string emission tests in `tests/MinuteOS.Transpiler.Tests`: the
-  `AppendLiteral`/`AppendFormatted` sequence and the two synthesized constants
-  for a representative interpolation (literal run, plain hole, `,N` alignment,
-  `:fmt` format, `{{`/`}}` escapes); the constant-fold-to-literal case; and the
-  fail-loud throws (`string`-typed, `FormattableString`, `bool`-returning
-  handler) asserting the message carries the source location.
-- The boot / `-Os` size gates are unaffected until something in
-  `samples/boot` actually uses an interpolated string; a handler-based logger
-  in the sample is the natural e2e once the lowering lands.
+- Exact-string emission tests in `tests/MinuteOS.Transpiler.Tests`
+  (`Transpile_InterpolatedString_*`): the `AppendLiteral`/`AppendFormatted`
+  sequence and the two synthesized constants for a representative interpolation
+  (literal run, `{n,4:X}` alignment+format, `{{ok}}`→`{ok}`); the
+  constant-fold-to-literal case; and the fail-loud throws (`string`-typed
+  target, `bool`-returning handler) with the source location in the message.
+- The boot / `-Os` size gates are unaffected: nothing in `samples/boot` uses an
+  interpolated string, so every existing emission path is byte-identical (the
+  exact-string suite stays green and the C#-authored OS + boot sample still
+  transpiles under `CHECK_REFS=1`, compiles and links). A handler-based logger
+  in the sample is the natural end-to-end once a runtime handler exists — the
+  recorded next step.

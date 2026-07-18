@@ -298,6 +298,11 @@ class CppCodeGenerator
                 }
                 return EmitStep(new TacCall(_tempN++, callee, callArgs, hi));
             }
+            // A handler-targeted interpolation materializes a handler temp and its
+            // append run as statements, then embeds as that temp (a primary atom).
+            // Constants were already folded by the constant guard above.
+            case InterpolatedStringExpressionSyntax interp:
+                return new TacLeaf(MaterializeInterpolation(interp), Primary: true);
             default:
             {
                 // Opaque leaf: fold it. Statement-level splitting propagates only into an
@@ -521,6 +526,10 @@ class CppCodeGenerator
             GenericNameSyntax gn => TranslateGenericName(gn),
             BaseExpressionSyntax => "/* base */",
             LambdaExpressionSyntax lambda => TranslateLambda(lambda),
+            // A constant interpolation folds to a literal; a handler-targeted one
+            // is materialized in SplitVal at statement scope, so reaching it here
+            // (a folded operand / arm / lambda) is a non-hoistable position - loud.
+            InterpolatedStringExpressionSyntax interp => TranslateInterpolatedString(interp),
             // A commented-out expression can still parse as valid C++ (e.g. an
             // invocation target becomes a parenthesized value) - fail loud instead.
             _ => throw new TranspileException(
@@ -565,6 +574,149 @@ class CppCodeGenerator
         };
         _stmtSplit = save;
         return result;
+    }
+
+    // ===== interpolated strings (docs/interpolated-strings.md) =====
+
+    private const string HandlerAttr = "System.Runtime.CompilerServices.InterpolatedStringHandlerAttribute";
+    private const string HandlerArgAttr = "System.Runtime.CompilerServices.InterpolatedStringHandlerArgumentAttribute";
+
+    // An interpolation reaches here folded: only the compile-time-constant form is
+    // renderable in place (a plain literal). The handler form needs statement scope
+    // to materialize its append run - that path is SplitVal/MaterializeInterpolation.
+    private string TranslateInterpolatedString(InterpolatedStringExpressionSyntax interp)
+    {
+        if (_model.GetConstantValue(interp) is { HasValue: true, Value: string s })
+            return CppStringLiteral(s);
+        throw new TranspileException(
+            $"Interpolated string at {interp.GetLocation().GetLineSpan()} is only supported as a "
+            + "hoistable call argument (an [InterpolatedStringHandler] target) or a compile-time constant");
+    }
+
+    // Materializes the handler the way C# does under the hood: a stack temp built
+    // with the two synthesized constants (+ any [InterpolatedStringHandlerArgument]
+    // values), the literal/hole run appended in source order, then the temp is the
+    // value handed to the sink. -nostdlib has no heap string; this is the only
+    // allocation-free target (docs/interpolated-strings.md).
+    private string MaterializeInterpolation(InterpolatedStringExpressionSyntax interp)
+    {
+        // Statement scope only: the append run prints as statements before the
+        // consuming line. An arm (_tacCapture) runs conditionally; a folded context
+        // (!_stmtSplit, e.g. a lambda body) has nowhere to hoist - reject loud.
+        if (_tacCapture != null || !_stmtSplit)
+            return TranslateInterpolatedString(interp);   // constant folds; else throws
+
+        if (_model.GetTypeInfo(interp).ConvertedType is not INamedTypeSymbol handler
+            || !handler.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == HandlerAttr))
+            throw new TranspileException(
+                $"Interpolated string at {interp.GetLocation().GetLineSpan()} has no "
+                + "[InterpolatedStringHandler] target - this image is -nostdlib, a heap string cannot be produced");
+
+        // C# allows bool-returning Append* for short-circuit on a formatting
+        // failure (an && chain + enable flag); that lowering is a recorded debt.
+        foreach (var m in handler.GetMembers().OfType<IMethodSymbol>())
+            if (m.Name is "AppendLiteral" or "AppendFormatted" && !m.ReturnsVoid)
+                throw new TranspileException(
+                    $"Handler '{handler.Name}' has a bool-returning {m.Name} at {interp.GetLocation().GetLineSpan()}"
+                    + " - conditional appends are not yet lowered (docs/interpolated-strings.md)");
+
+        int litLen = 0, holes = 0;
+        foreach (var c in interp.Contents)
+            if (c is InterpolatedStringTextSyntax t) litLen += LiteralRun(t).Length;
+            else holes++;
+
+        // Threaded ctor args and hole expressions render folded - never hoist a
+        // sub-temp between the appends (they are already statement-ordered).
+        var save = _stmtSplit;
+        _stmtSplit = false;
+        var ctorArgs = new List<string> { litLen.ToString(), holes.ToString() };
+        ctorArgs.AddRange(HandlerThreadArgs(interp));
+
+        var name = $"__ish{_tempN++}";
+        int col = interp.GetLocation().GetLineSpan().StartLinePosition.Character;
+        var pad = new string(' ', col);
+        EmitLineDirective(interp, force: true);
+        WriteRaw($"{pad}{_typeMapper.MapType(handler)} {name}({string.Join(", ", ctorArgs)});");
+        foreach (var c in interp.Contents)
+        {
+            if (c is InterpolatedStringTextSyntax t)
+            {
+                WriteRaw($"{pad}{name}.AppendLiteral({CppStringLiteral(LiteralRun(t))});");
+                continue;
+            }
+            var ip = (InterpolationSyntax)c;
+            var a = new List<string> { TranslateExpression(ip.Expression) };
+            if (ip.AlignmentClause is { } al) a.Add(TranslateExpression(al.Value));
+            if (ip.FormatClause is { } fmt) a.Add(CppStringLiteral(fmt.FormatStringToken.ValueText));
+            WriteRaw($"{pad}{name}.AppendFormatted({string.Join(", ", a)});");
+        }
+        _stmtSplit = save;
+        return name;
+    }
+
+    // The values Roslyn threads into the handler constructor after (literalLength,
+    // formattedCount): the sink parameter's [InterpolatedStringHandlerArgument]
+    // names sibling parameters (or "" for the receiver). Only meaningful when the
+    // interpolation is a direct call argument; anything else builds the bare ctor.
+    private IEnumerable<string> HandlerThreadArgs(InterpolatedStringExpressionSyntax interp)
+    {
+        if (interp.Parent is not ArgumentSyntax arg
+            || arg.Parent is not ArgumentListSyntax argList
+            || argList.Parent is not InvocationExpressionSyntax inv
+            || _model.GetSymbolInfo(inv).Symbol is not IMethodSymbol method)
+            return [];
+
+        var param = arg.NameColon is { } nc
+            ? method.Parameters.FirstOrDefault(p => p.Name == nc.Name.Identifier.Text)
+            : argList.Arguments.IndexOf(arg) is var i && i >= 0 && i < method.Parameters.Length ? method.Parameters[i] : null;
+        if (param?.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == HandlerArgAttr) is not { } hsa)
+            return [];
+
+        return hsa.ConstructorArguments
+            .SelectMany(ca => ca.Kind == TypedConstantKind.Array ? ca.Values.Select(v => (string?)v.Value) : [(string?)ca.Value])
+            .Select(nm => ThreadArg(inv, method, nm ?? ""));
+    }
+
+    // A literal run's decoded text: ValueText resolves backslash escapes but leaves
+    // interpolation's doubled braces, so `{{`/`}}` collapse here - matching both the
+    // emitted literal and the literalLength constant Roslyn computes.
+    private static string LiteralRun(InterpolatedStringTextSyntax t)
+        => t.TextToken.ValueText.Replace("{{", "{").Replace("}}", "}");
+
+    private string ThreadArg(InvocationExpressionSyntax inv, IMethodSymbol method, string name)
+    {
+        if (name.Length == 0)
+            return inv.Expression is MemberAccessExpressionSyntax ma
+                ? TranslateExpression(ma.Expression)
+                : throw new TranspileException(
+                    $"[InterpolatedStringHandlerArgument(\"\")] needs a receiver at {inv.GetLocation().GetLineSpan()}");
+        for (int i = 0; i < method.Parameters.Length; i++)
+            if (method.Parameters[i].Name == name)
+                return i < inv.ArgumentList.Arguments.Count
+                    ? TranslateExpression(inv.ArgumentList.Arguments[i].Expression)
+                    : throw new TranspileException(
+                        $"[InterpolatedStringHandlerArgument(\"{name}\")] argument is not passed at {inv.GetLocation().GetLineSpan()}");
+        throw new TranspileException(
+            $"[InterpolatedStringHandlerArgument(\"{name}\")] names no parameter at {inv.GetLocation().GetLineSpan()}");
+    }
+
+    // A C# string value as a C++ narrow string literal. Control and non-ASCII bytes
+    // use 3-digit octal (unambiguous - unlike \x, which greedily eats trailing hex).
+    private static string CppStringLiteral(string s)
+    {
+        var sb = new StringBuilder("\"");
+        foreach (char ch in s)
+            sb.Append(ch switch
+            {
+                '\\' => "\\\\",
+                '"' => "\\\"",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                >= ' ' and <= '~' => ch.ToString(),
+                _ => "\\" + Convert.ToString(ch, 8).PadLeft(3, '0'),
+            });
+        return sb.Append('"').ToString();
     }
 
     protected string TranslateLiteral(LiteralExpressionSyntax lit)
