@@ -81,26 +81,33 @@ it:
   the `.cpp` walk. There is no point where a finished IR is handed to a separate
   printer.
 
-Two consequences the boxed diagrams make look cleaner than they are:
+One consequence the boxed diagrams make look cleaner than it is:
 
-1. **The async *shape* is decided syntactically, upstream of the IR.**
-   `AsyncClassifier.Classify` counts awaits and checks tail position to pick
-   framed / frameless / worker *before* any IR exists. The method's nature does
-   **not** fall out of IR decomposition — only the *framing* (which locals need
-   a heap slot) does, and even that analysis runs inside the emitter.
-2. **`CppImplementationGenerator` is not a pure back end** — it is the per-body
-   middle end and the back end in one pass.
+- **`CppImplementationGenerator` is not a pure back end** — it is the per-body
+  middle end and the back end in one pass: the build walk, the analyses and
+  the print run inside one class, and the liveness half of the frame-slot
+  analysis is still fused with the coloring half.
 
 This is path-dependence, recorded rather than hidden (`tac-ir.md`): the IR was
 born inside the async lowering — the one path that structurally needed a CFG to
 state-split — so it lives *inside* the emitter instead of above it.
 
-**The target** is the layering you would expect: build the per-body IR for every
-body as a middle-end phase, let framed-vs-frameless fall out of whether its CFG
-needs state-splitting, run every analysis (throw, framing, ownership/escape) on
-that IR, and leave the C++ generator a pure back end that consumes it. The M3
-inversion — now that *every* body builds the IR (§"The per-body IR") — is what
-makes that lift possible; it is the next structural move, not yet taken.
+The async *shape* is no longer part of that seam: since the realization
+inversion, every non-worker async body takes the **same walk** (awaits are flow
+breaks; a bare-Task method's returns are typed forward closes), and the C++
+**realization** — NoSuspend / TailSuspend / Forward / Framed — is derived from
+the built IR's continuation structure (`DeriveRealization`). The middle end
+makes exactly one async decision: whether awaits are flow breaks (state cuts)
+or inline yields — the latter only for a `[Worker]`, an authoring choice read
+off the marker. `AsyncRealization.Classify` survives as the **syntactic
+oracle** for the cross-body questions that cannot wait for a callee's IR (the
+header's frame friendship, `SuspendsFrameless` at await sites); the emitter
+asserts the derived realization agrees with it — the realization is the ABI,
+so a disagreement fails loud.
+
+**The remaining target**: extract the per-body IR build + analyses as a real
+middle-end phase (framing/liveness, later ownership/escape), and leave the C++
+generator a back end that consumes the analyzed IR.
 
 ## Member dispatch (the impl generator)
 
@@ -120,12 +127,13 @@ flowchart TD
     isAsync -- no --> sync["synchronous body"]
     isAsync -- yes --> classify["GenerateAsyncMethodImpl"]
 
-    classify --> worker{"[Worker]?"}
-    worker -- yes --> wk["worker (stackful)"]
-    worker -- no --> shape["AsyncClassifier.Classify"]
+    classify --> worker{"[Worker] marker?"}
+    worker -- yes --> wk["worker (stackful)<br/>awaits are inline yields"]
+    worker -- no --> walk["the ONE walk<br/>awaits are flow breaks"]
 
-    shape --> framed["Framed<br/>(a real suspension)"]
-    shape --> frameless["NoSuspend / TailSuspend / Forward<br/>(frameless)"]
+    walk --> realize["DeriveRealization<br/>(from the IR's continuation structure;<br/>AsyncRealization.Classify asserted equal)"]
+    realize --> framed["Framed<br/>(a real continuation)"]
+    realize --> frameless["NoSuspend / TailSuspend / Forward<br/>(frameless print)"]
 
     ctor --> ir
     op --> ir
@@ -137,19 +145,22 @@ flowchart TD
     framedpipe --> ir["The per-body IR"]
 ```
 
-`AsyncClassifier.Classify` picks the async shape from the awaits it finds:
+The **realization** is derived from the built IR (`DeriveRealization`), after
+the walk; `AsyncRealization.Classify` is the syntactic oracle that predicts the
+same answer for cross-body ABI questions, asserted consistent:
 
-| Shape | When | Lowering |
+| Realization | IR evidence | Lowering |
 |---|---|---|
-| `NoSuspend` | `async`, no await | frameless, completes inline |
-| `TailSuspend` | one suspend-intrinsic await in tail position | frameless, direct `_ASYNC_RES` |
-| `Forward` | bare `Task`-returning, every return frameless-forwardable | frameless, forwards the task |
-| `Framed` | anything that genuinely suspends mid-body | frame + state machine |
-| `[Worker]` | marked worker | stackful, own private stack |
+| `NoSuspend` | no resume state at all | frameless, completes inline |
+| `TailSuspend` | a sole `DrSuspend` whose resume state is the bare fall-off complete | frameless, the suspend renders as a direct `_ASYNC_RES` return |
+| `Forward` | bare `Task`-returning: every close is a typed forward (fails loud on a native child) | frameless, passes the call linkage through |
+| `Framed` | any suspension with a real continuation | frame + state machine |
+| `[Worker]` | marked worker (front-end fact, not derived) | stackful, own private stack |
 
-Every one of these now builds the per-body IR. What differs between them is only
-**framing** (does the body need a heap frame across a suspension) and **which
-terminators close a body** — the walk itself is shared.
+Every one of these builds the per-body IR through the same walk. What differs
+between them is only **framing** (does the body need a heap frame across a
+suspension) and **how the terminators render** — realization is a print-side
+choice.
 
 ## The per-body IR
 
@@ -215,7 +226,8 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 | File | Role |
 |---|---|
 | `CSharpToCppTranspiler.cs` | orchestration: Roslyn compile, fail-hard gate, per-file + whole-program emit |
-| `AsyncClassifier.cs` | picks the async shape (Framed / NoSuspend / TailSuspend / Forward) |
+| `AsyncClassifier.cs` | front-end async facts: is-async, awaited-callee ABI class (intrinsic / async_once) |
+| `AsyncRealization.cs` | back-end syntactic oracle: predicts the realization (Framed / NoSuspend / TailSuspend / Forward) for cross-body ABI questions; the emitter derives the same from the IR and asserts agreement |
 | `ThrowAnalyzer.cs` | whole-program can-throw closure (elides await-site exception checks) |
 | `CppCodeGenerator.cs` | shared base: expression translation + `SplitExpr`, deferred-atom statement emission |
 | `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, all body lowerings, the per-body IR build + print |

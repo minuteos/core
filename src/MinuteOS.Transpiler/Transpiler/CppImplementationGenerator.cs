@@ -12,9 +12,8 @@ class CppImplementationGenerator : CppCodeGenerator
     // via 'f.'; everything else stays a plain C++ local or parameter.
     private bool _inAsync;
     private bool _syncBody;         // synchronous body built through the per-body IR (no frame, no await cut)
-    private bool _framelessAsync;   // frameless specialization: returns emit Complete inline
+    private bool _framelessAsync;   // frameless realization: returns emit Complete inline
     private bool _forwardAsync;     // bare Task-returning forwarder: returns forward the task
-    private bool _bareTaskMethod;   // framed bare-Task method: `return <task>` is a return-await
     private string? _packedReturnType;   // inside a packed impl: returns are packed
     private ITypeSymbol? _packedReturnSymbol;
     private int _packedReturnWords;
@@ -477,15 +476,14 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     // Builds a body into the per-body IR and prints it in place. The ambient
-    // flags (_syncBody / _workerType / _framelessAsync / _forwardAsync) select
-    // how the terminators render; the build itself is framing-free and the same
-    // for every non-framed body.
-    private void BuildAndPrintIr(BlockSyntax? body, ExpressionSyntax? exprBody, DrTerm? tailClose = null)
+    // flags (_syncBody / _workerType) select how the terminators render; the
+    // build itself is framing-free and the same for every non-framed body.
+    private void BuildAndPrintIr(BlockSyntax? body, ExpressionSyntax? exprBody)
     {
         _localStates = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
         _recording = true;
-        BuildStates(body, exprBody, tailClose);
+        BuildStates(body, exprBody);
         _recording = false;
         _stateSink = null;
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -506,19 +504,12 @@ class CppImplementationGenerator : CppCodeGenerator
     // runs state 0) and one static state function per suspension region.
     private void GenerateAsyncMethodImpl(string className, MethodDeclarationSyntax method)
     {
-        // [Worker]: the stackful lowering - linear body on a private stack.
+        // [Worker]: the stackful lowering. The one async decision made up front,
+        // read off the [Worker] marker (an authoring choice, a front-end fact):
+        // a worker's awaits are inline yields, never flow breaks.
         if (MemberMarkers.IsWorker(method, _model))
         {
             GenerateWorkerImpl(className, method);
-            return;
-        }
-
-        // A method that needs no persistent state runs frameless - no pool allocation,
-        // no state machine, no step thunk (the MCU-relevant `once` win).
-        var shape = AsyncClassifier.Classify(method, _model, _options);
-        if (shape != AsyncShape.Framed)
-        {
-            GenerateFramelessAsyncImpl(className, method, shape);
             return;
         }
 
@@ -526,23 +517,27 @@ class CppImplementationGenerator : CppCodeGenerator
         var frameType = $"__frame_{className.Replace("::", "_")}_{name}";
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
         _frameType = frameType;
-
         _inAsync = true;
-        // A framed bare-Task method: its `return <task>` statements are lowered
-        // as return-awaits.
-        _bareTaskMethod = !HasModifier(method, SyntaxKind.AsyncKeyword);
 
-        // State bodies run in static frame functions - implicit-this member
-        // references render through the captured __self, and static members get
-        // class qualification (the free-function rule).
+        // A bare Task-returning method contains no awaits (C# ties await to the
+        // async modifier); its `return <task>` statements lower as forward
+        // closes - and fail loud on a native child, which no forward can reach
+        // (v2 has no native async ABI).
+        _forwardAsync = !HasModifier(method, SyntaxKind.AsyncKeyword);
+
+        // The ONE per-body walk - no realization is committed yet; awaits are
+        // flow breaks (state cuts). The walk runs in the free-function render
+        // context (state bodies may end up static frame functions - implicit
+        // this through the captured __self, class-qualified statics); a
+        // frameless realization resets that context before printing.
         _asyncSelf = !isStatic ? "__self" : null;
         _inFreeFunction = true;
 
-        // The build walk: lower the statements into state-body instructions - deferred
-        // syntax plus parts lines keyed on unique raw slot names (PopulateRawSlots
-        // keeps two same-named locals in disjoint scopes distinct) - recording the CFG
-        // structurally (successor edges, backedges) and, per local, the states that
-        // reference it (_localStates) as it runs.
+        // Lower the statements into state-body instructions - deferred syntax
+        // plus parts lines keyed on unique raw slot names (PopulateRawSlots
+        // keeps two same-named locals in disjoint scopes distinct) - recording
+        // the CFG structurally (successor edges, backedges) and, per local, the
+        // states that reference it (_localStates) as it runs.
         _localStates = new(SymbolEqualityComparer.Default);
         PopulateRawSlots(method);
         _tempSlot.Clear();
@@ -551,6 +546,25 @@ class CppImplementationGenerator : CppCodeGenerator
         _recording = false;
         _stateSink = null;
         DeriveCfg();
+
+        // The realization falls out of the built IR's continuation structure.
+        // The syntactic oracle must predict the same answer - callers and the
+        // header already relied on it for this method's ABI - so a disagreement
+        // is an internal inconsistency, failed loud.
+        var shape = DeriveRealization();
+        if (shape != AsyncRealization.Classify(method, _model, _options))
+            throw new TranspileException(
+                $"internal: IR-derived realization {shape} disagrees with the syntactic oracle for {className}::{name}");
+
+        if (shape != AsyncShape.Framed)
+        {
+            WriteFramelessBody(className, method, shape);
+            EndAsyncContext();
+            _framelessAsync = false;
+            _forwardAsync = false;
+            _frameType = null;
+            return;
+        }
 
         // The framing decision falls out of the walk: a local referenced in >= 2
         // state GROUPS cannot live in one state function (blocks of a group print
@@ -660,18 +674,44 @@ class CppImplementationGenerator : CppCodeGenerator
         _sb.AppendLine();
     }
 
-    // Frameless async: the entry runs the body directly (no frame, no state machine).
-    // No-suspend returns Complete inline; a tail suspend returns the wait directly, and
-    // the caller's next2 continuation completes it on resume.
-    private void GenerateFramelessAsyncImpl(string className, MethodDeclarationSyntax method, AsyncShape shape)
+    // The realization, read off the built IR (the back end's decomposition
+    // choice - docs/transpiler-architecture.md): no suspension -> completes
+    // inline (NoSuspend); a sole intrinsic suspend whose continuation is the
+    // implicit fall-off complete -> returns the wait directly (TailSuspend); a
+    // bare-Task body -> its returns already lowered as forwards (Forward); any
+    // real continuation -> a heap frame + one state function per resume region.
+    private AsyncShape DeriveRealization()
     {
-        _inAsync = true;
+        if (_forwardAsync) return AsyncShape.Forward;
+        if (_resumeStates.Count == 0) return AsyncShape.NoSuspend;
+        // Intrinsic suspends close as DrSuspend terminators; child awaits build
+        // call/resume sequences (each registering a resume state), which always
+        // need the frame. The continuation is empty exactly when the sole
+        // resume state holds the fall-off complete and nothing else (an
+        // explicit `return;` carries its source - the statement is real flow,
+        // kept framed as before the inversion).
+        var suspends = _stateBodies.SelectMany(s => s).Where(i => i.Term is DrSuspend).ToList();
+        if (_resumeStates.Count == 1 && suspends.Count == 1
+            && _stateBodies[((DrSuspend)suspends[0].Term!).Resume] is [{ Term: DrComplete { Value: ["0"] }, Src: null }])
+            return AsyncShape.TailSuspend;
+        return AsyncShape.Framed;
+    }
+
+    // A frameless realization: the entry runs the body inline - no frame, no
+    // state machine, no step thunk (the MCU-relevant `once` win). NoSuspend
+    // completes inline; TailSuspend's sole suspend returns the wait directly
+    // (the caller's next2 continuation completes it on resume); a Forward
+    // passes its call linkage through, so it names the parameters.
+    private void WriteFramelessBody(string className, MethodDeclarationSyntax method, AsyncShape shape)
+    {
+        // the body prints inside the member entry itself: member context, no
+        // frame slots
         _framelessAsync = true;
+        _asyncSelf = null;
+        _inFreeFunction = false;
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        BeginBody(method.Body);   // else temp numbering/jump-scope leak from the previous member
 
         var entryParms = GenerateParameterList(method.ParameterList);
-        // A forwarder passes its call linkage through, so it names the parameters.
         var callerParam = shape == AsyncShape.Forward ? "_drState __ret, void* __retf" : "_drState, void*";
         var sig = string.IsNullOrEmpty(entryParms) ? callerParam : $"{callerParam}, {entryParms}";
         ResetLineDirective();
@@ -679,52 +719,10 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine($"async_res_t {className}::{method.Identifier.Text}({sig})");
         WriteLine("{");
         _indent++;
-
-        // Every frameless body builds the per-body IR (docs/tac-ir.md): no frame
-        // and no await cut - NoSuspend/Forward have no await at all, TailSuspend's
-        // single await is its tail terminator - so the await-free walk covers the
-        // whole body and the shape only picks the terminator.
-        if (shape == AsyncShape.Forward)
-        {
-            _forwardAsync = true;
-            if (method.ExpressionBody != null)
-                WriteLine(ForwardReturn(method.ExpressionBody.Expression));   // arrow: no body
-            else
-                BuildAndPrintIr(method.Body, null);   // returns close as DrRaw(ForwardReturn)
-            _forwardAsync = false;
-        }
-        else if (shape == AsyncShape.TailSuspend)
-        {
-            // The sole tail await is the last statement's expression, or the arrow
-            // body; the leading statements (if any) build the IR before it.
-            var inv = method.Body is { Statements: [.., ExpressionStatementSyntax last] }
-                ? (InvocationExpressionSyntax)((AwaitExpressionSyntax)last.Expression).Expression
-                : (InvocationExpressionSyntax)((AwaitExpressionSyntax)method.ExpressionBody!.Expression).Expression;
-            var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-            BuildAndPrintIr(method.Body, null, new DrRaw(P("return _ASYNC_RES(", IntrinsicArgParts(inv, kind),
-                $", AsyncResult::{SuspendLowering(kind).Result});")));
-        }
-        else if (method.ExpressionBody != null)
-        {
-            // A void-typed body expression (e.g. `=> Toggle();`) can't be cast to the
-            // result word; run it as a statement, then complete with 0.
-            var bodyExpr = method.ExpressionBody.Expression;
-            if (_model.GetTypeInfo(bodyExpr).Type is { SpecialType: SpecialType.System_Void })
-            {
-                WriteLine($"{TranslateExpression(bodyExpr)};");
-                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
-            }
-            else
-                WriteLine($"return _ASYNC_RES((intptr_t)({TranslateExpression(bodyExpr)}), AsyncResult::Complete);");
-        }
-        else
-            BuildAndPrintIr(method.Body, null);   // NoSuspend block; fall-off closes as Complete
-
+        PrintChain(0, stop: -1);
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
-        _framelessAsync = false;
-        _inAsync = false;
     }
 
     // ===== [Worker] emission (docs/workers.md) =====
@@ -864,6 +862,17 @@ class CppImplementationGenerator : CppCodeGenerator
             if (AsyncClassifier.IsAsyncOnce(m))
                 return P("return ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
                     "(", new ExprPart(inv, PartMode.CallArgs), ");");
+            // A native async child - a metadata method or a [CppName] stub - has
+            // no transpiled linkage to pass through: v2 has no native async ABI,
+            // so this forward is a hole in the program (must agree with the
+            // oracle's AllForwardsFrameless).
+            if (m.ReturnType.Name is "Task" or "ValueTask"
+                && (m.DeclaringSyntaxReferences.Length == 0
+                    || MemberMarkers.CppName(m) != null || MemberMarkers.CppName(m.ContainingType) != null))
+                throw new TranspileException(
+                    $"forwarding to a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
+                    + "v2 has no native async ABI; a bare Task-returning method must forward to transpiled source, "
+                    + "a suspend intrinsic, or an [AsyncOnce] wait");
             // A transpiled async child: pass our call linkage straight through, so
             // the child completes directly into the original caller.
             if (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask"))
@@ -1082,7 +1091,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // record which states each local is referenced in, then again to emit. Both
     // passes allocate states in the same order, so state numbers match.
 
-    private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody, DrTerm? tailClose = null)
+    private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody)
     {
         _stateBodies = new();
         _group = new();
@@ -1109,12 +1118,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // the body needs no parameter handling - references to framed parameters go
         // through the frame like any other framed symbol.
 
-        if (body != null && tailClose != null)
-            // a frameless tail suspend: the last statement IS the tail the caller
-            // closes with, so only the leading (await-free) statements build here
-            for (int i = 0; i < body.Statements.Count - 1; i++)
-                EmitStatement(body.Statements[i]);
-        else if (body != null)
+        if (body != null)
             EmitStmts(body.Statements);
         else if (_workerType != null && exprBody != null)
         {
@@ -1127,11 +1131,9 @@ class CppImplementationGenerator : CppCodeGenerator
         else if (exprBody != null)
             EmitStatement(SyntaxFactoryReturn(exprBody));
 
-        if (!_closed && tailClose != null)
-            CloseTerm(tailClose);
         // A sync body falls off its end like the base emitter (no trailing
-        // return); only the framed/frameless async lowerings must complete.
-        else if (!_closed && !_syncBody)
+        // return); every async lowering must complete.
+        if (!_closed && !_syncBody)
             CloseTerm(new DrComplete(P("0")));
     }
 
@@ -1428,9 +1430,14 @@ class CppImplementationGenerator : CppCodeGenerator
             case DrThrow t:
                 RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({t.Type}));").ToArray(), src);
                 break;
+            case DrSuspend s when _framelessAsync:
+                // the tail-only realization: nothing runs after this suspend, so
+                // return the wait directly - the caller's next2 continuation
+                // completes it on resume; the resume state is never printed
+                RenderLine(P("return ", s.Wait, ";").ToArray(), src);
+                break;
             case DrSuspend s:
-                // the leaf suspend marks the frame before parking (the realization
-                // text of a framed intrinsic suspension - see EmitIntrinsicSuspend)
+                // the framed realization marks the frame before parking
                 WriteLine("f.__dr.suspended = true;");
                 RenderLine(P($"return _drSuspend({ContRef(s.Resume)}, __base, ", s.Wait, ");").ToArray(), src);
                 break;
@@ -1877,7 +1884,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _asyncSelf = null;
         _inFreeFunction = false;
         _inAsync = false;
-        _bareTaskMethod = false;
     }
 
     // Renders an instruction for emission: each ref sentinel becomes the final
@@ -1938,21 +1944,11 @@ class CppImplementationGenerator : CppCodeGenerator
             return;
         }
 
-        // In a bare-Task method every `return <task>` is lowered as a return-await.
-        if (_bareTaskMethod && stmt is ReturnStatementSyntax { Expression: { } re })
-        {
-            EmitReturnExpr(re);
-            return;
-        }
-
         // Await-free statements are emitted as ordinary C++ within the current
-        // state. In a bare-Task method a `return <task>` is a return-await (a
-        // suspend point), so a statement wrapping one must be state-lowered, not
-        // emitted whole - otherwise the nested return reaches the plain generator
-        // and mis-calls the child with the wrong ABI. A worker runs linearly on
-        // its own stack, so its awaits are inline expressions (TranslateAwait),
-        // never state cuts - the whole body takes the await-free path.
-        if ((_workerType != null || !StatementContainsAwait(stmt)) && !(_bareTaskMethod && ContainsReturnStatement(stmt)))
+        // state. A worker runs linearly on its own stack, so its awaits are
+        // inline expressions (TranslateAwait), never state cuts - the whole
+        // body takes the await-free path.
+        if (_workerType != null || !StatementContainsAwait(stmt))
         {
             // Straight-line statements are typed/parts instructions (docs/
             // tac-ir.md M3): a statement-position return closes the state as
@@ -2056,31 +2052,13 @@ class CppImplementationGenerator : CppCodeGenerator
         if (expr is AwaitExpressionSyntax)
             throw new TranspileException(
                 $"only `return await <call>` is supported at {expr.GetLocation().GetLineSpan()} - a stored task cannot be awaited");
-        // In a framed bare-Task method, `return <task>` is lowered like `return await`:
-        // a completed-task factory completes with the value, an async child is awaited.
-        if (_bareTaskMethod && expr is InvocationExpressionSyntax bi && _model.GetSymbolInfo(bi).Symbol is IMethodSymbol bm)
+        // A bare-Task method's arrow body forwards the returned task.
+        if (_forwardAsync)
         {
-            if (bm is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
-            {
-                var v = bi.ArgumentList.Arguments[0].Expression;
-                RecordRefs(v, _curState);
-                CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(v, PartMode.Plain), ")")));
-                return;
-            }
-            EmitAwaitInvocation(bi, AwaitKind.Return, lhs: null, declLocal: null);
+            RecordRefs(expr, _curState);
+            CloseTerm(new DrRaw(ForwardReturnParts(expr)));
             return;
         }
-        if (_bareTaskMethod && _model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
-        {
-            CloseTerm(new DrComplete(P("0")));
-            return;
-        }
-        // Any other expression here is a task value, not a result value - completing
-        // with it would silently return the handle.
-        if (_bareTaskMethod)
-            throw new TranspileException(
-                $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
-                + "method must forward to an async call or Task.FromResult/CompletedTask");
         if (ExprContainsAwait(expr))
         {
             var v = DecomposeTop(expr);
@@ -2088,6 +2066,14 @@ class CppImplementationGenerator : CppCodeGenerator
             return;
         }
         RecordRefs(expr, _curState);
+        // A void-typed body expression (e.g. `=> Toggle();`) can't be cast to the
+        // result word; run it as a statement, then complete with 0.
+        if (_model.GetTypeInfo(expr).Type is { SpecialType: SpecialType.System_Void })
+        {
+            EmitParts(P(new ExprPart(expr, PartMode.Plain), ";"));
+            CloseTerm(new DrComplete(P("0")));
+            return;
+        }
         CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(expr, PartMode.Plain), ")")));
     }
 
@@ -2637,7 +2623,7 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             // A transpiled child that suspends without its own frame (TailSuspend /
             // forward-to-intrinsic) does not call _drSuspend, so we register the leaf.
-            bool childSelfRegisters = !AsyncClassifier.SuspendsFrameless(
+            bool childSelfRegisters = !AsyncRealization.SuspendsFrameless(
                 _model.GetSymbolInfo(inv).Symbol as IMethodSymbol, _model, _options);
             EmitTranspiledAwait(inv, store, kind, resume, cont, branch, childSelfRegisters);
         }
@@ -3120,10 +3106,6 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private static bool StatementContainsAwait(StatementSyntax stmt)
         => stmt.DescendantNodes(DescendInto).OfType<AwaitExpressionSyntax>().Any();
-
-    private static bool ContainsReturnStatement(StatementSyntax stmt)
-        => stmt is ReturnStatementSyntax
-        || stmt.DescendantNodes(DescendInto).OfType<ReturnStatementSyntax>().Any();
 
     private void GenerateConstructorImpl(string className, ConstructorDeclarationSyntax ctor)
     {
