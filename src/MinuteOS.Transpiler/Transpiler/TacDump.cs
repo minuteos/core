@@ -91,7 +91,9 @@ static class TacDump
         WaitPart wp => $"wait({wp.Result}{(wp.Factory != null ? $"/{wp.Factory}" : "")}{(wp.Arg != null ? $" {Src(wp.Arg)}" : "")})",
         AwaitCallPart a => $"awaitcall({Src(a.Inv)}{(a.Resume is int r ? $" resume s{r}" : "")})",
         AwaitCheckPart c => $"check({c.Check}{(c.Check == AwaitCheck.SuspendRegister ? $" s{c.Resume}" : "")})",
-        _ => p.GetType().Name,
+        // Fail loud like the back end's ExpandPart: a new part record forgotten
+        // here must not silently rot the DUMP_IR diagnostic into a bare type name.
+        _ => throw new InvalidOperationException($"TacDump: unhandled IR part {p.GetType().Name}"),
     };
 
     static string Src(SyntaxNode n) => Quote(n.ToString());
