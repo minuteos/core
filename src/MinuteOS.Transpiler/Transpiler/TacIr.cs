@@ -58,18 +58,22 @@ sealed record DrJump(int Target) : DrTerm;
 sealed record DrGoto(int Target) : DrTerm;
 sealed record DrBranch(List<object> Cond, int True, int False) : DrTerm;
 sealed record DrComplete(List<object> Value) : DrTerm;
-/// <summary>A complete return statement rendered verbatim (its parts already
-/// spell the whole `return ...;`): a packed pack2/memcpy return, a frameless
-/// forward, a frameless tail suspend - shapes that are not a plain value.</summary>
-sealed record DrRaw(List<object> Value) : DrTerm;
-sealed record DrThrow(string Type, List<object> Value) : DrTerm;
+/// <summary>A bare-Task method's `return <task>`: the back end realizes it as
+/// a frameless forward (linkage passthrough / direct wait / completed value)
+/// at print, failing loud on a native child.</summary>
+sealed record DrForward(ExpressionSyntax Expr) : DrTerm;
+/// <summary>A [Packed] sync return: the back end spells the pack2/memcpy
+/// shape (PackedReturnParts).</summary>
+sealed record DrPacked(ExpressionSyntax Expr) : DrTerm;
+sealed record DrThrow(TypeSyntax Type, List<object> Value) : DrTerm;
 sealed record DrSuspend(int Resume, List<object> Wait) : DrTerm;
 /// <summary>The N-way dispatch of a dissolved switch: Value evaluates once;
-/// each section is a block entered through its rendered case labels ("default"
-/// for the default label; GotoTargets lists the __case_* names some goto-case
-/// jumps to). Control reaches After past the labels when nothing matches and
-/// no default exists - otherwise only through the sections' breaks.</summary>
-sealed record DrDispatch(List<object> Value, IReadOnlyList<(string[] Labels, int Target)> Sections,
+/// each section is a block entered through its case-label expressions (a null
+/// label is `default`; GotoTargets holds the constant keys some goto-case
+/// jumps to - see CaseKey). Control reaches After past the labels when
+/// nothing matches and no default exists - otherwise only through the
+/// sections' breaks.</summary>
+sealed record DrDispatch(List<object> Value, IReadOnlyList<(ExpressionSyntax?[] Labels, int Target)> Sections,
     bool HasDefault, int After, IReadOnlySet<string> GotoTargets) : DrTerm;
 
 static class TacIr

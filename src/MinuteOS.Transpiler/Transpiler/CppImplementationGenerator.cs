@@ -775,27 +775,26 @@ class CppImplementationGenerator : CppCodeGenerator
     // forward, as deferred parts rendered post-analysis: a transpiled child is
     // called with our caller frame passed through, a suspend intrinsic returns
     // its wait, and a completed-task factory returns Complete.
-    private List<object> ForwardReturnParts(ExpressionSyntax expr)
+    // The ABI class of a bare-Task forward: a MIDDLE-END fact - the walk
+    // validates it when it closes the state (a native child or an unsupported
+    // return is a hole in the program, failed loud at the source; must agree
+    // with the oracle's AllForwardsFrameless). The spelling of each class is
+    // the back end's (ForwardReturnParts).
+    private enum ForwardKind { Intrinsic, FromResult, AsyncOnce, Transpiled, CompletedTask }
+
+    private (ForwardKind Kind, InvocationExpressionSyntax? Inv) ClassifyForward(ExpressionSyntax expr)
     {
         if (expr is InvocationExpressionSyntax inv && _model.GetSymbolInfo(inv).Symbol is IMethodSymbol m)
         {
             if (AsyncClassifier.IsSuspendIntrinsic(inv, _model, _options))
-            {
-                var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-                return P("return _ASYNC_RES(", IntrinsicArgParts(inv, kind),
-                    $", AsyncResult::{SuspendLowering(kind).Result});");
-            }
+                return (ForwardKind.Intrinsic, inv);
             if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
-                return P("return _ASYNC_RES((intptr_t)(",
-                    new ExprPart(inv.ArgumentList.Arguments[0].Expression, PartMode.Plain), "), AsyncResult::Complete);");
+                return (ForwardKind.FromResult, inv);
             // An async_once intrinsic is a frameless call - nothing to link.
             if (AsyncClassifier.IsAsyncOnce(m))
-                return P("return ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
-                    "(", new ExprPart(inv, PartMode.CallArgs), ");");
+                return (ForwardKind.AsyncOnce, inv);
             // A native async child - a metadata method or a [CppName] stub - has
-            // no transpiled linkage to pass through: v2 has no native async ABI,
-            // so this forward is a hole in the program (must agree with the
-            // oracle's AllForwardsFrameless).
+            // no transpiled linkage to pass through: v2 has no native async ABI.
             if (m.ReturnType.Name is "Task" or "ValueTask"
                 && (m.DeclaringSyntaxReferences.Length == 0
                     || MemberMarkers.CppName(m) != null || MemberMarkers.CppName(m.ContainingType) != null))
@@ -803,18 +802,43 @@ class CppImplementationGenerator : CppCodeGenerator
                     $"forwarding to a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
                     + "v2 has no native async ABI; a bare Task-returning method must forward to transpiled source, "
                     + "a suspend intrinsic, or an [AsyncOnce] wait");
-            // A transpiled async child: pass our call linkage straight through, so
-            // the child completes directly into the original caller.
+            // A transpiled async child: our call linkage passes straight through,
+            // so the child completes directly into the original caller.
             if (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask"))
-                return P("return ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
-                    "(__ret, __retf", new ExprPart(inv, PartMode.AwaitArgs), ");");
+                return (ForwardKind.Transpiled, inv);
         }
         if (_model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
-            return P("return _ASYNC_RES(0, AsyncResult::Complete);");
+            return (ForwardKind.CompletedTask, null);
 
         throw new TranspileException(
             $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
             + "method must forward to an async method, a suspend intrinsic, or Task.FromResult/CompletedTask");
+    }
+
+    // The forward realization's spelling (see ClassifyForward for the classes).
+    private List<object> ForwardReturnParts(ExpressionSyntax expr)
+    {
+        var (fwd, inv) = ClassifyForward(expr);
+        switch (fwd)
+        {
+            case ForwardKind.Intrinsic:
+            {
+                var kind = AsyncClassifier.SuspendKind(inv!, _model, _options);
+                return P("return _ASYNC_RES(", IntrinsicArgParts(inv!, kind),
+                    $", AsyncResult::{SuspendLowering(kind).Result});");
+            }
+            case ForwardKind.FromResult:
+                return P("return _ASYNC_RES((intptr_t)(",
+                    new ExprPart(inv!.ArgumentList.Arguments[0].Expression, PartMode.Plain), "), AsyncResult::Complete);");
+            case ForwardKind.AsyncOnce:
+                return P("return ", new ExprPart(inv!.Expression, PartMode.AwaitCallee),
+                    "(", new ExprPart(inv, PartMode.CallArgs), ");");
+            case ForwardKind.Transpiled:
+                return P("return ", new ExprPart(inv!.Expression, PartMode.AwaitCallee),
+                    "(__ret, __retf", new ExprPart(inv, PartMode.AwaitArgs), ");");
+            default:
+                return P("return _ASYNC_RES(0, AsyncResult::Complete);");
+        }
     }
 
     private string ForwardReturn(ExpressionSyntax expr) => ComposeParts(ForwardReturnParts(expr).ToArray());
@@ -858,10 +882,13 @@ class CppImplementationGenerator : CppCodeGenerator
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l))
                     vars.Add((l, Slot(l), _typeMapper.MapType(l.Type)));
-        // decomposition temps color exactly like locals: their reads and writes are
-        // parsed out of the instruction text as `__xN` refs like any other slot.
+        // decomposition temps color exactly like locals: their reads and writes
+        // ride the instructions as `__xN` refs like any other slot. Their C++
+        // type spells here, at layout time (an awaited word defaults to bool
+        // only when the expression has no type).
         foreach (var (name, type) in _exprTempDecls)
-            vars.Add((null, name, type));
+            vars.Add((null, name, type == null || type.SpecialType == SpecialType.System_Boolean
+                ? "bool" : _typeMapper.MapType(type)));
 
         _frameSlot = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
@@ -946,7 +973,7 @@ class CppImplementationGenerator : CppCodeGenerator
             // (its await stays inline); built from the in-tree expression - a
             // synthesized ReturnStatement would reparent it out of the tree
             RecordRefs(exprBody, _curState);
-            CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(exprBody, PartMode.Plain), ")")));
+            CloseTerm(new DrComplete(P(new ResultCastPart(P(new ExprPart(exprBody, PartMode.Plain))))));
         }
         else if (exprBody != null)
             EmitStatement(SyntaxFactoryReturn(exprBody));
@@ -954,7 +981,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // A sync body falls off its end like the base emitter (no trailing
         // return); every async lowering must complete.
         if (!_closed && !_syncBody)
-            CloseTerm(new DrComplete(P("0")));
+            CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
     }
 
     // Expression-bodied async: handle its single expression as a return.
@@ -997,6 +1024,19 @@ class CppImplementationGenerator : CppCodeGenerator
     // then emission expands each sentinel to its final slot (ExpandRefs).
     private void SinkAdd(string line) => _stateSink!.Add(new Instr(line, ScanRefs(line)));
 
+    // The build-time identity of a case label / goto-case target: the label's
+    // semantic constant, never its rendered C++ - matching is a middle-end
+    // fact, the spelling a print one. C# requires non-pattern case labels to
+    // be constants, so an unresolved constant is a compiler-bug guard.
+    private const string DefaultCaseKey = "default";
+    private string CaseKey(ExpressionSyntax e)
+    {
+        var c = _model.GetConstantValue(e);
+        if (!c.HasValue)
+            throw new TranspileException($"could not resolve the case constant at {e.GetLocation().GetLineSpan()}");
+        return $"{c.Value?.GetType().FullName}:{c.Value}";
+    }
+
     // Defers an await-free statement as an instruction the backend renders after
     // analysis. Its analysis-relevant facts are captured now, from the syntax: the
     // framed refs (WalkRefs), the transition edges of break/continue statements that
@@ -1030,8 +1070,8 @@ class CppImplementationGenerator : CppCodeGenerator
             foreach (var g in stmt.DescendantNodesAndSelf().OfType<GotoStatementSyntax>())
                 if (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
                 {
-                    var name = g.Expression != null ? CaseLabelName(TranslateExpression(g.Expression)) : "__case_default";
-                    if (cases.TryGetValue(name, out var target)) edges.Add(target);
+                    var key = g.Expression != null ? CaseKey(g.Expression) : DefaultCaseKey;
+                    if (cases.TryGetValue(key, out var target)) edges.Add(target);
                 }
         }
         // A goto rendered inside this statement can target an OUTER label - one
@@ -1134,19 +1174,81 @@ class CppImplementationGenerator : CppCodeGenerator
         return refs.ToArray();
     }
 
-    // The refs a deferred line carries: its slot parts, plus a syntax walk of each
-    // deferred expression part.
+    // The refs a deferred line carries: its slot parts, plus a syntax walk of
+    // each deferred expression part. Typed payload parts contribute the refs
+    // of their operands directly - the middle end never needs their spelling.
     private FrameRef[] PartsRefs(IReadOnlyList<object> parts)
     {
         var refs = new List<FrameRef>();
         foreach (var p in parts)
         {
             if (p is SlotPart sp) refs.Add(new FrameRef(sp.Raw, sp.Write, _condDepth > 0));
-            else if (p is DeclPart dp) refs.Add(new FrameRef(Slot(dp.Sym), true, _condDepth > 0));
+            else if (p is LocalDeclPart { Sym: not null } dp) refs.Add(new FrameRef(Slot(dp.Sym), true, _condDepth > 0));
             // a bare declaration renders no access, so it carries no ref
             else if (p is ExprPart ep) refs.AddRange(WalkRefs(ep.Node));
+            else if (p is ResultCastPart rc) refs.AddRange(PartsRefs(rc.Inner));
+            else if (p is WaitPart { Arg: not null } w) refs.AddRange(WalkRefs(w.Arg));
+            else if (p is AwaitCallPart ac)
+            {
+                refs.AddRange(WalkRefs(ac.Callee));
+                refs.AddRange(WalkRefs(ac.Inv));
+            }
         }
         return refs.ToArray();
+    }
+
+    // Lowers a typed payload part into the primitive parts its C++ spelling
+    // uses - the ONE place the realization/type text of these enters the
+    // stream, reached only from print (ComposeParts) or the CHECK_REFS
+    // scratch render, never from the walk.
+    private List<object> ExpandPart(object p) => p switch
+    {
+        LocalDeclPart d => ExpandDecl(d),
+        BareLocalDeclPart b => ExpandBareDecl(b),
+        StackAllocDeclPart s => P($"{MapType(s.Element)} {s.Name}["),
+        CastPart c => P($"({MapType(c.Type)})("),
+        ResultCastPart rc => P("(intptr_t)(", rc.Inner, ")"),
+        ResPart r => P(r.V switch
+        {
+            ResVal.Inline => "__r.u.value",
+            ResVal.Resume => "_ASYNC_RES_VALUE(__in)",
+            _ => "0",
+        }),
+        WaitPart w => P("_ASYNC_RES(", WaitRaw(w), $", AsyncResult::{w.Result})"),
+        AwaitCallPart a => a.Resume is int r
+            ? P("{ __async_res_t __r { ", new ExprPart(a.Callee, PartMode.AwaitCallee), $"({ContRef(r)}, __base",
+                new ExprPart(a.Inv, PartMode.AwaitArgs), ") };")
+            : P("{ __async_res_t __r { ", new ExprPart(a.Callee, PartMode.AwaitCallee), "(",
+                new ExprPart(a.Inv, PartMode.CallArgs), ") };"),
+        AwaitCheckPart c => P(c.Check switch
+        {
+            AwaitCheck.ExcInline => $"if (__r.u.IsException()) {Propagate("__r.p")}",
+            AwaitCheck.ExcResume => $"if (_ASYNC_RES_IS_EXCEPTION(__in)) {Propagate("__in")}",
+            AwaitCheck.SuspendSelfReg => "if (__r.u.type != AsyncResult::Complete) { f.__dr.suspended = true; return __r.p; }",
+            _ => $"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return _drSuspend({ContRef(c.Resume)}, __base, __r.p); }}",
+        }),
+        _ => throw new InvalidOperationException(),
+    };
+
+    // The raw-Timeout encoding of a suspend wait's argument (every realization
+    // applies the same encoding).
+    private List<object> WaitRaw(WaitPart w)
+        => w.Arg == null ? P("0")
+        : w.Factory == null ? P("::Timeout::__raw_value(", new ExprPart(w.Arg, PartMode.Plain), ")")
+        : P($"::Timeout::__raw_value(::Timeout::{w.Factory}(", new ExprPart(w.Arg, PartMode.Plain), "))");
+
+    private List<object> ExpandDecl(LocalDeclPart d)
+    {
+        var t = d.Type == null || d.Type.IsVar ? "auto" : MapType(d.Type);
+        var unframed = d.Declare ? Declare(t, d.Name) : $"{t} {d.Name}";
+        return d.Sym != null ? P(new DeclPart(d.Sym, unframed)) : P(unframed);
+    }
+
+    private List<object> ExpandBareDecl(BareLocalDeclPart d)
+    {
+        var t = d.Type == null || d.Type.IsVar ? "auto" : MapType(d.Type);
+        var unframed = (d.Declare ? Declare(t, d.Name) : $"{t} {d.Name}") + ";";
+        return d.Sym != null ? P(new BareDeclPart(d.Sym, unframed)) : P(unframed);
     }
 
     // Builds a parts list, splicing nested lists (the Decompose compositions).
@@ -1173,7 +1275,6 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         DrBranch b => b.Cond,
         DrComplete c => c.Value,
-        DrRaw r => r.Value,
         DrThrow t => t.Value,
         DrSuspend s => s.Wait,
         DrDispatch d => d.Value,
@@ -1205,8 +1306,13 @@ class CppImplementationGenerator : CppCodeGenerator
             case DrBranch b:
                 RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray(), src);
                 break;
-            case DrRaw r:   // a full return statement, already spelled by its parts
-                RenderLine(r.Value.ToArray(), src);
+            case DrForward f:
+                // the forward realization spells the whole statement (child
+                // passthrough / direct wait / completed value) at print
+                RenderLine(ForwardReturnParts(f.Expr).ToArray(), src);
+                break;
+            case DrPacked pk:
+                RenderLine(PackedReturnParts(pk.Expr).ToArray(), src);
                 break;
             case DrComplete c when _syncBody:
                 RenderLine(c.Value.Count == 0 ? new object[] { "return;" } : P("return ", c.Value, ";").ToArray(), src);
@@ -1219,10 +1325,10 @@ class CppImplementationGenerator : CppCodeGenerator
                 RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
                 break;
             case DrThrow t when _workerType != null || _framelessAsync:
-                RenderLine(P("return _ASYNC_RES(", t.Value, $", (AsyncResult)::kernel::ExceptionType({t.Type}));").ToArray(), src);
+                RenderLine(P("return _ASYNC_RES(", t.Value, $", (AsyncResult)::kernel::ExceptionType({MapType(t.Type)}));").ToArray(), src);
                 break;
             case DrThrow t:
-                RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({t.Type}));").ToArray(), src);
+                RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({MapType(t.Type)}));").ToArray(), src);
                 break;
             case DrSuspend s when _framelessAsync:
                 // the tail-only realization: nothing runs after this suspend, so
@@ -1260,7 +1366,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? $"f.{Slot(dp.Sym)}" : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
-                _ => throw new InvalidOperationException(),
+                _ => ComposeParts(ExpandPart(p).ToArray()),
             });
         return sb.ToString();
     }
@@ -1308,7 +1414,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? Ref(Slot(dp.Sym), write: true) : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
-                _ => "",
+                _ => RenderScratch(ExpandPart(p)),
             });
         return sb.ToString();
     }
@@ -1556,10 +1662,12 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             foreach (var label in labels)
             {
-                WriteLine(label == "default" ? "default:" : $"case {label}:");
-                var caseName = label == "default" ? "__case_default" : CaseLabelName(label);
-                if (d.GotoTargets.Contains(caseName))
-                    WriteLine($"{caseName}:;");
+                // the label's C++ spelling (and its __case_* goto name) is a
+                // print decision; matching keyed on the semantic constant
+                var text = label != null ? TranslateExpression(label) : null;
+                WriteLine(text == null ? "default:" : $"case {text}:");
+                if (d.GotoTargets.Contains(label != null ? CaseKey(label) : DefaultCaseKey))
+                    WriteLine($"{(text == null ? "__case_default" : CaseLabelName(text))}:;");
             }
             _indent++;
             PrintChain(target, stop: -1);
@@ -1785,24 +1893,26 @@ class CppImplementationGenerator : CppCodeGenerator
                 case ReturnStatementSyntax r:
                     RecordRefs(r, _curState);
                     if (_syncBody && _packedReturnType != null && r.Expression != null)
-                        // a packed impl: DrRaw prints the pack2/memcpy shape verbatim,
-                        // matching the base PackedReturn
-                        CloseTerm(new DrRaw(PackedReturnParts(r.Expression)), src: r);
+                        // a packed impl: the back end spells the pack2/memcpy shape
+                        CloseTerm(new DrPacked(r.Expression), src: r);
                     else if (_syncBody)
                         // a plain return: `return;` or `return <split>;` - the base
                         // emitter's shape, no frame completion (RenderTerm folds it)
                         CloseTerm(r.Expression == null ? new DrComplete(P())
                             : new DrComplete(P(new ExprPart(r.Expression, PartMode.Root))), src: r);
                     else if (_forwardAsync)
-                        // a bare-Task forwarder: DrRaw prints the whole forward
-                        // statement (child passthrough / intrinsic / completed task)
-                        CloseTerm(new DrRaw(ForwardReturnParts(r.Expression!)), src: r);
+                    {
+                        // a bare-Task forwarder: validate the ABI class now (fail
+                        // loud at the source); the back end spells the forward
+                        ClassifyForward(r.Expression!);
+                        CloseTerm(new DrForward(r.Expression!), src: r);
+                    }
                     else
                         // the async result value: Result mode resolves at render -
                         // folded for a worker/frameless body (the base emitter's
                         // shape, awaits stay inline), TAC-split for a framed one
-                        CloseTerm(r.Expression == null ? new DrComplete(P("0"))
-                            : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Result), ")")), src: r);
+                        CloseTerm(r.Expression == null ? new DrComplete(P(new ResPart(ResVal.Zero)))
+                            : new DrComplete(P(new ResultCastPart(P(new ExprPart(r.Expression, PartMode.Result))))), src: r);
                     return;
                 case ThrowStatementSyntax th:
                     if (_syncBody)
@@ -1850,13 +1960,14 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_forwardAsync)
         {
             RecordRefs(expr, _curState);
-            CloseTerm(new DrRaw(ForwardReturnParts(expr)));
+            ClassifyForward(expr);   // fail loud at the source, not at print
+            CloseTerm(new DrForward(expr));
             return;
         }
         if (ExprContainsAwait(expr))
         {
             var v = DecomposeTop(expr);
-            CloseTerm(new DrComplete(P("(intptr_t)(", v, ")")));
+            CloseTerm(new DrComplete(P(new ResultCastPart(v))));
             return;
         }
         RecordRefs(expr, _curState);
@@ -1865,10 +1976,10 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_model.GetTypeInfo(expr).Type is { SpecialType: SpecialType.System_Void })
         {
             EmitParts(P(new ExprPart(expr, PartMode.Plain), ";"));
-            CloseTerm(new DrComplete(P("0")));
+            CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
             return;
         }
-        CloseTerm(new DrComplete(P("(intptr_t)(", new ExprPart(expr, PartMode.Plain), ")")));
+        CloseTerm(new DrComplete(P(new ResultCastPart(P(new ExprPart(expr, PartMode.Plain))))));
     }
 
     // `throw new ExType(value)` at state scope: the typed close (DrThrow,
@@ -1881,7 +1992,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
         RecordRefs(t, _curState);
         CloseTerm(new DrThrow(parts.Type, parts.Value != null
-            ? P("(intptr_t)(", new ExprPart(parts.Value, PartMode.Plain), ")") : P("0")), src: t);
+            ? P(new ResultCastPart(P(new ExprPart(parts.Value, PartMode.Plain)))) : P(new ResPart(ResVal.Zero))), src: t);
     }
 
     // Statement-position declarations are parts instructions, the same shape as
@@ -1903,21 +2014,17 @@ class CppImplementationGenerator : CppCodeGenerator
             if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
                 && sa.Type is ArrayTypeSyntax saArr)
             {
-                EmitParts(P($"{MapType(saArr.ElementType)} {v.Identifier.Text}[",
+                EmitParts(P(new StackAllocDeclPart(saArr.ElementType, v.Identifier.Text),
                     new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain), "];"), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
-            var t = ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type);
-            var unframed = Declare(t, v.Identifier.Text);   // fn-pointer decls need the name inside the (*)
+            // Declare: fn-pointer decls need the name inside the (*)
             if (v.Initializer != null)
-                EmitParts(sym != null
-                    ? P(new DeclPart(sym, unframed), " = ", new ExprPart(v.Initializer.Value, mode), ";")
-                    : P(unframed, " = ", new ExprPart(v.Initializer.Value, mode), ";"), src: ld);
-            else if (sym != null)
-                EmitParts(P(new BareDeclPart(sym, unframed + ";")), src: ld);
+                EmitParts(P(new LocalDeclPart(sym, ld.Declaration.Type, v.Identifier.Text, Declare: true),
+                    " = ", new ExprPart(v.Initializer.Value, mode), ";"), src: ld);
             else
-                Emit($"{unframed};");
+                EmitParts(P(new BareLocalDeclPart(sym, ld.Declaration.Type, v.Identifier.Text, Declare: true)), src: ld);
         }
     }
 
@@ -2143,25 +2250,24 @@ class CppImplementationGenerator : CppCodeGenerator
     // the fold, splitting statements wrap).
     private void EmitInlineSwitch(SwitchStatementSyntax sw)
     {
-        var sections = new List<(string[] Labels, int Target)>();
+        var sections = new List<(ExpressionSyntax?[] Labels, int Target)>();
         var cases = new Dictionary<string, int>();
         bool hasDefault = false;
         foreach (var section in sw.Sections)
         {
             int block = NewBlock();
-            var labels = new List<string>();
+            var labels = new List<ExpressionSyntax?>();
             foreach (var label in section.Labels)
                 switch (label)
                 {
                     case CaseSwitchLabelSyntax c:
-                        var value = TranslateExpression(c.Value);
-                        labels.Add(value);
-                        cases[CaseLabelName(value)] = block;
+                        labels.Add(c.Value);
+                        cases[CaseKey(c.Value)] = block;
                         break;
                     case DefaultSwitchLabelSyntax:
-                        labels.Add("default");
+                        labels.Add(null);
                         hasDefault = true;
-                        cases["__case_default"] = block;
+                        cases[DefaultCaseKey] = block;
                         break;
                     default:
                         // same contract as the deferred render: a pattern label
@@ -2176,7 +2282,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         var gotoTargets = sw.DescendantNodes().OfType<GotoStatementSyntax>()
             .Where(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
-            .Select(g => g.Expression != null ? CaseLabelName(TranslateExpression(g.Expression)) : "__case_default")
+            .Select(g => g.Expression != null ? CaseKey(g.Expression) : DefaultCaseKey)
             .ToHashSet();
 
         RecordRefs(sw.Expression, _curState);
@@ -2346,16 +2452,11 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             RecordRefs(v, _curState);
             var sym = _model.GetDeclaredSymbol(v);
-            var t = decl.Type.IsVar ? "auto" : MapType(decl.Type);
-            var unframed = $"{t} {v.Identifier.Text}";
             if (v.Initializer != null)
-                EmitParts(sym != null
-                    ? P(new DeclPart(sym, unframed), " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";")
-                    : P(unframed, " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
-            else if (sym != null)
-                EmitParts(P(new BareDeclPart(sym, unframed + ";")));
+                EmitParts(P(new LocalDeclPart(sym, decl.Type, v.Identifier.Text, Declare: false),
+                    " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
             else
-                Emit($"{unframed};");
+                EmitParts(P(new BareLocalDeclPart(sym, decl.Type, v.Identifier.Text, Declare: false)));
         }
     }
 
@@ -2382,7 +2483,7 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             EmitIntrinsicSuspend(inv, suspendKind);
             if (kind == AwaitKind.Return)
-                CloseTerm(new DrComplete(P("0")));
+                CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
             return;
         }
 
@@ -2433,12 +2534,12 @@ class CppImplementationGenerator : CppCodeGenerator
     // value, branch on it, or store it and continue. `brace` closes the __r
     // block on the inline path (after a terminator: both terminator paths
     // return, so the trailing brace just closes the scope).
-    private void EmitAwaitResult(string value, AwaitKind kind, List<object>? store, (int T, int F)? branch, int cont, bool brace)
+    private void EmitAwaitResult(ResVal value, AwaitKind kind, List<object>? store, (int T, int F)? branch, int cont, bool brace)
     {
-        if (kind == AwaitKind.Return) { CloseTerm(new DrComplete(P(value))); if (brace) Emit("}"); return; }
-        if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(value), branch!.Value.T, branch.Value.F)); if (brace) Emit("}"); return; }
+        if (kind == AwaitKind.Return) { CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) Emit("}"); return; }
+        if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) Emit("}"); return; }
         if (store != null)
-            EmitParts(P(store, $" {value};{(brace ? " }" : "")}"));
+            EmitParts(P(store, " ", new ResPart(value), ";", brace ? " }" : null));
         else if (brace) Emit("}");
         Goto(cont);
     }
@@ -2448,13 +2549,9 @@ class CppImplementationGenerator : CppCodeGenerator
     // linkageArgs carries the call linkage (`&sN, __base`) for a transpiled callee -
     // resumeEdge is the state that linkage targets - or is empty for a frameless
     // intrinsic (async_once) call.
-    private void EmitAwaitCall(InvocationExpressionSyntax inv, string linkageArgs, int? resumeEdge = null)
-        => EmitParts(linkageArgs.Length > 0
-            ? P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
-                $"({linkageArgs}", new ExprPart(inv, PartMode.AwaitArgs), ") };")
-            : P("{ __async_res_t __r { ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
-                "(", new ExprPart(inv, PartMode.CallArgs), ") };"),
-            resumeEdge is int r ? new[] { r } : null);
+    private void EmitAwaitCall(InvocationExpressionSyntax inv, int? linkageResume)
+        => EmitParts(P(new AwaitCallPart(inv.Expression, inv, linkageResume)),
+            linkageResume is int r ? new[] { r } : null);
 
     // Await of a transpiled child: our resume state and frame ride the call as its
     // linkage (a return address), so the child - never re-called, args evaluated
@@ -2466,24 +2563,23 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitTranspiledAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
     {
         bool canThrow = ThrowAnalysis?.CanThrow(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol) ?? true;
-        var suspend = childSelfRegisters ? "__r.p" : $"_drSuspend({ContRef(resume)}, __base, __r.p)";
-        EmitAwaitCall(inv, $"{ContRef(resume)}, __base", resume);
-        if (canThrow) Emit($"if (__r.u.IsException()) {Propagate("__r.p")}");
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return {suspend}; }}");
-        EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
+        EmitAwaitCall(inv, resume);
+        if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcInline, resume)));
+        EmitParts(P(new AwaitCheckPart(childSelfRegisters ? AwaitCheck.SuspendSelfReg : AwaitCheck.SuspendRegister, resume)));
+        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
         if (childSelfRegisters)
         {
             // the child delivered its completion result (or exception) in __in
-            if (canThrow) Emit($"if (_ASYNC_RES_IS_EXCEPTION(__in)) {Propagate("__in")}");
-            EmitAwaitResult("_ASYNC_RES_VALUE(__in)", kind, store, branch, cont, brace: false);
+            if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume)));
+            EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false);
         }
         else
         {
             // an intrinsic-suspending child (tail suspend / forward-to-intrinsic)
             // is void and cannot throw - the wake carries no result
-            EmitAwaitResult("0", kind, store, branch, cont, brace: false);
+            EmitAwaitResult(ResVal.Zero, kind, store, branch, cont, brace: false);
         }
     }
 
@@ -2497,13 +2593,12 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         bool direct = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
-        EmitAwaitCall(inv, direct ? "" : $"{ContRef(resume)}, __base", direct ? null : resume);
-        Emit($"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return _drSuspend({ContRef(resume)}, __base, __r.p); }}",
-            new[] { resume });
-        EmitAwaitResult("__r.u.value", kind, store, branch, cont, brace: true);
+        EmitAwaitCall(inv, direct ? null : resume);
+        EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendRegister, resume)), new[] { resume });
+        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true);
 
         SwitchTo(resume);
-        EmitAwaitResult("_ASYNC_RES_VALUE(__in)", kind, store, branch, cont, brace: false);
+        EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false);
     }
 
     // v2 has no native async ABI: every awaitable is transpiled source, a suspend
@@ -2531,8 +2626,9 @@ class CppImplementationGenerator : CppCodeGenerator
         _ir.ResumeStates.Add(after);
         RecordRefs(inv, _curState);
 
-        CloseTerm(new DrSuspend(after, P("_ASYNC_RES(", IntrinsicArgParts(inv, kind),
-            $", AsyncResult::{SuspendLowering(kind).Result})")), src: inv);
+        var (result, factory) = SuspendLowering(kind);
+        CloseTerm(new DrSuspend(after, P(new WaitPart(result, factory,
+            inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null))), src: inv);
         SwitchTo(after);
     }
 
@@ -2596,7 +2692,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // separate state only when the left side does not decide. Both emission modes
     // share this: the temps are ordinary frame slots and the branches are the
     // standard transition strings.
-    private readonly List<(string Name, string Type)> _exprTempDecls = new();
+    private readonly List<(string Name, ITypeSymbol? Type)> _exprTempDecls = new();
     private readonly Dictionary<string, string> _tempSlot = new();   // colored by ComputeFrameSlots
     private int _exprTempN;
 
@@ -2604,12 +2700,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var name = $"__x{_exprTempN++}";
         if (_exprTempDecls.Count < _exprTempN)
-        {
-            var t = _model.GetTypeInfo(e).Type;
-            var cpp = t == null || t.SpecialType == SpecialType.System_Boolean ? "bool"
-                : _typeMapper.MapType(t);
-            _exprTempDecls.Add((name, cpp));
-        }
+            _exprTempDecls.Add((name, _model.GetTypeInfo(e).Type));
         // the recording pass uses raw names, the re-emit pass the colored slot -
         // the same discipline as framed locals; callers wrap the name via Ref().
         return _tempSlot.TryGetValue(name, out var slot) ? slot : name;
@@ -2666,7 +2757,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 return P(pre.OperatorToken.Text, "(", Decompose(pre.Operand, awaitsFollow), ")");
 
             case CastExpressionSyntax cast:
-                return P($"({MapType(cast.Type)})(", Decompose(cast.Expression, awaitsFollow), ")");
+                return P(new CastPart(cast.Type), Decompose(cast.Expression, awaitsFollow), ")");
 
             case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
                                               || bin.IsKind(SyntaxKind.LogicalOrExpression):
@@ -2779,17 +2870,15 @@ class CppImplementationGenerator : CppCodeGenerator
                 var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);
                 if (sym != null) Add(sym, _curState);
-                var unframed = $"{(ld.Declaration.Type.IsVar ? "auto" : MapType(ld.Declaration.Type))} {vd.Identifier.Text}";
-                EmitParts(sym != null
-                    ? P(new DeclPart(sym, unframed), " = ", v, ";")
-                    : P(unframed, " = ", v, ";"));
+                EmitParts(P(new LocalDeclPart(sym, ld.Declaration.Type, vd.Identifier.Text, Declare: false),
+                    " = ", v, ";"));
                 return true;
             }
 
             case ReturnStatementSyntax { Expression: { } re }:
             {
                 var v = DecomposeTop(re);
-                CloseTerm(new DrComplete(P("(intptr_t)(", v, ")")));
+                CloseTerm(new DrComplete(P(new ResultCastPart(v))));
                 return true;
             }
         }
@@ -3218,14 +3307,14 @@ class CppImplementationGenerator : CppCodeGenerator
                 ?? throw new TranspileException(
                     $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
             var wvalue = wparts.Value != null ? $"(intptr_t)({TranslateExpression(wparts.Value)})" : "0";
-            WriteLine($"return _ASYNC_RES({wvalue}, (AsyncResult)::kernel::ExceptionType({wparts.Type}));");
+            WriteLine($"return _ASYNC_RES({wvalue}, (AsyncResult)::kernel::ExceptionType({MapType(wparts.Type)}));");
             return;
         }
         if (!_inAsync) { base.GenerateThrow(t); return; }
         var parts = ExceptionParts(t)
             ?? throw new TranspileException(
                 $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
-        var type = parts.Type;
+        var type = MapType(parts.Type);
         var value = parts.Value != null ? $"(intptr_t)({TranslateExpression(parts.Value)})" : "0";
         if (_framelessAsync || _forwardAsync)
             WriteLine($"return _ASYNC_RES({value}, (AsyncResult)::kernel::ExceptionType({type}));");
