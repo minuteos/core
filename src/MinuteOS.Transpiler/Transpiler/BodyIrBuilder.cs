@@ -316,7 +316,7 @@ sealed class BodyIrBuilder
                 or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
             NoteBackedge();
         RecordRefs(stmt, _curState);   // per-local state counts for the framing decision
-        _stateSink!.Add(new Instr(null, WalkRefs(stmt), stmt, _loops.Count > 0 ? _loops.Peek() : null,
+        _stateSink!.Add(new Instr(WalkRefs(stmt), stmt, _loops.Count > 0 ? _loops.Peek() : null,
             Edges: edges.Count > 0 ? edges.ToArray() : null));
     }
     // The framed refs a statement will render, derived from its syntax. The write
@@ -381,9 +381,25 @@ sealed class BodyIrBuilder
         foreach (var p in parts)
         {
             if (p is SlotPart sp) refs.Add(new FrameRef(sp.Raw, sp.Write, _condDepth > 0));
-            else if (p is LocalDeclPart { Sym: not null } dp) refs.Add(new FrameRef(Slot(dp.Sym), true, _condDepth > 0));
             // a bare declaration renders no access, so it carries no ref
             else if (p is ExprPart ep) refs.AddRange(WalkRefs(ep.Node));
+            else if (p is StmtLine sl) refs.AddRange(PartsRefs(sl.Value));
+            else if (p is AssignLine al) { refs.AddRange(PartsRefs(al.Target)); refs.AddRange(PartsRefs(al.Value)); }
+            else if (p is DeclInitLine di)
+            {
+                if (di.Decl.Sym != null) refs.Add(new FrameRef(Slot(di.Decl.Sym), true, _condDepth > 0));
+                refs.AddRange(PartsRefs(di.Init));
+            }
+            else if (p is StackAllocLine sa) refs.AddRange(WalkRefs(sa.Size.Node));
+            else if (p is WrapVal wv) refs.AddRange(PartsRefs(wv.Inner));
+            else if (p is PreVal pv) refs.AddRange(PartsRefs(pv.Operand));
+            else if (p is BinVal bv) { refs.AddRange(PartsRefs(bv.L)); refs.AddRange(PartsRefs(bv.R)); }
+            else if (p is CastVal cv) refs.AddRange(PartsRefs(cv.Operand));
+            else if (p is CallVal cl)
+            {
+                refs.AddRange(WalkRefs(cl.Callee));
+                foreach (var a in cl.Args) refs.AddRange(PartsRefs(a));
+            }
             else if (p is ResultCastPart rc) refs.AddRange(PartsRefs(rc.Inner));
             else if (p is WaitPart { Arg: not null } w) refs.AddRange(WalkRefs(w.Arg));
             else if (p is AwaitCallPart ac)
@@ -395,7 +411,7 @@ sealed class BodyIrBuilder
         return refs.ToArray();
     }
     private void EmitParts(List<object> parts, int[]? edges = null, SyntaxNode? src = null)
-        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray(), Edges: edges, Src: src));
+        => _stateSink!.Add(new Instr(PartsRefs(parts), Line: parts.ToArray(), Edges: edges, Src: src));
     private void CloseParts(List<object> parts) { EmitParts(parts); _closed = true; }
     // The operand parts a terminator carries (null for a plain jump).
     internal static List<object>? TermParts(DrTerm term) => term switch
@@ -412,12 +428,9 @@ sealed class BodyIrBuilder
     private void CloseTerm(DrTerm term, SyntaxNode? src = null)
     {
         var parts = TermParts(term);
-        _stateSink!.Add(new Instr(null, parts != null ? PartsRefs(parts) : Array.Empty<FrameRef>(), Term: term, Src: src));
+        _stateSink!.Add(new Instr(parts != null ? PartsRefs(parts) : Array.Empty<FrameRef>(), Term: term, Src: src));
         _closed = true;
     }
-    // Emits a rendered text line (its edges, if any, embedded transitions).
-    private void Emit(string line, int[]? edges = null)
-        => _stateSink!.Add(new Instr(line, Array.Empty<FrameRef>(), Edges: edges));
     // An unconditional transition to `target`.
     private void Goto(int target) => CloseTerm(new DrJump(target));
     private void EmitStmts(IEnumerable<StatementSyntax> stmts)
@@ -497,7 +510,7 @@ sealed class BodyIrBuilder
                     return;
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
-                    EmitParts(P(new ExprPart(es.Expression, PartMode.Stmt), ";"), src: es);
+                    EmitParts(P(new StmtLine(P(new ExprPart(es.Expression, PartMode.Stmt)))), src: es);
                     return;
                 case ReturnStatementSyntax r:
                     RecordRefs(r, _curState);
@@ -583,7 +596,7 @@ sealed class BodyIrBuilder
         // result word; run it as a statement, then complete with 0.
         if (_model.GetTypeInfo(expr).Type is { SpecialType: SpecialType.System_Void })
         {
-            EmitParts(P(new ExprPart(expr, PartMode.Plain), ";"));
+            EmitParts(P(new StmtLine(P(new ExprPart(expr, PartMode.Plain)))));
             CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
             return;
         }
@@ -620,15 +633,15 @@ sealed class BodyIrBuilder
             if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
                 && sa.Type is ArrayTypeSyntax saArr)
             {
-                EmitParts(P(new StackAllocDeclPart(saArr.ElementType, v.Identifier.Text),
-                    new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain), "];"), src: ld);
+                EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text,
+                    new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain))), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
             // Declare: fn-pointer decls need the name inside the (*)
             if (v.Initializer != null)
-                EmitParts(P(new LocalDeclPart(sym, ld.Declaration.Type, v.Identifier.Text, Declare: true),
-                    " = ", new ExprPart(v.Initializer.Value, mode), ";"), src: ld);
+                EmitParts(P(new DeclInitLine(new LocalDeclPart(sym, ld.Declaration.Type, v.Identifier.Text, Declare: true),
+                    P(new ExprPart(v.Initializer.Value, mode)))), src: ld);
             else
                 EmitParts(P(new BareLocalDeclPart(sym, ld.Declaration.Type, v.Identifier.Text, Declare: true)), src: ld);
         }
@@ -713,7 +726,7 @@ sealed class BodyIrBuilder
         foreach (var ini in stmt.Initializers)
         {
             RecordRefs(ini, _curState);
-            EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
+            EmitParts(P(new StmtLine(P(new ExprPart(ini, PartMode.Plain)))));
         }
 
         int header = NewBlock(), body = NewBlock(), inc = NewBlock(), after = NewBlock();
@@ -728,7 +741,7 @@ sealed class BodyIrBuilder
                 ContainsInvocation(stmt.Condition) ? PartMode.Root : PartMode.Plain)), body, after), src: stmt);
         }
         else
-            CloseTerm(new DrBranch(P("true"), body, after), src: stmt);
+            CloseTerm(new DrBranch(P(new TruePart()), body, after), src: stmt);
 
         SwitchTo(body);
         _blockLoops.Push((after, inc));
@@ -1008,7 +1021,7 @@ sealed class BodyIrBuilder
         foreach (var ini in stmt.Initializers)
         {
             RecordRefs(ini, _curState);
-            EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
+            EmitParts(P(new StmtLine(P(new ExprPart(ini, PartMode.Plain)))));
         }
 
         int header = NewState(), body = NewState(), inc = NewState(), after = NewState();
@@ -1018,7 +1031,7 @@ sealed class BodyIrBuilder
         if (stmt.Condition != null)
             EmitConditionBranch(stmt.Condition, body, after);
         else
-            CloseTerm(new DrBranch(P("true"), body, after));
+            CloseTerm(new DrBranch(P(new TruePart()), body, after));
 
         SwitchTo(body);
         _loops.Push((after, inc));
@@ -1030,7 +1043,7 @@ sealed class BodyIrBuilder
         foreach (var incr in stmt.Incrementors)
         {
             RecordRefs(incr, _curState);
-            EmitParts(P(new ExprPart(incr, PartMode.Plain), ";"));
+            EmitParts(P(new StmtLine(P(new ExprPart(incr, PartMode.Plain)))));
         }
         Goto(header);
 
@@ -1043,8 +1056,8 @@ sealed class BodyIrBuilder
             RecordRefs(v, _curState);
             var sym = _model.GetDeclaredSymbol(v);
             if (v.Initializer != null)
-                EmitParts(P(new LocalDeclPart(sym, decl.Type, v.Identifier.Text, Declare: false),
-                    " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
+                EmitParts(P(new DeclInitLine(new LocalDeclPart(sym, decl.Type, v.Identifier.Text, Declare: false),
+                    P(new ExprPart(v.Initializer.Value, PartMode.Root)))));
             else
                 EmitParts(P(new BareLocalDeclPart(sym, decl.Type, v.Identifier.Text, Declare: false)));
         }
@@ -1093,11 +1106,11 @@ sealed class BodyIrBuilder
         // so each state the store is emitted into (inline and resume) carries its refs.
         // The role comes from the walk: a framed identifier under a simple `=` is the
         // write (kill); a compound op or a complex lvalue reads its framed parts.
-        List<object>? store = null;
+        (List<object> Target, string Op)? store = null;
         if (kind == AwaitKind.Assign)
-            store = storeTemp != null ? P(new SlotPart(storeTemp, true), $" {storeOp}")
-                : declLocal != null ? P(new SlotPart(Slot(declLocal), true), $" {storeOp}")
-                : P(new ExprPart(lhs!, PartMode.Plain), $" {storeOp}");
+            store = storeTemp != null ? (P(new SlotPart(storeTemp, true)), storeOp)
+                : declLocal != null ? (P(new SlotPart(Slot(declLocal), true)), storeOp)
+                : (P(new ExprPart(lhs!, PartMode.Plain)), storeOp);
 
         if (asyncOnce)
             EmitAsyncOnceAwait(inv, store, kind, resume, cont, branch);
@@ -1117,13 +1130,13 @@ sealed class BodyIrBuilder
     // value, branch on it, or store it and continue. `brace` closes the __r
     // block on the inline path (after a terminator: both terminator paths
     // return, so the trailing brace just closes the scope).
-    private void EmitAwaitResult(ResVal value, AwaitKind kind, List<object>? store, (int T, int F)? branch, int cont, bool brace)
+    private void EmitAwaitResult(ResVal value, AwaitKind kind, (List<object> Target, string Op)? store, (int T, int F)? branch, int cont, bool brace)
     {
-        if (kind == AwaitKind.Return) { CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) Emit("}"); return; }
-        if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) Emit("}"); return; }
-        if (store != null)
-            EmitParts(P(store, " ", new ResPart(value), ";", brace ? " }" : null));
-        else if (brace) Emit("}");
+        if (kind == AwaitKind.Return) { CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) EmitParts(P(new BraceClose())); return; }
+        if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) EmitParts(P(new BraceClose())); return; }
+        if (store is { } st)
+            EmitParts(P(new AssignLine(st.Target, st.Op, P(new ResPart(value)), CloseBrace: brace)));
+        else if (brace) EmitParts(P(new BraceClose()));
         Goto(cont);
     }
     // The awaited call line: callee and arguments stay deferred syntax, rendered by
@@ -1142,7 +1155,7 @@ sealed class BodyIrBuilder
     // a frameless-suspending child does not, so we register our own resume.
     // Exception propagation is emitted only when the whole-program closure says
     // the callee can actually throw - a throw-free await costs no checks.
-    private void EmitTranspiledAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
+    private void EmitTranspiledAwait(InvocationExpressionSyntax inv, (List<object> Target, string Op)? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
     {
         bool canThrow = _throwAnalysis?.CanThrow(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol) ?? true;
         EmitAwaitCall(inv, resume);
@@ -1171,7 +1184,7 @@ sealed class BodyIrBuilder
     // TCB.res on wake/timeout). An async_once never yields an exception.
     // A frameless forwarder to an async_once has the transpiled signature, so it
     // takes the linkage args (and drops them - the chain never completes-into).
-    private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
+    private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, (List<object> Target, string Op)? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         bool direct = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
         EmitAwaitCall(inv, direct ? null : resume);
@@ -1183,7 +1196,7 @@ sealed class BodyIrBuilder
     }
     // v2 has no native async ABI: every awaitable is transpiled source, a suspend
     // intrinsic, or an async_once. Anything else is a hole in the program.
-    private void EmitNativeAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
+    private void EmitNativeAwait(InvocationExpressionSyntax inv, (List<object> Target, string Op)? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         throw new TranspileException(
             $"awaiting a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
@@ -1216,7 +1229,7 @@ sealed class BodyIrBuilder
     // Emit `tmp = rhs;` for a synthesized frame temp as a deferred line: the temp
     // write and the rhs refs are carried structurally.
     private void AssignLive(string tmp, List<object> rhs)
-        => EmitParts(P(new SlotPart(tmp, true), " = ", rhs, ";"));
+        => EmitParts(P(new AssignLine(P(new SlotPart(tmp, true)), "=", rhs)));
 
     // Top-level decomposition of a statement/condition expression.
     private List<object> DecomposeTop(ExpressionSyntax e) => Decompose(e, awaitsFollow: false);
@@ -1256,10 +1269,10 @@ sealed class BodyIrBuilder
             }
 
             case PrefixUnaryExpressionSyntax pre:
-                return P(pre.OperatorToken.Text, "(", Decompose(pre.Operand, awaitsFollow), ")");
+                return P(new PreVal(pre.OperatorToken.Text, Decompose(pre.Operand, awaitsFollow)));
 
             case CastExpressionSyntax cast:
-                return P(new CastPart(cast.Type), Decompose(cast.Expression, awaitsFollow), ")");
+                return P(new CastVal(cast.Type, Decompose(cast.Expression, awaitsFollow)));
 
             case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
                                               || bin.IsKind(SyntaxKind.LogicalOrExpression):
@@ -1268,7 +1281,7 @@ sealed class BodyIrBuilder
                 var tmp = NewExprTemp(bin);
                 int rightState = NewState(), done = NewState();
                 var l = Decompose(bin.Left, awaitsFollow: false);
-                AssignLive(tmp, P("(", l, ")"));   // the left result is consumed here
+                AssignLive(tmp, P(new WrapVal(l)));   // the left result is consumed here
                 // && evaluates the right side only when the left is true; || only
                 // when false - the short-circuit branches on the left result (a
                 // read of the temp)
@@ -1276,7 +1289,7 @@ sealed class BodyIrBuilder
                     : new DrBranch(P(new SlotPart(tmp, false)), done, rightState));
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
-                AssignLive(tmp, P("(", r, ")"));
+                AssignLive(tmp, P(new WrapVal(r)));
                 Goto(done);
                 SwitchTo(done);
                 return P(new SlotPart(tmp, false));
@@ -1287,12 +1300,12 @@ sealed class BodyIrBuilder
                 var tmp = NewExprTemp(cond);
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
                 var c = Decompose(cond.Condition, awaitsFollow: false);
-                CloseTerm(new DrBranch(P("(", c, ")"), whenTrue, whenFalse));
+                CloseTerm(new DrBranch(P(new WrapVal(c)), whenTrue, whenFalse));
                 SwitchTo(whenTrue);
-                AssignLive(tmp, P("(", Decompose(cond.WhenTrue, awaitsFollow: false), ")"));
+                AssignLive(tmp, P(new WrapVal(Decompose(cond.WhenTrue, awaitsFollow: false))));
                 Goto(done);
                 SwitchTo(whenFalse);
-                AssignLive(tmp, P("(", Decompose(cond.WhenFalse, awaitsFollow: false), ")"));
+                AssignLive(tmp, P(new WrapVal(Decompose(cond.WhenFalse, awaitsFollow: false))));
                 Goto(done);
                 SwitchTo(done);
                 return P(new SlotPart(tmp, false));
@@ -1302,7 +1315,7 @@ sealed class BodyIrBuilder
             {
                 var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
                 var r = Decompose(bin.Right, awaitsFollow);
-                return P(l, $" {bin.OperatorToken.Text} ", r);
+                return P(new BinVal(l, bin.OperatorToken.Text, r));
             }
 
             case InvocationExpressionSyntax call:
@@ -1322,14 +1335,7 @@ sealed class BodyIrBuilder
                 // so a receiver local/parameter must be recorded there or it escapes
                 // framing and goes out of scope.
                 RecordRefs(call.Expression, _curState);
-                var composed = P(new ExprPart(call.Expression, PartMode.Plain), "(");
-                for (int i = 0; i < parts.Count; i++)
-                {
-                    if (i > 0) composed.Add(", ");
-                    composed.AddRange(parts[i]);
-                }
-                composed.Add(")");
-                return composed;
+                return P(new CallVal(call.Expression, parts));
             }
 
             default:
@@ -1354,14 +1360,14 @@ sealed class BodyIrBuilder
                     RecordRefs(asg.Left, _curState);
                     // The lhs's role comes from the walk: a framed identifier under a
                     // simple `=` is the write (kill), anything else reads its parts.
-                    EmitParts(P(new ExprPart(asg.Left, PartMode.Plain), " = ", v, ";"));
+                    EmitParts(P(new AssignLine(P(new ExprPart(asg.Left, PartMode.Plain)), "=", v)));
                 }
                 return true;
 
             case ExpressionStatementSyntax es:
             {
                 var v = DecomposeTop(es.Expression);
-                EmitParts(P(v, ";"));
+                EmitParts(P(new StmtLine(v)));
                 return true;
             }
 
@@ -1371,8 +1377,7 @@ sealed class BodyIrBuilder
                 var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);
                 if (sym != null) Add(sym, _curState);
-                EmitParts(P(new LocalDeclPart(sym, ld.Declaration.Type, vd.Identifier.Text, Declare: false),
-                    " = ", v, ";"));
+                EmitParts(P(new DeclInitLine(new LocalDeclPart(sym, ld.Declaration.Type, vd.Identifier.Text, Declare: false), v)));
                 return true;
             }
 
@@ -1399,7 +1404,7 @@ sealed class BodyIrBuilder
             // the decomposition moves the branch to a later state; the terminator
             // lands there, where the branch actually lives (and so do its edges)
             var c = DecomposeTop(cond);
-            CloseTerm(new DrBranch(P("(", c, ")"), trueState, falseState));
+            CloseTerm(new DrBranch(P(new WrapVal(c)), trueState, falseState));
         }
         else
         {
@@ -1407,7 +1412,7 @@ sealed class BodyIrBuilder
             // Root mode TACs the condition at render time - sound for loop
             // conditions too, because in this lowering a loop condition lives in
             // its own state and re-evaluates per iteration (docs/tac-ir.md).
-            CloseTerm(new DrBranch(P("(", new ExprPart(cond, PartMode.Root), ")"), trueState, falseState));
+            CloseTerm(new DrBranch(P(new WrapVal(P(new ExprPart(cond, PartMode.Root)))), trueState, falseState));
         }
     }
     //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the

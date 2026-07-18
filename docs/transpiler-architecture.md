@@ -142,16 +142,16 @@ it emits at all.
   source.
 
 **The payload rule.** The instruction payloads the walk records carry no
-target text: typed parts (declarations, casts, result casts, suspend waits,
-the await-machinery lines, forward/packed closes, dispatch labels) hold syntax
-nodes and semantic facts, and every C++ spelling of them happens in the back
+raw text at all: typed parts (statement lines, assignments, declarations,
+casts, decomposition values, result casts, suspend waits, the await-machinery
+lines, forward/packed closes, dispatch labels) hold syntax nodes and semantic
+facts, and every C++ spelling — punctuation included — happens in the back
 end's part expansion at print (`ExpandPart` and the close spellers). Cross-arm
 matching (goto-case → section) keys on semantic constants, not rendered text.
-What a payload may still contain besides typed parts: slot names + roles,
-deferred expression nodes, and textual glue that is source-derived (operator
-tokens) or neutral punctuation — the honest remainder until the expression
-layer itself is fully typed (`TacIr`'s instruction records are that layer's
-substrate; extending them across statement parts is the recorded next step).
+The only strings inside typed parts are source-derived tokens (an operator's
+text) or semantic names (a scheduler result kind); the leaves are slot names +
+roles (`SlotPart`) and deferred expression nodes (`ExprPart`). `DUMP_IR=1`
+shows the consequence: a dumped IR quotes no glue, only source.
 
 **One path.** The contract: every body flows walk → `BodyIr` → analyses →
 print-from-IR — there is no second body emitter, and header-vs-cpp is a

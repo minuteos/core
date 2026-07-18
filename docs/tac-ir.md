@@ -249,9 +249,11 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   out-of-line ones, `[ExternC]` bodies likewise (a single-`return`
   header-inlined body has no flow to model and lives in the shared
   expression layer). The inversion is
-  complete; the IR persists, and its payloads carry no target text (typed
-  parts spelled at print - docs/transpiler-architecture.md "The payload
-  rule"). Ownership/escape/read-before-write (memory.md Tier 0) land on that.
+  complete; the IR persists, and its payloads carry no raw text of any kind
+  - statement lines, assignments, declarations and decomposition values are
+  typed records; punctuation is spelled at print
+  (docs/transpiler-architecture.md "The payload rule"). Ownership/escape/
+  read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
 

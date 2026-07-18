@@ -8,25 +8,24 @@ namespace MinuteOS.Transpiler;
 // instruction stream over the sub-state CFG - and the analyses (CFG
 // derivation, realization, framing, TacLiveness) read it; the C++ back end
 // consumes the analyzed result and makes every realization choice at print.
-// Instruction operands are DEFERRED: parts lists mixing raw text, slot
+// Instruction operands are DEFERRED: parts lists of typed records, slot
 // accesses and expression nodes the back end renders post-analysis, so the
 // text of a close is a print-time decision, not a build-time one.
 
-// A state-body instruction: a rendered line (Text), a deferred await-free
-// statement (Stmt) the backend renders after analysis, a deferred parts line
-// (Line), or a typed terminator (Term - docs/tac-ir.md M3). A text
-// instruction's refs are parsed out of the rendered text itself (see
-// Ref/ScanRefs); a deferred statement's refs come from a syntax walk
-// (WalkRefs); a parts/terminator instruction's from its parts - rendering
-// happens once, at emission, when the slot coloring is final. Loop carries
-// the enclosing lowered loop's transition targets for break/continue
-// rendered inside the statement. Edges carries transition targets embedded
-// in the instruction (break/continue jumps, await linkage) - the state CFG
-// derives from Edges plus the terminators (DeriveCfg), nowhere else. Src
-// carries the source node of a statement-position parts/terminator
-// instruction: its render owes the statement disciplines (#line directive,
-// the jump-scope wrap) the deferred path gets from GenerateStatement.
-readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null,
+// A state-body instruction: a deferred await-free statement (Stmt) the
+// backend renders after analysis, a deferred parts line (Line), or a typed
+// terminator (Term - docs/tac-ir.md M3). A deferred statement's refs come
+// from a syntax walk (WalkRefs); a parts/terminator instruction's from its
+// parts - rendering happens once, at emission, when the slot coloring is
+// final. Loop carries the enclosing lowered loop's transition targets for
+// break/continue rendered inside the statement. Edges carries transition
+// targets embedded in the instruction (break/continue jumps, await linkage)
+// - the state CFG derives from Edges plus the terminators (DeriveCfg),
+// nowhere else. Src carries the source node of a statement-position
+// parts/terminator instruction: its render owes the statement disciplines
+// (#line directive, the jump-scope wrap) the deferred path gets from
+// GenerateStatement.
+readonly record struct Instr(FrameRef[] Refs, StatementSyntax? Stmt = null,
     (int brk, int cont)? Loop = null, object[]? Line = null, DrTerm? Term = null, int[]? Edges = null,
     SyntaxNode? Src = null);
 
@@ -46,10 +45,39 @@ readonly record struct ExprPart(SyntaxNode Node, PartMode Mode);
 
 // ===== Typed payload parts (build-legal) =====
 // The parts the WALK may record carry structure and semantic facts only - the
-// C++ spelling of each happens in the back end's part expansion at print
-// (docs/transpiler-architecture.md "Compiler phases"). What else the walk may
-// embed: string glue that is source-derived or target-neutral punctuation,
-// SlotPart (a slot name + role), and ExprPart (a deferred syntax render).
+// C++ spelling of each (punctuation included) happens in the back end's part
+// expansion at print (docs/transpiler-architecture.md "The payload rule"). A
+// walk payload never contains a raw string: the only strings inside typed
+// parts are source-derived tokens (an operator's text) or semantic names (a
+// scheduler result kind). SlotPart (a slot name + role) and ExprPart (a
+// deferred syntax render) are the leaves.
+
+/// <summary>A statement line: `&lt;value&gt;;`.</summary>
+readonly record struct StmtLine(List<object> Value);
+/// <summary>An assignment statement `&lt;target&gt; &lt;op&gt; &lt;value&gt;;` - Op is the
+/// source assignment operator token (`=`, `+=`, ...). CloseBrace additionally
+/// closes the enclosing await result scope (AwaitCallPart opened it).</summary>
+readonly record struct AssignLine(List<object> Target, string Op, List<object> Value, bool CloseBrace = false);
+/// <summary>A declaration with initializer: `&lt;decl&gt; = &lt;init&gt;;`.</summary>
+readonly record struct DeclInitLine(LocalDeclPart Decl, List<object> Init);
+/// <summary>A stackalloc-backed local array: `T name[&lt;size&gt;];` (the C#
+/// variable is the decayed pointer).</summary>
+readonly record struct StackAllocLine(TypeSyntax Element, string Name, ExprPart Size);
+/// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
+/// decomposition's safety parens.</summary>
+readonly record struct WrapVal(List<object> Inner);
+/// <summary>A source prefix-unary over a decomposed operand: `&lt;op&gt;(&lt;v&gt;)`.</summary>
+readonly record struct PreVal(string Op, List<object> Operand);
+/// <summary>A source binary over decomposed operands: `&lt;l&gt; &lt;op&gt; &lt;r&gt;`.</summary>
+readonly record struct BinVal(List<object> L, string Op, List<object> R);
+/// <summary>A source cast over a decomposed operand: `(&lt;type&gt;)(&lt;v&gt;)`.</summary>
+readonly record struct CastVal(TypeSyntax Type, List<object> Operand);
+/// <summary>A call over decomposed arguments: `&lt;callee&gt;(&lt;a0&gt;, &lt;a1&gt;, ...)`.</summary>
+readonly record struct CallVal(ExpressionSyntax Callee, List<List<object>> Args);
+/// <summary>The synthesized always-true condition of a condition-less `for`.</summary>
+readonly record struct TruePart;
+/// <summary>Closes the await result scope AwaitCallPart opened.</summary>
+readonly record struct BraceClose;
 
 /// <summary>A local declaration target: Type null means `var`; Declare says
 /// whether the spelling must route through Declare() (function-pointer decls
@@ -58,12 +86,6 @@ readonly record struct ExprPart(SyntaxNode Node, PartMode Mode);
 readonly record struct LocalDeclPart(ISymbol? Sym, TypeSyntax? Type, string Name, bool Declare);
 /// <summary>A bare (initializer-less) declaration of the same target.</summary>
 readonly record struct BareLocalDeclPart(ISymbol? Sym, TypeSyntax? Type, string Name, bool Declare);
-/// <summary>`T name[` of a stackalloc-backed local array (the size expression
-/// and closing `];` follow as ordinary parts).</summary>
-readonly record struct StackAllocDeclPart(TypeSyntax Element, string Name);
-/// <summary>The opening `(<mapped type>)(` of a cast step (the operand and
-/// closing paren follow as ordinary parts).</summary>
-readonly record struct CastPart(TypeSyntax Type);
 /// <summary>The result-word cast of an async completion value.</summary>
 readonly record struct ResultCastPart(List<object> Inner);
 /// <summary>An awaited result value: the inline __r word, the resumed __in

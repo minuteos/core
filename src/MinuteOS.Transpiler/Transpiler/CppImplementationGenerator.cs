@@ -911,10 +911,10 @@ class CppImplementationGenerator : CppCodeGenerator
 
 
 
-    // Appends an emitted line as an instruction, parsing the refs it carries out of
-    // its own text. The text keeps its ref sentinels - the analysis colors the slots,
-    // then emission expands each sentinel to its final slot (ExpandRefs).
-    private void SinkAdd(string line) => _stateSink!.Add(new Instr(line, ScanRefs(line)));
+    // Appends a scratch-rendered line as a refs-only instruction (the scratch
+    // render exists solely for the CHECK_REFS comparison - its text is never
+    // printed, only the ref sentinels parsed out of it matter).
+    private void SinkAdd(string line) => _stateSink!.Add(new Instr(ScanRefs(line)));
 
 
 
@@ -955,10 +955,18 @@ class CppImplementationGenerator : CppCodeGenerator
     // scratch render, never from the walk.
     private List<object> ExpandPart(object p) => p switch
     {
-        LocalDeclPart d => ExpandDecl(d),
         BareLocalDeclPart b => ExpandBareDecl(b),
-        StackAllocDeclPart s => P($"{MapType(s.Element)} {s.Name}["),
-        CastPart c => P($"({MapType(c.Type)})("),
+        StmtLine sl => P(sl.Value, ";"),
+        AssignLine al => P(al.Target, $" {al.Op} ", al.Value, ";", al.CloseBrace ? " }" : null),
+        DeclInitLine di => P(ExpandDecl(di.Decl), " = ", di.Init, ";"),
+        StackAllocLine sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
+        WrapVal wv => P("(", wv.Inner, ")"),
+        PreVal pv => P(pv.Op, "(", pv.Operand, ")"),
+        BinVal bv => P(bv.L, $" {bv.Op} ", bv.R),
+        CastVal cv => P($"({MapType(cv.Type)})(", cv.Operand, ")"),
+        CallVal cl => ExpandCall(cl),
+        TruePart => P("true"),
+        BraceClose => P("}"),
         ResultCastPart rc => P("(intptr_t)(", rc.Inner, ")"),
         ResPart r => P(r.V switch
         {
@@ -1087,6 +1095,18 @@ class CppImplementationGenerator : CppCodeGenerator
                 _ => ComposeParts(ExpandPart(p).ToArray()),
             });
         return sb.ToString();
+    }
+
+    private List<object> ExpandCall(CallVal c)
+    {
+        var composed = P(new ExprPart(c.Callee, PartMode.Plain), "(");
+        for (int i = 0; i < c.Args.Count; i++)
+        {
+            if (i > 0) composed.Add(", ");
+            composed.AddRange(c.Args[i]);
+        }
+        composed.Add(")");
+        return composed;
     }
 
     private string SlotText(string raw)
@@ -1250,7 +1270,6 @@ class CppImplementationGenerator : CppCodeGenerator
                 }
                 if (instr.Stmt != null) RenderDeferred(instr);
                 else if (instr.Line != null || instr.Term != null) RenderInstr(instr);
-                else if (instr.Text != null) WriteLine(ExpandRefs(instr.Text));
             }
             return;   // block closed without a chain link (complete/throw/transition)
             next: ;
@@ -1508,22 +1527,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _inAsync = false;
     }
 
-    // Renders an instruction for emission: each ref sentinel becomes the final
-    // (colored) slot access.
-    private string ExpandRefs(string line)
-    {
-        if (!line.Contains(RefOpen)) return line;
-        var sb = new System.Text.StringBuilder(line.Length);
-        for (int i = 0; i < line.Length; i++)
-        {
-            int end;
-            if (line[i] != RefOpen || (end = line.IndexOf(RefClose, i + 1)) < 0) { sb.Append(line[i]); continue; }
-            var name = line[(i + 2)..end];
-            sb.Append("f.").Append(_slotByRaw.TryGetValue(name, out var slot) ? slot : name);
-            i = end;
-        }
-        return sb.ToString();
-    }
 
     // Raw (analysis) slot name -> final colored slot, filled by ComputeFrameSlots.
     private readonly Dictionary<string, string> _slotByRaw = new();
