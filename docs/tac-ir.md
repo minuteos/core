@@ -29,8 +29,8 @@ gaps are debts, not design.
 
 ## Current state (after milestone 1)
 
-The per-body IR is the recorded instruction stream: per state, a list of
-`Instr` (deferred syntax or parts) each carrying its ordered refs
+The per-body IR is the recorded instruction stream (`BodyIr`): per state, a
+list of `Instr` (deferred syntax or parts) each carrying its ordered refs
 (name, read/write, conditional flag), over the structural state CFG
 (successor edges + backedge marks). The analyses run on that. The TAC
 splitter feeds it one primitive per instruction in these positions:

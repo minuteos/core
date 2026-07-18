@@ -1,0 +1,145 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace MinuteOS.Transpiler;
+
+// ===== The per-body IR (docs/tac-ir.md, docs/transpiler-architecture.md) =====
+// The middle-end substrate: the build walk lowers a body into this - an
+// instruction stream over the sub-state CFG - and the analyses (CFG
+// derivation, realization, framing, TacLiveness) read it; the C++ back end
+// consumes the analyzed result and makes every realization choice at print.
+// Instruction operands are DEFERRED: parts lists mixing raw text, slot
+// accesses and expression nodes the back end renders post-analysis, so the
+// text of a close is a print-time decision, not a build-time one.
+
+// A state-body instruction: a rendered line (Text), a deferred await-free
+// statement (Stmt) the backend renders after analysis, a deferred parts line
+// (Line), or a typed terminator (Term - docs/tac-ir.md M3). A text
+// instruction's refs are parsed out of the rendered text itself (see
+// Ref/ScanRefs); a deferred statement's refs come from a syntax walk
+// (WalkRefs); a parts/terminator instruction's from its parts - rendering
+// happens once, at emission, when the slot coloring is final. Loop carries
+// the enclosing lowered loop's transition targets for break/continue
+// rendered inside the statement. Edges carries transition targets embedded
+// in the instruction (break/continue jumps, await linkage) - the state CFG
+// derives from Edges plus the terminators (DeriveCfg), nowhere else. Src
+// carries the source node of a statement-position parts/terminator
+// instruction: its render owes the statement disciplines (#line directive,
+// the jump-scope wrap) the deferred path gets from GenerateStatement.
+readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null,
+    (int brk, int cont)? Loop = null, object[]? Line = null, DrTerm? Term = null, int[]? Edges = null,
+    SyntaxNode? Src = null);
+
+// A deferred-line part: a raw frame-slot access (rendered as its colored slot) or
+// an expression rendered by the backend in the given mode. Strings pass verbatim.
+readonly record struct SlotPart(string Raw, bool Write);
+// A declaration target whose shape depends on the (post-walk) framing decision:
+// a framed local renders as its slot access, an unframed one as a typed local.
+readonly record struct DeclPart(ISymbol Sym, string Unframed);
+// A bare declaration (no initializer): a framed local needs no statement at all
+// (the slot lives in the frame), an unframed one declares the typed local.
+readonly record struct BareDeclPart(ISymbol Sym, string Unframed);
+readonly record struct ExprPart(SyntaxNode Node, PartMode Mode);
+enum PartMode
+{
+    Operand,      // SplitOperand: TAC-lowered, parenthesized if non-primary
+    Root,         // SplitExpr: TAC-lowered, unparenthesized root
+    Stmt,         // statement-position expression: the statement-level split set applies
+    Plain,        // TranslateExpression as-is
+    AwaitCallee,  // TranslateAwaitCallee
+    AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
+    CallArgs,     // joined TranslateArguments, no leading comma (frameless call)
+    Result,       // an async result value: folded (Plain) for worker/frameless, split (Root) for framed
+}
+
+/// <summary>One body's IR: the recorded states with their structural
+/// annotations (groups, fold shapes, labels), the derived CFG, and the
+/// middle-end analyses over them. Built fresh per body by the walk.</summary>
+sealed class BodyIr
+{
+    public readonly List<List<Instr>> States = new();
+    /// <summary>Per state: its inline group root (own id for a root/plain state).
+    /// Blocks of a group print inline in their root's function.</summary>
+    public readonly List<int> Group = new();
+    public readonly Dictionary<int, int> JoinOf = new();     // branch-holding state -> structured join (inline if)
+    public readonly Dictionary<int, bool> WhileOf = new();   // loop-header block -> rewrite style (call condition)
+    public readonly Dictionary<int, (int Header, int Inc, bool HasCond)> ForOf = new();   // init block -> for shape
+    public readonly Dictionary<int, (int Footer, int After, bool Rewrite)> DoOf = new();  // body block -> do shape
+    public readonly Dictionary<int, string> ForeachOf = new();   // header block -> iteration variable name
+    public readonly Dictionary<int, int> BlockOf = new();    // bare-block body entry -> after block (braced print)
+    public readonly Dictionary<ISymbol, int> LabelBlocks = new(SymbolEqualityComparer.Default);  // label symbol -> its block
+    public readonly Dictionary<int, string> LabelOf = new();     // label block -> printed label name
+    /// <summary>States with an await-free loop/goto (intra-state backedge): ordered
+    /// def/use reasoning is unsound there.</summary>
+    public readonly HashSet<int> Backedges = new();
+    /// <summary>States entered by a suspension resume (their __in is a result).</summary>
+    public readonly HashSet<int> ResumeStates = new();
+    /// <summary>Per local/parameter: the states that reference it (the framing input).</summary>
+    public readonly Dictionary<ISymbol, HashSet<int>> LocalStates = new(SymbolEqualityComparer.Default);
+    /// <summary>Per state: successor edges, derived by DeriveCfg.</summary>
+    public List<HashSet<int>> Succ = new();
+
+    // The state CFG, derived from the recorded instruction stream: terminator
+    // targets plus per-instruction embedded edges (break/continue jumps, await
+    // linkage). Derivation - instead of recording at build sites - attaches
+    // every edge to the instruction that carries it, so an edge can never land
+    // on the wrong state (decomposition moves branches across states).
+    public void DeriveCfg()
+    {
+        Succ = States.Select(_ => new HashSet<int>()).ToList();
+        for (int s = 0; s < States.Count; s++)
+            foreach (var i in States[s])
+            {
+                if (i.Edges != null) Succ[s].UnionWith(i.Edges);
+                switch (i.Term)
+                {
+                    case DrJump j: Succ[s].Add(j.Target); break;
+                    case DrGoto g: Succ[s].Add(g.Target); break;
+                    case DrBranch b: Succ[s].Add(b.True); Succ[s].Add(b.False); break;
+                    case DrDispatch d:
+                        foreach (var (_, t) in d.Sections) Succ[s].Add(t);
+                        if (!d.HasDefault) Succ[s].Add(d.After);
+                        break;
+                    case DrSuspend sp: Succ[s].Add(sp.Resume); break;
+                }
+            }
+    }
+
+    // The realization, read off the continuation structure (the back end's
+    // decomposition choice - docs/transpiler-architecture.md): no suspension ->
+    // completes inline (NoSuspend); a sole intrinsic suspend whose continuation
+    // is the implicit fall-off complete -> returns the wait directly
+    // (TailSuspend); a bare-Task body -> its returns already lowered as
+    // forwards (Forward); any real continuation -> a heap frame + one state
+    // function per resume region.
+    public AsyncShape DeriveRealization(bool forwards)
+    {
+        if (forwards) return AsyncShape.Forward;
+        if (ResumeStates.Count == 0) return AsyncShape.NoSuspend;
+        // Intrinsic suspends close as DrSuspend terminators; child awaits build
+        // call/resume sequences (each registering a resume state), which always
+        // need the frame. The continuation is empty exactly when the sole
+        // resume state holds the fall-off complete and nothing else (an
+        // explicit `return;` carries its source - the statement is real flow,
+        // kept framed as before the inversion).
+        var suspends = States.SelectMany(s => s).Where(i => i.Term is DrSuspend).ToList();
+        if (ResumeStates.Count == 1 && suspends.Count == 1
+            && States[((DrSuspend)suspends[0].Term!).Resume] is [{ Term: DrComplete { Value: ["0"] }, Src: null }])
+            return AsyncShape.TailSuspend;
+        return AsyncShape.Framed;
+    }
+
+    // The framing decision: a local referenced in >= 2 state GROUPS cannot
+    // live in one state function (blocks of a group print inline in their
+    // root's function, so crossing blocks costs nothing); a used parameter is
+    // always framed (the body runs in a separate function, so the entry
+    // snapshots it).
+    public HashSet<ISymbol> ComputeFrameLocals()
+    {
+        var framed = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var (sym, states) in LocalStates)
+            if (states.Select(s => Group[s]).Distinct().Count() >= (sym is IParameterSymbol ? 1 : 2))
+                framed.Add(sym);
+        return framed;
+    }
+}

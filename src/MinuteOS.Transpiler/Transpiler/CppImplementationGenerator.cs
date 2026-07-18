@@ -24,79 +24,29 @@ class CppImplementationGenerator : CppCodeGenerator
     // its own name before/without coloring).
     private string Slot(ISymbol sym) => _frameSlot.TryGetValue(sym, out var n) ? n : sym.Name;
 
-    // Async CFG lowering state (see BuildStates).
+    // Async CFG lowering state (see BuildStates). The IR itself - the states,
+    // their structural annotations and the derived CFG - lives in _ir
+    // (BodyIr.cs); what stays here is walk/print pass state.
     private bool _closed;                   // current state ended in a return/transition
-    // A state-body instruction: a rendered line (Text), a deferred await-free
-    // statement (Stmt) the backend renders after analysis, a deferred parts line
-    // (Line), or a typed terminator (Term - docs/tac-ir.md M3). A text
-    // instruction's refs are parsed out of the rendered text itself (see
-    // Ref/ScanRefs); a deferred statement's refs come from a syntax walk
-    // (WalkRefs); a parts/terminator instruction's from its parts - rendering
-    // happens once, at emission, when the slot coloring is final. Loop carries
-    // the enclosing lowered loop's transition targets for break/continue
-    // rendered inside the statement. Edges carries transition targets embedded
-    // in the instruction (break/continue jumps, await linkage) - the state CFG
-    // derives from Edges plus the terminators (DeriveCfg), nowhere else. Src
-    // carries the source statement of a statement-position parts/terminator
-    // instruction: its render owes the statement disciplines (#line directive,
-    // the jump-scope wrap) the deferred path gets from GenerateStatement.
-    private readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null,
-        (int brk, int cont)? Loop = null, object[]? Line = null, DrTerm? Term = null, int[]? Edges = null,
-        SyntaxNode? Src = null);
-
-    // A deferred-line part: a raw frame-slot access (rendered as its colored slot) or
-    // an expression rendered by the backend in the given mode. Strings pass verbatim.
-    private readonly record struct SlotPart(string Raw, bool Write);
-    // A declaration target whose shape depends on the (post-walk) framing decision:
-    // a framed local renders as its slot access, an unframed one as a typed local.
-    private readonly record struct DeclPart(ISymbol Sym, string Unframed);
-    // A bare declaration (no initializer): a framed local needs no statement at all
-    // (the slot lives in the frame), an unframed one declares the typed local.
-    private readonly record struct BareDeclPart(ISymbol Sym, string Unframed);
-    private readonly record struct ExprPart(SyntaxNode Node, PartMode Mode);
-    private enum PartMode
-    {
-        Operand,      // SplitOperand: TAC-lowered, parenthesized if non-primary
-        Root,         // SplitExpr: TAC-lowered, unparenthesized root
-        Stmt,         // statement-position expression: the statement-level split set applies
-        Plain,        // TranslateExpression as-is
-        AwaitCallee,  // TranslateAwaitCallee
-        AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
-        CallArgs,     // joined TranslateArguments, no leading comma (frameless call)
-        Result,       // an async result value: folded (Plain) for worker/frameless, split (Root) for framed
-    }
-    private List<List<Instr>> _stateBodies = new();
-    private List<int> _group = new();       // per state: its inline group root (own id for a root/plain state)
-    private readonly Dictionary<int, int> _joinOf = new();   // branch-holding state -> structured join (inline if)
-    private readonly Dictionary<int, bool> _whileOf = new(); // loop-header block -> rewrite style (call condition)
-    private readonly Dictionary<int, (int Header, int Inc, bool HasCond)> _forOf = new();   // init block -> for shape
-    private readonly Dictionary<int, (int Footer, int After, bool Rewrite)> _doOf = new();  // body block -> do shape
-    private readonly Dictionary<int, string> _foreachOf = new();   // header block -> iteration variable name
-    private readonly Dictionary<int, int> _blockOf = new();   // bare-block body entry -> after block (braced print)
-    private readonly Dictionary<ISymbol, int> _labelBlocks = new(SymbolEqualityComparer.Default);   // label symbol -> its block
-    private readonly Dictionary<int, string> _labelOf = new();     // label block -> printed label name
+    private BodyIr _ir = new();             // the per-body IR the walk builds and the print consumes
     private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
     private readonly Stack<(int After, Dictionary<string, int> Cases)> _blockSwitches = new();   // enclosing dissolved switches
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
-    private readonly HashSet<int> _backedgeStates = new();   // states with an await-free loop/goto (intra-state backedge)
     private int _curState;
 
     // ---- Structural liveness analysis (pass 2a) ----
     // The frame-slot analysis reads roles and control-flow directly from the state
     // walk instead of regex-scraping the emitted C++: as each state line is appended
     // its framed reads/writes are captured onto the instruction; the successor
-    // edges derive from the recorded instruction stream itself (DeriveCfg).
+    // edges derive from the recorded instruction stream itself (BodyIr.DeriveCfg).
     // `_recording` is on only during the analysis pass.
     private bool _recording;
-    private List<HashSet<int>> _succ = new();                            // per state: successor edges (derived)
-    private readonly HashSet<int> _resumeStates = new();                 // states entered by a suspension resume (their __in is a result)
     private ISymbol? _suppressRead;   // a simple-assignment target: its identifier render is the write we record
     private string? _frameType;         // the active framed-async frame struct (pool + linkage sites)
 
     /// <summary>Whole-program can-throw closure; when absent (a directly
     /// constructed generator), every callee is conservatively throwing.</summary>
     public ThrowAnalyzer? ThrowAnalysis { get; init; }
-    private Dictionary<ISymbol, HashSet<int>> _localStates = new(SymbolEqualityComparer.Default);
     private readonly Stack<(int brk, int cont)> _loops = new();
     private ExpressionSyntax? _exprBodyReturn;
     private readonly StatementSyntax _exprBodyMarker = SyntaxFactory.EmptyStatement();
@@ -479,7 +429,6 @@ class CppImplementationGenerator : CppCodeGenerator
     // build itself is framing-free and the same for every non-framed body.
     private void BuildAndPrintIr(BlockSyntax? body, ExpressionSyntax? exprBody)
     {
-        _localStates = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
         _recording = true;
         BuildStates(body, exprBody);
@@ -536,21 +485,20 @@ class CppImplementationGenerator : CppCodeGenerator
         // plus parts lines keyed on unique raw slot names (PopulateRawSlots
         // keeps two same-named locals in disjoint scopes distinct) - recording
         // the CFG structurally (successor edges, backedges) and, per local, the
-        // states that reference it (_localStates) as it runs.
-        _localStates = new(SymbolEqualityComparer.Default);
+        // states that reference it (_ir.LocalStates) as it runs.
         PopulateRawSlots(method);
         _tempSlot.Clear();
         _recording = true;
         BuildStates(method.Body, method.ExpressionBody?.Expression);
         _recording = false;
         _stateSink = null;
-        DeriveCfg();
+        _ir.DeriveCfg();
 
         // The realization falls out of the built IR's continuation structure.
         // The syntactic oracle must predict the same answer - callers and the
         // header already relied on it for this method's ABI - so a disagreement
         // is an internal inconsistency, failed loud.
-        var shape = DeriveRealization();
+        var shape = _ir.DeriveRealization(_forwardAsync);
         if (shape != AsyncRealization.Classify(method, _model, _options))
             throw new TranspileException(
                 $"internal: IR-derived realization {shape} disagrees with the syntactic oracle for {className}::{name}");
@@ -565,15 +513,8 @@ class CppImplementationGenerator : CppCodeGenerator
             return;
         }
 
-        // The framing decision falls out of the walk: a local referenced in >= 2
-        // state GROUPS cannot live in one state function (blocks of a group print
-        // inline in their root's function, so crossing blocks costs nothing); a
-        // used parameter is always framed (the body runs in a separate function,
-        // so the entry snapshots it).
-        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        foreach (var (sym, states) in _localStates)
-            if (states.Select(s => _group[s]).Distinct().Count() >= (sym is IParameterSymbol ? 1 : 2))
-                _frameLocals.Add(sym);
+        // The framing decision falls out of the walk (BodyIr.ComputeFrameLocals).
+        _frameLocals = _ir.ComputeFrameLocals();
         if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
 
         // Analyze: liveness over the recorded refs (filtered to the framed set), then
@@ -584,7 +525,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // The reachable states, from the structural CFG (state 0 is the entry). Split
         // mode keeps a referenced-but-empty state as an unreachable stub.
         var referenced = new HashSet<int> { 0 };
-        foreach (var e in _succ) referenced.UnionWith(e);
+        foreach (var e in _ir.Succ) referenced.UnionWith(e);
 
         // Frame struct: the _DrLink linkage first (the glue<->emitter convention),
         // then - for an instance method - the object (so the static state bodies
@@ -612,7 +553,7 @@ class CppImplementationGenerator : CppCodeGenerator
         string frameType, bool isStatic, string selfDecl, string extra, HashSet<int> referenced)
     {
         var name = method.Identifier.Text;
-        var states = _stateBodies;
+        var states = _ir.States;
 
         // frame struct: global namespace (befriended by the class), states as statics
         WriteLine($"struct {frameType}");
@@ -620,7 +561,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         WriteLine($"_DrLink __dr;{selfDecl}{extra}");
         for (int i = 0; i < states.Count; i++)
-            if (_group[i] == i && (states[i].Count > 0 || referenced.Contains(i)))
+            if (_ir.Group[i] == i && (states[i].Count > 0 || referenced.Contains(i)))
                 WriteLine($"static async_res_t s{i}(void* __base, async_res_t __in);");
         _indent--;
         WriteLine("};");
@@ -630,7 +571,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // through the chain (PrintChain re-folds the structured shapes).
         for (int i = 0; i < states.Count; i++)
         {
-            if (_group[i] != i) continue;
+            if (_ir.Group[i] != i) continue;
             if (states[i].Count == 0 && !referenced.Contains(i)) continue;   // orphan (e.g. a Return-await's cont)
             ResetLineDirective();
             WriteLine($"async_res_t {frameType}::s{i}(void* __base, [[maybe_unused]] async_res_t __in)");
@@ -671,29 +612,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
-    }
-
-    // The realization, read off the built IR (the back end's decomposition
-    // choice - docs/transpiler-architecture.md): no suspension -> completes
-    // inline (NoSuspend); a sole intrinsic suspend whose continuation is the
-    // implicit fall-off complete -> returns the wait directly (TailSuspend); a
-    // bare-Task body -> its returns already lowered as forwards (Forward); any
-    // real continuation -> a heap frame + one state function per resume region.
-    private AsyncShape DeriveRealization()
-    {
-        if (_forwardAsync) return AsyncShape.Forward;
-        if (_resumeStates.Count == 0) return AsyncShape.NoSuspend;
-        // Intrinsic suspends close as DrSuspend terminators; child awaits build
-        // call/resume sequences (each registering a resume state), which always
-        // need the frame. The continuation is empty exactly when the sole
-        // resume state holds the fall-off complete and nothing else (an
-        // explicit `return;` carries its source - the statement is real flow,
-        // kept framed as before the inversion).
-        var suspends = _stateBodies.SelectMany(s => s).Where(i => i.Term is DrSuspend).ToList();
-        if (_resumeStates.Count == 1 && suspends.Count == 1
-            && _stateBodies[((DrSuspend)suspends[0].Term!).Resume] is [{ Term: DrComplete { Value: ["0"] }, Src: null }])
-            return AsyncShape.TailSuspend;
-        return AsyncShape.Framed;
     }
 
     // A frameless realization: the entry runs the body inline - no frame, no
@@ -948,12 +866,12 @@ class CppImplementationGenerator : CppCodeGenerator
         // stand together. The entry seeds every framed parameter before state 0
         // runs, so parameters are defs at entry.
         var stateRefs = new List<FrameRef[][]>();
-        for (int s = 0; s < _succ.Count; s++)
-            stateRefs.Add(_stateBodies[s]
+        for (int s = 0; s < _ir.Succ.Count; s++)
+            stateRefs.Add(_ir.States[s]
                 .Select(i => i.Refs.Where(r => names.Contains(r.Name)).ToArray())
                 .Where(rs => rs.Length > 0).ToArray());
-        var conflict = TacLiveness.ComputeInterference(names, stateRefs, _succ, _backedgeStates,
-            vars.Where(v => v.sym is IParameterSymbol).Select(v => v.name), _resumeStates);
+        var conflict = TacLiveness.ComputeInterference(names, stateRefs, _ir.Succ, _ir.Backedges,
+            vars.Where(v => v.sym is IParameterSymbol).Select(v => v.name), _ir.ResumeStates);
 
         // The BACK-END half: frame layout. Greedy coloring - reuse the first
         // same-typed slot with no conflicting member.
@@ -993,20 +911,9 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody)
     {
-        _stateBodies = new();
-        _group = new();
-        _joinOf.Clear();
-        _whileOf.Clear();
-        _forOf.Clear();
-        _doOf.Clear();
-        _foreachOf.Clear();
-        _blockOf.Clear();
-        _labelBlocks.Clear();
-        _labelOf.Clear();
+        _ir = new BodyIr();
         _blockLoops.Clear();
         _blockSwitches.Clear();
-        _backedgeStates.Clear();
-        _resumeStates.Clear();
         BeginBody(body);   // per pass, so 2a and 2b emit identical temp names
         _condDepth = 0;
         _loops.Clear();
@@ -1048,9 +955,9 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private int NewState()
     {
-        _stateBodies.Add(new List<Instr>());
-        _group.Add(_stateBodies.Count - 1);
-        return _stateBodies.Count - 1;
+        _ir.States.Add(new List<Instr>());
+        _ir.Group.Add(_ir.States.Count - 1);
+        return _ir.States.Count - 1;
     }
 
     // A sub-state block (docs/tac-ir.md M3): a state in the CFG - the analyses
@@ -1060,40 +967,14 @@ class CppImplementationGenerator : CppCodeGenerator
     private int NewBlock()
     {
         int s = NewState();
-        _group[s] = _group[_curState];
+        _ir.Group[s] = _ir.Group[_curState];
         return s;
-    }
-
-    // The state CFG, derived from the recorded instruction stream: terminator
-    // targets plus per-instruction embedded edges (break/continue jumps, await
-    // linkage). Derivation - instead of recording at build sites - attaches
-    // every edge to the instruction that carries it, so an edge can never land
-    // on the wrong state (decomposition moves branches across states).
-    private void DeriveCfg()
-    {
-        _succ = _stateBodies.Select(_ => new HashSet<int>()).ToList();
-        for (int s = 0; s < _stateBodies.Count; s++)
-            foreach (var i in _stateBodies[s])
-            {
-                if (i.Edges != null) _succ[s].UnionWith(i.Edges);
-                switch (i.Term)
-                {
-                    case DrJump j: _succ[s].Add(j.Target); break;
-                    case DrGoto g: _succ[s].Add(g.Target); break;
-                    case DrBranch b: _succ[s].Add(b.True); _succ[s].Add(b.False); break;
-                    case DrDispatch d:
-                        foreach (var (_, t) in d.Sections) _succ[s].Add(t);
-                        if (!d.HasDefault) _succ[s].Add(d.After);
-                        break;
-                    case DrSuspend sp: _succ[s].Add(sp.Resume); break;
-                }
-            }
     }
 
     private void SwitchTo(int state)
     {
         _curState = state;
-        _stateSink = _stateBodies[state];
+        _stateSink = _ir.States[state];
         _closed = false;
         ResetLineDirective();
     }
@@ -1428,11 +1309,11 @@ class CppImplementationGenerator : CppCodeGenerator
     private void ValidateRefs()
     {
         var framed = new HashSet<string>(_frameLocals.Select(Slot));
-        var backSnap = new HashSet<int>(_backedgeStates);
+        var backSnap = new HashSet<int>(_ir.Backedges);
         var prevTemp = _tempN;
         var prevLabel = _condLabelN;
         _recording = true;
-        foreach (var state in _stateBodies)
+        foreach (var state in _ir.States)
             foreach (var instr in state)
             {
                 // a terminator's operand parts validate exactly like a line's
@@ -1464,8 +1345,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _recording = false;
         _tempN = prevTemp;
         _condLabelN = prevLabel;
-        _backedgeStates.Clear();
-        _backedgeStates.UnionWith(backSnap);
+        _ir.Backedges.Clear();
+        _ir.Backedges.UnionWith(backSnap);
         ResetLineDirective();
     }
 
@@ -1478,12 +1359,12 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         for (;;)
         {
-            foreach (var instr in _stateBodies[s])
+            foreach (var instr in _ir.States[s])
             {
                 if (instr.Term is DrGoto gt)
                 {
                     if (instr.Src != null) EmitLineDirective(instr.Src);
-                    WriteLine($"goto {_labelOf[gt.Target]};");
+                    WriteLine($"goto {_ir.LabelOf[gt.Target]};");
                     continue;   // anything after is source-level dead code
                 }
                 if (instr.Term is DrDispatch disp)
@@ -1491,13 +1372,13 @@ class CppImplementationGenerator : CppCodeGenerator
                     s = PrintFoldedSwitch(instr, disp);
                     goto next;
                 }
-                if (instr.Term is DrBranch w && _whileOf.TryGetValue(s, out var rewrite))
+                if (instr.Term is DrBranch w && _ir.WhileOf.TryGetValue(s, out var rewrite))
                 {
                     PrintFoldedWhile(instr, w, header: s, rewrite);
                     s = w.False;   // the after block
                     goto next;
                 }
-                if (instr.Term is DrBranch fe && _foreachOf.TryGetValue(s, out var iterName))
+                if (instr.Term is DrBranch fe && _ir.ForeachOf.TryGetValue(s, out var iterName))
                 {
                     if (instr.Src != null) EmitLineDirective(instr.Src);
                     WriteLine($"for (auto {iterName} : {ComposeParts(fe.Cond.ToArray())})");
@@ -1511,20 +1392,20 @@ class CppImplementationGenerator : CppCodeGenerator
                     s = fe.False;
                     goto next;
                 }
-                if (instr.Term is DrBranch b && _joinOf.TryGetValue(s, out var join))
+                if (instr.Term is DrBranch b && _ir.JoinOf.TryGetValue(s, out var join))
                 {
                     PrintFoldedIf(instr, b, join);
                     s = join;
                     goto next;
                 }
-                if (instr.Term is DrJump j && _group[j.Target] == _group[s])
+                if (instr.Term is DrJump j && _ir.Group[j.Target] == _ir.Group[s])
                 {
                     if (j.Target == stop) return;
-                    if (_forOf.TryGetValue(j.Target, out var ff)) { s = PrintFoldedFor(j.Target, ff); goto next; }
-                    if (_doOf.TryGetValue(j.Target, out var dd)) { s = PrintFoldedDo(j.Target, dd); goto next; }
-                    if (_blockOf.TryGetValue(j.Target, out var ba)) { s = PrintFoldedBlock(j.Target, ba); goto next; }
+                    if (_ir.ForOf.TryGetValue(j.Target, out var ff)) { s = PrintFoldedFor(j.Target, ff); goto next; }
+                    if (_ir.DoOf.TryGetValue(j.Target, out var dd)) { s = PrintFoldedDo(j.Target, dd); goto next; }
+                    if (_ir.BlockOf.TryGetValue(j.Target, out var ba)) { s = PrintFoldedBlock(j.Target, ba); goto next; }
                     // the unique fallthrough entry of a label block prints the label
-                    if (_labelOf.TryGetValue(j.Target, out var ln)) WriteLine($"{ln}:;");
+                    if (_ir.LabelOf.TryGetValue(j.Target, out var ln)) WriteLine($"{ln}:;");
                     s = j.Target;
                     goto next;
                 }
@@ -1615,14 +1496,14 @@ class CppImplementationGenerator : CppCodeGenerator
     // after block, where the enclosing chain continues.
     private int PrintFoldedFor(int init, (int Header, int Inc, bool HasCond) f)
     {
-        var hInstr = _stateBodies[f.Header].First(i => i.Term is DrBranch);
+        var hInstr = _ir.States[f.Header].First(i => i.Term is DrBranch);
         var hb = (DrBranch)hInstr.Term!;
 
         WriteLine("{");
         _indent++;
-        foreach (var instr in _stateBodies[init])
+        foreach (var instr in _ir.States[init])
             if (instr.Term == null) RenderInstr(instr);
-        var incs = string.Join(", ", _stateBodies[f.Inc].Where(i => i.Line != null)
+        var incs = string.Join(", ", _ir.States[f.Inc].Where(i => i.Line != null)
             .Select(i => ComposeParts(i.Line!)));
         WriteLine($"for (;; {incs})");
         WriteLine("{");
@@ -1684,7 +1565,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // Returns the after block.
     private int PrintFoldedDo(int body, (int Footer, int After, bool Rewrite) d)
     {
-        var fInstr = _stateBodies[d.Footer].First(i => i.Term is DrBranch);
+        var fInstr = _ir.States[d.Footer].First(i => i.Term is DrBranch);
         var fb = (DrBranch)fInstr.Term!;
 
         if (!d.Rewrite)
@@ -1811,7 +1692,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // unsound there.
     protected override void NoteBackedge()
     {
-        if (_stateSink != null) _backedgeStates.Add(_curState);
+        if (_stateSink != null) _ir.Backedges.Add(_curState);
     }
 
     // Emits a rendered text line (its edges, if any, embedded transitions).
@@ -2041,7 +1922,7 @@ class CppImplementationGenerator : CppCodeGenerator
         int join = NewBlock();
 
         RecordRefs(stmt.Condition, _curState);
-        _joinOf[_curState] = join;
+        _ir.JoinOf[_curState] = join;
         CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition, PartMode.Root)),
             thenEntry, elseEntry >= 0 ? elseEntry : join), src: stmt);
 
@@ -2079,7 +1960,7 @@ class CppImplementationGenerator : CppCodeGenerator
         SwitchTo(header);
         RecordRefs(stmt.Condition, _curState);
         bool rewrite = ContainsInvocation(stmt.Condition);
-        _whileOf[header] = rewrite;
+        _ir.WhileOf[header] = rewrite;
         CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition, rewrite ? PartMode.Root : PartMode.Plain)),
             body, after), src: stmt);
 
@@ -2113,7 +1994,7 @@ class CppImplementationGenerator : CppCodeGenerator
         }
 
         int header = NewBlock(), body = NewBlock(), inc = NewBlock(), after = NewBlock();
-        _forOf[init] = (header, inc, stmt.Condition != null);
+        _ir.ForOf[init] = (header, inc, stmt.Condition != null);
         Goto(header);
 
         SwitchTo(header);
@@ -2151,7 +2032,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitInlineDo(DoStatementSyntax stmt)
     {
         int body = NewBlock(), footer = NewBlock(), after = NewBlock();
-        _doOf[body] = (footer, after, ContainsInvocation(stmt.Condition));
+        _ir.DoOf[body] = (footer, after, ContainsInvocation(stmt.Condition));
         Goto(body);
 
         SwitchTo(body);
@@ -2183,7 +2064,7 @@ class CppImplementationGenerator : CppCodeGenerator
         SwitchTo(header);
         RecordRefs(stmt.Expression, _curState);
         if (_model.GetDeclaredSymbol(stmt) is ILocalSymbol iter) Add(iter, _curState);
-        _foreachOf[header] = stmt.Identifier.Text;
+        _ir.ForeachOf[header] = stmt.Identifier.Text;
         CloseTerm(new DrBranch(P(new ExprPart(stmt.Expression, PartMode.Plain)), body, after), src: stmt);
 
         SwitchTo(body);
@@ -2202,13 +2083,13 @@ class CppImplementationGenerator : CppCodeGenerator
     // deferred render used to emit that goto silently broken).
     private int LabelBlock(ISymbol label, SyntaxNode at)
     {
-        if (!_labelBlocks.TryGetValue(label, out var block))
+        if (!_ir.LabelBlocks.TryGetValue(label, out var block))
         {
             block = NewBlock();
-            _labelBlocks[label] = block;
-            _labelOf[block] = label.Name;
+            _ir.LabelBlocks[label] = block;
+            _ir.LabelOf[block] = label.Name;
         }
-        if (_group[block] != _group[_curState])
+        if (_ir.Group[block] != _ir.Group[_curState])
             throw new TranspileException(
                 $"goto/label '{label.Name}' crosses a suspension point at {at.GetLocation().GetLineSpan()} - "
                 + "a label and its gotos must sit between the same awaits");
@@ -2325,7 +2206,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitInlineBlock(BlockSyntax b)
     {
         int body = NewBlock(), after = NewBlock();
-        _blockOf[body] = after;
+        _ir.BlockOf[body] = after;
         Goto(body);
 
         SwitchTo(body);
@@ -2495,7 +2376,7 @@ class CppImplementationGenerator : CppCodeGenerator
         bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
         bool transpiled = !asyncOnce && IsTranspiledCallee(inv);
         int resume = NewState(), cont = NewState();
-        _resumeStates.Add(resume);
+        _ir.ResumeStates.Add(resume);
 
         // Per-local state counts: a transpiled/async_once child evaluates its
         // arguments once (first-call state only), the result arrives in our waitResult
@@ -2634,7 +2515,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitIntrinsicSuspend(InvocationExpressionSyntax inv, string kind)
     {
         int after = NewState();
-        _resumeStates.Add(after);
+        _ir.ResumeStates.Add(after);
         RecordRefs(inv, _curState);
 
         CloseTerm(new DrSuspend(after, P("_ASYNC_RES(", IntrinsicArgParts(inv, kind),
@@ -2981,8 +2862,8 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void Add(ISymbol sym, int state)
     {
-        if (!_localStates.TryGetValue(sym, out var set))
-            _localStates[sym] = set = new HashSet<int>();
+        if (!_ir.LocalStates.TryGetValue(sym, out var set))
+            _ir.LocalStates[sym] = set = new HashSet<int>();
         set.Add(state);
     }
 
