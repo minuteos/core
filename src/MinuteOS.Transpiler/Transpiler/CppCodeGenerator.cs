@@ -79,17 +79,6 @@ class CppCodeGenerator
         return result;
     }
 
-    /// <summary>Renders a statement body to indented C++ lines (used for full-body
-    /// inline emission of constexpr/inline members in the header). When emitting an
-    /// extension method as a member of the synthesized subclass, <paramref
-    /// name="receiver"/> is the `this T self` parameter - it renders as C++ `this`.</summary>
-    public string RenderBody(BlockSyntax block, int indent, IParameterSymbol? receiver = null)
-    {
-        _receiver = receiver;
-        var r = RenderStatements(block.Statements, indent);
-        _receiver = null;
-        return r;
-    }
 
     /// <summary>The receiver parameter of an extension method being lowered to a
     /// subclass member: it behaves exactly like C++ `this`.</summary>

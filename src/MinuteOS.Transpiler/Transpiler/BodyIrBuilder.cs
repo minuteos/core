@@ -52,9 +52,44 @@ sealed class BodyIrBuilder
     // The raw (pre-coloring) slot name of a local/parameter.
     private string Slot(ISymbol sym) => _frameSlot.TryGetValue(sym, out var n) ? n : sym.Name;
 
+    /// <summary>Builds every body in the file any emission could consume -
+    /// scoped by FRONT-END facts alone (native stubs and suspend-intrinsic
+    /// definitions have no transpiled bodies). Where each body's text lands -
+    /// header or .cpp - is the back end's placement decision, made later.</summary>
+    public Dictionary<SyntaxNode, BuiltBody> BuildAll(CompilationUnitSyntax root)
+    {
+        var map = new Dictionary<SyntaxNode, BuiltBody>();
+        void Try(SyntaxNode member)
+        {
+            if (Build(member) is BuiltBody built) map[member] = built;
+        }
+        foreach (var type in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+        {
+            if (MemberMarkers.IsNativeStub(type, _model)) continue;
+            foreach (var member in type.Members)
+                switch (member)
+                {
+                    case MethodDeclarationSyntax m when !MemberMarkers.IsNativeStub(m, _model)
+                        && !AsyncClassifier.IsIntrinsicDefinition(m, _model, _options):
+                        Try(m);
+                        break;
+                    case ConstructorDeclarationSyntax c:
+                        Try(c);
+                        break;
+                    case OperatorDeclarationSyntax o:
+                        Try(o);
+                        break;
+                    case PropertyDeclarationSyntax { AccessorList: not null } prop:
+                        foreach (var accessor in prop.AccessorList.Accessors)
+                            Try(accessor);
+                        break;
+                }
+        }
+        return map;
+    }
+
     /// <summary>Builds one member's body into its analyzed IR; null when the
-    /// member has no body to lower ([ExternC] - the recorded base-emitter
-    /// debt - or a body-less declaration).</summary>
+    /// member has no statement body to lower.</summary>
     public BuiltBody? Build(SyntaxNode member)
     {
         switch (member)

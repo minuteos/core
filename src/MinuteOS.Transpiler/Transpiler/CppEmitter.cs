@@ -21,6 +21,8 @@ sealed partial class CppEmitter
     private readonly string _prefix;
     private readonly Dictionary<string, string> _sourceHeaders;
     private readonly CppImplementationGenerator?[] _implGens;
+    private readonly SemanticModel?[] _models;
+    private readonly Dictionary<SyntaxTree, int> _fileOfTree = new();
 
     internal CppEmitter(TranspilerOptions options, IReadOnlyList<SourceFile> files, ThrowAnalyzer? throwAnalysis)
     {
@@ -36,22 +38,30 @@ sealed partial class CppEmitter
             f => f.RelativePath,
             f => Path.Combine(_prefix, Path.ChangeExtension(f.RelativePath, ".h")).Replace('\\', '/'));
         _implGens = new CppImplementationGenerator?[files.Count];
+        _models = new SemanticModel?[files.Count];
     }
 
     private CppImplementationGenerator ImplGen(int i, SemanticModel model)
         => _implGens[i] ??= new CppImplementationGenerator(_options, _typeMapper, model)
             { SourceHeaders = _sourceHeaders, ThrowAnalysis = _throwAnalysis };
 
-    /// <summary>The emit-policy answer the driver feeds the middle end: the
-    /// member nodes whose bodies this file emits out of line (syntax nodes
-    /// only - no target data crosses this seam outward).</summary>
-    public IEnumerable<SyntaxNode> OutOfLineBodies(int file, SemanticModel model, CompilationUnitSyntax root)
-        => ImplGen(file, model).OutOfLineBodies(root);
-
     /// <summary>Hands a file's analyzed bodies (the middle end's output) to
-    /// its emitter.</summary>
+    /// its emitters.</summary>
     public void AttachBodies(int file, SemanticModel model, IReadOnlyDictionary<SyntaxNode, BuiltBody> bodies)
-        => ImplGen(file, model).Bodies = bodies;
+    {
+        _models[file] = model;
+        _fileOfTree[model.SyntaxTree] = file;
+        ImplGen(file, model).Bodies = bodies;
+    }
+
+    // A header may inline a member merged from ANOTHER file's partial: the
+    // render routes to the generator bound to that member's tree - its model
+    // and its built bodies.
+    private string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver)
+    {
+        var file = _fileOfTree[member.SyntaxTree];
+        return ImplGen(file, _models[file]!).RenderBuiltBody(member, indent, receiver);
+    }
 
     /// <summary>Emits one source file's outputs (.h, and .cpp unless
     /// HeaderOnly or the file has no out-of-line members).</summary>
@@ -62,7 +72,13 @@ sealed partial class CppEmitter
         var dir = Path.GetDirectoryName(relativePath) ?? "";
         var result = new TranspileResult();
 
-        var headerGen = new CppHeaderGenerator(_options, _typeMapper, model) { SourceHeaders = _sourceHeaders };
+        var headerGen = new CppHeaderGenerator(_options, _typeMapper, model)
+        {
+            SourceHeaders = _sourceHeaders,
+            // header-inline bodies print from the same built IRs as the .cpp
+            // ones - one path, two placements
+            BuiltBodyRenderer = RenderBuiltBody,
+        };
         result.OutputFiles.Add(new OutputFile
         {
             RelativePath = Path.Combine(_prefix, dir, baseName + ".h"),
