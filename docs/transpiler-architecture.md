@@ -147,14 +147,21 @@ tokens) or neutral punctuation — the honest remainder until the expression
 layer itself is fully typed (`TacIr`'s instruction records are that layer's
 substrate; extending them across statement parts is the recorded next step).
 
-Not every body enters this pipeline, and that is recorded, not implied away:
-`[ExternC]` definitions and header-emitted full bodies
-(`[Inline]`/`[Constexpr]`/generic templates) still lower through the base
-emitter — coverage debts; single-`return` header-inlined bodies carry no
-control flow and live entirely in the shared expression layer. The
-`CHECK_REFS` harness remains deliberately cross-layer: it scratch-renders the
-IR through the back end and compares against the refs the walk recorded —
-that is its job, validating that the two layers agree.
+**One path.** The contract this pipeline is converging on: every body flows
+walk → `BodyIr` → analyses → print-from-IR — there is no second body
+emitter, and header-vs-cpp is a *placement* decision about where the printed
+text lands, never a different code path. What still violates it, recorded as
+the remaining debts: header-emitted full bodies
+(`[Inline]`/`[Constexpr]`/generic templates) render through the base
+emitter's `RenderBody`; and inside the IR, `unsafe`/`try` statements remain
+deferred atoms rendered by the statement renderer (their dissolution is the
+remaining tac-ir.md residue). `[ExternC]` bodies were the third violation and
+now print from the IR like every sync body. Two things are print *vocabulary*,
+not second paths: expression leaves (the shared TacIr expression layer) and
+the deferred-atom render. The `CHECK_REFS` harness is deliberately
+cross-layer: it scratch-renders the IR through the back end and compares
+against the refs the walk recorded — validating that the layers agree is its
+job.
 
 ## The per-body IR
 
@@ -204,11 +211,11 @@ liveness / slot-coloring analyses (a value that lives across a suspension needs
 a heap-frame slot). Sync, worker, and frameless bodies are a **single group**
 printed inline in one function with framing off — the same walk, no frame.
 
-`GenerateBlock` (the base `CppCodeGenerator`) is no longer a body emitter: it
-survives only as the renderer the IR path calls back into for a **deferred
-atom** — an `unsafe`/`try`/bare nested block the IR keeps opaque. The one full
-body still flowing through it is an `[ExternC]` definition (a C-ABI primitive
-like memset) — a recorded coverage debt, not a design.
+`GenerateBlock` (the base `CppCodeGenerator`) is no longer a body emitter in
+the `.cpp` pipeline: it survives as the renderer the IR path calls back into
+for a **deferred atom** — an `unsafe`/`try`/bare nested block the IR keeps
+opaque — and, until the header path converges on the one-path contract, as
+the renderer of header-emitted full bodies.
 
 ## Member dispatch (the impl generator)
 
