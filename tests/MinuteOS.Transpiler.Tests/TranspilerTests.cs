@@ -768,6 +768,30 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_BlockWrappedTailSuspend_IsFrameless()
+    {
+        // The realization is derived from the IR's continuation structure, not
+        // from the await's syntactic position: a trailing bare block adds scope,
+        // not flow, so its tail suspend still has an empty continuation -
+        // frameless, like the unwrapped spelling. An explicit `return;` after
+        // the await is real flow (a source-mapped close), so that body keeps
+        // its frame.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class T
+            {
+                public async Task A() { { await Async.DelayMs(5); } }
+                public async Task B() { await Async.DelayMs(5); return; }
+            }
+            """, "T.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.DoesNotContain("__frame_T_A", cpp);
+        Assert.Contains("return _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(5)), AsyncResult::Delay);", cpp);
+        Assert.Contains("__frame_T_B", cpp);   // the explicit return keeps the frame
+    }
+
+    [Fact]
     public void Transpile_FramelessBodies_BuildPerBodyIr()
     {
         // Frameless bodies build the IR too (docs/tac-ir.md), framing off: a

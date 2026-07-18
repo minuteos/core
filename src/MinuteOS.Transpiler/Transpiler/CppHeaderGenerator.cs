@@ -939,7 +939,7 @@ class CppHeaderGenerator
             // reach this class's private members - a [Worker] befriends its wcb.
             if (pureSuffix == "" && MemberMarkers.IsWorker(method, _model))
                 WriteLine($"friend struct __wk_{className.Replace("::", "_")}_{n};");
-            else if (pureSuffix == "" && AsyncClassifier.Classify(method, _model, _options) == AsyncShape.Framed)
+            else if (pureSuffix == "" && AsyncRealization.Classify(method, _model, _options) == AsyncShape.Framed)
                 WriteLine($"friend struct __frame_{className.Replace("::", "_")}_{n};");
         }
         else

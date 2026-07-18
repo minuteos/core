@@ -225,11 +225,13 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   value directly (the base path reparented it out of the tree and threw). The
   sync path is every synchronous body, not just methods: constructors, free
   and member operators, and property accessors run the same walk. FRAMELESS
-  async builds it too: a frameless body has no await cut - NoSuspend and
-  Forward have no await at all, TailSuspend's single await IS its tail
-  terminator - so the framing-off walk covers the whole body and the shape
-  only picks the close (`DrComplete` -> `_ASYNC_RES(..., Complete)`, a `DrRaw`
-  forward or a `DrRaw` tail suspend). So EVERY body the transpiler emits -
+  async is no longer a separate walk at all: every non-worker async body takes
+  the framed-style walk (awaits are flow breaks; a bare-Task method's returns
+  are typed forward closes), and the REALIZATION - frameless inline complete,
+  direct tail-suspend return, forward passthrough, or frame + state machine -
+  is derived from the built IR's continuation structure and only changes how
+  the terminators render (docs/transpiler-architecture.md "Compiler phases").
+  So EVERY body the transpiler emits -
   framed async, frameless async, worker, and every synchronous body - now
   builds one per-body IR. `GenerateBlock` survives only as the renderer the IR
   path itself calls for a deferred atom (`unsafe`/`try`/a nested block); no
