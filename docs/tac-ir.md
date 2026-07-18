@@ -32,7 +32,10 @@ gaps are debts, not design.
 The per-body IR is the recorded instruction stream (`BodyIr`): per state, a
 list of `Instr` (deferred syntax or parts) each carrying its ordered refs
 (name, read/write, conditional flag), over the structural state CFG
-(successor edges + backedge marks). The analyses run on that. The TAC
+(successor edges + backedge marks). The analyses run on that, and
+`DUMP_IR=1` dumps every analyzed body IR at the middle-end boundary -
+rendered from the IR and C# source text alone (`TacDump`), never through
+the C++ spellers. The TAC
 splitter feeds it one primitive per instruction in these positions:
 
 - simple-`=` assignment RHS, local declaration initializers, `return`

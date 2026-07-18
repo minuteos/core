@@ -67,12 +67,13 @@ attribute, placement attributes).
 
 ## Compiler phases
 
-The per-member pipeline and its layer boundary — everything above the bar
-is reusable by a different back end, everything below it is C++. This draws
-the **dataflow**, not the call graph: the member dispatch (below) is the
-driver that runs these phases per member, and its routing — emit policy,
-signature spelling — is back-end work that precedes the walk in *time*
-without feeding anything above the bar in *data*:
+The pipeline and its layer boundary — everything above the bar is reusable
+by a different back end, everything below it is C++. The driver
+(`CSharpToCppTranspiler`) sequences the phases: the per-body middle end runs
+to completion for **every body of the program** before any back-end emission
+starts, and `DUMP_IR=1` dumps each analyzed IR at that boundary (`TacDump` —
+rendered from the IR and C# source text alone; if the dumper ever needed a
+C++ facility, the payload rule would be broken):
 
 ```mermaid
 flowchart TD
@@ -95,8 +96,8 @@ flowchart TD
     an -- "analyzed IR" --> real
 ```
 
-Per member, everything above the bar completes before anything below it
-emits a character of that member's body.
+Everything above the bar completes — for every body — before anything below
+it emits at all.
 
 - **Front end** — Roslyn: parse + a fully-resolved semantic model.
   `AsyncClassifier` reads the front-end async facts: is a method async at all,
@@ -107,11 +108,11 @@ emits a character of that member's body.
   any file is emitted.
 - **Per-body middle end** — every body lowers through the same walk into the
   per-body IR, a real object (`BodyIr`): the instruction stream over the
-  sub-state CFG with its structural annotations. The phase order holds per
-  member: the IR build and its analyses complete **before the first character
-  of that member's C++ is emitted** — sync bodies, workers and accessors
-  build first and print inside the later-written definition, exactly as the
-  async bodies do. The analyses read only that:
+  sub-state CFG with its structural annotations. The driver runs this phase
+  (`BuildBodies`) over **every out-of-line body of the program** before any
+  emission; the emitters consume the stashed, analyzed IRs, each print
+  resuming the render state exactly where its build left it. The analyses
+  read only the IR:
   CFG derivation (`BodyIr.DeriveCfg`), the continuation structure and
   realization evidence (`BodyIr.DeriveRealization`), the framing decision
   (`BodyIr.ComputeFrameLocals`), and liveness/interference (`TacLiveness` —
@@ -215,9 +216,9 @@ like memset) — a recorded coverage debt, not a design.
 
 `CppImplementationGenerator.Generate` walks the type members and routes each to
 its emitter. The header generator runs the same walk for declarations; this is
-the definition (`.cpp`) side. The dispatch is the driver loop — it fires
-first, per member — but routing is all it decides up front: everything past it
-consumes the per-body IR above.
+the definition (`.cpp`) side. By emission time the middle-end pass has
+already run over every body: the dispatch pairs each member with its stashed,
+analyzed IR and picks the emitter.
 
 ```mermaid
 flowchart TD
@@ -281,7 +282,7 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 
 | File | Role |
 |---|---|
-| `CSharpToCppTranspiler.cs` | orchestration: Roslyn compile, fail-hard gate, per-file + whole-program emit |
+| `CSharpToCppTranspiler.cs` | orchestration: Roslyn compile, fail-hard gate, phase sequencing (every body's middle end before any emission), per-file + whole-program emit |
 | `AsyncClassifier.cs` | front-end async facts: is-async, awaited-callee ABI class (intrinsic / async_once) |
 | `AsyncRealization.cs` | back-end syntactic oracle: predicts the realization (Framed / NoSuspend / TailSuspend / Forward) for cross-body ABI questions; the emitter derives the same from the IR and asserts agreement |
 | `ThrowAnalyzer.cs` | whole-program can-throw closure (elides await-site exception checks) |
@@ -291,6 +292,7 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 | `CppHeaderGenerator.cs` | the `.h` side: declarations, inline bodies, includes |
 | `TacIr.cs` | the typed TAC instructions and `DrTerm` terminators, and the fold-to-C++ printer helpers |
 | `TacLiveness.cs` | middle-end liveness + interference over the state CFG (the live-in of a resume state is the continuation's live-across set); slot coloring stays in the back end |
+| `TacDump.cs` | `DUMP_IR=1`: dumps each analyzed body IR at the middle-end boundary, from the IR and source text alone — deliberately unable to spell C++ |
 | `CppTypeMapper.cs` / `TypeMap.cs` | C# type → C++ type mapping |
 | `MemberMarkers.cs` | reads the dialect attributes (`[Worker]`, `[Packed]`, `[Operator]`, placement, …) |
 | `WholeProgramUnits.cs` | `[Init]` → `minuteos_init()`, `[Handler]` → the flash vector table |

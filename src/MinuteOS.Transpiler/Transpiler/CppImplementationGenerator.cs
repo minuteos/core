@@ -62,18 +62,129 @@ class CppImplementationGenerator : CppCodeGenerator
         _options = options;
     }
 
+    // The out-of-line members of this file, collected once and shared by the
+    // middle-end pass (BuildBodies) and the emission pass (Generate).
+    private sealed class Members
+    {
+        public readonly List<(string Ns, string ClassName, MethodDeclarationSyntax Method)> Methods = new();
+        public readonly List<(string Ns, string ClassName, ConstructorDeclarationSyntax Ctor)> Ctors = new();
+        public readonly List<(string Ns, string ClassName, PropertyDeclarationSyntax Prop)> Properties = new();
+        public readonly List<(string Ns, OperatorDeclarationSyntax Op)> Operators = new();
+        public readonly List<(string Ns, string ClassName, FieldDeclarationSyntax Field)> Fields = new();
+        public readonly List<(string Ns, string Name)> Exceptions = new();
+    }
+    private Members? _members;
+
+    private Members Collect(CompilationUnitSyntax root)
+    {
+        if (_members != null) return _members;
+        _members = new Members();
+        CollectImplementations(root.Members, "", "", _members.Methods, _members.Ctors,
+            _members.Properties, _members.Operators, _members.Fields, _members.Exceptions);
+        return _members;
+    }
+
+    // ===== The per-body middle-end pass =====
+    // Driver-sequenced BEFORE any emission (docs/transpiler-architecture.md
+    // "Compiler phases"): every out-of-line body of this file lowers into its
+    // analyzed BodyIr here, stashed per member; the emission pass consumes the
+    // stashes. DUMP_IR=1 dumps each analyzed IR as it completes - the dump
+    // (TacDump) reads only the IR and source text, nothing C++.
+
+    private sealed record BuiltBody(BodyIr Ir, AsyncShape? Shape, HashSet<ISymbol> FrameLocals,
+        Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls,
+        ((string file, int line) Directive, int TempN, int CondLabelN) BuildEnd);
+    private readonly Dictionary<SyntaxNode, BuiltBody> _built = new();
+
+    public void BuildBodies(CompilationUnitSyntax root)
+    {
+        var m = Collect(root);
+        foreach (var (_, _, ctor) in m.Ctors)
+            if (ctor.Body != null) BuildSyncMember(ctor, ctor.Body);
+        foreach (var (_, className, method) in m.Methods)
+            BuildMethodBody(className, method);
+        foreach (var (_, op) in m.Operators)
+            if (op.Body != null) { _inFreeFunction = true; BuildSyncMember(op, op.Body); _inFreeFunction = false; }
+        foreach (var (_, _, prop) in m.Properties)
+            if (prop.AccessorList != null)
+                foreach (var accessor in prop.AccessorList.Accessors)
+                    if (accessor.Body != null) BuildSyncMember(accessor, accessor.Body);
+    }
+
+    private void BuildMethodBody(string className, MethodDeclarationSyntax method)
+    {
+        if (AsyncClassifier.IsAsync(method, _model))
+        {
+            if (MemberMarkers.IsWorker(method, _model)) BuildWorkerBody(className, method);
+            else BuildAsyncBody(method);
+            return;
+        }
+        // [ExternC] bodies emit through the base generator (recorded debt).
+        if (MemberMarkers.IsExternC(method, _model)) return;
+        if (MemberMarkers.OperatorToken(method, _model) is not null)
+        {
+            if (method.Body != null) { _inFreeFunction = true; BuildSyncMember(method, method.Body); _inFreeFunction = false; }
+            return;
+        }
+        // the packed-return context is a walk input (the packed return closes)
+        PackedContext(method);
+        if (method.Body != null) BuildSyncMember(method, method.Body);
+        ResetMemberContext();
+    }
+
+    private void BuildSyncMember(SyntaxNode key, BlockSyntax body)
+    {
+        _syncBody = true;
+        BuildBodyIr(body, null);
+        _syncBody = false;
+        StashBuilt(key);
+    }
+
+    private void StashBuilt(SyntaxNode key, AsyncShape? shape = null)
+    {
+        _built[key] = new BuiltBody(_ir, shape, _frameLocals,
+            new Dictionary<ISymbol, string>(_frameSlot, SymbolEqualityComparer.Default),
+            _exprTempDecls.ToList(), _buildEnd);
+        if (Environment.GetEnvironmentVariable("DUMP_IR") != null)
+            TacDump.Dump(_model.GetDeclaredSymbol(key)?.ToDisplayString() ?? key.ToString(),
+                _ir, shape, _frameLocals, Console.Error);
+    }
+
+    // Re-establishes a stashed body as the ambient IR for the emission pass,
+    // resuming the render state (temp/label numbering, #line dedup) exactly
+    // where this member's build left it - other members' builds and prints
+    // ran in between, and their state must not leak in.
+    private BuiltBody RestoreBuilt(SyntaxNode key)
+    {
+        var b = _built[key];
+        _ir = b.Ir;
+        _frameLocals = b.FrameLocals;
+        _frameSlot = new Dictionary<ISymbol, string>(b.RawSlots, SymbolEqualityComparer.Default);
+        _exprTempDecls.Clear();
+        _exprTempDecls.AddRange(b.TempDecls);
+        _buildEnd = b.BuildEnd;
+        (DirectiveState, _tempN, _condLabelN) = b.BuildEnd;
+        return b;
+    }
+
+    private void ResetMemberContext()
+    {
+        _inAsync = false; _syncBody = false; _framelessAsync = false; _forwardAsync = false;
+        _workerType = null; _asyncSelf = null; _inFreeFunction = false; _frameType = null;
+        _packedReturnType = null; _packedReturnSymbol = null; _packedReturnWords = 0;
+    }
+
     public string Generate(CompilationUnitSyntax root, string baseName, string? headerPath = null)
     {
         _sb.Clear();
 
-        var methods = new List<(string Ns, string ClassName, MethodDeclarationSyntax Method)>();
-        var ctors = new List<(string Ns, string ClassName, ConstructorDeclarationSyntax Ctor)>();
-        var properties = new List<(string Ns, string ClassName, PropertyDeclarationSyntax Prop)>();
-        var operators = new List<(string Ns, OperatorDeclarationSyntax Op)>();
-        var fields = new List<(string Ns, string ClassName, FieldDeclarationSyntax Field)>();
-        var exceptions = new List<(string Ns, string Name)>();
-
-        CollectImplementations(root.Members, "", "", methods, ctors, properties, operators, fields, exceptions);
+        var m = Collect(root);
+        var methods = m.Methods;
+        var ctors = m.Ctors;
+        var properties = m.Properties;
+        var operators = m.Operators;
+        var fields = m.Fields;
+        var exceptions = m.Exceptions;
 
         if (methods.Count == 0 && ctors.Count == 0 && properties.Count == 0 && operators.Count == 0 && fields.Count == 0
             && exceptions.Count == 0)
@@ -366,11 +477,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // [Operator("op")] escape hatch: a free friend operator, not a Class::method.
         if (MemberMarkers.OperatorToken(method, _model) is string op)
         {
-            // the body builds (and later prints) in free-function context; the
-            // signature renders outside it, as before the phase split
-            _inFreeFunction = true;
-            if (method.Body != null) BuildSyncBodyIr(method.Body);
-            _inFreeFunction = false;
+            if (method.Body != null) { RestoreBuilt(method); _syncBody = true; }
             ResetLineDirective();
             EmitLineDirective(method);
             WriteLine($"{MapType(method.ReturnType)} operator{op}({GenerateParameterList(method.ParameterList)})");
@@ -388,19 +495,10 @@ class CppImplementationGenerator : CppCodeGenerator
         var ret = MapType(method.ReturnType);
         var parms = GenerateParameterList(method.ParameterList);
         var constSuffix = MemberMarkers.IsConst(method, _model) ? " const" : "";
-        // The packed split: this is the private impl half; returns are packed.
-        int? packedWords = method.ReturnType is NullableTypeSyntax ? null
-            : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
+        int? packedWords = PackedContext(method);
         var name = packedWords is int ? $"_{method.Identifier.Text}_impl" : method.Identifier.Text;
-        if (packedWords is int and not 2)
-            throw new TranspileException(
-                $"[Packed({packedWords})]: only 2-word packed returns are supported ({method.Identifier.Text})");
         var retDecl = packedWords is int ? "__minute_packed2" : ret;
-        _packedReturnType = packedWords is int ? ret : null;
-        _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
-        _packedReturnWords = packedWords ?? 0;
-        if (method.Body != null)
-            BuildSyncBodyIr(method.Body);
+        if (method.Body != null) { RestoreBuilt(method); _syncBody = true; }
         ResetLineDirective();
         EmitLineDirective(method);
         var mp = MemberMarkers.PlacementParts(method, _model);
@@ -415,15 +513,20 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnType = null;
     }
 
-    // Builds a synchronous body (method, constructor, operator, accessor)
-    // through the same per-body IR the async lowering uses (docs/tac-ir.md):
-    // one group (no await cut), no framing (a used parameter is a real
-    // argument, a local a plain C++ local), terminators rendered as plain
-    // returns. Build before the member emits anything; print inside it.
-    private void BuildSyncBodyIr(BlockSyntax body)
+    // The packed split: sets the packed-return context (a walk input - the
+    // packed return closes - and a print input); returns the word count for
+    // the impl/wrapper naming. Fails loud on unsupported widths.
+    private int? PackedContext(MethodDeclarationSyntax method)
     {
-        _syncBody = true;
-        BuildBodyIr(body, null);
+        int? packedWords = method.ReturnType is NullableTypeSyntax ? null
+            : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
+        if (packedWords is int and not 2)
+            throw new TranspileException(
+                $"[Packed({packedWords})]: only 2-word packed returns are supported ({method.Identifier.Text})");
+        _packedReturnType = packedWords is int ? MapType(method.ReturnType) : null;
+        _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
+        _packedReturnWords = packedWords ?? 0;
+        return packedWords;
     }
 
     // The middle-end phase for a non-framed body, run BEFORE any C++ for the
@@ -467,35 +570,21 @@ class CppImplementationGenerator : CppCodeGenerator
     //
     // Two pieces per method: the public entry (allocates and seeds the frame,
     // runs state 0) and one static state function per suspension region.
-    private void GenerateAsyncMethodImpl(string className, MethodDeclarationSyntax method)
+    // The middle-end build half of a non-worker async body: the ONE walk - no
+    // realization committed; awaits are flow breaks (state cuts) - then the
+    // IR analyses. The walk runs in the free-function render context (state
+    // bodies may end up static frame functions - implicit this through the
+    // captured __self, class-qualified statics); a frameless realization
+    // resets that context before printing.
+    private void BuildAsyncBody(MethodDeclarationSyntax method)
     {
-        // [Worker]: the stackful lowering. The one async decision made up front,
-        // read off the [Worker] marker (an authoring choice, a front-end fact):
-        // a worker's awaits are inline yields, never flow breaks.
-        if (MemberMarkers.IsWorker(method, _model))
-        {
-            GenerateWorkerImpl(className, method);
-            return;
-        }
-
-        var name = method.Identifier.Text;
-        var frameType = $"__frame_{className.Replace("::", "_")}_{name}";
-        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
-        _frameType = frameType;
         _inAsync = true;
-
         // A bare Task-returning method contains no awaits (C# ties await to the
         // async modifier); its `return <task>` statements lower as forward
         // closes - and fail loud on a native child, which no forward can reach
         // (v2 has no native async ABI).
         _forwardAsync = !HasModifier(method, SyntaxKind.AsyncKeyword);
-
-        // The ONE per-body walk - no realization is committed yet; awaits are
-        // flow breaks (state cuts). The walk runs in the free-function render
-        // context (state bodies may end up static frame functions - implicit
-        // this through the captured __self, class-qualified statics); a
-        // frameless realization resets that context before printing.
-        _asyncSelf = !isStatic ? "__self" : null;
+        _asyncSelf = HasModifier(method, SyntaxKind.StaticKeyword) ? null : "__self";
         _inFreeFunction = true;
 
         // Lower the statements into state-body instructions - deferred syntax
@@ -511,11 +600,44 @@ class CppImplementationGenerator : CppCodeGenerator
         _stateSink = null;
         _ir.DeriveCfg();
 
-        // The realization falls out of the built IR's continuation structure.
-        // The syntactic oracle must predict the same answer - callers and the
-        // header already relied on it for this method's ABI - so a disagreement
-        // is an internal inconsistency, failed loud.
+        // The realization falls out of the built IR's continuation structure;
+        // the framing decision follows it (a frameless body frames nothing).
         var shape = _ir.DeriveRealization(_forwardAsync);
+        if (shape == AsyncShape.Framed)
+        {
+            _frameLocals = _ir.ComputeFrameLocals();
+            // the cross-layer ref-validation harness runs at the phase
+            // boundary, while the walk context is still ambient
+            if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
+        }
+        StashBuilt(method, shape);
+        ResetMemberContext();
+    }
+
+    private void GenerateAsyncMethodImpl(string className, MethodDeclarationSyntax method)
+    {
+        // [Worker]: the stackful lowering. The one async decision made up front,
+        // read off the [Worker] marker (an authoring choice, a front-end fact):
+        // a worker's awaits are inline yields, never flow breaks.
+        if (MemberMarkers.IsWorker(method, _model))
+        {
+            GenerateWorkerImpl(className, method);
+            return;
+        }
+
+        var name = method.Identifier.Text;
+        var frameType = $"__frame_{className.Replace("::", "_")}_{name}";
+        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        var shape = RestoreBuilt(method).Shape!.Value;
+        _frameType = frameType;
+        _inAsync = true;
+        _forwardAsync = !HasModifier(method, SyntaxKind.AsyncKeyword);
+        _asyncSelf = !isStatic ? "__self" : null;
+        _inFreeFunction = true;
+
+        // The syntactic oracle must predict the derived realization - callers
+        // and the header already relied on it for this method's ABI - so a
+        // disagreement is an internal inconsistency, failed loud.
         if (shape != AsyncRealization.Classify(method, _model, _options))
             throw new TranspileException(
                 $"internal: IR-derived realization {shape} disagrees with the syntactic oracle for {className}::{name}");
@@ -529,10 +651,6 @@ class CppImplementationGenerator : CppCodeGenerator
             _frameType = null;
             return;
         }
-
-        // The framing decision falls out of the walk (BodyIr.ComputeFrameLocals).
-        _frameLocals = _ir.ComputeFrameLocals();
-        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
 
         // Analyze: liveness over the recorded refs (filtered to the framed set), then
         // slot coloring - framed variables of the same type whose live ranges never
@@ -669,6 +787,18 @@ class CppImplementationGenerator : CppCodeGenerator
     // on another stack), and parks the task for one pass.
     private string? _workerType;   // non-null while emitting a worker body
 
+    // The middle-end build half of a worker: the linear body builds its IR
+    // (awaits inline, one group, no framing).
+    private void BuildWorkerBody(string className, MethodDeclarationSyntax method)
+    {
+        _workerType = $"__wk_{className.Replace("::", "_")}_{method.Identifier.Text}";
+        _inFreeFunction = true;
+        _asyncSelf = HasModifier(method, SyntaxKind.StaticKeyword) ? null : "__self";
+        BuildBodyIr(method.Body, method.ExpressionBody?.Expression);
+        StashBuilt(method);
+        ResetMemberContext();
+    }
+
     private void GenerateWorkerImpl(string className, MethodDeclarationSyntax method)
     {
         var name = method.Identifier.Text;
@@ -677,10 +807,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _workerType = wkType;
         _inFreeFunction = true;
         _asyncSelf = isStatic ? null : "__self";
-
-        // Middle end first: the linear body builds its IR (awaits inline, one
-        // group, no framing) before any of the member's C++ is emitted.
-        BuildBodyIr(method.Body, method.ExpressionBody?.Expression);
+        RestoreBuilt(method);
 
         var selfDecl = isStatic ? "" : $" {className}* __self;";
         var paramDecls = string.Concat(method.ParameterList.Parameters.Select(p =>
@@ -2500,7 +2627,6 @@ class CppImplementationGenerator : CppCodeGenerator
         if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
         if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
 
-        EmitLineDirective(inv);
         // The store carries its assignment operator (`target =` / `target +=`), so
         // the shared result tail just appends the value. It is a deferred parts list,
         // so each state the store is emitted into (inline and resume) carries its refs.
@@ -2551,7 +2677,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // intrinsic (async_once) call.
     private void EmitAwaitCall(InvocationExpressionSyntax inv, int? linkageResume)
         => EmitParts(P(new AwaitCallPart(inv.Expression, inv, linkageResume)),
-            linkageResume is int r ? new[] { r } : null);
+            linkageResume is int r ? new[] { r } : null, src: inv);
 
     // Await of a transpiled child: our resume state and frame ride the call as its
     // linkage (a return address), so the child - never re-called, args evaluated
@@ -2996,8 +3122,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var simple = SimpleName(className);
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
 
-        if (ctor.Body != null)
-            BuildSyncBodyIr(ctor.Body);
+        if (ctor.Body != null) { RestoreBuilt(ctor); _syncBody = true; }
         ResetLineDirective();
         EmitLineDirective(ctor);
         WriteLine($"{className}::{simple}({parms}){init}");
@@ -3015,10 +3140,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var ret = MapType(op.ReturnType);
         var parms = GenerateParameterList(op.ParameterList);
-        _inFreeFunction = true;
-        if (op.Body != null)
-            BuildSyncBodyIr(op.Body);
-        _inFreeFunction = false;
+        if (op.Body != null) { RestoreBuilt(op); _syncBody = true; }
         ResetLineDirective();
         EmitLineDirective(op);
         WriteLine($"{ret} operator{op.OperatorToken.Text}({parms})");
@@ -3071,7 +3193,8 @@ class CppImplementationGenerator : CppCodeGenerator
             // the previously generated member.
             if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
             {
-                BuildSyncBodyIr(accessor.Body);
+                RestoreBuilt(accessor);
+                _syncBody = true;
                 ResetLineDirective();
                 EmitLineDirective(accessor);
                 WriteLine($"{type} {className}::{prop.Identifier.Text}(){constKw}");
@@ -3084,7 +3207,8 @@ class CppImplementationGenerator : CppCodeGenerator
             }
             else if (accessor.IsKind(SyntaxKind.SetAccessorDeclaration))
             {
-                BuildSyncBodyIr(accessor.Body);
+                RestoreBuilt(accessor);
+                _syncBody = true;
                 ResetLineDirective();
                 EmitLineDirective(accessor);
                 WriteLine($"void {className}::{prop.Identifier.Text}({type} value)");
