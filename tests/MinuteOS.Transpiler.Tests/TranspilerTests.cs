@@ -4623,6 +4623,72 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_GotoCaseHexDecimal_LabelKeyedBySemanticConstant()
+    {
+        // A `case` and a `goto case` may spell the same constant differently; the
+        // __case_* label is keyed by the SEMANTIC constant (0x0A == 10), so the
+        // section label and the goto target must agree rather than diverging into
+        // __case_0x0A vs __case_10 (an undefined-label compile error).
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static void Use(int v) { }
+                public static int M(int a)
+                {
+                    switch (a)
+                    {
+                        case 0x0A:
+                            Use(a);
+                            return 1;
+                        case 2:
+                            goto case 10;
+                    }
+                    return 0;
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Matches(@"case 0x0A:\s*__case_10:;", cpp);
+        Assert.Contains("goto __case_10;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_NestedSwitchSharedCaseValue_NoLabelCollision()
+    {
+        // An inner switch's `goto case 1` binds to the INNER switch; it must not
+        // make the outer switch's like-valued `case 1` section emit a second
+        // __case_1 label - both dissolve into one function, so a duplicate label
+        // would be a g++ compile error.
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static void A() { }
+                static void B() { }
+                public static void M(int a, int b)
+                {
+                    switch (a)
+                    {
+                        case 1:
+                            switch (b)
+                            {
+                                case 1: A(); break;
+                                case 2: goto case 1;
+                            }
+                            break;
+                        default:
+                            B();
+                            break;
+                    }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // exactly one __case_1 label (the inner switch's), none spuriously on the outer
+        Assert.Equal(1, cpp.Split("__case_1:;").Length - 1);
+        Assert.Contains("goto __case_1;", cpp);
+    }
+
+    [Fact]
     public void Transpile_Async_AwaitFreeBareBlock_DissolvesToBracedSubState()
     {
         // The last deferred construct at block scope (docs/tac-ir.md M3): an

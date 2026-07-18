@@ -100,6 +100,12 @@ class CppCodeGenerator
     protected static string CaseLabelName(string caseValue)
         => "__case_" + new string(caseValue.Where(char.IsLetterOrDigit).ToArray());
 
+    // The __case_* label a goto-case (or a targeted section) names, keyed by the
+    // SEMANTIC constant, not its source spelling - so `case 0x0A:` and
+    // `goto case 10;` resolve to one label instead of __case_0x0A vs __case_10.
+    protected string CaseGotoLabel(ExpressionSyntax caseValue)
+        => CaseLabelName(_model.GetConstantValue(caseValue).Value?.ToString() ?? "");
+
     /// <summary>Resolves a type syntax to its symbol and maps it to C++.
     /// A nullable class type (T?) maps to a pointer (T*).</summary>
     protected string MapType(TypeSyntax syntax)
@@ -130,7 +136,7 @@ class CppCodeGenerator
         {
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoCaseStatement):
                 NoteBackedge();
-                WriteLine($"goto {CaseLabelName(TranslateExpression(g.Expression!))};");
+                WriteLine($"goto {CaseGotoLabel(g.Expression!)};");
                 break;
 
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoDefaultStatement):
