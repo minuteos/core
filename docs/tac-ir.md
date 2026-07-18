@@ -231,15 +231,18 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   direct tail-suspend return, forward passthrough, or frame + state machine -
   is derived from the built IR's continuation structure and only changes how
   the terminators render (docs/transpiler-architecture.md "Compiler phases").
-  So EVERY body the transpiler emits -
-  framed async, frameless async, worker, and every synchronous body - now
-  builds one per-body IR. `GenerateBlock` survives only as the renderer the IR
-  path itself calls for a deferred atom (`unsafe`/`try`/a nested block) - with
-  one recorded exception: an `[ExternC]` definition (a C-ABI primitive) still
-  emits through it whole, a coverage debt. The inversion is complete; the IR
-  persists, and its payloads carry no target text (typed parts spelled at
-  print - docs/transpiler-architecture.md "The payload rule").
-  Ownership/escape/read-before-write (memory.md Tier 0) land on that.
+  So EVERY body the transpiler emits
+  OUT OF LINE - framed async, frameless async, worker, and every synchronous
+  body - now builds one per-body IR. `GenerateBlock` survives only as the
+  renderer the IR path itself calls for a deferred atom (`unsafe`/`try`/a
+  nested block) - with recorded exceptions: an `[ExternC]` definition (a
+  C-ABI primitive) and the header-emitted full bodies
+  (`[Inline]`/`[Constexpr]`/generic templates) still emit through it whole -
+  coverage debts, not design (a single-`return` header-inlined body has no
+  flow to model and lives in the shared expression layer). The inversion is
+  complete; the IR persists, and its payloads carry no target text (typed
+  parts spelled at print - docs/transpiler-architecture.md "The payload
+  rule"). Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)
 
