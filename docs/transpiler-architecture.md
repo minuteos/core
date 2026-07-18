@@ -65,6 +65,43 @@ intrinsics without the caller supplying them; those trees are never emitted.
 `CppBackend` selects compiler-specific syntax (the `gnu`/`clang` `musttail`
 attribute, placement attributes).
 
+## Compiler phases — and where they blur
+
+Read against a textbook front-end / middle-end / back-end split, the phases
+line up only partway, and it is worth naming the seam rather than drawing over
+it:
+
+- **Front end** — Roslyn: parse + a fully-resolved semantic model. Clean.
+- **Whole-program middle end** — `ThrowAnalyzer` (the can-throw closure) and the
+  `[Init]`/`[Handler]` collection run once over the whole compilation, before
+  any file is emitted. Clean.
+- **Per-body middle end + back end — fused.** The per-body IR (build walk → CFG
+  → framing/liveness/slot-coloring) is **built inside**
+  `CppImplementationGenerator`, interleaved with emission, per method, during
+  the `.cpp` walk. There is no point where a finished IR is handed to a separate
+  printer.
+
+Two consequences the boxed diagrams make look cleaner than they are:
+
+1. **The async *shape* is decided syntactically, upstream of the IR.**
+   `AsyncClassifier.Classify` counts awaits and checks tail position to pick
+   framed / frameless / worker *before* any IR exists. The method's nature does
+   **not** fall out of IR decomposition — only the *framing* (which locals need
+   a heap slot) does, and even that analysis runs inside the emitter.
+2. **`CppImplementationGenerator` is not a pure back end** — it is the per-body
+   middle end and the back end in one pass.
+
+This is path-dependence, recorded rather than hidden (`tac-ir.md`): the IR was
+born inside the async lowering — the one path that structurally needed a CFG to
+state-split — so it lives *inside* the emitter instead of above it.
+
+**The target** is the layering you would expect: build the per-body IR for every
+body as a middle-end phase, let framed-vs-frameless fall out of whether its CFG
+needs state-splitting, run every analysis (throw, framing, ownership/escape) on
+that IR, and leave the C++ generator a pure back end that consumes it. The M3
+inversion — now that *every* body builds the IR (§"The per-body IR") — is what
+makes that lift possible; it is the next structural move, not yet taken.
+
 ## Member dispatch (the impl generator)
 
 `CppImplementationGenerator.Generate` walks the type members and routes each to
