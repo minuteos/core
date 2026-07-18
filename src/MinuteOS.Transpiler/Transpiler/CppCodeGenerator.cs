@@ -160,13 +160,9 @@ class CppCodeGenerator
         }
     }
 
-    // The body of a conditional/loop statement may not execute; the async lowering
-    // reads this depth so a frame write emitted here is not treated as a definite
-    // kill (which would truncate liveness and let coloring clobber a live value).
-    protected int _condDepth;
-
-    // Called when an await-free loop or goto/label is emitted; the async lowering
-    // overrides it to flag the current state as containing an intra-state backedge.
+    // Called when a goto-case is rendered in the deferred-atom leaf path; the
+    // conditional-execution / backedge facts a frame write needs are recorded at
+    // build time (BodyIrBuilder), so the print-side hook is now a no-op.
     protected virtual void NoteBackedge() { }
 
     protected virtual void GenerateBreak(BreakStatementSyntax stmt) => WriteLine("break;");

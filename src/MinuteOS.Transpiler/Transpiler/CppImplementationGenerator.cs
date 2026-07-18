@@ -28,12 +28,8 @@ class CppImplementationGenerator : CppCodeGenerator
     // Async CFG lowering state (see BuildStates). The IR itself - the states,
     // their structural annotations and the derived CFG - lives in _ir
     // (BodyIr.cs); what stays here is walk/print pass state.
-    private bool _closed;                   // current state ended in a return/transition
     private BodyIr _ir = new();             // the per-body IR the walk builds and the print consumes
-    private readonly Stack<(int brk, int cont)> _blockLoops = new();   // enclosing dissolved loops (break/continue edges)
-    private readonly Stack<(int After, Dictionary<string, int> Cases)> _blockSwitches = new();   // enclosing dissolved switches
     private List<Instr>? _stateSink;        // when set, WriteLine routes here
-    private int _curState;
 
     // ---- Structural liveness analysis (pass 2a) ----
     // The frame-slot analysis reads roles and control-flow directly from the state
@@ -49,8 +45,6 @@ class CppImplementationGenerator : CppCodeGenerator
     /// constructed generator), every callee is conservatively throwing.</summary>
     public ThrowAnalyzer? ThrowAnalysis { get; init; }
     private readonly Stack<(int brk, int cont)> _loops = new();
-    private ExpressionSyntax? _exprBodyReturn;
-    private readonly StatementSyntax _exprBodyMarker = SyntaxFactory.EmptyStatement();
 
     // Maps each source file's relative path to its generated header path, so a
     // non-primary partial's .cpp can include the header that declares the class.
@@ -929,7 +923,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // ones. The sentinel is a validation harness, not a carrier.
     private string Ref(string slot, bool write)
         => _recording
-            ? $"{RefOpen}{(write ? (_condDepth > 0 ? 'W' : 'w') : (_condDepth > 0 ? 'R' : 'r'))}{slot}{RefClose}"
+            ? $"{RefOpen}{(write ? 'w' : 'r')}{slot}{RefClose}"
             : $"f.{slot}";
 
     // The refs a rendered line carries (parsed from its sentinels).
@@ -942,7 +936,9 @@ class CppImplementationGenerator : CppCodeGenerator
             int end;
             if (line[i] != RefOpen || (end = line.IndexOf(RefClose, i + 1)) < 0) continue;
             char role = line[i + 1];
-            refs.Add(new FrameRef(line[(i + 2)..end], role is 'w' or 'W', role is 'W' or 'R'));
+            // conditional-execution flag is a build-time fact ValidateRefs does
+            // not compare, so the scratch sentinel only carries read/write
+            refs.Add(new FrameRef(line[(i + 2)..end], role is 'w', Cond: false));
             i = end;
         }
         return refs.ToArray();
@@ -1166,7 +1162,6 @@ class CppImplementationGenerator : CppCodeGenerator
     private void ValidateRefs()
     {
         var framed = new HashSet<string>(_frameLocals.Select(Slot));
-        var backSnap = new HashSet<int>(_ir.Backedges);
         var prevTemp = _tempN;
         var prevLabel = _condLabelN;
         _recording = true;
@@ -1202,8 +1197,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _recording = false;
         _tempN = prevTemp;
         _condLabelN = prevLabel;
-        _ir.Backedges.Clear();
-        _ir.Backedges.UnionWith(backSnap);
         ResetLineDirective();
     }
 
@@ -1530,14 +1523,6 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Raw (analysis) slot name -> final colored slot, filled by ComputeFrameSlots.
     private readonly Dictionary<string, string> _slotByRaw = new();
-
-    // The base generator emits an await-free loop/goto into the current state: its
-    // backedge re-executes earlier instructions, so ordered def/use reasoning is
-    // unsound there.
-    protected override void NoteBackedge()
-    {
-        if (_stateSink != null) _ir.Backedges.Add(_curState);
-    }
 
 
     // The rendered transition string (see RenderTerm for the musttail rationale);
