@@ -4032,6 +4032,33 @@ public class TranspilerTests
         Assert.Contains("friend struct __frame_R_Pong;", header);
     }
 
+    [Fact]
+    public void Transpile_DeepForwardChain_ParentRegistersLeaf()
+    {
+        // A bare-Task forward chain deeper than any fixed recursion cap, ending
+        // in a suspend intrinsic: the whole chain suspends WITHOUT a frame (no
+        // link calls _drSuspend), so a framed parent must register its own resume
+        // as the leaf. A depth cap would truncate the walk to a wrong "the child
+        // self-registers" and drop the suspension - a silent hang.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class C
+            {
+                Task F0() => F1();
+                Task F1() => F2();
+                Task F2() => F3();
+                Task F3() => F4();
+                Task F4() => F5();
+                Task F5() => Async.DelayTicks(10);
+                void Work() { }
+                public async Task Parent() { await F0(); Work(); }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
+    }
+
     // ===== [Worker] stackful lowering =====
 
     [Fact]
