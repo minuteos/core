@@ -424,11 +424,11 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("goto __case_2;", cpp);
+        Assert.Contains("goto __case_0_2;", cpp);
         // the target label directly follows its case label, before any brace
-        Assert.Matches(@"case 2:\s*__case_2:;", cpp);
+        Assert.Matches(@"case 2:\s*__case_0_2:;", cpp);
         // the source section's split statement closed its wrap before the goto
-        Assert.Matches(@"\{[\s\S]*?auto&& __t\d+ = F\(a\);[\s\S]*?x = __t\d+;\s*\}\s*(?:#line[^\n]*\n)?\s*goto __case_2;", cpp);
+        Assert.Matches(@"\{[\s\S]*?auto&& __t\d+ = F\(a\);[\s\S]*?x = __t\d+;\s*\}\s*(?:#line[^\n]*\n)?\s*goto __case_0_2;", cpp);
     }
 
     [Fact]
@@ -2457,8 +2457,8 @@ public class TranspilerTests
         Assert.Contains("va_arg(va, uint8_t)", cpp);
         Assert.Contains("va_arg(va, uint8_t*)", cpp);
         // goto case emits a real label at the target
-        Assert.Contains("goto __case_b;", cpp);
-        Assert.Contains("__case_b:;", cpp);
+        Assert.Contains("goto __case_0_b;", cpp);
+        Assert.Contains("__case_0_b:;", cpp);
         // C# long/ulong literal suffixes widen (C++ long can be 32-bit)
         Assert.Contains("1LL", cpp);
         Assert.Contains("1ULL", cpp);
@@ -4640,9 +4640,9 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("switch (f.a)", cpp);
-        Assert.Matches(@"case 1:\s*__case_1:;", cpp);
+        Assert.Matches(@"case 1:\s*__case_0_1:;", cpp);
         Assert.Matches(@"case 2:\s*case 3:", cpp);
-        Assert.Contains("goto __case_1;", cpp);
+        Assert.Contains("goto __case_0_1;", cpp);
         // the section return closes in place; the declaration keeps the fold
         Assert.Contains("return _drComplete(MemPoolGet<__frame_W_M>(), __base, (intptr_t)(f.a));", cpp);
         Assert.Contains("int d = W::F(f.a);", cpp);
@@ -4675,8 +4675,11 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Matches(@"case 0x0A:\s*__case_10:;", cpp);
-        Assert.Contains("goto __case_10;", cpp);
+        // the section label and the goto agree on one name (0x0A == 10), whatever
+        // the switch-id prefix
+        var label = System.Text.RegularExpressions.Regex.Match(cpp, @"case 0x0A:\s*(__case_\w+):;").Groups[1].Value;
+        Assert.NotEqual("", label);
+        Assert.Contains($"goto {label};", cpp);
     }
 
     [Fact]
@@ -4710,9 +4713,39 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // exactly one __case_1 label (the inner switch's), none spuriously on the outer
-        Assert.Equal(1, cpp.Split("__case_1:;").Length - 1);
-        Assert.Contains("goto __case_1;", cpp);
+        // the only goto-target label is the inner switch's `case 1`; the outer's
+        // `case 1` gets none (its scan excludes the inner goto), and no label
+        // repeats - a repeat would be a duplicate-label compile error
+        var labels = System.Text.RegularExpressions.Regex.Matches(cpp, @"(__case_\w+):;")
+            .Select(m => m.Groups[1].Value).ToList();
+        Assert.Single(labels);
+        Assert.Equal(labels.Count, labels.Distinct().Count());
+        Assert.Contains($"goto {labels[0]};", cpp);
+    }
+
+    [Fact]
+    public void Transpile_SiblingSwitchesSharedCaseValue_LabelsDoNotCollide()
+    {
+        // Two separate switches in one body, each with its own `goto case 1`: the
+        // __case_* labels must be unique per switch, or the two dissolved switches
+        // emit the same label in one function (a g++ duplicate-label error).
+        var result = _transpiler.Transpile("""
+            public class W
+            {
+                static void A() { }
+                static void B() { }
+                public static void M(int a, int b)
+                {
+                    switch (a) { case 1: A(); break; case 2: goto case 1; }
+                    switch (b) { case 1: B(); break; case 2: goto case 1; }
+                }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        var labels = System.Text.RegularExpressions.Regex.Matches(cpp, @"(__case_\w+):;")
+            .Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(2, labels.Count);                           // one target label per switch
+        Assert.Equal(labels.Count, labels.Distinct().Count());   // and they do not collide
     }
 
     [Fact]

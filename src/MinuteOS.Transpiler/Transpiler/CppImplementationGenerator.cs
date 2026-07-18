@@ -118,6 +118,8 @@ class CppImplementationGenerator : CppCodeGenerator
         ResetLineDirective();
         _tempN = 0;
         _condLabelN = 0;
+        _switchN = 0;
+        _switchIds.Clear();
         _jumpScope = b.JumpScope;
     }
 
@@ -1388,6 +1390,7 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine($"switch ({ComposeParts(d.Value.ToArray())})");
         WriteLine("{");
         _indent++;
+        _switchIds.Push(_switchN++);   // this switch's label id (nesting rides the stack)
         var jump = _jumpScope;
         _jumpScope = true;
         foreach (var (labels, target) in d.Sections)
@@ -1399,13 +1402,14 @@ class CppImplementationGenerator : CppCodeGenerator
                 // matches the goto's label regardless of either's source spelling
                 WriteLine(label == null ? "default:" : $"case {TranslateExpression(label)}:");
                 if (d.GotoTargets.Contains(label != null ? BodyIrBuilder.CaseKey(label, _model) : BodyIrBuilder.DefaultCaseKey))
-                    WriteLine($"{(label == null ? "__case_default" : CaseGotoLabel(label))}:;");
+                    WriteLine($"{(label == null ? DefaultGotoLabel() : CaseGotoLabel(label))}:;");
             }
             _indent++;
             PrintChain(target, stop: -1);
             _indent--;
         }
         _jumpScope = jump;
+        _switchIds.Pop();
         _indent--;
         WriteLine("}");
         return d.After;

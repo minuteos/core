@@ -96,15 +96,21 @@ class CppCodeGenerator
     internal static string Declare(string type, string name)
         => type.Contains("(*)") ? type.Replace("(*)", $"(*{name})") : $"{type} {name}";
 
-    // A goto-case target label derived from the case value ('d' -> __case_d).
-    protected static string CaseLabelName(string caseValue)
-        => "__case_" + new string(caseValue.Where(char.IsLetterOrDigit).ToArray());
+    // The id of the dissolved switch currently being printed - the top of the
+    // stack; 0 outside any switch (a scratch render of a lone goto-case).
+    private int CurrentSwitchId => _switchIds.Count > 0 ? _switchIds.Peek() : 0;
+    protected readonly Stack<int> _switchIds = new();   // enclosing dissolved switches, print-side
+    protected int _switchN;                             // per-body switch counter, reset per body
 
-    // The __case_* label a goto-case (or a targeted section) names, keyed by the
-    // SEMANTIC constant, not its source spelling - so `case 0x0A:` and
-    // `goto case 10;` resolve to one label instead of __case_0x0A vs __case_10.
+    // The __case_* label a goto-case (or its targeted section) names. The switch
+    // id keeps labels distinct when several dissolved switches in one function
+    // share a case value; the SEMANTIC constant (not source text) makes a
+    // section label and its goto agree though they may spell the value
+    // differently (`case 0x0A:` and `goto case 10;` -> one label, not two).
     protected string CaseGotoLabel(ExpressionSyntax caseValue)
-        => CaseLabelName(_model.GetConstantValue(caseValue).Value?.ToString() ?? "");
+        => $"__case_{CurrentSwitchId}_{Sanitize(_model.GetConstantValue(caseValue).Value?.ToString() ?? "")}";
+    protected string DefaultGotoLabel() => $"__case_{CurrentSwitchId}_default";
+    private static string Sanitize(string s) => new(s.Where(char.IsLetterOrDigit).ToArray());
 
     /// <summary>Resolves a type syntax to its symbol and maps it to C++.
     /// A nullable class type (T?) maps to a pointer (T*).</summary>
@@ -141,7 +147,7 @@ class CppCodeGenerator
 
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoDefaultStatement):
                 NoteBackedge();
-                WriteLine("goto __case_default;");
+                WriteLine($"goto {DefaultGotoLabel()};");
                 break;
 
             case BreakStatementSyntax brk:
