@@ -890,8 +890,13 @@ sealed class BodyIrBuilder
         }
         int after = NewBlock();
 
+        // Only goto-cases whose NEAREST enclosing switch is this one target its
+        // sections; DescendantNodes would also pick up a nested switch's
+        // goto-cases and mark this switch's like-valued section (a spurious,
+        // colliding __case_* label once both dissolve into one function).
         var gotoTargets = sw.DescendantNodes().OfType<GotoStatementSyntax>()
-            .Where(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
+            .Where(g => (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
+                && g.FirstAncestorOrSelf<SwitchStatementSyntax>() == sw)
             .Select(g => g.Expression != null ? CaseKey(g.Expression, _model) : DefaultCaseKey)
             .ToHashSet();
 

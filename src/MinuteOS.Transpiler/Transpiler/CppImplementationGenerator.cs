@@ -1401,12 +1401,12 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             foreach (var label in labels)
             {
-                // the label's C++ spelling (and its __case_* goto name) is a
-                // print decision; matching keyed on the semantic constant
-                var text = label != null ? TranslateExpression(label) : null;
-                WriteLine(text == null ? "default:" : $"case {text}:");
+                // the case's C++ value renders normally, but the __case_* goto
+                // label is keyed by the semantic constant (CaseGotoLabel) so it
+                // matches the goto's label regardless of either's source spelling
+                WriteLine(label == null ? "default:" : $"case {TranslateExpression(label)}:");
                 if (d.GotoTargets.Contains(label != null ? BodyIrBuilder.CaseKey(label, _model) : BodyIrBuilder.DefaultCaseKey))
-                    WriteLine($"{(text == null ? "__case_default" : CaseLabelName(text))}:;");
+                    WriteLine($"{(label == null ? "__case_default" : CaseGotoLabel(label))}:;");
             }
             _indent++;
             PrintChain(target, stop: -1);
