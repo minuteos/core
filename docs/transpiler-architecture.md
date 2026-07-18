@@ -65,50 +65,46 @@ intrinsics without the caller supplying them; those trees are never emitted.
 `CppBackend` selects compiler-specific syntax (the `gnu`/`clang` `musttail`
 attribute, placement attributes).
 
-## Compiler phases — and where they blur
+## Compiler phases
 
-Read against a textbook front-end / middle-end / back-end split, the phases
-line up only partway, and it is worth naming the seam rather than drawing over
-it:
-
-- **Front end** — Roslyn: parse + a fully-resolved semantic model. Clean.
+- **Front end** — Roslyn: parse + a fully-resolved semantic model.
+  `AsyncClassifier` reads the front-end async facts: is a method async at all,
+  and what ABI class an awaited callee presents (suspend intrinsic /
+  async_once / transpiled).
 - **Whole-program middle end** — `ThrowAnalyzer` (the can-throw closure) and the
   `[Init]`/`[Handler]` collection run once over the whole compilation, before
-  any file is emitted. Clean.
-- **Per-body middle end + back end — fused.** The per-body IR (build walk → CFG
-  → framing/liveness/slot-coloring) is **built inside**
-  `CppImplementationGenerator`, interleaved with emission, per method, during
-  the `.cpp` walk. There is no point where a finished IR is handed to a separate
-  printer.
+  any file is emitted.
+- **Per-body middle end** — every body lowers through the same walk into the
+  per-body IR, a real object (`BodyIr`): the instruction stream over the
+  sub-state CFG with its structural annotations. The analyses read only that:
+  CFG derivation (`BodyIr.DeriveCfg`), the continuation structure and
+  realization evidence (`BodyIr.DeriveRealization`), the framing decision
+  (`BodyIr.ComputeFrameLocals`), and liveness/interference (`TacLiveness` —
+  the live-in of a resume state is exactly what survives that suspension).
+  The middle end makes exactly **one** async decision: whether a body's awaits
+  are flow breaks (state cuts) or inline yields — the latter only for a
+  `[Worker]`, an authoring choice read off the marker. The memory.md Tier-0
+  analyses (ownership / escape / read-before-write) belong at this seam,
+  reading the same substrate.
+- **Back end** — C++ realization and print, in `CppImplementationGenerator`:
+  the realization — NoSuspend / TailSuspend / Forward / Framed — is derived
+  from the built IR's continuation structure, and decides only how things
+  render: which terminator text closes a body, whether a frame struct and
+  state functions exist at all, and the frame *layout* (slot coloring over the
+  middle end's interference — same-typed non-overlapping values share a
+  field). `AsyncRealization.Classify` is the **syntactic oracle** for the
+  cross-body questions that cannot wait for a callee's IR (the header's frame
+  friendship, `SuspendsFrameless` at await sites); the emitter asserts the
+  derived realization agrees with it — the realization is the ABI, so a
+  disagreement fails loud.
 
-One consequence the boxed diagrams make look cleaner than it is:
-
-- **`CppImplementationGenerator` is not a pure back end** — it is the per-body
-  middle end and the back end in one pass: the build walk, the framing
-  decision and the print still run inside one class (the liveness/interference
-  half of the frame-slot analysis is out — `TacLiveness` — but the walk that
-  feeds it is not).
-
-This is path-dependence, recorded rather than hidden (`tac-ir.md`): the IR was
-born inside the async lowering — the one path that structurally needed a CFG to
-state-split — so it lives *inside* the emitter instead of above it.
-
-The async *shape* is no longer part of that seam: since the realization
-inversion, every non-worker async body takes the **same walk** (awaits are flow
-breaks; a bare-Task method's returns are typed forward closes), and the C++
-**realization** — NoSuspend / TailSuspend / Forward / Framed — is derived from
-the built IR's continuation structure (`DeriveRealization`). The middle end
-makes exactly one async decision: whether awaits are flow breaks (state cuts)
-or inline yields — the latter only for a `[Worker]`, an authoring choice read
-off the marker. `AsyncRealization.Classify` survives as the **syntactic
-oracle** for the cross-body questions that cannot wait for a callee's IR (the
-header's frame friendship, `SuspendsFrameless` at await sites); the emitter
-asserts the derived realization agrees with it — the realization is the ABI,
-so a disagreement fails loud.
-
-**The remaining target**: extract the per-body IR build + analyses as a real
-middle-end phase (framing/liveness, later ownership/escape), and leave the C++
-generator a back end that consumes the analyzed IR.
+One residue, recorded rather than hidden: the walk that lowers syntax into
+`BodyIr` is hosted inside `CppImplementationGenerator`, because it shares the
+expression-render substrate with the print pass (deferred parts embed C++ type
+spellings, and the build/print passes must produce identical temp names — the
+`CHECK_REFS` harness scratch-renders instructions through the same machinery).
+The walk makes no realization decisions; its home is a mechanical residue, not
+a layering one.
 
 ## Member dispatch (the impl generator)
 
@@ -178,8 +174,8 @@ flowchart TD
     build --> framedQ{"Framed?"}
 
     subgraph ANALYZE["Framed-only analyses"]
-        cfg["DeriveCfg<br/>(edges from terminators)"]
-        frame["Framing decision<br/>(local crosses ≥2 groups → frame slot)"]
+        cfg["BodyIr.DeriveCfg<br/>(edges from terminators)"]
+        frame["Framing decision<br/>(BodyIr.ComputeFrameLocals:<br/>local crosses ≥2 groups → frame slot)"]
         live["Liveness + interference<br/>(TacLiveness — middle end)"]
         color["Slot coloring / frame layout<br/>(ComputeFrameSlots — back end)"]
         cfg --> frame --> live --> color
@@ -232,7 +228,8 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 | `AsyncRealization.cs` | back-end syntactic oracle: predicts the realization (Framed / NoSuspend / TailSuspend / Forward) for cross-body ABI questions; the emitter derives the same from the IR and asserts agreement |
 | `ThrowAnalyzer.cs` | whole-program can-throw closure (elides await-site exception checks) |
 | `CppCodeGenerator.cs` | shared base: expression translation + `SplitExpr`, deferred-atom statement emission |
-| `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, all body lowerings, the per-body IR build + print |
+| `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, the syntax→IR walk (hosted here — see "Compiler phases"), realization + print |
+| `BodyIr.cs` | the per-body IR object (states, groups, fold shapes, CFG) and its analyses: DeriveCfg, DeriveRealization, ComputeFrameLocals |
 | `CppHeaderGenerator.cs` | the `.h` side: declarations, inline bodies, includes |
 | `TacIr.cs` | the typed TAC instructions and `DrTerm` terminators, and the fold-to-C++ printer helpers |
 | `TacLiveness.cs` | middle-end liveness + interference over the state CFG (the live-in of a resume state is the continuation's live-across set); slot coloring stays in the back end |
