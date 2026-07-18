@@ -426,14 +426,14 @@ class CppImplementationGenerator : CppCodeGenerator
         // [ExternC]: a free extern "C" function, the C# identifier as the symbol.
         if (MemberMarkers.IsExternC(method, _model))
         {
-            BeginBody(method.Body);
+            if (method.Body != null) { RestoreBuilt(method); _syncBody = true; }
             ResetLineDirective();
             EmitLineDirective(method);
             WriteLine($"__minute_externc {MapType(method.ReturnType)} {method.Identifier.Text}({GenerateParameterList(method.ParameterList)})");
             WriteLine("{");
             _indent++;
             _inFreeFunction = true;
-            if (method.Body != null) GenerateBlock(method.Body);
+            if (method.Body != null) PrintBuiltBody();
             _inFreeFunction = false;
             _indent--;
             WriteLine("}");

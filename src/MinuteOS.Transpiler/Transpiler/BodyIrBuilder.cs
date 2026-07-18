@@ -76,9 +76,11 @@ sealed class BodyIrBuilder
     {
         if (AsyncClassifier.IsAsync(method, _model))
             return MemberMarkers.IsWorker(method, _model) ? BuildWorker(method) : BuildAsync(method);
-        // [ExternC] bodies emit through the base generator (recorded debt).
-        if (MemberMarkers.IsExternC(method, _model)) return null;
         if (method.Body == null) return null;
+        // an [ExternC] body is an ordinary sync body (the header gate already
+        // rejected async/generic/[Inline] combinations)
+        if (MemberMarkers.IsExternC(method, _model))
+            return BuildSync(method, method.Body, packed: false);
         // the packed-return facts are a walk input (the packed return closes);
         // unsupported widths fail loud here, before anything emits
         int? packedWords = method.ReturnType is NullableTypeSyntax ? null

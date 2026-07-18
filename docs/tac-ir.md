@@ -239,11 +239,11 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   OUT OF LINE - framed async, frameless async, worker, and every synchronous
   body - now builds one per-body IR. `GenerateBlock` survives only as the
   renderer the IR path itself calls for a deferred atom (`unsafe`/`try`/a
-  nested block) - with recorded exceptions: an `[ExternC]` definition (a
-  C-ABI primitive) and the header-emitted full bodies
+  nested block) - with one recorded exception: header-emitted full bodies
   (`[Inline]`/`[Constexpr]`/generic templates) still emit through it whole -
-  coverage debts, not design (a single-`return` header-inlined body has no
-  flow to model and lives in the shared expression layer). The inversion is
+  a coverage debt, not design (a single-`return` header-inlined body has no
+  flow to model and lives in the shared expression layer; `[ExternC]` bodies
+  print from the IR like every sync body since the one-path convergence). The inversion is
   complete; the IR persists, and its payloads carry no target text (typed
   parts spelled at print - docs/transpiler-architecture.md "The payload
   rule"). Ownership/escape/read-before-write (memory.md Tier 0) land on that.
