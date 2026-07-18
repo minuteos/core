@@ -404,21 +404,6 @@ class CppCodeGenerator
                 GenerateThrow(throwStmt);
                 break;
 
-            // C# requires pointer work in async methods to sit in unsafe blocks
-            // (await cannot); C++ is all unsafe, so it is a plain scope.
-            case UnsafeStatementSyntax unsafeStmt:
-                WriteLine("{");
-                _indent++;
-                GenerateBlock(unsafeStmt.Block);
-                _indent--;
-                WriteLine("}");
-                break;
-
-            case TryStatementSyntax tryStmt:
-                WriteComment("try-catch not directly supported in minuteOS");
-                GenerateEmbeddedStatement(tryStmt.Block);
-                break;
-
             case UsingStatementSyntax usingStmt:
                 throw new TranspileException(
                     $"`using` is not supported at {usingStmt.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");

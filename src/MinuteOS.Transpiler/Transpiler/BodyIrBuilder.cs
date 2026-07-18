@@ -465,6 +465,23 @@ sealed class BodyIrBuilder
             return;
         }
 
+        // C# demands the unsafe wrapper only because await cannot share an
+        // unsafe context (docs/dialect.md "Async + pointers"); C++ is all
+        // unsafe, so it dissolves into the plain block it wraps. C# forbids
+        // await inside it, so it always lands on the await-free block path.
+        if (stmt is UnsafeStatementSyntax u)
+        {
+            EmitStatement(u.Block);
+            return;
+        }
+
+        // No dialect surface exists for catch/finally - kernel exceptions are
+        // async results; rendering just the try block would silently drop the
+        // handlers.
+        if (stmt is TryStatementSyntax)
+            throw new TranspileException(
+                $"try/catch is not supported at {stmt.GetLocation().GetLineSpan()} - kernel exceptions are async results");
+
         // Await-free statements are emitted as ordinary C++ within the current
         // state. A worker runs linearly on its own stack, so its awaits are
         // inline expressions (TranslateAwait), never state cuts - the whole
