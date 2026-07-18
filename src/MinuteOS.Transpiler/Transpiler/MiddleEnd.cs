@@ -111,8 +111,18 @@ sealed class MiddleEnd
     /// register the leaf, exactly as for an async_once. A Framed child
     /// allocates its own frame and self-registers. Follows forward chains,
     /// reading each link's forwards off its built IR's DrForward closes.</summary>
+    private readonly Dictionary<IMethodSymbol, bool> _framelessMemo = new(SymbolEqualityComparer.Default);
+
+    // Memoized: a callee awaited at many sites is analyzed once, not once per
+    // site. The forward-chain descent shares one chain set (the cycle break);
+    // only this top-level answer - a property of the callee's forward graph -
+    // is cached, so an in-progress cycle-break false is never memoized.
     public bool SuspendsFrameless(IMethodSymbol? m)
-        => SuspendsFrameless(m, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+    {
+        if (m == null) return false;
+        if (_framelessMemo.TryGetValue(m, out var hit)) return hit;
+        return _framelessMemo[m] = SuspendsFrameless(m, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+    }
 
     private bool SuspendsFrameless(IMethodSymbol? m, HashSet<IMethodSymbol> chain)
     {
