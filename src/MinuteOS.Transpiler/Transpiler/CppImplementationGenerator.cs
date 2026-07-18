@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using static MinuteOS.Transpiler.TacParts;
 
 namespace MinuteOS.Transpiler;
 
@@ -84,94 +85,60 @@ class CppImplementationGenerator : CppCodeGenerator
         return _members;
     }
 
-    // ===== The per-body middle-end pass =====
-    // Driver-sequenced BEFORE any emission (docs/transpiler-architecture.md
-    // "Compiler phases"): every out-of-line body of this file lowers into its
-    // analyzed BodyIr here, stashed per member; the emission pass consumes the
-    // stashes. DUMP_IR=1 dumps each analyzed IR as it completes - the dump
-    // (TacDump) reads only the IR and source text, nothing C++.
+    // ===== The middle-end seam =====
+    // The driver runs the middle end (BodyIrBuilder) over the bodies this
+    // back end will emit out of line - the emit-policy answer, as syntax
+    // nodes only - and hands the analyzed results back before emission.
 
-    private sealed record BuiltBody(BodyIr Ir, AsyncShape? Shape, HashSet<ISymbol> FrameLocals,
-        Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls,
-        ((string file, int line) Directive, int TempN, int CondLabelN) BuildEnd);
-    private readonly Dictionary<SyntaxNode, BuiltBody> _built = new();
-
-    public void BuildBodies(CompilationUnitSyntax root)
+    /// <summary>The emit-policy answer the driver feeds the middle end: the
+    /// member nodes whose bodies this file emits out of line.</summary>
+    public IEnumerable<SyntaxNode> OutOfLineBodies(CompilationUnitSyntax root)
     {
         var m = Collect(root);
         foreach (var (_, _, ctor) in m.Ctors)
-            if (ctor.Body != null) BuildSyncMember(ctor, ctor.Body);
-        foreach (var (_, className, method) in m.Methods)
-            BuildMethodBody(className, method);
+            if (ctor.Body != null) yield return ctor;
+        foreach (var (_, _, method) in m.Methods)
+            yield return method;
         foreach (var (_, op) in m.Operators)
-            if (op.Body != null) { _inFreeFunction = true; BuildSyncMember(op, op.Body); _inFreeFunction = false; }
+            if (op.Body != null) yield return op;
         foreach (var (_, _, prop) in m.Properties)
             if (prop.AccessorList != null)
                 foreach (var accessor in prop.AccessorList.Accessors)
-                    if (accessor.Body != null) BuildSyncMember(accessor, accessor.Body);
+                    if (accessor.Body != null) yield return accessor;
     }
 
-    private void BuildMethodBody(string className, MethodDeclarationSyntax method)
-    {
-        if (AsyncClassifier.IsAsync(method, _model))
-        {
-            if (MemberMarkers.IsWorker(method, _model)) BuildWorkerBody(className, method);
-            else BuildAsyncBody(method);
-            return;
-        }
-        // [ExternC] bodies emit through the base generator (recorded debt).
-        if (MemberMarkers.IsExternC(method, _model)) return;
-        if (MemberMarkers.OperatorToken(method, _model) is not null)
-        {
-            if (method.Body != null) { _inFreeFunction = true; BuildSyncMember(method, method.Body); _inFreeFunction = false; }
-            return;
-        }
-        // the packed-return context is a walk input (the packed return closes)
-        PackedContext(method);
-        if (method.Body != null) BuildSyncMember(method, method.Body);
-        ResetMemberContext();
-    }
+    /// <summary>The analyzed bodies, keyed by member node - built by the
+    /// driver's middle-end pass before any emission.</summary>
+    public IReadOnlyDictionary<SyntaxNode, BuiltBody>? Bodies { get; set; }
 
-    private void BuildSyncMember(SyntaxNode key, BlockSyntax body)
-    {
-        _syncBody = true;
-        BuildBodyIr(body, null);
-        _syncBody = false;
-        StashBuilt(key);
-    }
+    private BuiltBody? _printing;
 
-    private void StashBuilt(SyntaxNode key, AsyncShape? shape = null)
-    {
-        _built[key] = new BuiltBody(_ir, shape, _frameLocals,
-            new Dictionary<ISymbol, string>(_frameSlot, SymbolEqualityComparer.Default),
-            _exprTempDecls.ToList(), _buildEnd);
-        if (Environment.GetEnvironmentVariable("DUMP_IR") != null)
-            TacDump.Dump(_model.GetDeclaredSymbol(key)?.ToDisplayString() ?? key.ToString(),
-                _ir, shape, _frameLocals, Console.Error);
-    }
-
-    // Re-establishes a stashed body as the ambient IR for the emission pass,
-    // resuming the render state (temp/label numbering, #line dedup) exactly
-    // where this member's build left it - other members' builds and prints
-    // ran in between, and their state must not leak in.
+    // Re-establishes a built body as the ambient IR for emission, resuming
+    // the render state at the body's start (the build renders nothing, so
+    // "where the build left it" is the reset state plus the body's
+    // jump-scope fact).
     private BuiltBody RestoreBuilt(SyntaxNode key)
     {
-        var b = _built[key];
+        var b = Bodies![key];
+        _printing = b;
         _ir = b.Ir;
         _frameLocals = b.FrameLocals;
         _frameSlot = new Dictionary<ISymbol, string>(b.RawSlots, SymbolEqualityComparer.Default);
         _exprTempDecls.Clear();
         _exprTempDecls.AddRange(b.TempDecls);
-        _buildEnd = b.BuildEnd;
-        (DirectiveState, _tempN, _condLabelN) = b.BuildEnd;
+        ResetPrintState(b);
         return b;
     }
 
-    private void ResetMemberContext()
+    // The print pass re-resets here after the member's signature rendered in
+    // between - emission between build and print must not perturb the body.
+    private void ResetPrintState(BuiltBody b)
     {
-        _inAsync = false; _syncBody = false; _framelessAsync = false; _forwardAsync = false;
-        _workerType = null; _asyncSelf = null; _inFreeFunction = false; _frameType = null;
-        _packedReturnType = null; _packedReturnSymbol = null; _packedReturnWords = 0;
+        ResetLineDirective();
+        _tempN = 0;
+        _condLabelN = 0;
+        _noSplit = false;
+        _jumpScope = b.JumpScope;
     }
 
     public string Generate(CompilationUnitSyntax root, string baseName, string? headerPath = null)
@@ -529,31 +496,10 @@ class CppImplementationGenerator : CppCodeGenerator
         return packedWords;
     }
 
-    // The middle-end phase for a non-framed body, run BEFORE any C++ for the
-    // member is emitted (the phase order docs/transpiler-architecture.md
-    // pins). The ambient flags (_syncBody / _workerType) select how the
-    // terminators will render; the build itself is framing-free and the same
-    // for every non-framed body. The render-state snapshot lets the print
-    // pass resume exactly where the build left off (temp/label numbering and
-    // #line dedup behave as if the passes ran adjacently), so the member
-    // emission between them cannot perturb the body text.
-    private ((string, int) Directive, int TempN, int CondLabelN) _buildEnd;
-
-    private void BuildBodyIr(BlockSyntax? body, ExpressionSyntax? exprBody)
-    {
-        _tempSlot.Clear();
-        _recording = true;
-        BuildStates(body, exprBody);
-        _recording = false;
-        _stateSink = null;
-        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        _buildEnd = (DirectiveState, _tempN, _condLabelN);
-    }
-
-    // The back-end print of a body built by BuildBodyIr, in emission position.
+    // The back-end print of a restored body, in emission position.
     private void PrintBuiltBody()
     {
-        (DirectiveState, _tempN, _condLabelN) = _buildEnd;
+        ResetPrintState(_printing!);
         PrintChain(0, stop: -1);
         _syncBody = false;
     }
@@ -570,50 +516,6 @@ class CppImplementationGenerator : CppCodeGenerator
     //
     // Two pieces per method: the public entry (allocates and seeds the frame,
     // runs state 0) and one static state function per suspension region.
-    // The middle-end build half of a non-worker async body: the ONE walk - no
-    // realization committed; awaits are flow breaks (state cuts) - then the
-    // IR analyses. The walk runs in the free-function render context (state
-    // bodies may end up static frame functions - implicit this through the
-    // captured __self, class-qualified statics); a frameless realization
-    // resets that context before printing.
-    private void BuildAsyncBody(MethodDeclarationSyntax method)
-    {
-        _inAsync = true;
-        // A bare Task-returning method contains no awaits (C# ties await to the
-        // async modifier); its `return <task>` statements lower as forward
-        // closes - and fail loud on a native child, which no forward can reach
-        // (v2 has no native async ABI).
-        _forwardAsync = !HasModifier(method, SyntaxKind.AsyncKeyword);
-        _asyncSelf = HasModifier(method, SyntaxKind.StaticKeyword) ? null : "__self";
-        _inFreeFunction = true;
-
-        // Lower the statements into state-body instructions - deferred syntax
-        // plus parts lines keyed on unique raw slot names (PopulateRawSlots
-        // keeps two same-named locals in disjoint scopes distinct) - recording
-        // the CFG structurally (successor edges, backedges) and, per local, the
-        // states that reference it (_ir.LocalStates) as it runs.
-        PopulateRawSlots(method);
-        _tempSlot.Clear();
-        _recording = true;
-        BuildStates(method.Body, method.ExpressionBody?.Expression);
-        _recording = false;
-        _stateSink = null;
-        _ir.DeriveCfg();
-
-        // The realization falls out of the built IR's continuation structure;
-        // the framing decision follows it (a frameless body frames nothing).
-        var shape = _ir.DeriveRealization(_forwardAsync);
-        if (shape == AsyncShape.Framed)
-        {
-            _frameLocals = _ir.ComputeFrameLocals();
-            // the cross-layer ref-validation harness runs at the phase
-            // boundary, while the walk context is still ambient
-            if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
-        }
-        StashBuilt(method, shape);
-        ResetMemberContext();
-    }
-
     private void GenerateAsyncMethodImpl(string className, MethodDeclarationSyntax method)
     {
         // [Worker]: the stackful lowering. The one async decision made up front,
@@ -651,6 +553,10 @@ class CppImplementationGenerator : CppCodeGenerator
             _frameType = null;
             return;
         }
+
+        // the cross-layer ref-validation harness: scratch-renders the IR's
+        // instructions and compares against the refs the walk recorded
+        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
 
         // Analyze: liveness over the recorded refs (filtered to the framed set), then
         // slot coloring - framed variables of the same type whose live ranges never
@@ -787,18 +693,6 @@ class CppImplementationGenerator : CppCodeGenerator
     // on another stack), and parks the task for one pass.
     private string? _workerType;   // non-null while emitting a worker body
 
-    // The middle-end build half of a worker: the linear body builds its IR
-    // (awaits inline, one group, no framing).
-    private void BuildWorkerBody(string className, MethodDeclarationSyntax method)
-    {
-        _workerType = $"__wk_{className.Replace("::", "_")}_{method.Identifier.Text}";
-        _inFreeFunction = true;
-        _asyncSelf = HasModifier(method, SyntaxKind.StaticKeyword) ? null : "__self";
-        BuildBodyIr(method.Body, method.ExpressionBody?.Expression);
-        StashBuilt(method);
-        ResetMemberContext();
-    }
-
     private void GenerateWorkerImpl(string className, MethodDeclarationSyntax method)
     {
         var name = method.Identifier.Text;
@@ -871,12 +765,12 @@ class CppImplementationGenerator : CppCodeGenerator
             throw new TranspileException(
                 $"unsupported await operand at {awaitExpr.GetLocation().GetLineSpan()} - a worker awaits calls");
 
-        if (TryGetSuspendIntrinsic(inv, out var kind))
-            return $"_wkYield(_ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result}))";
+        if (AsyncClassifier.TryGetSuspendIntrinsic(inv, _model, _options, out var kind))
+            return $"_wkYield(_ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{AsyncClassifier.SuspendLowering(kind).Result}))";
 
         var sym = _model.GetSymbolInfo(inv).Symbol as IMethodSymbol;
         bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
-        if (!asyncOnce && !IsTranspiledCallee(inv))
+        if (!asyncOnce && !AsyncClassifier.IsTranspiledCallee(inv, _model))
             throw new TranspileException(
                 $"awaiting a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
                 + "v2 has no native async ABI; awaitables must be transpiled source, a suspend intrinsic, or an [AsyncOnce] wait");
@@ -902,57 +796,17 @@ class CppImplementationGenerator : CppCodeGenerator
     // forward, as deferred parts rendered post-analysis: a transpiled child is
     // called with our caller frame passed through, a suspend intrinsic returns
     // its wait, and a completed-task factory returns Complete.
-    // The ABI class of a bare-Task forward: a MIDDLE-END fact - the walk
-    // validates it when it closes the state (a native child or an unsupported
-    // return is a hole in the program, failed loud at the source; must agree
-    // with the oracle's AllForwardsFrameless). The spelling of each class is
-    // the back end's (ForwardReturnParts).
-    private enum ForwardKind { Intrinsic, FromResult, AsyncOnce, Transpiled, CompletedTask }
-
-    private (ForwardKind Kind, InvocationExpressionSyntax? Inv) ClassifyForward(ExpressionSyntax expr)
-    {
-        if (expr is InvocationExpressionSyntax inv && _model.GetSymbolInfo(inv).Symbol is IMethodSymbol m)
-        {
-            if (AsyncClassifier.IsSuspendIntrinsic(inv, _model, _options))
-                return (ForwardKind.Intrinsic, inv);
-            if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
-                return (ForwardKind.FromResult, inv);
-            // An async_once intrinsic is a frameless call - nothing to link.
-            if (AsyncClassifier.IsAsyncOnce(m))
-                return (ForwardKind.AsyncOnce, inv);
-            // A native async child - a metadata method or a [CppName] stub - has
-            // no transpiled linkage to pass through: v2 has no native async ABI.
-            if (m.ReturnType.Name is "Task" or "ValueTask"
-                && (m.DeclaringSyntaxReferences.Length == 0
-                    || MemberMarkers.CppName(m) != null || MemberMarkers.CppName(m.ContainingType) != null))
-                throw new TranspileException(
-                    $"forwarding to a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
-                    + "v2 has no native async ABI; a bare Task-returning method must forward to transpiled source, "
-                    + "a suspend intrinsic, or an [AsyncOnce] wait");
-            // A transpiled async child: our call linkage passes straight through,
-            // so the child completes directly into the original caller.
-            if (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask"))
-                return (ForwardKind.Transpiled, inv);
-        }
-        if (_model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
-            return (ForwardKind.CompletedTask, null);
-
-        throw new TranspileException(
-            $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
-            + "method must forward to an async method, a suspend intrinsic, or Task.FromResult/CompletedTask");
-    }
-
     // The forward realization's spelling (see ClassifyForward for the classes).
     private List<object> ForwardReturnParts(ExpressionSyntax expr)
     {
-        var (fwd, inv) = ClassifyForward(expr);
+        var (fwd, inv) = AsyncClassifier.ClassifyForward(expr, _model, _options);
         switch (fwd)
         {
             case ForwardKind.Intrinsic:
             {
                 var kind = AsyncClassifier.SuspendKind(inv!, _model, _options);
                 return P("return _ASYNC_RES(", IntrinsicArgParts(inv!, kind),
-                    $", AsyncResult::{SuspendLowering(kind).Result});");
+                    $", AsyncResult::{AsyncClassifier.SuspendLowering(kind).Result});");
             }
             case ForwardKind.FromResult:
                 return P("return _ASYNC_RES((intptr_t)(",
@@ -970,30 +824,6 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private string ForwardReturn(ExpressionSyntax expr) => ComposeParts(ForwardReturnParts(expr).ToArray());
 
-    // Assigns each framed variable to a frame slot, sharing a slot between same-typed
-    // variables whose live ranges never overlap (interference-graph coloring over the
-    // state CFG). Fills _frameSlot and returns the frame field declarations.
-    // Gives each framed variable a unique raw slot name (its C# name, suffixed on a
-    // collision) into _frameSlot before the analysis pass. Two locals of the same name
-    // in disjoint scopes are distinct symbols but share a name, so keying the liveness
-    // on the bare name would conflate them (and crash the vars->symbol map); the raw
-    // name disambiguates them. Same declaration order as ComputeFrameSlots.
-    private void PopulateRawSlots(MethodDeclarationSyntax method)
-    {
-        _frameSlot = new(SymbolEqualityComparer.Default);
-        var used = new HashSet<string>();
-        void Assign(ISymbol sym)
-        {
-            var name = sym.Name;
-            for (int i = 2; !used.Add(name); i++) name = $"{sym.Name}_{i}";
-            _frameSlot[sym] = name;
-        }
-        foreach (var p in method.ParameterList.Parameters)
-            if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps) Assign(ps);
-        if (method.Body != null)
-            foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
-                if (_model.GetDeclaredSymbol(d) is ILocalSymbol l) Assign(l);
-    }
 
     private List<string> ComputeFrameSlots(MethodDeclarationSyntax method)
     {
@@ -1076,202 +906,19 @@ class CppImplementationGenerator : CppCodeGenerator
     // record which states each local is referenced in, then again to emit. Both
     // passes allocate states in the same order, so state numbers match.
 
-    private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody)
-    {
-        _ir = new BodyIr();
-        _blockLoops.Clear();
-        _blockSwitches.Clear();
-        BeginBody(body);   // per pass, so 2a and 2b emit identical temp names
-        _condDepth = 0;
-        _loops.Clear();
-        _exprTempDecls.Clear();
-        _exprTempN = 0;
-        SwitchTo(NewState());   // state 0
 
-        // Used parameters are snapshotted into the frame by the entry, not here, so
-        // the body needs no parameter handling - references to framed parameters go
-        // through the frame like any other framed symbol.
 
-        if (body != null)
-            EmitStmts(body.Statements);
-        else if (_workerType != null && exprBody != null)
-        {
-            // a worker's expression body packs the value like a worker return
-            // (its await stays inline); built from the in-tree expression - a
-            // synthesized ReturnStatement would reparent it out of the tree
-            RecordRefs(exprBody, _curState);
-            CloseTerm(new DrComplete(P(new ResultCastPart(P(new ExprPart(exprBody, PartMode.Plain))))));
-        }
-        else if (exprBody != null)
-            EmitStatement(SyntaxFactoryReturn(exprBody));
 
-        // A sync body falls off its end like the base emitter (no trailing
-        // return); every async lowering must complete.
-        if (!_closed && !_syncBody)
-            CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
-    }
 
-    // Expression-bodied async: handle its single expression as a return.
-    private StatementSyntax SyntaxFactoryReturn(ExpressionSyntax expr)
-    {
-        // The expression stays in the original tree; we only need to route it
-        // through the await/return handling, which reads the expression directly.
-        _exprBodyReturn = expr;
-        return _exprBodyMarker;
-    }
-
-    private int NewState()
-    {
-        _ir.States.Add(new List<Instr>());
-        _ir.Group.Add(_ir.States.Count - 1);
-        return _ir.States.Count - 1;
-    }
-
-    // A sub-state block (docs/tac-ir.md M3): a state in the CFG - the analyses
-    // see it as any other node - but printed inline in its group root's state
-    // function, so it costs no transition. Group membership is transitive: a
-    // block opened while lowering inside a block joins the same function.
-    private int NewBlock()
-    {
-        int s = NewState();
-        _ir.Group[s] = _ir.Group[_curState];
-        return s;
-    }
-
-    private void SwitchTo(int state)
-    {
-        _curState = state;
-        _stateSink = _ir.States[state];
-        _closed = false;
-        ResetLineDirective();
-    }
 
     // Appends an emitted line as an instruction, parsing the refs it carries out of
     // its own text. The text keeps its ref sentinels - the analysis colors the slots,
     // then emission expands each sentinel to its final slot (ExpandRefs).
     private void SinkAdd(string line) => _stateSink!.Add(new Instr(line, ScanRefs(line)));
 
-    // The build-time identity of a case label / goto-case target: the label's
-    // semantic constant, never its rendered C++ - matching is a middle-end
-    // fact, the spelling a print one. C# requires non-pattern case labels to
-    // be constants, so an unresolved constant is a compiler-bug guard.
-    private const string DefaultCaseKey = "default";
-    private string CaseKey(ExpressionSyntax e)
-    {
-        var c = _model.GetConstantValue(e);
-        if (!c.HasValue)
-            throw new TranspileException($"could not resolve the case constant at {e.GetLocation().GetLineSpan()}");
-        return $"{c.Value?.GetType().FullName}:{c.Value}";
-    }
 
-    // Defers an await-free statement as an instruction the backend renders after
-    // analysis. Its analysis-relevant facts are captured now, from the syntax: the
-    // framed refs (WalkRefs), the transition edges of break/continue statements that
-    // bind to a lowered loop, and the backedge flag when it contains an intra-state
-    // loop or jump (mirroring the base generator's NoteBackedge sites).
-    private void DeferStatement(StatementSyntax stmt)
-    {
-        var edges = new HashSet<int>();
-        foreach (var j in stmt.DescendantNodesAndSelf().OfType<StatementSyntax>())
-        {
-            if (_loops.Count == 0) break;
-            if (j is BreakStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().brk);
-            else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().cont);
-        }
-        // Inside a dissolved (block) loop, a contained break/continue renders
-        // plain but transfers control across blocks - over-approximated edges
-        // (an internal break adds a spurious one; conservative, never unsound).
-        if (_blockLoops.Count > 0)
-        {
-            if (stmt.DescendantNodesAndSelf().OfType<BreakStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().brk);
-            if (stmt.DescendantNodesAndSelf().OfType<ContinueStatementSyntax>().Any()) edges.Add(_blockLoops.Peek().cont);
-        }
-        // Inside a dissolved switch, a rendered break exits to its after block
-        // and a goto-case enters the matching section - over-approximate like
-        // the loop edges (a break bound to a nested construct adds a spurious
-        // outer edge; conservative).
-        if (_blockSwitches.Count > 0)
-        {
-            var (after, cases) = _blockSwitches.Peek();
-            if (stmt.DescendantNodesAndSelf().OfType<BreakStatementSyntax>().Any()) edges.Add(after);
-            foreach (var g in stmt.DescendantNodesAndSelf().OfType<GotoStatementSyntax>())
-                if (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
-                {
-                    var key = g.Expression != null ? CaseKey(g.Expression) : DefaultCaseKey;
-                    if (cases.TryGetValue(key, out var target)) edges.Add(target);
-                }
-        }
-        // A goto rendered inside this statement can target an OUTER label - one
-        // lowered (or about to be) to a label block; the edge rides here. A
-        // label declared within the statement itself is internal text.
-        foreach (var g in stmt.DescendantNodesAndSelf().OfType<GotoStatementSyntax>())
-            if (g.IsKind(SyntaxKind.GotoStatement)
-                && _model.GetSymbolInfo(g.Expression!).Symbol is ILabelSymbol ls
-                && !(ls.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl
-                     && decl.Span.Start >= stmt.Span.Start && decl.Span.End <= stmt.Span.End))
-                edges.Add(LabelBlock(ls, g));
-        if (stmt.DescendantNodesAndSelf().Any(n => n is WhileStatementSyntax or DoStatementSyntax
-                or ForStatementSyntax or ForEachStatementSyntax or GotoStatementSyntax or LabeledStatementSyntax))
-            NoteBackedge();
-        RecordRefs(stmt, _curState);   // per-local state counts for the framing decision
-        _stateSink!.Add(new Instr(null, WalkRefs(stmt), stmt, _loops.Count > 0 ? _loops.Peek() : null,
-            Edges: edges.Count > 0 ? edges.ToArray() : null));
-    }
 
-    // The framed refs a statement will render, derived from its syntax. The write
-    // role mirrors the render rules: a framed identifier that is the target of a
-    // simple `=`, or a framed declarator with an initializer, is a write; everything
-    // else (compound targets, ++/--, ref args) reads. The conditional flag mirrors
-    // GenerateEmbeddedStatement: a ref inside the embedded body of an if/loop or a
-    // switch section may not execute. nameof arguments never render, so no refs.
-    private FrameRef[] WalkRefs(SyntaxNode stmt)
-    {
-        // Unfiltered: framing is decided after the walk, and the coloring filters the
-        // refs to the framed names anyway. Ref names are the unique raw slot names.
-        bool outerCond = _condDepth > 0;
-        var refs = new List<FrameRef>();
-        foreach (var node in stmt.DescendantNodesAndSelf(n => !IsNameofCall(n)))
-        {
-            if (node is IdentifierNameSyntax id)
-            {
-                if (_model.GetSymbolInfo(id).Symbol is not { } sym
-                    || sym is not (ILocalSymbol or IParameterSymbol)) continue;
-                bool write = id.Parent is AssignmentExpressionSyntax a && a.Left == id
-                    && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
-                refs.Add(new FrameRef(Slot(sym), write, outerCond || UnderConditional(id, stmt)));
-            }
-            else if (node is VariableDeclaratorSyntax { Initializer: not null } d
-                && _model.GetDeclaredSymbol(d) is ILocalSymbol ds)
-                refs.Add(new FrameRef(Slot(ds), true, outerCond || UnderConditional(d, stmt)));
-        }
-        return refs.ToArray();
-    }
 
-    private bool IsNameofCall(SyntaxNode n)
-        => n is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } inv
-        && _model.GetConstantValue(inv).HasValue;
-
-    // Whether `node` sits in a conditionally-executed position within `root`: the
-    // embedded body of an if/else/loop, or a switch section.
-    private static bool UnderConditional(SyntaxNode node, SyntaxNode root)
-    {
-        for (var n = node; n != root && n != null; n = n.Parent)
-        {
-            bool embedded = n.Parent switch
-            {
-                IfStatementSyntax i => n == i.Statement,
-                ElseClauseSyntax => true,
-                WhileStatementSyntax w => n == w.Statement,
-                DoStatementSyntax d => n == d.Statement,
-                ForStatementSyntax f => n == f.Statement,
-                ForEachStatementSyntax fe => n == fe.Statement,
-                SwitchSectionSyntax => true,
-                _ => false,
-            };
-            if (embedded) return true;
-        }
-        return false;
-    }
 
     private const char RefOpen = '\x01', RefClose = '\x02';
 
@@ -1301,28 +948,6 @@ class CppImplementationGenerator : CppCodeGenerator
         return refs.ToArray();
     }
 
-    // The refs a deferred line carries: its slot parts, plus a syntax walk of
-    // each deferred expression part. Typed payload parts contribute the refs
-    // of their operands directly - the middle end never needs their spelling.
-    private FrameRef[] PartsRefs(IReadOnlyList<object> parts)
-    {
-        var refs = new List<FrameRef>();
-        foreach (var p in parts)
-        {
-            if (p is SlotPart sp) refs.Add(new FrameRef(sp.Raw, sp.Write, _condDepth > 0));
-            else if (p is LocalDeclPart { Sym: not null } dp) refs.Add(new FrameRef(Slot(dp.Sym), true, _condDepth > 0));
-            // a bare declaration renders no access, so it carries no ref
-            else if (p is ExprPart ep) refs.AddRange(WalkRefs(ep.Node));
-            else if (p is ResultCastPart rc) refs.AddRange(PartsRefs(rc.Inner));
-            else if (p is WaitPart { Arg: not null } w) refs.AddRange(WalkRefs(w.Arg));
-            else if (p is AwaitCallPart ac)
-            {
-                refs.AddRange(WalkRefs(ac.Callee));
-                refs.AddRange(WalkRefs(ac.Inv));
-            }
-        }
-        return refs.ToArray();
-    }
 
     // Lowers a typed payload part into the primitive parts its C++ spelling
     // uses - the ONE place the realization/type text of these enters the
@@ -1378,44 +1003,10 @@ class CppImplementationGenerator : CppCodeGenerator
         return d.Sym != null ? P(new BareDeclPart(d.Sym, unframed)) : P(unframed);
     }
 
-    // Builds a parts list, splicing nested lists (the Decompose compositions).
-    private static List<object> P(params object?[] xs)
-    {
-        var l = new List<object>();
-        foreach (var x in xs)
-        {
-            if (x is List<object> inner) l.AddRange(inner);
-            else if (x != null) l.Add(x);
-        }
-        return l;
-    }
 
-    // Appends a deferred line (rendered at emission, post-coloring). Edges
-    // carries transition targets embedded in the line (await call linkage).
-    private void EmitParts(List<object> parts, int[]? edges = null, SyntaxNode? src = null)
-        => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray(), Edges: edges, Src: src));
 
-    private void CloseParts(List<object> parts) { EmitParts(parts); _closed = true; }
 
-    // The operand parts a terminator carries (null for a plain jump).
-    private static List<object>? TermParts(DrTerm term) => term switch
-    {
-        DrBranch b => b.Cond,
-        DrComplete c => c.Value,
-        DrThrow t => t.Value,
-        DrSuspend s => s.Wait,
-        DrDispatch d => d.Value,
-        _ => null,
-    };
 
-    // Closes the state with a typed terminator (docs/tac-ir.md M3); its operand
-    // parts carry the refs, its targets feed the derived CFG.
-    private void CloseTerm(DrTerm term, SyntaxNode? src = null)
-    {
-        var parts = TermParts(term);
-        _stateSink!.Add(new Instr(null, parts != null ? PartsRefs(parts) : Array.Empty<FrameRef>(), Term: term, Src: src));
-        _closed = true;
-    }
 
     // The terminator printer: transitions tail-call the target state function,
     // forwarding `__in` (only a resume state ever reads it; forwarding keeps the
@@ -1563,7 +1154,7 @@ class CppImplementationGenerator : CppCodeGenerator
             foreach (var instr in state)
             {
                 // a terminator's operand parts validate exactly like a line's
-                var parts = instr.Line ?? (instr.Term != null ? TermParts(instr.Term)?.ToArray() : null);
+                var parts = instr.Line ?? (instr.Term != null ? BodyIrBuilder.TermParts(instr.Term)?.ToArray() : null);
                 if (instr.Stmt == null && parts == null) continue;
                 var scratch = new List<Instr>();
                 var prevSink = _stateSink;
@@ -1793,7 +1384,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 // print decision; matching keyed on the semantic constant
                 var text = label != null ? TranslateExpression(label) : null;
                 WriteLine(text == null ? "default:" : $"case {text}:");
-                if (d.GotoTargets.Contains(label != null ? CaseKey(label) : DefaultCaseKey))
+                if (d.GotoTargets.Contains(label != null ? BodyIrBuilder.CaseKey(label, _model) : BodyIrBuilder.DefaultCaseKey))
                     WriteLine($"{(text == null ? "__case_default" : CaseLabelName(text))}:;");
             }
             _indent++;
@@ -1943,9 +1534,6 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_stateSink != null) _ir.Backedges.Add(_curState);
     }
 
-    // Emits a rendered text line (its edges, if any, embedded transitions).
-    private void Emit(string line, int[]? edges = null)
-        => _stateSink!.Add(new Instr(line, ScanRefs(line), Edges: edges));
 
     // The rendered transition string (see RenderTerm for the musttail rationale);
     // used by the terminator printer and by break/continue jumps embedded inside
@@ -1955,827 +1543,38 @@ class CppImplementationGenerator : CppCodeGenerator
     private string ContRef(int t)
         => $"&s{t}";
 
-    // An unconditional transition to `target`.
-    private void Goto(int target) => CloseTerm(new DrJump(target));
 
-    private void EmitStmts(IEnumerable<StatementSyntax> stmts)
-    {
-        foreach (var s in stmts)
-            EmitStatement(s);
-    }
 
-    private void EmitStatement(StatementSyntax stmt)
-    {
-        // The synthetic marker for an expression body.
-        if (ReferenceEquals(stmt, _exprBodyMarker))
-        {
-            EmitReturnExpr(_exprBodyReturn!);
-            return;
-        }
 
-        // Await-free statements are emitted as ordinary C++ within the current
-        // state. A worker runs linearly on its own stack, so its awaits are
-        // inline expressions (TranslateAwait), never state cuts - the whole
-        // body takes the await-free path.
-        if (_workerType != null || !StatementContainsAwait(stmt))
-        {
-            // Straight-line statements are typed/parts instructions (docs/
-            // tac-ir.md M3): a statement-position return closes the state as
-            // DrComplete, a throw as DrThrow, an expression statement is a
-            // rendered parts line. Control-flow statements stay deferred syntax
-            // until statement-level blocks land.
-            switch (stmt)
-            {
-                case IfStatementSyntax i:
-                    EmitInlineIf(i);
-                    return;
-                case WhileStatementSyntax w:
-                    EmitInlineWhile(w);
-                    return;
-                case ForStatementSyntax fr:
-                    EmitInlineFor(fr);
-                    return;
-                case DoStatementSyntax d:
-                    EmitInlineDo(d);
-                    return;
-                case ForEachStatementSyntax fe:
-                    EmitInlineForeach(fe);
-                    return;
-                case LabeledStatementSyntax lab:
-                    EmitInlineLabel(lab);
-                    return;
-                case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoStatement):
-                    EmitInlineGoto(g);
-                    return;
-                case SwitchStatementSyntax sw:
-                    EmitInlineSwitch(sw);
-                    return;
-                case BlockSyntax bl:
-                    EmitInlineBlock(bl);
-                    return;
-                case ExpressionStatementSyntax es:
-                    RecordRefs(es, _curState);
-                    EmitParts(P(new ExprPart(es.Expression, PartMode.Stmt), ";"), src: es);
-                    return;
-                case ReturnStatementSyntax r:
-                    RecordRefs(r, _curState);
-                    if (_syncBody && _packedReturnType != null && r.Expression != null)
-                        // a packed impl: the back end spells the pack2/memcpy shape
-                        CloseTerm(new DrPacked(r.Expression), src: r);
-                    else if (_syncBody)
-                        // a plain return: `return;` or `return <split>;` - the base
-                        // emitter's shape, no frame completion (RenderTerm folds it)
-                        CloseTerm(r.Expression == null ? new DrComplete(P())
-                            : new DrComplete(P(new ExprPart(r.Expression, PartMode.Root))), src: r);
-                    else if (_forwardAsync)
-                    {
-                        // a bare-Task forwarder: validate the ABI class now (fail
-                        // loud at the source); the back end spells the forward
-                        ClassifyForward(r.Expression!);
-                        CloseTerm(new DrForward(r.Expression!), src: r);
-                    }
-                    else
-                        // the async result value: Result mode resolves at render -
-                        // folded for a worker/frameless body (the base emitter's
-                        // shape, awaits stay inline), TAC-split for a framed one
-                        CloseTerm(r.Expression == null ? new DrComplete(P(new ResPart(ResVal.Zero)))
-                            : new DrComplete(P(new ResultCastPart(P(new ExprPart(r.Expression, PartMode.Result))))), src: r);
-                    return;
-                case ThrowStatementSyntax th:
-                    if (_syncBody)
-                        // kernel exceptions are async results; a sync throw is the
-                        // same loud rejection the base emitter raises
-                        throw new TranspileException(
-                            $"throw outside an async method at {th.GetLocation().GetLineSpan()} - kernel exceptions are async results");
-                    EmitSyncThrow(th);
-                    return;
-                case LocalDeclarationStatementSyntax ld:
-                    EmitSyncDecl(ld);
-                    return;
-            }
-            DeferStatement(stmt);
-            return;
-        }
 
-        switch (stmt)
-        {
-            case BlockSyntax b: EmitStmts(b.Statements); return;
-            case IfStatementSyntax i: EmitIf(i); return;
-            case WhileStatementSyntax w: EmitWhile(w); return;
-            case DoStatementSyntax d: EmitDo(d); return;
-            case ForStatementSyntax fr: EmitFor(fr); return;
-            case ReturnStatementSyntax { Expression: AwaitExpressionSyntax } r: EmitReturnExpr(r.Expression!); return;
-            default:
-                if (GetAwaitShape(stmt) != null) { EmitAwait(stmt); return; }
-                if (TryEmitDecomposedStatement(stmt)) return;
-                throw new TranspileException(
-                    $"await in this position is not supported by the frame lowering at {stmt.GetLocation().GetLineSpan()}");
-        }
-    }
 
-    private void EmitReturnExpr(ExpressionSyntax expr)
-    {
-        if (expr is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax awInv })
-        {
-            EmitAwaitInvocation(awInv, AwaitKind.Return, lhs: null, declLocal: null);
-            return;
-        }
-        if (expr is AwaitExpressionSyntax)
-            throw new TranspileException(
-                $"only `return await <call>` is supported at {expr.GetLocation().GetLineSpan()} - a stored task cannot be awaited");
-        // A bare-Task method's arrow body forwards the returned task.
-        if (_forwardAsync)
-        {
-            RecordRefs(expr, _curState);
-            ClassifyForward(expr);   // fail loud at the source, not at print
-            CloseTerm(new DrForward(expr));
-            return;
-        }
-        if (ExprContainsAwait(expr))
-        {
-            var v = DecomposeTop(expr);
-            CloseTerm(new DrComplete(P(new ResultCastPart(v))));
-            return;
-        }
-        RecordRefs(expr, _curState);
-        // A void-typed body expression (e.g. `=> Toggle();`) can't be cast to the
-        // result word; run it as a statement, then complete with 0.
-        if (_model.GetTypeInfo(expr).Type is { SpecialType: SpecialType.System_Void })
-        {
-            EmitParts(P(new ExprPart(expr, PartMode.Plain), ";"));
-            CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
-            return;
-        }
-        CloseTerm(new DrComplete(P(new ResultCastPart(P(new ExprPart(expr, PartMode.Plain))))));
-    }
 
-    // `throw new ExType(value)` at state scope: the typed close (DrThrow,
-    // docs/tac-ir.md M3). The value keeps the folded render, matching the
-    // in-control-flow throw path (GenerateThrow).
-    private void EmitSyncThrow(ThrowStatementSyntax t)
-    {
-        var parts = ExceptionParts(t)
-            ?? throw new TranspileException(
-                $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
-        RecordRefs(t, _curState);
-        CloseTerm(new DrThrow(parts.Type, parts.Value != null
-            ? P(new ResultCastPart(P(new ExprPart(parts.Value, PartMode.Plain)))) : P(new ResPart(ResVal.Zero))), src: t);
-    }
 
-    // Statement-position declarations are parts instructions, the same shape as
-    // the for-loop init path (EmitForInit): a framed local renders as its slot
-    // store, an unframed one as a typed local. The initializer joins the split
-    // set (sync bodies split it since M1; the async deferral had kept it
-    // folded) - except in a jump scope, where the declaration must stay one
-    // foldable statement (the recorded residue: braces would hide it from the
-    // statements that follow).
-    private void EmitSyncDecl(LocalDeclarationStatementSyntax ld)
-    {
-        RejectUsingDeclaration(ld);
-        var mode = _jumpScope ? PartMode.Plain : PartMode.Root;
-        foreach (var v in ld.Declaration.Variables)
-        {
-            RecordRefs(v, _curState);
-            // `byte* buf = stackalloc byte[16]` is a local array; the C# variable
-            // is the decayed pointer (the base decl path's shape).
-            if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
-                && sa.Type is ArrayTypeSyntax saArr)
-            {
-                EmitParts(P(new StackAllocDeclPart(saArr.ElementType, v.Identifier.Text),
-                    new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain), "];"), src: ld);
-                continue;
-            }
-            var sym = _model.GetDeclaredSymbol(v);
-            // Declare: fn-pointer decls need the name inside the (*)
-            if (v.Initializer != null)
-                EmitParts(P(new LocalDeclPart(sym, ld.Declaration.Type, v.Identifier.Text, Declare: true),
-                    " = ", new ExprPart(v.Initializer.Value, mode), ";"), src: ld);
-            else
-                EmitParts(P(new BareLocalDeclPart(sym, ld.Declaration.Type, v.Identifier.Text, Declare: true)), src: ld);
-        }
-    }
 
-    // An await-free `if` at state scope dissolves into sub-state blocks
-    // (docs/tac-ir.md M3): the same lowering shape as EmitIf, but the branch,
-    // arms and join are same-group blocks the printer re-folds into structured
-    // C++ - the analyses see real control flow (an arm write kills on its path)
-    // instead of an atomic instruction with conditional refs. Sound in
-    // goto-carrying bodies too: gotos and labels are typed blocks, and C#
-    // label scoping means a goto can never enter the construct's interior.
-    private void EmitInlineIf(IfStatementSyntax stmt)
-    {
-        int thenEntry = NewBlock();
-        int elseEntry = stmt.Else != null ? NewBlock() : -1;
-        int join = NewBlock();
 
-        RecordRefs(stmt.Condition, _curState);
-        _ir.JoinOf[_curState] = join;
-        CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition, PartMode.Root)),
-            thenEntry, elseEntry >= 0 ? elseEntry : join), src: stmt);
 
-        SwitchTo(thenEntry);
-        EmitArm(stmt.Statement);
-        if (!_closed) Goto(join);
 
-        if (elseEntry >= 0)
-        {
-            SwitchTo(elseEntry);
-            EmitArm(stmt.Else!.Statement);
-            if (!_closed) Goto(join);
-        }
 
-        SwitchTo(join);
-    }
 
-    // An await-free `while` at state scope dissolves like the awaiting one
-    // (EmitWhile's shape) into same-group blocks: the header re-evaluates the
-    // condition per iteration, the body's backedge is a real CFG cycle - so the
-    // all-pairs backedge rule does not apply to a dissolved loop; only a loop
-    // still deferred inside a block flags that block. break/continue in the
-    // body render as plain C++ (they bind to the printed loop), so their
-    // control transfer must ride the CFG as edges: DeferStatement adds them
-    // for any deferred statement containing one (over-approximate for an
-    // internal break - extra edges are conservative for liveness, never
-    // unsound). The condition mirrors the deferred render's M2 choice: a
-    // call-free condition stays folded (`while (c)`), a call condition prints
-    // as the for(;;)-rewrite with its TAC inside the loop.
-    private void EmitInlineWhile(WhileStatementSyntax stmt)
-    {
-        int header = NewBlock(), body = NewBlock(), after = NewBlock();
-        Goto(header);
 
-        SwitchTo(header);
-        RecordRefs(stmt.Condition, _curState);
-        bool rewrite = ContainsInvocation(stmt.Condition);
-        _ir.WhileOf[header] = rewrite;
-        CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition, rewrite ? PartMode.Root : PartMode.Plain)),
-            body, after), src: stmt);
 
-        SwitchTo(body);
-        _blockLoops.Push((after, header));
-        EmitArm(stmt.Statement);
-        _blockLoops.Pop();
-        if (!_closed) Goto(header);
 
-        SwitchTo(after);
-    }
 
-    // An await-free `for` at state scope: the init gets its own block - the
-    // printer braces the whole construct around it, so a for-scoped declaration
-    // cannot collide with a sibling loop's - then header/body/inc/after, the
-    // incrementors as parts lines in the inc block (the backedge path the
-    // analyses see; the printer renders them into the for(;;) header, where
-    // plain `continue` runs them). The dissolved for always prints the
-    // brace-wrapped rewrite shape - reconstructing the folded for-header from
-    // blocks is display sugar the printer does not attempt.
-    private void EmitInlineFor(ForStatementSyntax stmt)
-    {
-        int init = NewBlock();
-        Goto(init);
-        SwitchTo(init);
-        if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
-        foreach (var ini in stmt.Initializers)
-        {
-            RecordRefs(ini, _curState);
-            EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
-        }
 
-        int header = NewBlock(), body = NewBlock(), inc = NewBlock(), after = NewBlock();
-        _ir.ForOf[init] = (header, inc, stmt.Condition != null);
-        Goto(header);
 
-        SwitchTo(header);
-        if (stmt.Condition != null)
-        {
-            RecordRefs(stmt.Condition, _curState);
-            CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition,
-                ContainsInvocation(stmt.Condition) ? PartMode.Root : PartMode.Plain)), body, after), src: stmt);
-        }
-        else
-            CloseTerm(new DrBranch(P("true"), body, after), src: stmt);
 
-        SwitchTo(body);
-        _blockLoops.Push((after, inc));
-        EmitArm(stmt.Statement);
-        _blockLoops.Pop();
-        if (!_closed) Goto(inc);
 
-        SwitchTo(inc);
-        foreach (var incr in stmt.Incrementors)
-        {
-            RecordRefs(incr, _curState);
-            EmitParts(P(new ExprPart(incr, PartMode.Plain)));   // no ';' - the printer comma-joins these
-        }
-        Goto(header);
 
-        SwitchTo(after);
-    }
 
-    // An await-free `do` at state scope: body first, the condition in a footer
-    // block the backedge branches from - `continue` targets the footer, which
-    // the trivial print satisfies with C++'s own do-while continue and the
-    // rewrite print with the synthesized-label goto (as the deferred render
-    // does), so the tail condition is never skipped.
-    private void EmitInlineDo(DoStatementSyntax stmt)
-    {
-        int body = NewBlock(), footer = NewBlock(), after = NewBlock();
-        _ir.DoOf[body] = (footer, after, ContainsInvocation(stmt.Condition));
-        Goto(body);
-
-        SwitchTo(body);
-        _blockLoops.Push((after, footer));
-        EmitArm(stmt.Statement);
-        _blockLoops.Pop();
-        if (!_closed) Goto(footer);
-
-        SwitchTo(footer);
-        RecordRefs(stmt.Condition, _curState);
-        CloseTerm(new DrBranch(P(new ExprPart(stmt.Condition,
-            ContainsInvocation(stmt.Condition) ? PartMode.Root : PartMode.Plain)), body, after), src: stmt);
-
-        SwitchTo(after);
-    }
-
-    // An await-free `foreach` at state scope: the range-for's iteration is
-    // opaque (the header advances its own iterator), so the header block
-    // carries the source expression as its branch operand - the CFG re-reads
-    // it per iteration, an over-approximation of the range-for's single
-    // evaluation that is conservative for liveness. The iteration variable is
-    // declared by the printed header and never crosses the group, so it stays
-    // a plain local.
-    private void EmitInlineForeach(ForEachStatementSyntax stmt)
-    {
-        int header = NewBlock(), body = NewBlock(), after = NewBlock();
-        Goto(header);
-
-        SwitchTo(header);
-        RecordRefs(stmt.Expression, _curState);
-        if (_model.GetDeclaredSymbol(stmt) is ILocalSymbol iter) Add(iter, _curState);
-        _ir.ForeachOf[header] = stmt.Identifier.Text;
-        CloseTerm(new DrBranch(P(new ExprPart(stmt.Expression, PartMode.Plain)), body, after), src: stmt);
-
-        SwitchTo(body);
-        _blockLoops.Push((after, header));
-        EmitArm(stmt.Statement);
-        _blockLoops.Pop();
-        if (!_closed) Goto(header);
-
-        SwitchTo(after);
-    }
-
-    // The block a label symbol lowers to, created on first sight (a forward
-    // goto precedes its label). The block joins the group of whoever names it
-    // first; when label and goto end up in different groups the construct
-    // crosses a suspension point - two C++ functions - and fails loud (the
-    // deferred render used to emit that goto silently broken).
-    private int LabelBlock(ISymbol label, SyntaxNode at)
-    {
-        if (!_ir.LabelBlocks.TryGetValue(label, out var block))
-        {
-            block = NewBlock();
-            _ir.LabelBlocks[label] = block;
-            _ir.LabelOf[block] = label.Name;
-        }
-        if (_ir.Group[block] != _ir.Group[_curState])
-            throw new TranspileException(
-                $"goto/label '{label.Name}' crosses a suspension point at {at.GetLocation().GetLineSpan()} - "
-                + "a label and its gotos must sit between the same awaits");
-        return block;
-    }
-
-    // A labeled statement at block scope: the label becomes a block entry - a
-    // real CFG node, so goto flow is analyzable and the state-scope backedge
-    // conservatism drops - printed as `name:;` at its source position. The
-    // fallthrough jump is emitted even after a close (`return; done: ...`):
-    // the dead edge is conservative for liveness, and it keeps the label at
-    // its source position in the printed chain - which arm-scoped labels
-    // require, since their statements may reference arm locals.
-    private void EmitInlineLabel(LabeledStatementSyntax lab)
-    {
-        var sym = _model.GetDeclaredSymbol(lab)
-            ?? throw new TranspileException($"could not resolve label at {lab.GetLocation().GetLineSpan()}");
-        int block = LabelBlock(sym, lab);
-        Goto(block);
-        SwitchTo(block);
-        EmitStatement(lab.Statement);
-    }
-
-    // A plain goto at block scope: a typed jump printed as `goto label;`.
-    private void EmitInlineGoto(GotoStatementSyntax g)
-    {
-        var sym = _model.GetSymbolInfo(g.Expression!).Symbol as ILabelSymbol
-            ?? throw new TranspileException($"could not resolve goto target at {g.GetLocation().GetLineSpan()}");
-        CloseTerm(new DrGoto(LabelBlock(sym, g)), src: g);
-    }
-
-    // An await-free `switch` at block scope: the value evaluates once into an
-    // N-way DrDispatch, each section a block - real control flow to the
-    // analyses (C# sections never fall through, so a section block simply ends;
-    // its breaks and goto-cases ride the CFG as scanned edges). Sections share
-    // one C# declaration scope and their case labels jump over statements, so
-    // section lowering runs under the jump-scope disciplines (declarations keep
-    // the fold, splitting statements wrap).
-    private void EmitInlineSwitch(SwitchStatementSyntax sw)
-    {
-        var sections = new List<(ExpressionSyntax?[] Labels, int Target)>();
-        var cases = new Dictionary<string, int>();
-        bool hasDefault = false;
-        foreach (var section in sw.Sections)
-        {
-            int block = NewBlock();
-            var labels = new List<ExpressionSyntax?>();
-            foreach (var label in section.Labels)
-                switch (label)
-                {
-                    case CaseSwitchLabelSyntax c:
-                        labels.Add(c.Value);
-                        cases[CaseKey(c.Value)] = block;
-                        break;
-                    case DefaultSwitchLabelSyntax:
-                        labels.Add(null);
-                        hasDefault = true;
-                        cases[DefaultCaseKey] = block;
-                        break;
-                    default:
-                        // same contract as the deferred render: a pattern label
-                        // has no C++ switch equivalent
-                        throw new TranspileException(
-                            $"Pattern switch label '{label}' at {label.GetLocation().GetLineSpan()} " +
-                            "cannot be lowered to a C++ switch");
-                }
-            sections.Add((labels.ToArray(), block));
-        }
-        int after = NewBlock();
-
-        var gotoTargets = sw.DescendantNodes().OfType<GotoStatementSyntax>()
-            .Where(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
-            .Select(g => g.Expression != null ? CaseKey(g.Expression) : DefaultCaseKey)
-            .ToHashSet();
-
-        RecordRefs(sw.Expression, _curState);
-        CloseTerm(new DrDispatch(P(new ExprPart(sw.Expression, PartMode.Plain)),
-            sections, hasDefault, after, gotoTargets), src: sw);
-
-        for (int si = 0; si < sw.Sections.Count; si++)
-        {
-            SwitchTo(sections[si].Target);
-            _blockSwitches.Push((after, cases));
-            var jump = _jumpScope;
-            _jumpScope = true;
-            EmitStmts(sw.Sections[si].Statements);
-            _jumpScope = jump;
-            _blockSwitches.Pop();
-            // C# forbids fallthrough: every path breaks, jumps or closes, so
-            // the block ends without a fallthrough terminator
-        }
-
-        SwitchTo(after);
-    }
-
-    // An arm's own block dissolves into its block state - the printer braces the
-    // arm, so its declarations keep their C# scope without a second brace pair.
-    // A BARE block statement in a statement list gets its own braced sub-state
-    // (EmitInlineBlock) so those declarations keep their scope too.
-    private void EmitArm(StatementSyntax s)
-    {
-        if (s is BlockSyntax b) EmitStmts(b.Statements);
-        else EmitStatement(s);
-    }
-
-    // A BARE await-free block statement dissolves into its own sub-state block
-    // (docs/tac-ir.md M3): the printer braces it, so its locals keep their C#
-    // block scope instead of colliding with a sibling block's same-named local
-    // in the flattened function scope - the reason a bare block stayed deferred.
-    // The braces introduce a fresh scope no outer case label or goto can jump
-    // into (C# forbids a goto entering a block), so the body is not itself
-    // jump-scoped - its declarations split like any state-scope declaration.
-    private void EmitInlineBlock(BlockSyntax b)
-    {
-        int body = NewBlock(), after = NewBlock();
-        _ir.BlockOf[body] = after;
-        Goto(body);
-
-        SwitchTo(body);
-        var jump = _jumpScope;
-        _jumpScope = false;
-        EmitStmts(b.Statements);
-        _jumpScope = jump;
-        if (!_closed) Goto(after);
-
-        SwitchTo(after);
-    }
-
-    private void EmitIf(IfStatementSyntax stmt)
-    {
-        int thenEntry = NewState();
-        int elseEntry = stmt.Else != null ? NewState() : -1;
-        int join = NewState();
-
-        EmitConditionBranch(stmt.Condition, thenEntry, elseEntry >= 0 ? elseEntry : join);
-
-        SwitchTo(thenEntry);
-        EmitStatement(stmt.Statement);
-        if (!_closed) Goto(join);
-
-        if (elseEntry >= 0)
-        {
-            SwitchTo(elseEntry);
-            EmitStatement(stmt.Else!.Statement);
-            if (!_closed) Goto(join);
-        }
-
-        SwitchTo(join);
-    }
-
-    private void EmitWhile(WhileStatementSyntax stmt)
-    {
-        int header = NewState(), body = NewState(), after = NewState();
-        Goto(header);
-
-        SwitchTo(header);
-        EmitConditionBranch(stmt.Condition, body, after);
-
-        SwitchTo(body);
-        _loops.Push((after, header));
-        EmitStatement(stmt.Statement);
-        _loops.Pop();
-        if (!_closed) Goto(header);
-
-        SwitchTo(after);
-    }
-
-    private void EmitDo(DoStatementSyntax stmt)
-    {
-        int body = NewState(), footer = NewState(), after = NewState();
-        Goto(body);
-
-        SwitchTo(body);
-        _loops.Push((after, footer));
-        EmitStatement(stmt.Statement);
-        _loops.Pop();
-        if (!_closed) Goto(footer);
-
-        // the condition runs after the body (continue targets it)
-        SwitchTo(footer);
-        EmitConditionBranch(stmt.Condition, body, after);
-
-        SwitchTo(after);
-    }
-
-    private void EmitFor(ForStatementSyntax stmt)
-    {
-        // The initializer and incrementors are emitted inline (not state-lowered), so an
-        // await in them would reach the sync translator as raw `await(...)` macro text.
-        // The condition IS lowered (EmitConditionBranch), so awaits there are fine.
-        foreach (var e in stmt.Initializers.Concat(stmt.Incrementors))
-            if (ExprContainsAwait(e))
-                throw new TranspileException(
-                    $"await in a for-loop initializer/incrementor is not supported at "
-                    + $"{e.GetLocation().GetLineSpan()} - move it into the loop body");
-        if (stmt.Declaration != null)
-            foreach (var v in stmt.Declaration.Variables)
-                if (v.Initializer != null && ExprContainsAwait(v.Initializer.Value))
-                    throw new TranspileException(
-                        $"await in a for-loop initializer is not supported at "
-                        + $"{v.GetLocation().GetLineSpan()} - declare the variable before the loop");
-
-        // init runs in the current state
-        if (stmt.Declaration != null) EmitForInit(stmt.Declaration);
-        foreach (var ini in stmt.Initializers)
-        {
-            RecordRefs(ini, _curState);
-            EmitParts(P(new ExprPart(ini, PartMode.Plain), ";"));
-        }
-
-        int header = NewState(), body = NewState(), inc = NewState(), after = NewState();
-        Goto(header);
-
-        SwitchTo(header);
-        if (stmt.Condition != null)
-            EmitConditionBranch(stmt.Condition, body, after);
-        else
-            CloseTerm(new DrBranch(P("true"), body, after));
-
-        SwitchTo(body);
-        _loops.Push((after, inc));
-        EmitStatement(stmt.Statement);
-        _loops.Pop();
-        if (!_closed) Goto(inc);
-
-        SwitchTo(inc);
-        foreach (var incr in stmt.Incrementors)
-        {
-            RecordRefs(incr, _curState);
-            EmitParts(P(new ExprPart(incr, PartMode.Plain), ";"));
-        }
-        Goto(header);
-
-        SwitchTo(after);
-    }
-
-    private void EmitForInit(VariableDeclarationSyntax decl)
-    {
-        foreach (var v in decl.Variables)
-        {
-            RecordRefs(v, _curState);
-            var sym = _model.GetDeclaredSymbol(v);
-            if (v.Initializer != null)
-                EmitParts(P(new LocalDeclPart(sym, decl.Type, v.Identifier.Text, Declare: false),
-                    " = ", new ExprPart(v.Initializer.Value, PartMode.Root), ";"));
-            else
-                EmitParts(P(new BareLocalDeclPart(sym, decl.Type, v.Identifier.Text, Declare: false)));
-        }
-    }
-
-    private void EmitAwait(StatementSyntax stmt)
-    {
-        var shape = GetAwaitShape(stmt)!.Value;
-        EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal, storeOp: shape.op);
-    }
-
-    private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeTemp = null, string storeOp = "=")
-    {
-        // An awaited argument to an awaited call has no lowering (the arguments are
-        // rendered by the sync translator, which emits raw `await(...)` macro text) -
-        // fail loud instead of miscompiling.
-        if (inv.ArgumentList.Arguments.Any(a => ExprContainsAwait(a.Expression)))
-            throw new TranspileException(
-                $"an awaited argument to an awaited call is not supported at {inv.GetLocation().GetLineSpan()} - hoist it to a local first");
-
-        // A suspend intrinsic (Delay/Sleep/Yield) lowers to a direct scheduler suspend,
-        // not a child call. These are void (Task); a bare-Task `return Delay(...)`
-        // (AwaitKind.Return) has no continuation, so its resume completes the frame
-        // rather than falling through into the after-state.
-        if (TryGetSuspendIntrinsic(inv, out var suspendKind))
-        {
-            EmitIntrinsicSuspend(inv, suspendKind);
-            if (kind == AwaitKind.Return)
-                CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
-            return;
-        }
-
-        bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
-        bool transpiled = !asyncOnce && IsTranspiledCallee(inv);
-        int resume = NewState(), cont = NewState();
-        _ir.ResumeStates.Add(resume);
-
-        // Per-local state counts: a transpiled/async_once child evaluates its
-        // arguments once (first-call state only), the result arrives in our waitResult
-        // on resume; a full-frame native child is re-called on resume, so its
-        // arguments are evaluated there. The assigned target is written on both paths.
-        RecordRefs(inv, transpiled || asyncOnce ? _curState : resume);
-        if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
-        if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
-
-        // The store carries its assignment operator (`target =` / `target +=`), so
-        // the shared result tail just appends the value. It is a deferred parts list,
-        // so each state the store is emitted into (inline and resume) carries its refs.
-        // The role comes from the walk: a framed identifier under a simple `=` is the
-        // write (kill); a compound op or a complex lvalue reads its framed parts.
-        List<object>? store = null;
-        if (kind == AwaitKind.Assign)
-            store = storeTemp != null ? P(new SlotPart(storeTemp, true), $" {storeOp}")
-                : declLocal != null ? P(new SlotPart(Slot(declLocal), true), $" {storeOp}")
-                : P(new ExprPart(lhs!, PartMode.Plain), $" {storeOp}");
-
-        if (asyncOnce)
-            EmitAsyncOnceAwait(inv, store, kind, resume, cont, branch);
-        else if (transpiled)
-        {
-            // A transpiled child that suspends without its own frame (TailSuspend /
-            // forward-to-intrinsic) does not call _drSuspend, so we register the leaf.
-            bool childSelfRegisters = !AsyncRealization.SuspendsFrameless(
-                _model.GetSymbolInfo(inv).Symbol as IMethodSymbol, _model, _options);
-            EmitTranspiledAwait(inv, store, kind, resume, cont, branch, childSelfRegisters);
-        }
-        else
-            EmitNativeAwait(inv, store, kind, resume, cont, branch);
-        SwitchTo(cont);
-    }
 
     private string Complete(string value) => $"return _drComplete(MemPoolGet<{_frameType}>(), __base, {value});";
     private string Propagate(string res) => $"return _drPropagate(MemPoolGet<{_frameType}>(), __base, {res});";
 
-    // The result-consumption tail every await shape shares: complete with the
-    // value, branch on it, or store it and continue. `brace` closes the __r
-    // block on the inline path (after a terminator: both terminator paths
-    // return, so the trailing brace just closes the scope).
-    private void EmitAwaitResult(ResVal value, AwaitKind kind, List<object>? store, (int T, int F)? branch, int cont, bool brace)
-    {
-        if (kind == AwaitKind.Return) { CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) Emit("}"); return; }
-        if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) Emit("}"); return; }
-        if (store != null)
-            EmitParts(P(store, " ", new ResPart(value), ";", brace ? " }" : null));
-        else if (brace) Emit("}");
-        Goto(cont);
-    }
 
-    // The awaited call line: callee and arguments stay deferred syntax, rendered by
-    // the backend (their refs, receiver included, ride on this instruction).
-    // linkageArgs carries the call linkage (`&sN, __base`) for a transpiled callee -
-    // resumeEdge is the state that linkage targets - or is empty for a frameless
-    // intrinsic (async_once) call.
-    private void EmitAwaitCall(InvocationExpressionSyntax inv, int? linkageResume)
-        => EmitParts(P(new AwaitCallPart(inv.Expression, inv, linkageResume)),
-            linkageResume is int r ? new[] { r } : null, src: inv);
 
-    // Await of a transpiled child: our resume state and frame ride the call as its
-    // linkage (a return address), so the child - never re-called, args evaluated
-    // once - completes straight into state s{resume} with the result in `__in`.
-    // On suspend just propagate the wait when the child self-registered its leaf;
-    // a frameless-suspending child does not, so we register our own resume.
-    // Exception propagation is emitted only when the whole-program closure says
-    // the callee can actually throw - a throw-free await costs no checks.
-    private void EmitTranspiledAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
-    {
-        bool canThrow = ThrowAnalysis?.CanThrow(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol) ?? true;
-        EmitAwaitCall(inv, resume);
-        if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcInline, resume)));
-        EmitParts(P(new AwaitCheckPart(childSelfRegisters ? AwaitCheck.SuspendSelfReg : AwaitCheck.SuspendRegister, resume)));
-        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true);
 
-        SwitchTo(resume);
-        if (childSelfRegisters)
-        {
-            // the child delivered its completion result (or exception) in __in
-            if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume)));
-            EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false);
-        }
-        else
-        {
-            // an intrinsic-suspending child (tail suspend / forward-to-intrinsic)
-            // is void and cannot throw - the wake carries no result
-            EmitAwaitResult(ResVal.Zero, kind, store, branch, cont, brace: false);
-        }
-    }
 
-    // Await of an async_once intrinsic (the wait family): a frameless call - the
-    // wait subscription goes straight to the TCB, so no frame is involved at all.
-    // We are the suspension leaf and register via _drSuspend; the wait outcome
-    // arrives inline in __r or, after a suspension, in __in (the scheduler writes
-    // TCB.res on wake/timeout). An async_once never yields an exception.
-    // A frameless forwarder to an async_once has the transpiled signature, so it
-    // takes the linkage args (and drops them - the chain never completes-into).
-    private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
-    {
-        bool direct = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
-        EmitAwaitCall(inv, direct ? null : resume);
-        EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendRegister, resume)), new[] { resume });
-        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true);
 
-        SwitchTo(resume);
-        EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false);
-    }
-
-    // v2 has no native async ABI: every awaitable is transpiled source, a suspend
-    // intrinsic, or an async_once. Anything else is a hole in the program.
-    private void EmitNativeAwait(InvocationExpressionSyntax inv, List<object>? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
-    {
-        throw new TranspileException(
-            $"awaiting a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
-            + "v2 has no native async ABI; awaitables must be transpiled source, a suspend intrinsic, or an [AsyncOnce] wait");
-    }
-
-    private bool TryGetSuspendIntrinsic(InvocationExpressionSyntax inv, out string kind)
-    {
-        kind = "";
-        if (_model.GetSymbolInfo(inv).Symbol is not IMethodSymbol m) return false;
-        return _options.TypeMap.SuspendIntrinsics.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out kind!);
-    }
-
-    // Lowers `await Delay/Sleep/Yield(arg)` to a leaf suspend: register the after-
-    // state as the direct resume and return the wait result the scheduler
-    // understands. The argument (the delay/sleep amount) is evaluated once.
-    private void EmitIntrinsicSuspend(InvocationExpressionSyntax inv, string kind)
-    {
-        int after = NewState();
-        _ir.ResumeStates.Add(after);
-        RecordRefs(inv, _curState);
-
-        var (result, factory) = SuspendLowering(kind);
-        CloseTerm(new DrSuspend(after, P(new WaitPart(result, factory,
-            inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null))), src: inv);
-        SwitchTo(after);
-    }
-
-    // A suspend intrinsic's TypeMap kind ("DelayMilliseconds") names the
-    // scheduler result kind (Delay/Sleep) and the constexpr Timeout factory
-    // that raw-encodes its argument AT THE AWAIT SITE - unit conversions fold
-    // at C++ compile time and the scheduler decodes exactly one time format.
-    private static (string Result, string? Factory) SuspendLowering(string kind) => kind switch
-    {
-        "DelayTimeout" => ("Delay", null),                 // the argument IS a Timeout
-        "SleepTimeout" => ("Sleep", null),
-        "DelayUntil" => ("Delay", "Absolute"),
-        "SleepUntil" => ("Sleep", "Absolute"),
-        "DelayTicks" => ("Delay", "Ticks"),
-        "SleepTicks" => ("Sleep", "Ticks"),
-        "DelaySeconds" => ("Delay", "Seconds"),
-        "SleepSeconds" => ("Sleep", "Seconds"),
-        "DelayMilliseconds" => ("Delay", "Milliseconds"),
-        "SleepMilliseconds" => ("Sleep", "Milliseconds"),
-        _ => throw new TranspileException($"unknown suspend intrinsic kind '{kind}'"),
-    };
 
     // The single argument of a suspend intrinsic, raw-Timeout-encoded, as
     // deferred parts (every realization applies the same encoding).
@@ -2783,7 +1582,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         if (inv.ArgumentList.Arguments.Count == 0) return P("0");
         var arg = new ExprPart(inv.ArgumentList.Arguments[0].Expression, PartMode.Plain);
-        var factory = SuspendLowering(kind).Factory;
+        var factory = AsyncClassifier.SuspendLowering(kind).Factory;
         return factory == null ? P("::Timeout::__raw_value(", arg, ")")
             : P($"::Timeout::__raw_value(::Timeout::{factory}(", arg, "))");
     }
@@ -2791,23 +1590,6 @@ class CppImplementationGenerator : CppCodeGenerator
     private string IntrinsicArg(InvocationExpressionSyntax inv, string kind)
         => ComposeParts(IntrinsicArgParts(inv, kind).ToArray());
 
-    // A callee is "transpiled" if it is an async method defined in the source we are
-    // transpiling; anything imported from a reference assembly (native C++) is not.
-    private bool IsTranspiledCallee(InvocationExpressionSyntax inv)
-    {
-        if (_model.GetSymbolInfo(inv).Symbol is not IMethodSymbol m)
-            throw new TranspileException(
-                $"Could not resolve awaited callee '{inv.Expression}' at {inv.GetLocation().GetLineSpan()}");
-        // Any Task-returning method defined in this compilation presents the
-        // transpiled AsyncFrame& ABI - including bare-Task forwarders without
-        // the async keyword (IsAsync is false for those). Native stubs
-        // ([CppName] members/types) keep the native AsyncFrame** ABI.
-        if (m.DeclaringSyntaxReferences.Length == 0) return false;
-        if (MemberMarkers.CppName(m) != null || MemberMarkers.CppName(m.ContainingType) != null) return false;
-        if (m.IsAsync) return true;
-        return m.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax decl
-            && AsyncClassifier.IsAsync(decl, _model.Compilation.GetSemanticModel(decl.SyntaxTree));
-    }
 
     // ===== General await-expression decomposition =====
     // Any expression containing awaits lowers to a state sequence: awaits hoist
@@ -2820,301 +1602,17 @@ class CppImplementationGenerator : CppCodeGenerator
     // standard transition strings.
     private readonly List<(string Name, ITypeSymbol? Type)> _exprTempDecls = new();
     private readonly Dictionary<string, string> _tempSlot = new();   // colored by ComputeFrameSlots
-    private int _exprTempN;
 
-    private string NewExprTemp(ExpressionSyntax e)
-    {
-        var name = $"__x{_exprTempN++}";
-        if (_exprTempDecls.Count < _exprTempN)
-            _exprTempDecls.Add((name, _model.GetTypeInfo(e).Type));
-        // the recording pass uses raw names, the re-emit pass the colored slot -
-        // the same discipline as framed locals; callers wrap the name via Ref().
-        return _tempSlot.TryGetValue(name, out var slot) ? slot : name;
-    }
 
-    private static bool ExprContainsAwait(ExpressionSyntax e)
-        => e is AwaitExpressionSyntax
-        || e.DescendantNodes(DescendInto).OfType<AwaitExpressionSyntax>().Any();
 
-    // Emit `tmp = rhs;` for a synthesized frame temp as a deferred line: the temp
-    // write and the rhs refs are carried structurally.
-    private void AssignLive(string tmp, List<object> rhs)
-        => EmitParts(P(new SlotPart(tmp, true), " = ", rhs, ";"));
 
-    // Top-level decomposition of a statement/condition expression.
-    private List<object> DecomposeTop(ExpressionSyntax e) => Decompose(e, awaitsFollow: false);
 
-    //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
-    //! rendered pure leaves). `awaitsFollow`: a later await exists in the enclosing
-    //! decomposition, so an await-free operand must be hoisted to preserve its
-    //! pre-suspension value and C#'s left-to-right side-effect order.
-    private List<object> Decompose(ExpressionSyntax e, bool awaitsFollow)
-    {
-        if (!ExprContainsAwait(e))
-        {
-            // A pure subexpression stays a deferred leaf, TAC-lowered by the backend:
-            // state-local temps when its value is consumed in this state, or - when a
-            // later await means the value must survive a suspension - a computation in
-            // local temps capped by a store into the frame temp.
-            RecordRefs(e, _curState);
-            if (!awaitsFollow) return P(new ExprPart(e, PartMode.Operand));
-            var t0 = NewExprTemp(e);
-            AssignLive(t0, P(new ExprPart(e, PartMode.Root)));
-            return P(new SlotPart(t0, false));
-        }
 
-        switch (e)
-        {
-            case ParenthesizedExpressionSyntax par:
-                return Decompose(par.Expression, awaitsFollow);
 
-            case AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv }:
-            {
-                // The awaited value lands in a synthesized frame temp on both the
-                // inline and the resume path; slot coloring merges it with any
-                // non-overlapping same-typed slot. (Results travel in registers now,
-                // so there is no frame scratch word to park a "final" await in.)
-                var tmp = NewExprTemp(e);
-                EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeTemp: tmp);
-                return P(new SlotPart(tmp, false));
-            }
 
-            case PrefixUnaryExpressionSyntax pre:
-                return P(pre.OperatorToken.Text, "(", Decompose(pre.Operand, awaitsFollow), ")");
 
-            case CastExpressionSyntax cast:
-                return P(new CastPart(cast.Type), Decompose(cast.Expression, awaitsFollow), ")");
 
-            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
-                                              || bin.IsKind(SyntaxKind.LogicalOrExpression):
-            {
-                bool isAnd = bin.IsKind(SyntaxKind.LogicalAndExpression);
-                var tmp = NewExprTemp(bin);
-                int rightState = NewState(), done = NewState();
-                var l = Decompose(bin.Left, awaitsFollow: false);
-                AssignLive(tmp, P("(", l, ")"));   // the left result is consumed here
-                // && evaluates the right side only when the left is true; || only
-                // when false - the short-circuit branches on the left result (a
-                // read of the temp)
-                CloseTerm(isAnd ? new DrBranch(P(new SlotPart(tmp, false)), rightState, done)
-                    : new DrBranch(P(new SlotPart(tmp, false)), done, rightState));
-                SwitchTo(rightState);
-                var r = Decompose(bin.Right, awaitsFollow: false);
-                AssignLive(tmp, P("(", r, ")"));
-                Goto(done);
-                SwitchTo(done);
-                return P(new SlotPart(tmp, false));
-            }
 
-            case ConditionalExpressionSyntax cond:
-            {
-                var tmp = NewExprTemp(cond);
-                int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
-                var c = Decompose(cond.Condition, awaitsFollow: false);
-                CloseTerm(new DrBranch(P("(", c, ")"), whenTrue, whenFalse));
-                SwitchTo(whenTrue);
-                AssignLive(tmp, P("(", Decompose(cond.WhenTrue, awaitsFollow: false), ")"));
-                Goto(done);
-                SwitchTo(whenFalse);
-                AssignLive(tmp, P("(", Decompose(cond.WhenFalse, awaitsFollow: false), ")"));
-                Goto(done);
-                SwitchTo(done);
-                return P(new SlotPart(tmp, false));
-            }
-
-            case BinaryExpressionSyntax bin:
-            {
-                var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
-                var r = Decompose(bin.Right, awaitsFollow);
-                return P(l, $" {bin.OperatorToken.Text} ", r);
-            }
-
-            case InvocationExpressionSyntax call:
-            {
-                // a sync call with awaits among its arguments: hoist each argument
-                if (ExprContainsAwait(call.Expression))
-                    throw new TranspileException(
-                        $"await in the callee of a call is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
-                var parts = new List<List<object>>();
-                var args = call.ArgumentList.Arguments;
-                for (int i = 0; i < args.Count; i++)
-                {
-                    bool later = awaitsFollow || args.Skip(i + 1).Any(a => ExprContainsAwait(a.Expression));
-                    parts.Add(Decompose(args[i].Expression, later));
-                }
-                // The callee renders in the final state (after all argument awaits),
-                // so a receiver local/parameter must be recorded there or it escapes
-                // framing and goes out of scope.
-                RecordRefs(call.Expression, _curState);
-                var composed = P(new ExprPart(call.Expression, PartMode.Plain), "(");
-                for (int i = 0; i < parts.Count; i++)
-                {
-                    if (i > 0) composed.Add(", ");
-                    composed.AddRange(parts[i]);
-                }
-                composed.Add(")");
-                return composed;
-            }
-
-            default:
-                throw new TranspileException(
-                    $"await inside a {e.Kind()} is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
-        }
-    }
-
-    //! Statement forms whose expressions need general decomposition (multiple/nested
-    //! awaits). The single-await shapes stay on the optimized store/branch paths.
-    private bool TryEmitDecomposedStatement(StatementSyntax stmt)
-    {
-        switch (stmt)
-        {
-            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
-                when asg.OperatorToken.IsKind(SyntaxKind.SimpleAssignmentExpression) || asg.OperatorToken.Text == "=":
-                // A property setter is a method call, not an lvalue; an indexer maps
-                // to an assignable operator[], so it stays on the store path.
-                if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
-                    return false;
-                {
-                    var v = DecomposeTop(asg.Right);
-                    RecordRefs(asg.Left, _curState);
-                    // The lhs's role comes from the walk: a framed identifier under a
-                    // simple `=` is the write (kill), anything else reads its parts.
-                    EmitParts(P(new ExprPart(asg.Left, PartMode.Plain), " = ", v, ";"));
-                }
-                return true;
-
-            case ExpressionStatementSyntax es:
-            {
-                var v = DecomposeTop(es.Expression);
-                EmitParts(P(v, ";"));
-                return true;
-            }
-
-            case LocalDeclarationStatementSyntax { Declaration.Variables: [{ Initializer: { } init } vd] } ld:
-            {
-                RejectUsingDeclaration(ld);
-                var v = DecomposeTop(init.Value);
-                var sym = _model.GetDeclaredSymbol(vd);
-                if (sym != null) Add(sym, _curState);
-                EmitParts(P(new LocalDeclPart(sym, ld.Declaration.Type, vd.Identifier.Text, Declare: false),
-                    " = ", v, ";"));
-                return true;
-            }
-
-            case ReturnStatementSyntax { Expression: { } re }:
-            {
-                var v = DecomposeTop(re);
-                CloseTerm(new DrComplete(P(new ResultCastPart(v))));
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // Branch: the awaited value is consumed directly as a branch between two states
-    // (a loop/if condition) - no store, no temp slot.
-    private enum AwaitKind { Discard, Assign, Return, Branch }
-
-    //! Lowers a loop/if condition (awaiting or not) into the branch between two
-    //! states: the single-await fast path, the general decomposition, or a plain
-    //! rendered condition.
-    private void EmitConditionBranch(ExpressionSyntax cond, int trueState, int falseState)
-    {
-        if (TryEmitConditionAwait(cond, trueState, falseState)) return;
-        if (ExprContainsAwait(cond))
-        {
-            // the decomposition moves the branch to a later state; the terminator
-            // lands there, where the branch actually lives (and so do its edges)
-            var c = DecomposeTop(cond);
-            CloseTerm(new DrBranch(P("(", c, ")"), trueState, falseState));
-        }
-        else
-        {
-            RecordRefs(cond, _curState);
-            // Root mode TACs the condition at render time - sound for loop
-            // conditions too, because in this lowering a loop condition lives in
-            // its own state and re-evaluates per iteration (docs/tac-ir.md).
-            CloseTerm(new DrBranch(P("(", new ExprPart(cond, PartMode.Root), ")"), trueState, falseState));
-        }
-    }
-
-    //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the
-    //! await with the value branching to the given states. Returns false when the
-    //! condition has no such shape (the caller falls back to the no-await guard).
-    private bool TryEmitConditionAwait(ExpressionSyntax cond, int trueState, int falseState)
-    {
-        bool negated = false;
-        var e = cond;
-        while (e is PrefixUnaryExpressionSyntax pre && pre.IsKind(SyntaxKind.LogicalNotExpression))
-        {
-            negated = !negated;
-            e = pre.Operand;
-        }
-        if (e is not AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv })
-            return false;
-        if (negated) (trueState, falseState) = (falseState, trueState);
-        EmitAwaitInvocation(inv, AwaitKind.Branch, lhs: null, declLocal: null, branch: (trueState, falseState));
-        return true;
-    }
-
-    private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string op)? GetAwaitShape(StatementSyntax stmt)
-    {
-        switch (stmt)
-        {
-            case ExpressionStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Discard, null, null, "=");
-
-            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw } asg }:
-                // An awaited value can't be stored into a target that itself awaits;
-                // let the general decomposition path handle (and reject) it.
-                if (ExprContainsAwait(asg.Left)) return null;
-                // A property setter is a method call, not an lvalue; an indexer maps
-                // to an assignable operator[], so it is allowed. Compound operators
-                // pass through as-is.
-                if (_model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
-                    throw new TranspileException(
-                        $"assigning an awaited value to a property is not supported at {stmt.GetLocation().GetLineSpan()} - store to a local first");
-                return (aw, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);
-
-            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } ld when vars[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw:
-                RejectUsingDeclaration(ld);
-                return (aw, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol, "=");
-
-            case ReturnStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Return, null, null, "=");
-
-            default:
-                return null;
-        }
-    }
-
-    private void Add(ISymbol sym, int state)
-    {
-        if (!_ir.LocalStates.TryGetValue(sym, out var set))
-            _ir.LocalStates[sym] = set = new HashSet<int>();
-        set.Add(state);
-    }
-
-    private void RecordRefs(SyntaxNode node, int state)
-    {
-        foreach (var id in node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-        {
-            var sym = _model.GetSymbolInfo(id).Symbol;
-            if (sym is ILocalSymbol or IParameterSymbol)
-                Add(sym, state);
-        }
-        foreach (var d in node.DescendantNodesAndSelf().OfType<VariableDeclaratorSyntax>())
-            if (_model.GetDeclaredSymbol(d) is ILocalSymbol ds)
-                Add(ds, state);
-    }
-
-    // Awaits/returns inside a nested lambda or local function belong to that body,
-    // not to the enclosing async method - the walk must stop at those boundaries.
-    private static bool DescendInto(SyntaxNode n)
-        => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
-
-    private static bool StatementContainsAwait(StatementSyntax stmt)
-        => stmt.DescendantNodes(DescendInto).OfType<AwaitExpressionSyntax>().Any();
 
     private void GenerateConstructorImpl(string className, ConstructorDeclarationSyntax ctor)
     {
@@ -3388,7 +1886,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // awaits is emitted as real C++, where the plain forms are correct.
     protected override void GenerateBreak(BreakStatementSyntax stmt)
     {
-        if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        if (_inAsync && BodyIrBuilder.BindsToLoweredLoop(stmt) && _loops.Count > 0)
             WriteLine($"{{ {Trans(_loops.Peek().brk)} }}");   // edge: DeferStatement's pre-scan
         else
             base.GenerateBreak(stmt);
@@ -3396,30 +1894,12 @@ class CppImplementationGenerator : CppCodeGenerator
 
     protected override void GenerateContinue(ContinueStatementSyntax stmt)
     {
-        if (_inAsync && BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        if (_inAsync && BodyIrBuilder.BindsToLoweredLoop(stmt) && _loops.Count > 0)
             WriteLine($"{{ {Trans(_loops.Peek().cont)} }}");   // edge: DeferStatement's pre-scan
         else
             base.GenerateContinue(stmt);
     }
 
-    // The nearest enclosing loop/switch decides what break/continue bind to;
-    // state-lowered means that construct contains awaits.
-    private bool BindsToLoweredLoop(StatementSyntax stmt)
-    {
-        foreach (var anc in stmt.Ancestors())
-        {
-            switch (anc)
-            {
-                case SwitchStatementSyntax sw when stmt is BreakStatementSyntax:
-                    return false;   // binds to the switch (never lowered)
-                case ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax:
-                    return StatementContainsAwait((StatementSyntax)anc);
-                case MethodDeclarationSyntax:
-                    return false;
-            }
-        }
-        return false;
-    }
 
     // `throw new ExType(value)` is the transpiled async_throw: complete the frame
     // with the exception-carrying result (frameless methods return it inline).
@@ -3427,7 +1907,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         if (_workerType != null)
         {
-            var wparts = ExceptionParts(t)
+            var wparts = MemberMarkers.ExceptionParts(t, _model)
                 ?? throw new TranspileException(
                     $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
             var wvalue = wparts.Value != null ? $"(intptr_t)({TranslateExpression(wparts.Value)})" : "0";
@@ -3435,7 +1915,7 @@ class CppImplementationGenerator : CppCodeGenerator
             return;
         }
         if (!_inAsync) { base.GenerateThrow(t); return; }
-        var parts = ExceptionParts(t)
+        var parts = MemberMarkers.ExceptionParts(t, _model)
             ?? throw new TranspileException(
                 $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
         var type = MapType(parts.Type);
@@ -3450,7 +1930,7 @@ class CppImplementationGenerator : CppCodeGenerator
     protected override void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
     {
         if (!_inAsync) { base.GenerateLocalDeclaration(local); return; }
-        RejectUsingDeclaration(local);   // the async paths must fail as loud as the base
+        MemberMarkers.RejectUsingDeclaration(local);   // the async paths must fail as loud as the base
         foreach (var v in local.Declaration.Variables)
         {
             var declared = _model.GetDeclaredSymbol(v);

@@ -41,7 +41,7 @@ distribution — we keep anyway:
 
 The transpiler is referenced directly by the driver — it is the coremost
 component of minuteOS 2, and the build loop owns it in-process (the `transpile`
-graph step runs `CSharpToCppTranspiler` directly; no `minute-cs` process spawn
+graph step runs `TranspilerDriver` directly; no `minute-cs` process spawn
 per build). Two consequences, both measured:
 
 - **NativeAOT size:** the `mn` single binary grows from ~15.7 MB to ~43 MB

@@ -29,7 +29,8 @@ gaps are debts, not design.
 
 ## Current state (after milestone 1)
 
-The per-body IR is the recorded instruction stream (`BodyIr`): per state, a
+The per-body IR is the recorded instruction stream (`BodyIr`, built by the
+target-free `BodyIrBuilder`): per state, a
 list of `Instr` (deferred syntax or parts) each carrying its ordered refs
 (name, read/write, conditional flag), over the structural state CFG
 (successor edges + backedge marks). The analyses run on that, and

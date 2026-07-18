@@ -7,11 +7,20 @@ namespace MinuteOS.Transpiler;
 
 public readonly record struct SourceFile(string RelativePath, string Source);
 
-public partial class CSharpToCppTranspiler
+/// <summary>
+/// The DRIVER: sequences the compiler phases and nothing else - the Roslyn
+/// front end (parse, compile, fail-hard gate, the injected dialect surface),
+/// the whole-program middle end (ThrowAnalyzer), the per-body middle end
+/// (BodyIrBuilder over every out-of-line body), and then the back end
+/// (CppEmitter - the single backend-aware seam; the back end is consulted
+/// before that only for emit policy, as syntax nodes). It contains no target
+/// logic of its own.
+/// </summary>
+public partial class TranspilerDriver
 {
     private readonly TranspilerOptions _options;
 
-    public CSharpToCppTranspiler(TranspilerOptions options)
+    public TranspilerDriver(TranspilerOptions options)
     {
         // Options are snapshotted at construction over a PRIVATE deep copy of the
         // TypeMap: the caller's map is never mutated (it may be shared or reused),
@@ -314,76 +323,37 @@ public partial class CSharpToCppTranspiler
             throw new TranspileException(FormatDiagnostics(
                 "C# did not compile - cannot transpile without full semantic resolution", errors));
 
-        var typeMapper = new CppTypeMapper(_options.TypeMap);
-        // Whole-program can-throw closure: lets the emitter elide exception
-        // propagation checks at await sites whose callee can never throw.
+        // Whole-program middle end: the can-throw closure lets await sites
+        // whose callee can never throw skip propagation checks.
         var throwAnalysis = ThrowAnalyzer.Build(compilation, _options);
-        // The root namespace is the include-path root of the generated tree:
-        // outputs land under <ns>/<dir>/ and are included as <ns/dir/File.h>,
-        // which keeps ported headers from shadowing the originals.
-        var prefix = _options.RootNamespace ?? "";
-        var sourceHeaders = files.ToDictionary(
-            f => f.RelativePath,
-            f => Path.Combine(prefix, Path.ChangeExtension(f.RelativePath, ".h")).Replace('\\', '/'));
-        var results = new List<TranspileResult>(files.Count);
 
-        // The per-body MIDDLE END runs to completion for every body of the
-        // program before any back-end emission starts (the phase order
-        // docs/transpiler-architecture.md pins): each file's implementation
-        // generator builds and analyzes its bodies' IRs here; emission below
-        // consumes the stashes. DUMP_IR=1 dumps each analyzed IR as it is
-        // built - before a character of C++ exists.
-        var implGens = new CppImplementationGenerator?[files.Count];
+        // The back-end seam: the only backend-aware line in the driver.
+        // Swapping the target means swapping this construction.
+        var backEnd = new CppEmitter(_options, files, throwAnalysis);
+
+        // Per-body middle end: every out-of-line body of the program lowers
+        // into its analyzed BodyIr before any emission starts. The back end
+        // is consulted only for emit policy - WHICH bodies, as syntax nodes;
+        // the building itself is target-free (BodyIrBuilder), and DUMP_IR=1
+        // dumps each analyzed IR here, before a character of C++ exists.
         if (!_options.HeaderOnly)
             for (int i = 0; i < files.Count; i++)
             {
                 var model = compilation.GetSemanticModel(trees[i]);
-                implGens[i] = new CppImplementationGenerator(_options, typeMapper, model)
-                    { SourceHeaders = sourceHeaders, ThrowAnalysis = throwAnalysis };
-                implGens[i]!.BuildBodies(trees[i].GetCompilationUnitRoot());
+                var root = trees[i].GetCompilationUnitRoot();
+                var builder = new BodyIrBuilder(model, _options, throwAnalysis);
+                var bodies = new Dictionary<SyntaxNode, BuiltBody>();
+                foreach (var member in backEnd.OutOfLineBodies(i, model, root))
+                    if (builder.Build(member) is BuiltBody built)
+                        bodies[member] = built;
+                backEnd.AttachBodies(i, model, bodies);
             }
 
+        // Back end: emission consumes the analyzed bodies.
+        var results = new List<TranspileResult>(files.Count);
         for (int i = 0; i < files.Count; i++)
-        {
-            var tree = trees[i];
-            var model = compilation.GetSemanticModel(tree);
-            var root = tree.GetCompilationUnitRoot();
-            var baseName = Path.GetFileNameWithoutExtension(files[i].RelativePath);
-            var dir = Path.GetDirectoryName(files[i].RelativePath) ?? "";
-
-            var result = new TranspileResult();
-
-            var headerPath = sourceHeaders[files[i].RelativePath];
-            var headerGen = new CppHeaderGenerator(_options, typeMapper, model) { SourceHeaders = sourceHeaders };
-            result.OutputFiles.Add(new OutputFile
-            {
-                RelativePath = Path.Combine(prefix, dir, baseName + ".h"),
-                Content = headerGen.Generate(root, baseName),
-            });
-
-            if (!_options.HeaderOnly)
-            {
-                var implGen = implGens[i]!;
-                var implContent = implGen.Generate(root, baseName, headerPath);
-                if (!string.IsNullOrWhiteSpace(implContent))
-                {
-                    result.OutputFiles.Add(new OutputFile
-                    {
-                        RelativePath = Path.Combine(prefix, dir, baseName + ".cpp"),
-                        Content = implContent,
-                    });
-                }
-            }
-
-            results.Add(result);
-        }
-
-        // Whole-program [Init]/[Handler] collection: emitted only when something
-        // registers, so single-file transpiles and plain programs are unaffected.
-        if (GenerateInitUnit(compilation, trees, files, sourceHeaders, prefix) is TranspileResult init)
-            results.Add(init);
-        if (GenerateVectorUnit(compilation, trees, files, sourceHeaders, prefix) is TranspileResult vectors)
-            results.Add(vectors);
+            results.Add(backEnd.EmitFile(i, compilation.GetSemanticModel(trees[i]), trees[i].GetCompilationUnitRoot()));
+        results.AddRange(backEnd.EmitWholeProgramUnits(compilation, trees));
 
         return results;
     }

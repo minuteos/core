@@ -58,7 +58,7 @@ public class ReverseInteropTests
         // 3. Forward-transpile C# that awaits the native async through the reference.
         var options = new TranspilerOptions();
         options.ReferencePaths.Add(dll);
-        var result = new CSharpToCppTranspiler(options).Transpile("""
+        var result = new TranspilerDriver(options).Transpile("""
             using System.Threading.Tasks;
             namespace app;
             public class Driver

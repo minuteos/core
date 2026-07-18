@@ -8,7 +8,7 @@ namespace MinuteOS.Transpiler;
 // so decentralized registrations ([Init] order, [Handler] vector slots) become
 // generated direct-call/direct-entry units instead of the linker-section
 // registries and RAM-table walks 1.x needed (see minuteos2/README.md).
-public partial class CSharpToCppTranspiler
+sealed partial class CppEmitter
 {
     // One [Attr(arg)]-marked method hit: the constant argument (if any), the
     // qualified C++ name, the header that declares it, and the syntax for errors.

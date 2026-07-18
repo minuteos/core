@@ -101,6 +101,15 @@ enum PartMode
     Result,       // an async result value: folded (Plain) for worker/frameless, split (Root) for framed
 }
 
+
+/// <summary>A built, analyzed body - the middle end's output for one member,
+/// consumed by a back end: the IR, the realization evidence (async bodies),
+/// the framing result with the raw slot names, the decomposition temps'
+/// declarations, and the body's jump-scope fact (a lowering discipline the
+/// printer re-applies).</summary>
+sealed record BuiltBody(BodyIr Ir, AsyncShape? Shape, HashSet<ISymbol> FrameLocals,
+    Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls, bool JumpScope);
+
 /// <summary>One body's IR: the recorded states with their structural
 /// annotations (groups, fold shapes, labels), the derived CFG, and the
 /// middle-end analyses over them. Built fresh per body by the walk.</summary>
@@ -192,4 +201,23 @@ sealed class BodyIr
                 framed.Add(sym);
         return framed;
     }
+}
+
+/// <summary>Parts-list construction, shared by the walk (typed payloads) and
+/// the back end's spellers.</summary>
+static class TacParts
+{
+    // Builds a parts list, splicing nested lists (the Decompose compositions).
+    internal static List<object> P(params object?[] xs)
+    {
+        var l = new List<object>();
+        foreach (var x in xs)
+        {
+            if (x is List<object> inner) l.AddRange(inner);
+            else if (x != null) l.Add(x);
+        }
+        return l;
+    }
+    // Appends a deferred line (rendered at emission, post-coloring). Edges
+    // carries transition targets embedded in the line (await call linkage).
 }
