@@ -68,7 +68,11 @@ attribute, placement attributes).
 ## Compiler phases
 
 The per-member pipeline and its layer boundary — everything above the bar
-is reusable by a different back end, everything below it is C++:
+is reusable by a different back end, everything below it is C++. This draws
+the **dataflow**, not the call graph: the member dispatch (below) is the
+driver that runs these phases per member, and its routing — emit policy,
+signature spelling — is back-end work that precedes the walk in *time*
+without feeding anything above the bar in *data*:
 
 ```mermaid
 flowchart TD
@@ -92,7 +96,7 @@ flowchart TD
 ```
 
 Per member, everything above the bar completes before anything below it
-emits.
+emits a character of that member's body.
 
 - **Front end** — Roslyn: parse + a fully-resolved semantic model.
   `AsyncClassifier` reads the front-end async facts: is a method async at all,
@@ -147,8 +151,11 @@ the expression-render substrate with the print pass (the build/print passes
 must produce identical temp names — the `CHECK_REFS` harness scratch-renders
 instructions through the same machinery). The walk makes no realization
 decisions and spells no target text; its home is a mechanical residue, not a
-layering one. (`[ExternC]` bodies are the one lowering still on the base
-emitter, bypassing the IR — a recorded coverage debt.)
+layering one. Not every body enters this pipeline, and that is recorded,
+not implied away: `[ExternC]` definitions and header-emitted full bodies
+(`[Inline]`/`[Constexpr]`/generic templates) still lower through the base
+emitter — coverage debts; single-`return` header-inlined bodies carry no
+control flow and live entirely in the shared expression layer.
 
 ## The per-body IR
 
