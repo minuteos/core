@@ -57,10 +57,10 @@ sealed partial class CppEmitter
     // A header may inline a member merged from ANOTHER file's partial: the
     // render routes to the generator bound to that member's tree - its model
     // and its built bodies.
-    private string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver)
+    private string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver, IReadOnlySet<SyntaxNode>? skip)
     {
         var file = _fileOfTree[member.SyntaxTree];
-        return ImplGen(file, _models[file]!).RenderBuiltBody(member, indent, receiver);
+        return ImplGen(file, _models[file]!).RenderBuiltBody(member, indent, receiver, skip);
     }
 
     /// <summary>Emits one source file's outputs (.h, and .cpp unless

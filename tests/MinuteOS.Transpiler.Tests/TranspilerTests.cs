@@ -1855,6 +1855,35 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ConstexprCtor_HoistsLeadingRunAndPrintsRemainderFromIr()
+    {
+        // Only the LEADING field-assignment run may hoist (an init-list entry
+        // runs before the body); the remainder prints from the built IR with
+        // the hoisted statements skipped.
+        var result = _transpiler.Transpile("""
+            namespace app
+            {
+                public class Mask
+                {
+                    private uint mask;
+                    private uint bits;
+                    [Constexpr] public Mask(uint m, bool wide)
+                    {
+                        mask = m;
+                        if (wide) bits = 32; else bits = 16;
+                    }
+                }
+            }
+            """, "Mask.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("constexpr Mask(unsigned m, bool wide) : mask(m)", header);
+        Assert.Contains("if (wide)", header);
+        Assert.Contains("bits = 32;", header);
+        Assert.DoesNotContain("mask = m;", header);
+    }
+
+    [Fact]
     public void Transpile_LineDirectives_MapDiagnosticsToCsSource()
     {
         var result = new TranspilerDriver(new TranspilerOptions()).Transpile(new[] { new SourceFile("src/Gauge.cs", """

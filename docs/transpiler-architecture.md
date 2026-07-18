@@ -158,12 +158,14 @@ merged from another file's partial, routed to that tree's generator — and
 scoped by front-end facts alone (`BodyIrBuilder.BuildAll`); the back end is
 no longer consulted before it runs. `unsafe` statements dissolve in the walk
 into the plain block they wrap (C# demands the wrapper only because await
-cannot share an unsafe context — docs/dialect.md); `try` is rejected loud at
-build (no dialect surface exists for catch/finally). What remains, recorded:
-the constexpr-constructor init-list hoist renders its post-hoist statement
-remainder through the statement renderer (a C++ printing transform over a
-statement subset — the only path where nested statement bodies still render
-from syntax). Two things are print
+cannot share an unsafe context — docs/dialect.md); `try` and `using` are
+rejected loud at build (no dialect surface exists for catch/finally or
+dispose). The constexpr-constructor init-list hoist is a *placement*
+decision at print, like header-vs-cpp: the leading field-assignment run
+spells as the C++ member-init list and the body prints from the built IR
+with those statements skipped (only the leading run may move — an init-list
+entry evaluates before the body). No body, in whole or in part, renders
+from syntax anywhere. Two things are print
 *vocabulary*, not second paths: expression leaves (the shared TacIr
 expression layer) and the deferred-atom render. The `CHECK_REFS` harness is
 deliberately cross-layer: it scratch-renders the IR through the back end and
@@ -219,11 +221,12 @@ a heap-frame slot). Sync, worker, and frameless bodies are a **single group**
 printed inline in one function with framing off — the same walk, no frame.
 
 A **deferred atom** — a statement the IR keeps as opaque syntax for the
-renderer — is now always a leaf (`break`, `continue`, `goto case`, …): every
+renderer — is always a leaf (`break`, `continue`, `goto case`, …): every
 compound statement either dissolves into the CFG or is rejected loud, so the
-IR path never renders a nested statement body from syntax. `GenerateBlock`
-(the base `CppCodeGenerator`) survives only under the constexpr-constructor
-statement-remainder render above.
+IR path never renders a nested statement body from syntax. The syntax-driven
+statement machinery (`GenerateBlock`, the compound `GenerateStatement` cases,
+`RenderStatements`) is deleted: the base `CppCodeGenerator` is the shared
+expression speller plus the leaf-atom render, nothing more.
 
 ## Member dispatch (the impl generator)
 

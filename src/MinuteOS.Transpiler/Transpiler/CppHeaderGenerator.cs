@@ -49,8 +49,10 @@ class CppHeaderGenerator
 
     /// <summary>Prints a member's built body (the middle end's IR) for inline
     /// placement in the header - wired by CppEmitter to the implementation
-    /// generator's printer, so header and .cpp bodies share the one path.</summary>
-    public Func<SyntaxNode, int, IParameterSymbol?, string>? BuiltBodyRenderer { get; init; }
+    /// generator's printer, so header and .cpp bodies share the one path. The
+    /// skip set names statements whose print moved elsewhere (the constexpr
+    /// ctor's init-list hoist).</summary>
+    public Func<SyntaxNode, int, IParameterSymbol?, IReadOnlySet<SyntaxNode>?, string>? BuiltBodyRenderer { get; init; }
 
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
@@ -482,7 +484,7 @@ class CppHeaderGenerator
         {
             WriteLine(head);
             WriteLine("{");
-            _body.Append(BuiltBodyRenderer!(method, _indent + 1, receiver));
+            _body.Append(BuiltBodyRenderer!(method, _indent + 1, receiver, null));
             WriteLine("}");
         }
     }
@@ -965,7 +967,7 @@ class CppHeaderGenerator
                     ? (ret == "void"
                         ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
                         : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
-                    : "\n{\n" + BuiltBodyRenderer!(method, 0, null) + "}";
+                    : "\n{\n" + BuiltBodyRenderer!(method, 0, null, null) + "}";
                 _deferredInline.Add($"{AlwaysInline}{ret} {className}::{method.Identifier.Text}({parms}){suffix} {body}");
                 return;
             }
@@ -1049,11 +1051,11 @@ class CppHeaderGenerator
 
     // Emits a complete member definition with its body inside the class - the
     // body prints from the member's built IR (the one path; header placement).
-    private void EmitInlineBody(string head, SyntaxNode member)
+    private void EmitInlineBody(string head, SyntaxNode member, IReadOnlySet<SyntaxNode>? skip = null)
     {
         WriteLine(head);
         WriteLine("{");
-        _body.Append(BuiltBodyRenderer!(member, _indent + 1, null));
+        _body.Append(BuiltBodyRenderer!(member, _indent + 1, null, skip));
         WriteLine("}");
     }
 
@@ -1075,7 +1077,7 @@ class CppHeaderGenerator
         {
             // A C++17 constexpr ctor must initialize members via the init list, not by
             // body assignment - so leading `field = expr;` statements are hoisted.
-            EmitConstexprConstructor(sig, init, ctor.Body!);
+            EmitConstexprConstructor(sig, init, ctor);
         }
         else if (_inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model))
         {
@@ -1087,28 +1089,31 @@ class CppHeaderGenerator
         }
     }
 
-    private void EmitConstexprConstructor(string sig, string baseInit, BlockSyntax body)
+    private void EmitConstexprConstructor(string sig, string baseInit, ConstructorDeclarationSyntax ctor)
     {
         var inits = new List<string>();
         if (!string.IsNullOrEmpty(baseInit))
             inits.Add(baseInit[(baseInit.IndexOf(':') + 1)..].Trim());   // " : Base(x)" -> "Base(x)"
 
-        var rest = new List<StatementSyntax>();
-        foreach (var stmt in body.Statements)
+        // Only the LEADING run hoists - an init-list entry evaluates before the
+        // body, so moving a later assignment would reorder it past the
+        // statements it followed. The remainder prints from the built IR like
+        // any other inline body; a member the remainder leaves uninitialized is
+        // the C++ compiler's constexpr complaint, at the mapped source line.
+        var hoisted = new HashSet<SyntaxNode>();
+        foreach (var stmt in ctor.Body!.Statements)
         {
             if (stmt is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
                 && asg.OperatorToken.IsKind(SyntaxKind.EqualsToken)
                 && TryInstanceFieldName(asg.Left, out var field))
+            {
                 inits.Add($"{field}({TranslateExpression(asg.Right)})");
-            else
-                rest.Add(stmt);
+                hoisted.Add(stmt);
+            }
+            else break;
         }
 
-        WriteLine(inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig);
-        WriteLine("{");
-        if (rest.Count > 0)
-            _body.Append(new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives).RenderStatements(rest, _indent + 1));
-        WriteLine("}");
+        EmitInlineBody(inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig, ctor, hoisted);
     }
 
     // True if the expression is a write to an instance field of the enclosing type

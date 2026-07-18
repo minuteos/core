@@ -482,6 +482,10 @@ sealed class BodyIrBuilder
             throw new TranspileException(
                 $"try/catch is not supported at {stmt.GetLocation().GetLineSpan()} - kernel exceptions are async results");
 
+        if (stmt is UsingStatementSyntax)
+            throw new TranspileException(
+                $"`using` is not supported at {stmt.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
+
         // Await-free statements are emitted as ordinary C++ within the current
         // state. A worker runs linearly on its own stack, so its awaits are
         // inline expressions (TranslateAwait), never state cuts - the whole
