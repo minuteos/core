@@ -69,7 +69,10 @@ drove every rule, and `ports/README.md` for validation workflow).
 `BitOperations.LeadingZeroCount` = `__builtin_clz`; `Task.Delay/Yield` =
 suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
 `fixed T x[n]` = embedded arrays; `stackalloc` = local arrays;
-`delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
+`delegate*<A, R>` = C function pointers; string literals in `char[]` tables;
+interpolated strings (`$"..."`) → an allocation-free
+`[InterpolatedStringHandler]` append sequence (see
+`interpolated-strings.md`) — never a heap `string`.
 
 ## Idioms
 
