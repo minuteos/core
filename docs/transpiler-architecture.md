@@ -67,11 +67,11 @@ attribute, placement attributes).
 
 ## Compiler phases
 
-The per-member pipeline and its layer boundary — everything left of the bar
-is reusable by a different back end, everything right of it is C++:
+The per-member pipeline and its layer boundary — everything above the bar
+is reusable by a different back end, everything below it is C++:
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph FE["Front end"]
         syn["Roslyn syntax + semantics<br/>AsyncClassifier facts<br/>[Worker] marker"]
     end
@@ -91,7 +91,8 @@ flowchart LR
     an -- "analyzed IR" --> real
 ```
 
-Per member, the left of the bar completes before the right emits anything.
+Per member, everything above the bar completes before anything below it
+emits.
 
 - **Front end** — Roslyn: parse + a fully-resolved semantic model.
   `AsyncClassifier` reads the front-end async facts: is a method async at all,
