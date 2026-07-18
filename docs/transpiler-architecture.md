@@ -84,9 +84,10 @@ it:
 One consequence the boxed diagrams make look cleaner than it is:
 
 - **`CppImplementationGenerator` is not a pure back end** — it is the per-body
-  middle end and the back end in one pass: the build walk, the analyses and
-  the print run inside one class, and the liveness half of the frame-slot
-  analysis is still fused with the coloring half.
+  middle end and the back end in one pass: the build walk, the framing
+  decision and the print still run inside one class (the liveness/interference
+  half of the frame-slot analysis is out — `TacLiveness` — but the walk that
+  feeds it is not).
 
 This is path-dependence, recorded rather than hidden (`tac-ir.md`): the IR was
 born inside the async lowering — the one path that structurally needed a CFG to
@@ -179,8 +180,9 @@ flowchart TD
     subgraph ANALYZE["Framed-only analyses"]
         cfg["DeriveCfg<br/>(edges from terminators)"]
         frame["Framing decision<br/>(local crosses ≥2 groups → frame slot)"]
-        color["Liveness + slot coloring<br/>(ComputeFrameSlots)"]
-        cfg --> frame --> color
+        live["Liveness + interference<br/>(TacLiveness — middle end)"]
+        color["Slot coloring / frame layout<br/>(ComputeFrameSlots — back end)"]
+        cfg --> frame --> live --> color
     end
 
     framedQ -- yes --> ANALYZE
@@ -233,6 +235,7 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 | `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, all body lowerings, the per-body IR build + print |
 | `CppHeaderGenerator.cs` | the `.h` side: declarations, inline bodies, includes |
 | `TacIr.cs` | the typed TAC instructions and `DrTerm` terminators, and the fold-to-C++ printer helpers |
+| `TacLiveness.cs` | middle-end liveness + interference over the state CFG (the live-in of a resume state is the continuation's live-across set); slot coloring stays in the back end |
 | `CppTypeMapper.cs` / `TypeMap.cs` | C# type → C++ type mapping |
 | `MemberMarkers.cs` | reads the dialect attributes (`[Worker]`, `[Packed]`, `[Operator]`, placement, …) |
 | `WholeProgramUnits.cs` | `[Init]` → `minuteos_init()`, `[Handler]` → the flash vector table |
