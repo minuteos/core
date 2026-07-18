@@ -58,6 +58,10 @@ sealed record DrJump(int Target) : DrTerm;
 sealed record DrGoto(int Target) : DrTerm;
 sealed record DrBranch(List<object> Cond, int True, int False) : DrTerm;
 sealed record DrComplete(List<object> Value) : DrTerm;
+/// <summary>A complete return statement rendered verbatim (its parts already
+/// spell the whole `return ...;`): a packed pack2/memcpy return, a frameless
+/// forward, a frameless tail suspend - shapes that are not a plain value.</summary>
+sealed record DrRaw(List<object> Value) : DrTerm;
 sealed record DrThrow(string Type, List<object> Value) : DrTerm;
 sealed record DrSuspend(int Resume, List<object> Wait) : DrTerm;
 /// <summary>The N-way dispatch of a dissolved switch: Value evaluates once;
