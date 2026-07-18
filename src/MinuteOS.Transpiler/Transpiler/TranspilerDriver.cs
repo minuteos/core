@@ -331,23 +331,17 @@ public partial class TranspilerDriver
         // Swapping the target means swapping this construction.
         var backEnd = new CppEmitter(_options, files, throwAnalysis);
 
-        // Per-body middle end: every out-of-line body of the program lowers
-        // into its analyzed BodyIr before any emission starts. The back end
-        // is consulted only for emit policy - WHICH bodies, as syntax nodes;
-        // the building itself is target-free (BodyIrBuilder), and DUMP_IR=1
-        // dumps each analyzed IR here, before a character of C++ exists.
-        if (!_options.HeaderOnly)
-            for (int i = 0; i < files.Count; i++)
-            {
-                var model = compilation.GetSemanticModel(trees[i]);
-                var root = trees[i].GetCompilationUnitRoot();
-                var builder = new BodyIrBuilder(model, _options, throwAnalysis);
-                var bodies = new Dictionary<SyntaxNode, BuiltBody>();
-                foreach (var member in backEnd.OutOfLineBodies(i, model, root))
-                    if (builder.Build(member) is BuiltBody built)
-                        bodies[member] = built;
-                backEnd.AttachBodies(i, model, bodies);
-            }
+        // Per-body middle end: every body of the program lowers into its
+        // analyzed BodyIr before any emission starts - scoped by front-end
+        // facts alone (BodyIrBuilder.BuildAll); the back end is not consulted.
+        // DUMP_IR=1 dumps each analyzed IR here, before a character of C++
+        // exists.
+        for (int i = 0; i < files.Count; i++)
+        {
+            var model = compilation.GetSemanticModel(trees[i]);
+            var root = trees[i].GetCompilationUnitRoot();
+            backEnd.AttachBodies(i, model, new BodyIrBuilder(model, _options, throwAnalysis).BuildAll(root));
+        }
 
         // Back end: emission consumes the analyzed bodies.
         var results = new List<TranspileResult>(files.Count);

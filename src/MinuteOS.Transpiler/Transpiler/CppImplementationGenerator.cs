@@ -90,23 +90,6 @@ class CppImplementationGenerator : CppCodeGenerator
     // back end will emit out of line - the emit-policy answer, as syntax
     // nodes only - and hands the analyzed results back before emission.
 
-    /// <summary>The emit-policy answer the driver feeds the middle end: the
-    /// member nodes whose bodies this file emits out of line.</summary>
-    public IEnumerable<SyntaxNode> OutOfLineBodies(CompilationUnitSyntax root)
-    {
-        var m = Collect(root);
-        foreach (var (_, _, ctor) in m.Ctors)
-            if (ctor.Body != null) yield return ctor;
-        foreach (var (_, _, method) in m.Methods)
-            yield return method;
-        foreach (var (_, op) in m.Operators)
-            if (op.Body != null) yield return op;
-        foreach (var (_, _, prop) in m.Properties)
-            if (prop.AccessorList != null)
-                foreach (var accessor in prop.AccessorList.Accessors)
-                    if (accessor.Body != null) yield return accessor;
-    }
-
     /// <summary>The analyzed bodies, keyed by member node - built by the
     /// driver's middle-end pass before any emission.</summary>
     public IReadOnlyDictionary<SyntaxNode, BuiltBody>? Bodies { get; set; }
@@ -494,6 +477,25 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;
         return packedWords;
+    }
+
+    /// <summary>Prints a built body for HEADER placement: the same IR through
+    /// the same printer, the text landing inline instead of out of line - one
+    /// path, two placements. The receiver substitution serves the synthesized
+    /// peripheral-extension members.</summary>
+    public string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver)
+    {
+        int mark = _sb.Length;
+        var (prevIndent, prevReceiver) = (_indent, _receiver);
+        _indent = indent;
+        _receiver = receiver;
+        RestoreBuilt(member);
+        _syncBody = true;
+        PrintBuiltBody();
+        (_indent, _receiver) = (prevIndent, prevReceiver);
+        var text = _sb.ToString(mark, _sb.Length - mark);
+        _sb.Length = mark;
+        return text;
     }
 
     // The back-end print of a restored body, in emission position.

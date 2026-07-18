@@ -2264,7 +2264,10 @@ public class TranspilerTests
         Assert.DoesNotContain("ILinked", header);
         Assert.Contains("template<typename T> class List", header);
         Assert.Contains("element->next = first;", header);
-        Assert.Contains("for (auto e = first; e != NULL; e = e->next)", header);
+        // header bodies print from the per-body IR like .cpp ones (the one
+        // path), so the dissolved for prints the M3 rewrite shape
+        Assert.Contains("for (;; e = e->next)", header);
+        Assert.Contains("if (!(e != NULL)) break;", header);
         // class-constrained T? is T*
         Assert.Contains("T* Push(T* element)", header);
     }

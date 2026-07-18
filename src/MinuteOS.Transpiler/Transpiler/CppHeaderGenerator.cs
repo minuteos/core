@@ -47,6 +47,11 @@ class CppHeaderGenerator
     /// so references to types ported in other files resolve to their headers.</summary>
     public IReadOnlyDictionary<string, string>? SourceHeaders { get; set; }
 
+    /// <summary>Prints a member's built body (the middle end's IR) for inline
+    /// placement in the header - wired by CppEmitter to the implementation
+    /// generator's printer, so header and .cpp bodies share the one path.</summary>
+    public Func<SyntaxNode, int, IParameterSymbol?, string>? BuiltBodyRenderer { get; init; }
+
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
     private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
@@ -477,8 +482,7 @@ class CppHeaderGenerator
         {
             WriteLine(head);
             WriteLine("{");
-            _body.Append(new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives)
-                .RenderBody(method.Body!, _indent + 1, receiver));
+            _body.Append(BuiltBodyRenderer!(method, _indent + 1, receiver));
             WriteLine("}");
         }
     }
@@ -862,7 +866,7 @@ class CppHeaderGenerator
                     // except in a class template, where it must be inline in the header
                     // (the definition can never be emitted out-of-line). The setter
                     // declaration also keeps `static` (H4).
-                    if (_inGenericType) EmitInlineBody(head, body);
+                    if (_inGenericType) EmitInlineBody(head, accessor);
                     else WriteLine($"{head};");
                 }
                 else
@@ -893,7 +897,7 @@ class CppHeaderGenerator
         // [Operator("op")] escape hatch: emit the static method as a friend operator.
         if (MemberMarkers.OperatorToken(method, _model) is string op)
         {
-            EmitFriendOperator(op, method.ReturnType, method.ParameterList, method.ExpressionBody?.Expression, method.Body,
+            EmitFriendOperator(method, op, method.ReturnType, method.ParameterList, method.ExpressionBody?.Expression, method.Body,
                 MemberMarkers.IsConstexpr(method, _model));
             return;
         }
@@ -961,7 +965,7 @@ class CppHeaderGenerator
                     ? (ret == "void"
                         ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
                         : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
-                    : "\n{\n" + new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives).RenderBody(method.Body!, 0) + "}";
+                    : "\n{\n" + BuiltBodyRenderer!(method, 0, null) + "}";
                 _deferredInline.Add($"{AlwaysInline}{ret} {className}::{method.Identifier.Text}({parms}){suffix} {body}");
                 return;
             }
@@ -981,7 +985,7 @@ class CppHeaderGenerator
             }
             else if (isGeneric || _inGenericType || MemberMarkers.ForcesHeaderBody(method, _model))
             {
-                EmitInlineBody(head, method.Body!);
+                EmitInlineBody(head, method);
             }
             else if (PackedReturnWords(method) is int words)
             {
@@ -1043,13 +1047,13 @@ class CppHeaderGenerator
     private static string TemplatePrefix(TypeParameterListSyntax? tps)
         => tps == null ? "" : $"template<{string.Join(", ", tps.Parameters.Select(p => $"typename {p.Identifier.Text}"))}> ";
 
-    // Emits a complete member definition with its body inside the class, rendering
-    // the statements through the shared full translator.
-    private void EmitInlineBody(string head, BlockSyntax body)
+    // Emits a complete member definition with its body inside the class - the
+    // body prints from the member's built IR (the one path; header placement).
+    private void EmitInlineBody(string head, SyntaxNode member)
     {
         WriteLine(head);
         WriteLine("{");
-        _body.Append(new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives).RenderBody(body, _indent + 1));
+        _body.Append(BuiltBodyRenderer!(member, _indent + 1, null));
         WriteLine("}");
     }
 
@@ -1075,7 +1079,7 @@ class CppHeaderGenerator
         }
         else if (_inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model))
         {
-            EmitInlineBody($"{sig}{init}", ctor.Body!);
+            EmitInlineBody($"{sig}{init}", ctor);
         }
         else
         {
@@ -1140,12 +1144,12 @@ class CppHeaderGenerator
     }
 
     private void GenerateOperatorDeclaration(OperatorDeclarationSyntax op)
-        => EmitFriendOperator(op.OperatorToken.Text, op.ReturnType, op.ParameterList, op.ExpressionBody?.Expression, op.Body,
+        => EmitFriendOperator(op, op.OperatorToken.Text, op.ReturnType, op.ParameterList, op.ExpressionBody?.Expression, op.Body,
             MemberMarkers.IsConstexpr(op, _model));
 
     // Emits a friend operator declaration/inline definition. Shared by real C#
     // operators and [Operator("...")] escape-hatch methods.
-    private void EmitFriendOperator(string opToken, TypeSyntax retType, ParameterListSyntax parms,
+    private void EmitFriendOperator(SyntaxNode member, string opToken, TypeSyntax retType, ParameterListSyntax parms,
         ExpressionSyntax? exprBody, BlockSyntax? body, bool constexpr = false)
     {
         var ret = MapType(retType);
@@ -1159,7 +1163,7 @@ class CppHeaderGenerator
             WriteLine($"{kw} {ret} {name}({p}) {{ }}");
         else if (body != null && _inGenericType)
             // a statement-bodied operator in a class template must be defined inline
-            EmitInlineBody($"{kw} {ret} {name}({p})", body);
+            EmitInlineBody($"{kw} {ret} {name}({p})", member);
         else
             WriteLine($"{kw} {ret} {name}({p});");
     }
