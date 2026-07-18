@@ -43,7 +43,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // the jump-scope wrap) the deferred path gets from GenerateStatement.
     private readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stmt = null,
         (int brk, int cont)? Loop = null, object[]? Line = null, DrTerm? Term = null, int[]? Edges = null,
-        StatementSyntax? Src = null);
+        SyntaxNode? Src = null);
 
     // A deferred-line part: a raw frame-slot access (rendered as its colored slot) or
     // an expression rendered by the backend in the given mode. Strings pass verbatim.
@@ -64,6 +64,7 @@ class CppImplementationGenerator : CppCodeGenerator
         AwaitCallee,  // TranslateAwaitCallee
         AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
         CallArgs,     // joined TranslateArguments, no leading comma (frameless call)
+        Result,       // an async result value: folded (Plain) for worker/frameless, split (Root) for framed
     }
     private List<List<Instr>> _stateBodies = new();
     private List<int> _group = new();       // per state: its inline group root (own id for a root/plain state)
@@ -700,8 +701,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 ? (InvocationExpressionSyntax)((AwaitExpressionSyntax)last.Expression).Expression
                 : (InvocationExpressionSyntax)((AwaitExpressionSyntax)method.ExpressionBody!.Expression).Expression;
             var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-            var tail = $"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result});";
-            BuildAndPrintIr(method.Body, null, new DrRaw(P(tail)));
+            BuildAndPrintIr(method.Body, null, new DrRaw(P("return _ASYNC_RES(", IntrinsicArgParts(inv, kind),
+                $", AsyncResult::{SuspendLowering(kind).Result});")));
         }
         else if (method.ExpressionBody != null)
         {
@@ -842,39 +843,42 @@ class CppImplementationGenerator : CppCodeGenerator
             + value + "})";
     }
 
-    // Translates `return <task>;` in a bare Task-returning method into a frameless
-    // forward: a transpiled child is called with our caller frame passed through, a
-    // suspend intrinsic returns its wait, and a completed-task factory returns Complete.
-    private string ForwardReturn(ExpressionSyntax expr)
+    // Lowers `return <task>;` in a bare Task-returning method into a frameless
+    // forward, as deferred parts rendered post-analysis: a transpiled child is
+    // called with our caller frame passed through, a suspend intrinsic returns
+    // its wait, and a completed-task factory returns Complete.
+    private List<object> ForwardReturnParts(ExpressionSyntax expr)
     {
         if (expr is InvocationExpressionSyntax inv && _model.GetSymbolInfo(inv).Symbol is IMethodSymbol m)
         {
             if (AsyncClassifier.IsSuspendIntrinsic(inv, _model, _options))
             {
                 var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-                return $"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result});";
+                return P("return _ASYNC_RES(", IntrinsicArgParts(inv, kind),
+                    $", AsyncResult::{SuspendLowering(kind).Result});");
             }
             if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
-                return $"return _ASYNC_RES((intptr_t)({TranslateExpression(inv.ArgumentList.Arguments[0].Expression)}), AsyncResult::Complete);";
+                return P("return _ASYNC_RES((intptr_t)(",
+                    new ExprPart(inv.ArgumentList.Arguments[0].Expression, PartMode.Plain), "), AsyncResult::Complete);");
             // An async_once intrinsic is a frameless call - nothing to link.
             if (AsyncClassifier.IsAsyncOnce(m))
-                return $"return {TranslateAwaitCallee(inv.Expression)}({string.Join(", ", TranslateArguments(inv))});";
+                return P("return ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
+                    "(", new ExprPart(inv, PartMode.CallArgs), ");");
             // A transpiled async child: pass our call linkage straight through, so
             // the child completes directly into the original caller.
             if (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask"))
-            {
-                var callee = TranslateAwaitCallee(inv.Expression);
-                var args = TranslateArguments(inv);
-                return $"return {callee}({string.Join(", ", new[] { "__ret", "__retf" }.Concat(args))});";
-            }
+                return P("return ", new ExprPart(inv.Expression, PartMode.AwaitCallee),
+                    "(__ret, __retf", new ExprPart(inv, PartMode.AwaitArgs), ");");
         }
         if (_model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
-            return "return _ASYNC_RES(0, AsyncResult::Complete);";
+            return P("return _ASYNC_RES(0, AsyncResult::Complete);");
 
         throw new TranspileException(
             $"unsupported Task return at {expr.GetLocation().GetLineSpan()} - a bare Task-returning "
             + "method must forward to an async method, a suspend intrinsic, or Task.FromResult/CompletedTask");
     }
+
+    private string ForwardReturn(ExpressionSyntax expr) => ComposeParts(ForwardReturnParts(expr).ToArray());
 
     // Assigns each framed variable to a frame slot, sharing a slot between same-typed
     // variables whose live ranges never overlap (interference-graph coloring over the
@@ -1363,7 +1367,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Appends a deferred line (rendered at emission, post-coloring). Edges
     // carries transition targets embedded in the line (await call linkage).
-    private void EmitParts(List<object> parts, int[]? edges = null, StatementSyntax? src = null)
+    private void EmitParts(List<object> parts, int[]? edges = null, SyntaxNode? src = null)
         => _stateSink!.Add(new Instr(null, PartsRefs(parts), Line: parts.ToArray(), Edges: edges, Src: src));
 
     private void CloseParts(List<object> parts) { EmitParts(parts); _closed = true; }
@@ -1382,7 +1386,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Closes the state with a typed terminator (docs/tac-ir.md M3); its operand
     // parts carry the refs, its targets feed the derived CFG.
-    private void CloseTerm(DrTerm term, StatementSyntax? src = null)
+    private void CloseTerm(DrTerm term, SyntaxNode? src = null)
     {
         var parts = TermParts(term);
         _stateSink!.Add(new Instr(null, parts != null ? PartsRefs(parts) : Array.Empty<FrameRef>(), Term: term, Src: src));
@@ -1395,7 +1399,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // musttail attribute: loop backedges between states must be tail calls at
     // ANY optimization level (states share the _drState signature, so the
     // attribute's constraints always hold).
-    private void RenderTerm(DrTerm term, StatementSyntax? src = null)
+    private void RenderTerm(DrTerm term, SyntaxNode? src = null)
     {
         switch (term)
         {
@@ -1425,6 +1429,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({t.Type}));").ToArray(), src);
                 break;
             case DrSuspend s:
+                // the leaf suspend marks the frame before parking (the realization
+                // text of a framed intrinsic suspension - see EmitIntrinsicSuspend)
+                WriteLine("f.__dr.suspended = true;");
                 RenderLine(P($"return _drSuspend({ContRef(s.Resume)}, __base, ", s.Wait, ");").ToArray(), src);
                 break;
         }
@@ -1433,7 +1440,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // Renders a deferred line: expression parts may first flush TAC temp lines of
     // their own, then the composed line is written - re-asserting the statement's
     // #line first when temps flushed (each temp carried its own directive).
-    private void RenderLine(object[] parts, StatementSyntax? src = null)
+    private void RenderLine(object[] parts, SyntaxNode? src = null)
     {
         int n0 = _tempN;
         var line = ComposeParts(parts);
@@ -1471,6 +1478,8 @@ class CppImplementationGenerator : CppCodeGenerator
             ? ", " + string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node))
             : "",
         PartMode.CallArgs => string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node)),
+        PartMode.Result => _workerType != null || _framelessAsync
+            ? TranslateExpression((ExpressionSyntax)ep.Node) : SplitExpr((ExpressionSyntax)ep.Node),
         _ => throw new InvalidOperationException(),
     };
 
@@ -1997,15 +2006,13 @@ class CppImplementationGenerator : CppCodeGenerator
                     else if (_forwardAsync)
                         // a bare-Task forwarder: DrRaw prints the whole forward
                         // statement (child passthrough / intrinsic / completed task)
-                        CloseTerm(new DrRaw(P(ForwardReturn(r.Expression!))), src: r);
-                    else if (_workerType != null || _framelessAsync)
-                        // a worker or frameless body packs its result folded (the
-                        // base emitter uses the whole expression - await stays inline)
-                        CloseTerm(r.Expression == null ? new DrComplete(P("0"))
-                            : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Plain), ")")), src: r);
+                        CloseTerm(new DrRaw(ForwardReturnParts(r.Expression!)), src: r);
                     else
+                        // the async result value: Result mode resolves at render -
+                        // folded for a worker/frameless body (the base emitter's
+                        // shape, awaits stay inline), TAC-split for a framed one
                         CloseTerm(r.Expression == null ? new DrComplete(P("0"))
-                            : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Root), ")")), src: r);
+                            : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Result), ")")), src: r);
                     return;
                 case ThrowStatementSyntax th:
                     if (_syncBody)
@@ -2744,14 +2751,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _resumeStates.Add(after);
         RecordRefs(inv, _curState);
 
-        EmitLineDirective(inv);
-        Emit("f.__dr.suspended = true;");
-        var (result, factory) = SuspendLowering(kind);
-        var argNode = inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null;
-        List<object> arg = argNode == null ? P("0")
-            : factory == null ? P("::Timeout::__raw_value(", new ExprPart(argNode, PartMode.Plain), ")")
-            : P($"::Timeout::__raw_value(::Timeout::{factory}(", new ExprPart(argNode, PartMode.Plain), "))");
-        CloseTerm(new DrSuspend(after, P("_ASYNC_RES(", arg, $", AsyncResult::{result})")));
+        CloseTerm(new DrSuspend(after, P("_ASYNC_RES(", IntrinsicArgParts(inv, kind),
+            $", AsyncResult::{SuspendLowering(kind).Result})")), src: inv);
         SwitchTo(after);
     }
 
@@ -2774,16 +2775,19 @@ class CppImplementationGenerator : CppCodeGenerator
         _ => throw new TranspileException($"unknown suspend intrinsic kind '{kind}'"),
     };
 
-    // The single argument of a suspend intrinsic, raw-Timeout-encoded (the
-    // frameless entry paths must apply the same encoding as the framed one).
-    private string IntrinsicArg(InvocationExpressionSyntax inv, string kind)
+    // The single argument of a suspend intrinsic, raw-Timeout-encoded, as
+    // deferred parts (every realization applies the same encoding).
+    private List<object> IntrinsicArgParts(InvocationExpressionSyntax inv, string kind)
     {
-        if (inv.ArgumentList.Arguments.Count == 0) return "0";
-        var arg = TranslateExpression(inv.ArgumentList.Arguments[0].Expression);
+        if (inv.ArgumentList.Arguments.Count == 0) return P("0");
+        var arg = new ExprPart(inv.ArgumentList.Arguments[0].Expression, PartMode.Plain);
         var factory = SuspendLowering(kind).Factory;
-        return factory == null ? $"::Timeout::__raw_value({arg})"
-            : $"::Timeout::__raw_value(::Timeout::{factory}({arg}))";
+        return factory == null ? P("::Timeout::__raw_value(", arg, ")")
+            : P($"::Timeout::__raw_value(::Timeout::{factory}(", arg, "))");
     }
+
+    private string IntrinsicArg(InvocationExpressionSyntax inv, string kind)
+        => ComposeParts(IntrinsicArgParts(inv, kind).ToArray());
 
     // A callee is "transpiled" if it is an async method defined in the source we are
     // transpiling; anything imported from a reference assembly (native C++) is not.
