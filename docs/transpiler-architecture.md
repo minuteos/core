@@ -150,62 +150,6 @@ decisions and spells no target text; its home is a mechanical residue, not a
 layering one. (`[ExternC]` bodies are the one lowering still on the base
 emitter, bypassing the IR — a recorded coverage debt.)
 
-## Member dispatch (the impl generator)
-
-`CppImplementationGenerator.Generate` walks the type members and routes each to
-its emitter. The header generator runs the same walk for declarations; this is
-the definition (`.cpp`) side.
-
-```mermaid
-flowchart TD
-    member["Type member"]
-    member --> ctor["Constructor → GenerateConstructorImpl"]
-    member --> op["operator → GenerateOperatorImpl"]
-    member --> prop["property → GeneratePropertyImpl<br/>(get / set accessors)"]
-    member --> method["method → GenerateMethodImpl"]
-
-    method --> isAsync{"async / [Worker] /<br/>bare Task?"}
-    isAsync -- no --> sync["sync walk"]
-    isAsync -- yes --> worker{"[Worker] marker?"}
-    worker -- yes --> wk["worker walk<br/>awaits are inline yields"]
-    worker -- no --> walk["the ONE walk<br/>awaits are flow breaks"]
-
-    ctor --> sync
-    op --> sync
-    prop --> sync
-
-    sync --> ir
-    wk --> ir
-    walk --> ir["BodyIr + analyses<br/>(the per-body middle end)"]
-
-    ir --> plain["inline print<br/>(a sync / worker body in its<br/>later-written definition)"]
-    ir --> realize["DeriveRealization<br/>(from the continuation structure;<br/>AsyncRealization.Classify asserted equal)"]
-    realize --> frameless["NoSuspend / TailSuspend / Forward<br/>frameless print"]
-    realize --> framed["Framed print<br/>(frame struct + state functions)"]
-```
-
-Dispatch picks the **walk mode** (an authoring-level fact: sync, worker, or
-flow-break async); every mode lowers into the same `BodyIr`, and everything
-downstream of it is back-end print. Nothing is emitted for a member until its
-IR is fully built and analyzed.
-
-The **realization** is derived from the built IR (`DeriveRealization`), after
-the walk; `AsyncRealization.Classify` is the syntactic oracle that predicts the
-same answer for cross-body ABI questions, asserted consistent:
-
-| Realization | IR evidence | Lowering |
-|---|---|---|
-| `NoSuspend` | no resume state at all | frameless, completes inline |
-| `TailSuspend` | a sole `DrSuspend` whose resume state is the bare fall-off complete | frameless, the suspend renders as a direct `_ASYNC_RES` return |
-| `Forward` | bare `Task`-returning: every close is a typed forward (fails loud on a native child) | frameless, passes the call linkage through |
-| `Framed` | any suspension with a real continuation | frame + state machine |
-| `[Worker]` | marked worker (front-end fact, not derived) | stackful, own private stack |
-
-Every one of these builds the per-body IR through the same walk. What differs
-between them is only **framing** (does the body need a heap frame across a
-suspension) and **how the terminators render** — realization is a print-side
-choice.
-
 ## The per-body IR
 
 This is the heart, and its contract is `tac-ir.md`. A body is walked once into a
@@ -259,6 +203,64 @@ survives only as the renderer the IR path calls back into for a **deferred
 atom** — an `unsafe`/`try`/bare nested block the IR keeps opaque. The one full
 body still flowing through it is an `[ExternC]` definition (a C-ABI primitive
 like memset) — a recorded coverage debt, not a design.
+
+## Member dispatch (the impl generator)
+
+`CppImplementationGenerator.Generate` walks the type members and routes each to
+its emitter. The header generator runs the same walk for declarations; this is
+the definition (`.cpp`) side. The dispatch is the driver loop — it fires
+first, per member — but routing is all it decides up front: everything past it
+consumes the per-body IR above.
+
+```mermaid
+flowchart TD
+    member["Type member"]
+    member --> ctor["Constructor → GenerateConstructorImpl"]
+    member --> op["operator → GenerateOperatorImpl"]
+    member --> prop["property → GeneratePropertyImpl<br/>(get / set accessors)"]
+    member --> method["method → GenerateMethodImpl"]
+
+    method --> isAsync{"async / [Worker] /<br/>bare Task?"}
+    isAsync -- no --> sync["sync walk"]
+    isAsync -- yes --> worker{"[Worker] marker?"}
+    worker -- yes --> wk["worker walk<br/>awaits are inline yields"]
+    worker -- no --> walk["the ONE walk<br/>awaits are flow breaks"]
+
+    ctor --> sync
+    op --> sync
+    prop --> sync
+
+    sync --> ir
+    wk --> ir
+    walk --> ir["BodyIr + analyses<br/>(the per-body middle end)"]
+
+    ir --> plain["inline print<br/>(a sync / worker body in its<br/>later-written definition)"]
+    ir --> realize["DeriveRealization<br/>(from the continuation structure;<br/>AsyncRealization.Classify asserted equal)"]
+    realize --> frameless["NoSuspend / TailSuspend / Forward<br/>frameless print"]
+    realize --> framed["Framed print<br/>(frame struct + state functions)"]
+```
+
+Dispatch picks the **walk mode** (an authoring-level fact: sync, worker, or
+flow-break async); every mode lowers into the same `BodyIr`, and everything
+downstream of it is back-end print. Nothing is emitted for a member until its
+IR is fully built and analyzed.
+
+The **realization** is derived from the built IR (`DeriveRealization`), after
+the walk; `AsyncRealization.Classify` is the syntactic oracle that predicts the
+same answer for cross-body ABI questions, asserted consistent:
+
+| Realization | IR evidence | Lowering |
+|---|---|---|
+| `NoSuspend` | no resume state at all | frameless, completes inline |
+| `TailSuspend` | a sole `DrSuspend` whose resume state is the bare fall-off complete | frameless, the suspend renders as a direct `_ASYNC_RES` return |
+| `Forward` | bare `Task`-returning: every close is a typed forward (fails loud on a native child) | frameless, passes the call linkage through |
+| `Framed` | any suspension with a real continuation | frame + state machine |
+| `[Worker]` | marked worker (front-end fact, not derived) | stackful, own private stack |
+
+Every one of these builds the per-body IR through the same walk. What differs
+between them is only **framing** (does the body need a heap frame across a
+suspension) and **how the terminators render** — realization is a print-side
+choice.
 
 ## Shared base: `CppCodeGenerator`
 
