@@ -54,6 +54,15 @@ class CppCodeGenerator
 
     protected void ResetLineDirective() => _lastDirective = default;
 
+    /// <summary>The #line dedup state, exposed so a body's build and print
+    /// passes can run with member emission between them and the print still
+    /// resumes the dedup exactly where the build left it.</summary>
+    protected (string file, int line) DirectiveState
+    {
+        get => _lastDirective;
+        set => _lastDirective = value;
+    }
+
     // Directives are emitted unindented; the async generator reroutes to state sinks.
     protected virtual void WriteDirective(string line) => _sb.AppendLine(line);
 
