@@ -96,6 +96,10 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private BuiltBody? _printing;
 
+    // Statements whose print moved out of the body (a constexpr ctor's
+    // init-list hoist) - their instructions must not print a second time.
+    private IReadOnlySet<SyntaxNode>? _printSkip;
+
     // Re-establishes a built body as the ambient IR for emission, resuming
     // the render state at the body's start (the build renders nothing, so
     // "where the build left it" is the reset state plus the body's
@@ -120,7 +124,6 @@ class CppImplementationGenerator : CppCodeGenerator
         ResetLineDirective();
         _tempN = 0;
         _condLabelN = 0;
-        _noSplit = false;
         _jumpScope = b.JumpScope;
     }
 
@@ -483,15 +486,17 @@ class CppImplementationGenerator : CppCodeGenerator
     /// the same printer, the text landing inline instead of out of line - one
     /// path, two placements. The receiver substitution serves the synthesized
     /// peripheral-extension members.</summary>
-    public string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver)
+    public string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver, IReadOnlySet<SyntaxNode>? skip = null)
     {
         int mark = _sb.Length;
         var (prevIndent, prevReceiver) = (_indent, _receiver);
         _indent = indent;
         _receiver = receiver;
+        _printSkip = skip;
         RestoreBuilt(member);
         _syncBody = true;
         PrintBuiltBody();
+        _printSkip = null;
         (_indent, _receiver) = (prevIndent, prevReceiver);
         var text = _sb.ToString(mark, _sb.Length - mark);
         _sb.Length = mark;
@@ -1200,6 +1205,8 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             foreach (var instr in _ir.States[s])
             {
+                if (instr.Term == null && instr.Src != null && _printSkip?.Contains(instr.Src) == true)
+                    continue;
                 if (instr.Term is DrGoto gt)
                 {
                     if (instr.Src != null) EmitLineDirective(instr.Src);
@@ -1839,49 +1846,6 @@ class CppImplementationGenerator : CppCodeGenerator
         return base.TranslateAssignment(assign);
     }
 
-    // In an async body a return completes the frame via the direct-resume trampoline;
-    // in the frameless specialization there is no frame, so it returns Complete inline.
-    protected override void GenerateReturn(ReturnStatementSyntax ret)
-    {
-        if (_workerType != null)
-        {
-            // a worker body completes by returning the packed result (lands in _wkDone)
-            EmitLineDirective(ret);
-            if (ret.Expression == null)
-                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
-            else
-                WriteLine($"return _ASYNC_RES((intptr_t)({TranslateExpression(ret.Expression)}), AsyncResult::Complete);");
-            return;
-        }
-        if (_packedReturnType != null && ret.Expression != null)
-        {
-            WriteLine(PackedReturn(ret.Expression));
-            return;
-        }
-        if (!_inAsync) { base.GenerateReturn(ret); return; }
-        if (_forwardAsync)
-        {
-            WriteLine(ForwardReturn(ret.Expression!));
-            return;
-        }
-        if (_framelessAsync)
-        {
-            WriteLine(ret.Expression != null
-                ? $"return _ASYNC_RES((intptr_t)({TranslateExpression(ret.Expression)}), AsyncResult::Complete);"
-                : "return _ASYNC_RES(0, AsyncResult::Complete);");
-            return;
-        }
-        if (ret.Expression == null)
-        {
-            WriteLine(Complete("0"));
-            return;
-        }
-        int n0 = _tempN;
-        var v = SplitExpr(ret.Expression);   // may emit stepping temps into this state
-        if (_tempN != n0) EmitLineDirective(ret, force: true);
-        WriteLine(Complete($"(intptr_t)({v})"));
-    }
-
     // break/continue that bind to a *state-lowered* loop must jump between
     // states - a plain break/continue would bind to the emitted state-machine
     // switch (continue replays the current state forever). A loop without
@@ -1902,80 +1866,6 @@ class CppImplementationGenerator : CppCodeGenerator
             base.GenerateContinue(stmt);
     }
 
-
-    // `throw new ExType(value)` is the transpiled async_throw: complete the frame
-    // with the exception-carrying result (frameless methods return it inline).
-    protected override void GenerateThrow(ThrowStatementSyntax t)
-    {
-        if (_workerType != null)
-        {
-            var wparts = MemberMarkers.ExceptionParts(t, _model)
-                ?? throw new TranspileException(
-                    $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
-            var wvalue = wparts.Value != null ? $"(intptr_t)({TranslateExpression(wparts.Value)})" : "0";
-            WriteLine($"return _ASYNC_RES({wvalue}, (AsyncResult)::kernel::ExceptionType({MapType(wparts.Type)}));");
-            return;
-        }
-        if (!_inAsync) { base.GenerateThrow(t); return; }
-        var parts = MemberMarkers.ExceptionParts(t, _model)
-            ?? throw new TranspileException(
-                $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
-        var type = MapType(parts.Type);
-        var value = parts.Value != null ? $"(intptr_t)({TranslateExpression(parts.Value)})" : "0";
-        if (_framelessAsync || _forwardAsync)
-            WriteLine($"return _ASYNC_RES({value}, (AsyncResult)::kernel::ExceptionType({type}));");
-        else
-            WriteLine($"return _drThrow(MemPoolGet<{_frameType}>(), __base, {value}, ::kernel::ExceptionType({type}));");
-    }
-
-    // Framed locals live in the frame; only their initialization is emitted.
-    protected override void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
-    {
-        if (!_inAsync) { base.GenerateLocalDeclaration(local); return; }
-        MemberMarkers.RejectUsingDeclaration(local);   // the async paths must fail as loud as the base
-        foreach (var v in local.Declaration.Variables)
-        {
-            var declared = _model.GetDeclaredSymbol(v);
-            if (declared != null && _frameLocals.Contains(declared))
-            {
-                if (v.Initializer != null)
-                {
-                    var init = TranslateExpression(v.Initializer.Value);
-                    WriteLine($"{Ref(Slot(declared), write: true)} = {init};");
-                }
-            }
-            else
-            {
-                var t = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
-                var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-                WriteLine($"{t} {v.Identifier.Text}{init};");
-            }
-        }
-    }
-
-    // For a base-generated (await-free) loop inside an async body, a counter that
-    // lives in the frame is assigned (no type); a non-framed counter - the usual
-    // case, since an await-free loop is single-state so its counter never crosses
-    // a suspension - is a plain typed local. Gating on _frameLocals mirrors
-    // EmitForInit/GenerateLocalDeclaration; force-framing every counter emitted
-    // `f.<slot>` for a field that does not exist (and had no `f` at all in a
-    // frameless method).
-    protected override string ForInit(ForStatementSyntax forStmt)
-    {
-        if (_inAsync && forStmt.Declaration is { } decl)
-        {
-            var type = decl.Type.IsVar ? "auto" : MapType(decl.Type);
-            return string.Join(", ", decl.Variables.Select(v =>
-            {
-                var sym = _model.GetDeclaredSymbol(v);
-                var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
-                if (sym != null && _frameLocals.Contains(sym))
-                    return v.Initializer != null ? $"{Ref(Slot(sym), write: true)}{init}" : $"f.{Slot(sym)}{init}";
-                return $"{type} {v.Identifier.Text}{init}";
-            }));
-        }
-        return base.ForInit(forStmt);
-    }
 
     // While lowering a state machine, generated lines are routed to the state sink.
     protected override void WriteLine(string line)

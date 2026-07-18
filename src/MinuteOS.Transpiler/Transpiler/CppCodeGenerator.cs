@@ -6,12 +6,12 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace MinuteOS.Transpiler;
 
 /// <summary>
-/// Shared C# -> C++ statement/expression translator: turns a method body into
-/// plain C++. This is the single "ordinary code generator" used wherever a body
-/// is emitted - the implementation .cpp, and (in time) full-body inline emission
-/// in the header. The async state-machine lowering subclasses this and injects its
-/// behavior through the virtual hooks (TranslateIdentifier, GenerateReturn,
-/// GenerateLocalDeclaration, ForInit, WriteLine).
+/// Shared C++ expression speller: the TAC expression layer (docs/tac-ir.md M3)
+/// and the leaf-statement render the IR print path calls back into. No body of
+/// any kind flows through this class - bodies build in BodyIrBuilder and print
+/// from their IR (docs/transpiler-architecture.md "One path"). The state-machine
+/// lowering subclasses this and injects its behavior through the virtual hooks
+/// (TranslateIdentifier, GenerateBreak/GenerateContinue, WriteLine).
 /// </summary>
 class CppCodeGenerator
 {
@@ -91,19 +91,6 @@ class CppCodeGenerator
         => _receiver != null && e is IdentifierNameSyntax id
         && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(id).Symbol, _receiver);
 
-    /// <summary>Renders the given statements (kept as original nodes so the semantic
-    /// model still resolves them) to indented C++ lines.</summary>
-    public string RenderStatements(IEnumerable<StatementSyntax> statements, int indent)
-    {
-        _sb.Clear();
-        _indent = indent;
-        ResetLineDirective();
-        BeginBody(statements.FirstOrDefault()?.Parent);
-        foreach (var s in statements)
-            GenerateStatement(s);
-        return _sb.ToString();
-    }
-
     /// <summary>Forms a declarator: function-pointer types splice the name into
     /// the (*) slot, everything else is `type name`.</summary>
     internal static string Declare(string type, string name)
@@ -132,243 +119,15 @@ class CppCodeGenerator
 
     // ===== statements =====
 
-    protected void GenerateBlock(BlockSyntax block)
-    {
-        foreach (var stmt in block.Statements)
-            GenerateStatement(stmt);
-    }
-
+    // The render of a deferred atom (docs/transpiler-architecture.md "One
+    // path") - always a leaf: every compound or straight-line statement
+    // dissolves into the IR in the walk or is rejected loud there, so only
+    // the jump leaves the walk keeps as opaque syntax arrive here.
     protected void GenerateStatement(StatementSyntax stmt)
     {
         EmitLineDirective(stmt);
-        // Jump scope: a case label or goto may pass over this statement, and C++
-        // forbids jumping over an initialized declaration - so a statement whose
-        // lowering emits temps gets its own brace scope, and the jump passes over
-        // a complete block. Only these kinds emit temps at statement scope (the
-        // loop rewrites confine theirs inside the for(;;) block they open); whether
-        // one actually splits is known only after rendering, so: mark, render,
-        // wrap if temps appeared.
-        bool wrap = _jumpScope && stmt is ExpressionStatementSyntax or ReturnStatementSyntax or IfStatementSyntax;
-        int wrapMark = _sb.Length, wrapN = _tempN;
         switch (stmt)
         {
-            case ReturnStatementSyntax ret:
-                GenerateReturn(ret);
-                break;
-
-            case ExpressionStatementSyntax expr:
-            {
-                // The statement's assignment RHS / call arguments lower to TAC temps;
-                // re-assert the statement's #line afterwards (each temp carried its own).
-                int n0 = _tempN;
-                _stmtSplit = true;
-                var s = TranslateExpression(expr.Expression);
-                _stmtSplit = false;
-                if (_tempN != n0) EmitLineDirective(expr, force: true);
-                WriteLine($"{s};");
-                break;
-            }
-
-            case LocalDeclarationStatementSyntax local:
-                // A jump-scope declaration must stay visible to the statements after
-                // it (switch sections share one C# declaration scope, goto-body locals
-                // are visible past the label), so braces are not an option: its
-                // initializer keeps the fold - the recorded residue (docs/tac-ir.md).
-                _noSplit = _jumpScope;
-                GenerateLocalDeclaration(local);
-                _noSplit = false;
-                break;
-
-            case IfStatementSyntax ifStmt:
-            {
-                // The condition of a reached `if` evaluates unconditionally - TAC
-                // it. An else-if recurses through GenerateEmbeddedStatement, which
-                // braces split statements, so its temps evaluate inside the else
-                // branch - the hoisting stays conditional-correct.
-                int nc = _tempN;
-                var cond = SplitExpr(ifStmt.Condition);
-                if (_tempN != nc) EmitLineDirective(ifStmt, force: true);
-                WriteLine($"if ({cond})");
-                GenerateEmbeddedStatement(ifStmt.Statement);
-                if (ifStmt.Else != null)
-                {
-                    WriteLine("else");
-                    GenerateEmbeddedStatement(ifStmt.Else.Statement);
-                }
-                break;
-            }
-
-            case WhileStatementSyntax whileStmt:
-                NoteBackedge();
-                // A condition with a call rewrites so the condition is TAC inside
-                // the loop, re-evaluated per iteration (docs/tac-ir.md M2);
-                // `continue` lands on the loop top = the condition. Trivial
-                // conditions stay folded as a printing choice.
-                if (ContainsInvocation(whileStmt.Condition))
-                {
-                    WriteLine("for (;;)");
-                    WriteLine("{");
-                    _indent++;
-                    int nw = _tempN;
-                    var wc = SplitExpr(whileStmt.Condition);
-                    if (_tempN != nw) EmitLineDirective(whileStmt, force: true);
-                    WriteLine($"if (!({wc})) break;");
-                    _continueRewrite.Push(null);
-                    GenerateLoopBody(whileStmt.Statement);
-                    _continueRewrite.Pop();
-                    _indent--;
-                    WriteLine("}");
-                }
-                else
-                {
-                    WriteLine($"while ({TranslateExpression(whileStmt.Condition)})");
-                    _continueRewrite.Push(null);
-                    GenerateEmbeddedStatement(whileStmt.Statement);
-                    _continueRewrite.Pop();
-                }
-                break;
-
-            case DoStatementSyntax doStmt:
-                NoteBackedge();
-                // The do-while variant of the M2 rewrite (docs/tac-ir.md M3): the
-                // condition TACs at the loop tail, `continue` rewrites to a jump
-                // onto it (a synthesized label - what the block lowering prints).
-                // The body keeps its own brace scope, so the jump never crosses an
-                // initialization; the condition cannot reference body locals in
-                // either language, so the tighter scope changes nothing.
-                if (ContainsInvocation(doStmt.Condition))
-                {
-                    var label = $"__cond{_condLabelN++}";
-                    WriteLine("for (;;)");
-                    WriteLine("{");
-                    _indent++;
-                    _continueRewrite.Push(label);
-                    GenerateEmbeddedStatement(doStmt.Statement);
-                    _continueRewrite.Pop();
-                    WriteLine($"{label}:;");
-                    int nd = _tempN;
-                    var dc = SplitExpr(doStmt.Condition);
-                    if (_tempN != nd) EmitLineDirective(doStmt, force: true);
-                    WriteLine($"if (!({dc})) break;");
-                    _indent--;
-                    WriteLine("}");
-                }
-                else
-                {
-                    WriteLine("do");
-                    _continueRewrite.Push(null);
-                    GenerateEmbeddedStatement(doStmt.Statement);
-                    _continueRewrite.Pop();
-                    WriteLine($"while ({TranslateExpression(doStmt.Condition)});");
-                }
-                break;
-
-            case ForStatementSyntax forStmt:
-            {
-                NoteBackedge();
-                var forInc = string.Join(", ", forStmt.Incrementors.Select(TranslateExpression));
-                if (forStmt.Condition != null && ContainsInvocation(forStmt.Condition))
-                {
-                    // brace-wrapped so the hoisted init keeps for-scope; the
-                    // incrementor stays in the header so `continue` runs it
-                    WriteLine("{");
-                    _indent++;
-                    if (forStmt.Declaration != null || forStmt.Initializers.Count > 0)
-                        WriteLine($"{ForInit(forStmt)};");
-                    WriteLine($"for (;; {forInc})");
-                    WriteLine("{");
-                    _indent++;
-                    int nf = _tempN;
-                    var fc = SplitExpr(forStmt.Condition);
-                    if (_tempN != nf) EmitLineDirective(forStmt, force: true);
-                    WriteLine($"if (!({fc})) break;");
-                    _continueRewrite.Push(null);
-                    GenerateLoopBody(forStmt.Statement);
-                    _continueRewrite.Pop();
-                    _indent--;
-                    WriteLine("}");
-                    _indent--;
-                    WriteLine("}");
-                }
-                else
-                {
-                    var forCond = forStmt.Condition != null ? TranslateExpression(forStmt.Condition) : "";
-                    WriteLine($"for ({ForInit(forStmt)}; {forCond}; {forInc})");
-                    _continueRewrite.Push(null);
-                    GenerateEmbeddedStatement(forStmt.Statement);
-                    _continueRewrite.Pop();
-                }
-                break;
-            }
-
-            case ForEachStatementSyntax forEach:
-                NoteBackedge();
-                WriteLine($"for (auto {forEach.Identifier.Text} : {TranslateExpression(forEach.Expression)})");
-                _continueRewrite.Push(null);
-                GenerateEmbeddedStatement(forEach.Statement);
-                _continueRewrite.Pop();
-                break;
-
-            case SwitchStatementSyntax switchStmt:
-                // C++ has no `goto case X`; every case targeted by one gets a real
-                // label (__case_X:) right after its case label.
-                var gotoTargets = switchStmt.DescendantNodes().OfType<GotoStatementSyntax>()
-                    .Where(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
-                    .Select(g => g.Expression != null ? CaseLabelName(TranslateExpression(g.Expression)) : "__case_default")
-                    .ToHashSet();
-
-                WriteLine($"switch ({TranslateExpression(switchStmt.Expression)})");
-                WriteLine("{");
-                _indent++;
-                foreach (var section in switchStmt.Sections)
-                {
-                    foreach (var label in section.Labels)
-                    {
-                        if (label is CaseSwitchLabelSyntax caseLabel)
-                        {
-                            var value = TranslateExpression(caseLabel.Value);
-                            WriteLine($"case {value}:");
-                            if (gotoTargets.Contains(CaseLabelName(value)))
-                                WriteLine($"{CaseLabelName(value)}:;");
-                        }
-                        else if (label is DefaultSwitchLabelSyntax)
-                        {
-                            WriteLine("default:");
-                            if (gotoTargets.Contains("__case_default"))
-                                WriteLine("__case_default:;");
-                        }
-                        else
-                        {
-                            // A pattern label (`case T x`, `case ... when ...`) has no
-                            // C++ switch equivalent; emitting `default:` would silently
-                            // reroute control flow. Fail loud instead.
-                            throw new TranspileException(
-                                $"Pattern switch label '{label}' at {label.GetLocation().GetLineSpan()} " +
-                                "cannot be lowered to a C++ switch");
-                        }
-                    }
-                    _indent++;
-                    _condDepth++;   // only the matched section runs
-                    // Case labels cross anything declared at section scope, and the
-                    // sections share one C# declaration space - jump-scope rules.
-                    var jump = _jumpScope;
-                    _jumpScope = true;
-                    foreach (var s in section.Statements)
-                        GenerateStatement(s);
-                    _jumpScope = jump;
-                    _condDepth--;
-                    _indent--;
-                }
-                _indent--;
-                WriteLine("}");
-                break;
-
-            case LabeledStatementSyntax labeled:
-                NoteBackedge();
-                WriteLine($"{labeled.Identifier.Text}:;");
-                GenerateStatement(labeled.Statement);
-                break;
-
             case GotoStatementSyntax g when g.IsKind(SyntaxKind.GotoCaseStatement):
                 NoteBackedge();
                 WriteLine($"goto {CaseLabelName(TranslateExpression(g.Expression!))};");
@@ -379,11 +138,6 @@ class CppCodeGenerator
                 WriteLine("goto __case_default;");
                 break;
 
-            case GotoStatementSyntax g:
-                NoteBackedge();
-                WriteLine($"goto {TranslateExpression(g.Expression!)};");
-                break;
-
             case BreakStatementSyntax brk:
                 GenerateBreak(brk);
                 break;
@@ -392,34 +146,11 @@ class CppCodeGenerator
                 GenerateContinue(cont);
                 break;
 
-            case BlockSyntax block:
-                WriteLine("{");
-                _indent++;
-                GenerateBlock(block);
-                _indent--;
-                WriteLine("}");
-                break;
-
-            case ThrowStatementSyntax throwStmt:
-                GenerateThrow(throwStmt);
-                break;
-
-            case UsingStatementSyntax usingStmt:
-                throw new TranspileException(
-                    $"`using` is not supported at {usingStmt.GetLocation().GetLineSpan()} - the dialect has no dispose semantics");
-
             default:
                 // Silently commenting a statement out produces code that compiles
                 // and misbehaves (a dropped do-while cost a debugging session).
                 throw new TranspileException(
                     $"Unsupported statement '{stmt.Kind()}' at {stmt.GetLocation().GetLineSpan()}");
-        }
-        // A CHECK_REFS scratch render goes to the state sink, not _sb - wrapping is
-        // meaningless there (only refs are compared), so _sb must have grown.
-        if (wrap && _tempN != wrapN && _sb.Length > wrapMark)
-        {
-            _sb.Insert(wrapMark, $"{new string(' ', _indent * 4)}{{{Environment.NewLine}");
-            WriteLine("}");
         }
     }
 
@@ -431,58 +162,6 @@ class CppCodeGenerator
     // Called when an await-free loop or goto/label is emitted; the async lowering
     // overrides it to flag the current state as containing an intra-state backedge.
     protected virtual void NoteBackedge() { }
-
-    // Does the expression call anything? (the rewrite trigger; descends whole -
-    // a lambda-contained call triggers the rewrite harmlessly, folding rules
-    // inside the lambda are unaffected)
-    protected static bool ContainsInvocation(ExpressionSyntax e)
-        => e.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any();
-
-    // A rewritten loop's body statements land inside the braces we already
-    // opened (no extra brace level for a block body).
-    private void GenerateLoopBody(StatementSyntax stmt)
-    {
-        _condDepth++;
-        if (stmt is BlockSyntax block) GenerateBlock(block);
-        else GenerateStatement(stmt);
-        _condDepth--;
-    }
-
-    protected void GenerateEmbeddedStatement(StatementSyntax stmt)
-    {
-        _condDepth++;
-        if (stmt is BlockSyntax block)
-        {
-            WriteLine("{");
-            _indent++;
-            GenerateBlock(block);
-            _indent--;
-            WriteLine("}");
-        }
-        else
-        {
-            // A split statement is several statements - a single-statement position
-            // (unbraced if/else/loop body) must brace them or only the first temp
-            // would bind to the condition.
-            WriteLine("{");
-            _indent++;
-            GenerateStatement(stmt);
-            _indent--;
-            WriteLine("}");
-        }
-        _condDepth--;
-    }
-
-    // Hooks the async lowering overrides; the base behavior is ordinary C++.
-
-    protected virtual void GenerateReturn(ReturnStatementSyntax ret)
-    {
-        if (ret.Expression == null) { WriteLine("return;"); return; }
-        int n0 = _tempN;
-        var rhs = SplitExpr(ret.Expression);   // may emit debug primitives + their #lines
-        if (_tempN != n0) EmitLineDirective(ret, force: true);
-        WriteLine($"return {rhs};");
-    }
 
     protected virtual void GenerateBreak(BreakStatementSyntax stmt) => WriteLine("break;");
 
@@ -497,44 +176,6 @@ class CppCodeGenerator
     // pushes around its folded loop chains for the same binding.
     protected readonly Stack<string?> _continueRewrite = new();
     protected int _condLabelN;   // synthesized-label counter, reset per body
-
-    // Kernel exceptions are async-result values; only async methods can throw
-    // (the async generator overrides this with the direct-resume lowering).
-    protected virtual void GenerateThrow(ThrowStatementSyntax t)
-        => throw new TranspileException(
-            $"throw outside an async method at {t.GetLocation().GetLineSpan()} - kernel exceptions are async results");
-
-    protected virtual void GenerateLocalDeclaration(LocalDeclarationStatementSyntax local)
-    {
-        MemberMarkers.RejectUsingDeclaration(local);
-        var type = local.Declaration.Type.IsVar ? "auto" : MapType(local.Declaration.Type);
-        foreach (var v in local.Declaration.Variables)
-        {
-            // `byte* buf = stackalloc byte[16]` is a local array; the C# variable
-            // is the decayed pointer.
-            if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
-                && sa.Type is ArrayTypeSyntax saArr)
-            {
-                var size = TranslateExpression(saArr.RankSpecifiers[0].Sizes[0]);
-                WriteLine($"{MapType(saArr.ElementType)} {v.Identifier.Text}[{size}];");
-                continue;
-            }
-            int n0 = _tempN;
-            var rhs = v.Initializer != null ? SplitExpr(v.Initializer.Value) : null;   // may emit debug primitives
-            if (_tempN != n0) EmitLineDirective(v, force: true);
-            WriteLine($"{Declare(type, v.Identifier.Text)}{(rhs != null ? $" = {rhs}" : "")};");
-        }
-    }
-
-    protected virtual string ForInit(ForStatementSyntax forStmt)
-    {
-        if (forStmt.Declaration != null)
-        {
-            var type = forStmt.Declaration.Type.IsVar ? "auto" : MapType(forStmt.Declaration.Type);
-            return $"{type} {string.Join(", ", forStmt.Declaration.Variables.Select(v => v.Identifier.Text + (v.Initializer != null ? " = " + TranslateExpression(v.Initializer.Value) : "")))}";
-        }
-        return string.Join(", ", forStmt.Initializers.Select(TranslateExpression));
-    }
 
     // ===== expressions =====
 
@@ -561,7 +202,6 @@ class CppCodeGenerator
 
     private TacVal SplitVal(ExpressionSyntax e, bool operand)
     {
-        if (_noSplit) return Leaf(e, TranslateExpression(e));
         // A compile-time-constant subexpression has no runtime step to observe, and
         // splitting it only perturbs the backend - fold it whole.
         if (_model.GetConstantValue(e).HasValue) return Leaf(e, TranslateExpression(e));
@@ -779,24 +419,10 @@ class CppCodeGenerator
 
     // Splitting introduces declarations, which C++ forbids jumping over. A jump
     // scope - a switch section, or a body containing a plain goto/label - handles
-    // that per statement (GenerateStatement): a splitting statement brace-wraps
-    // its temps, a local declaration keeps its initializer folded.
+    // that per instruction (RenderInstr): a splitting instruction brace-wraps
+    // its temps; the walk keeps a jump-scope declaration's initializer folded
+    // (PartMode.Plain), since neither temps nor braces are legal there.
     protected bool _jumpScope;
-
-    // Render fully folded (no TAC structure): set around a jump-scope
-    // declaration's initializer, where neither temps nor braces are legal.
-    protected bool _noSplit;
-
-    // Marks the start of a member body for the TAC lowering: temp and label
-    // numbering restart; a body carrying plain jumps becomes a jump scope.
-    protected void BeginBody(SyntaxNode? body)
-    {
-        _tempN = 0;
-        _condLabelN = 0;
-        _noSplit = false;
-        _jumpScope = body != null && body.DescendantNodes().Any(n =>
-            (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
-    }
 
     // Binaries that evaluate both sides unconditionally, so splitting preserves order and
     // value. &&, ||, ?? short-circuit and ?: is conditional - those stay folded.

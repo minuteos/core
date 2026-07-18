@@ -239,11 +239,12 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   OUT OF LINE - framed async, frameless async, worker, and every synchronous
   body - now builds one per-body IR. A deferred atom is always a leaf
   statement (`break`/`continue`/`goto case`/...): `unsafe` dissolves in the
-  walk into the block it wraps, `try` is rejected loud at build, so the IR
-  path never renders a nested statement body from syntax and `GenerateBlock`
-  survives only under the constexpr-ctor statement-remainder render
-  (docs/transpiler-architecture.md "One path") - no full body of any kind
-  flows through it: header-inline
+  walk into the block it wraps, `try`/`using` are rejected loud at build,
+  and the constexpr-ctor init-list hoist prints from the built IR too
+  (skipping the hoisted leading assignments), so the IR path never renders
+  a nested statement body from syntax - `GenerateBlock` and the compound
+  statement renderer are DELETED (docs/transpiler-architecture.md "One
+  path"), and no body of any kind renders outside it: header-inline
   bodies (class templates included) print from their built IRs like the
   out-of-line ones, `[ExternC]` bodies likewise (a single-`return`
   header-inlined body has no flow to model and lives in the shared
