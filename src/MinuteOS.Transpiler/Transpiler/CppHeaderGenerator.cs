@@ -999,10 +999,8 @@ class CppHeaderGenerator
                 // public wrapper unpacks inline. The wrapper body is deferred to the
                 // end of the namespace, where T is complete. Emission is
                 // self-contained - the register encoding is emitted (see
-                // EmitPackedHelpers), not pulled from a support header.
-                if (words != 2)
-                    throw new TranspileException(
-                        $"[Packed({words})]: only 2-word packed returns are supported ({method.Identifier.Text})");
+                // EmitPackedHelpers), not pulled from a support header. Width is
+                // validated in PackedReturnWords, so `words` is 2 here.
                 _needsPackedHelpers = true;
                 var n = method.Identifier.Text;
                 var constPart = MemberMarkers.IsConst(method, _model) ? " const" : "";
@@ -1030,10 +1028,10 @@ class CppHeaderGenerator
     }
 
     // A statement-bodied method returning a by-value [Packed] class (a pointer
-    // return T?* is just a word and needs no packing).
+    // return T?* is just a word and needs no packing); an unsupported width
+    // fails loud with its source location.
     private int? PackedReturnWords(MethodDeclarationSyntax method)
-        => method.ReturnType is NullableTypeSyntax ? null
-        : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
+        => MemberMarkers.ValidatedPackedWords(method, _model);
 
     // Out-of-class inline definitions emitted once every class in the namespace is
     // complete (packed unpack wrappers need sizeof of later-defined types).

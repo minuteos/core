@@ -226,6 +226,21 @@ static class MemberMarkers
         return a.ConstructorArguments is [{ Value: int n }] ? n : 2;
     }
 
+    /// <summary>The validated [Packed] word count of a method's by-value return:
+    /// null when the return is not packed (a nullable/pointer return needs none),
+    /// the word count when supported, and a fail-loud throw WITH the source
+    /// location on an unsupported width (only 2 words are emittable). The one
+    /// place the width is validated - three emission sites share it.</summary>
+    public static int? ValidatedPackedWords(MethodDeclarationSyntax method, SemanticModel model)
+    {
+        if (method.ReturnType is NullableTypeSyntax) return null;
+        var words = PackedWords(model.GetTypeInfo(method.ReturnType).Type);
+        if (words is int and not 2)
+            throw new TranspileException(
+                $"[Packed({words})]: only 2-word packed returns are supported at {method.ReturnType.GetLocation().GetLineSpan()}");
+        return words;
+    }
+
     /// <summary>[ConstPointer] on a parameter: C# cannot express pointer-to-const.</summary>
     public static bool IsConstPointer(ParameterSyntax p, SemanticModel model)
         => model.GetDeclaredSymbol(p) is IParameterSymbol ps

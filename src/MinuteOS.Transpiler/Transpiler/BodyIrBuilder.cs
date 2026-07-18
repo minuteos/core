@@ -87,11 +87,7 @@ sealed class BodyIrBuilder
             return BuildSync(method, method.Body, packed: false);
         // the packed-return facts are a walk input (the packed return closes);
         // unsupported widths fail loud here, before anything emits
-        int? packedWords = method.ReturnType is NullableTypeSyntax ? null
-            : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
-        if (packedWords is int and not 2)
-            throw new TranspileException(
-                $"[Packed({packedWords})]: only 2-word packed returns are supported ({method.Identifier.Text})");
+        int? packedWords = MemberMarkers.ValidatedPackedWords(method, _model);
         return BuildSync(method, method.Body, packed: packedWords is int);
     }
 
