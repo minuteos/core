@@ -436,15 +436,24 @@ class CppImplementationGenerator : CppCodeGenerator
     private void EmitSyncBodyViaIr(BlockSyntax body)
     {
         _syncBody = true;
+        BuildAndPrintIr(body, null);
+        _syncBody = false;
+    }
+
+    // Builds a body into the per-body IR and prints it in place. The ambient
+    // flags (_syncBody / _workerType / _framelessAsync / _forwardAsync) select
+    // how the terminators render; the build itself is framing-free and the same
+    // for every non-framed body.
+    private void BuildAndPrintIr(BlockSyntax? body, ExpressionSyntax? exprBody, DrTerm? tailClose = null)
+    {
         _localStates = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
         _recording = true;
-        BuildStates(body, null);
+        BuildStates(body, exprBody, tailClose);
         _recording = false;
         _stateSink = null;
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         PrintChain(0, stop: -1);
-        _syncBody = false;
     }
 
     // Emits the direct-resume coroutine lowering (see docs/async-lowering).
@@ -635,33 +644,29 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine("{");
         _indent++;
 
+        // Every frameless body builds the per-body IR (docs/tac-ir.md): no frame
+        // and no await cut - NoSuspend/Forward have no await at all, TailSuspend's
+        // single await is its tail terminator - so the await-free walk covers the
+        // whole body and the shape only picks the terminator.
         if (shape == AsyncShape.Forward)
         {
             _forwardAsync = true;
             if (method.ExpressionBody != null)
-                WriteLine(ForwardReturn(method.ExpressionBody.Expression));
-            else if (method.Body != null)
-                GenerateBlock(method.Body);
+                WriteLine(ForwardReturn(method.ExpressionBody.Expression));   // arrow: no body
+            else
+                BuildAndPrintIr(method.Body, null);   // returns close as DrRaw(ForwardReturn)
             _forwardAsync = false;
         }
         else if (shape == AsyncShape.TailSuspend)
         {
-            // Leading statements (if any) run first; an arrow body has none. The
-            // tail await is the last statement's expression, or the arrow body.
-            InvocationExpressionSyntax inv;
-            if (method.Body is { } body)
-            {
-                for (int i = 0; i < body.Statements.Count - 1; i++)
-                    GenerateStatement(body.Statements[i]);
-                inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)
-                    ((ExpressionStatementSyntax)body.Statements[^1]).Expression).Expression;
-            }
-            else
-            {
-                inv = (InvocationExpressionSyntax)((AwaitExpressionSyntax)method.ExpressionBody!.Expression).Expression;
-            }
+            // The sole tail await is the last statement's expression, or the arrow
+            // body; the leading statements (if any) build the IR before it.
+            var inv = method.Body is { Statements: [.., ExpressionStatementSyntax last] }
+                ? (InvocationExpressionSyntax)((AwaitExpressionSyntax)last.Expression).Expression
+                : (InvocationExpressionSyntax)((AwaitExpressionSyntax)method.ExpressionBody!.Expression).Expression;
             var kind = AsyncClassifier.SuspendKind(inv, _model, _options);
-            WriteLine($"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result});");
+            var tail = $"return _ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{SuspendLowering(kind).Result});";
+            BuildAndPrintIr(method.Body, null, new DrRaw(P(tail)));
         }
         else if (method.ExpressionBody != null)
         {
@@ -677,11 +682,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine($"return _ASYNC_RES((intptr_t)({TranslateExpression(bodyExpr)}), AsyncResult::Complete);");
         }
         else
-        {
-            if (method.Body != null) GenerateBlock(method.Body);
-            if (method.Body?.Statements.LastOrDefault() is not (ReturnStatementSyntax or ThrowStatementSyntax))
-                WriteLine("return _ASYNC_RES(0, AsyncResult::Complete);");
-        }
+            BuildAndPrintIr(method.Body, null);   // NoSuspend block; fall-off closes as Complete
 
         _indent--;
         WriteLine("}");
@@ -765,16 +766,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // its terminators pack the worker result (RenderTerm's _workerType branch),
     // and the fall-off close is the worker's `_ASYNC_RES(0, Complete)`.
     private void EmitWorkerBodyViaIr(MethodDeclarationSyntax method)
-    {
-        _localStates = new(SymbolEqualityComparer.Default);
-        _tempSlot.Clear();
-        _recording = true;
-        BuildStates(method.Body, method.ExpressionBody?.Expression);
-        _recording = false;
-        _stateSink = null;
-        _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        PrintChain(0, stop: -1);
-    }
+        => BuildAndPrintIr(method.Body, method.ExpressionBody?.Expression);
 
     // A worker-body await: call + yield-if-suspended as a statement expression.
     // Uniform result delivery: an inline completion leaves the result in __r,
@@ -1051,7 +1043,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // record which states each local is referenced in, then again to emit. Both
     // passes allocate states in the same order, so state numbers match.
 
-    private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody)
+    private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody, DrTerm? tailClose = null)
     {
         _stateBodies = new();
         _group = new();
@@ -1078,7 +1070,12 @@ class CppImplementationGenerator : CppCodeGenerator
         // the body needs no parameter handling - references to framed parameters go
         // through the frame like any other framed symbol.
 
-        if (body != null)
+        if (body != null && tailClose != null)
+            // a frameless tail suspend: the last statement IS the tail the caller
+            // closes with, so only the leading (await-free) statements build here
+            for (int i = 0; i < body.Statements.Count - 1; i++)
+                EmitStatement(body.Statements[i]);
+        else if (body != null)
             EmitStmts(body.Statements);
         else if (_workerType != null && exprBody != null)
         {
@@ -1091,9 +1088,11 @@ class CppImplementationGenerator : CppCodeGenerator
         else if (exprBody != null)
             EmitStatement(SyntaxFactoryReturn(exprBody));
 
+        if (!_closed && tailClose != null)
+            CloseTerm(tailClose);
         // A sync body falls off its end like the base emitter (no trailing
-        // return); only the framed async lowering must complete the frame.
-        if (!_closed && !_syncBody)
+        // return); only the framed/frameless async lowerings must complete.
+        else if (!_closed && !_syncBody)
             CloseTerm(new DrComplete(P("0")));
     }
 
@@ -1339,6 +1338,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         DrBranch b => b.Cond,
         DrComplete c => c.Value,
+        DrRaw r => r.Value,
         DrThrow t => t.Value,
         DrSuspend s => s.Wait,
         DrDispatch d => d.Value,
@@ -1370,19 +1370,20 @@ class CppImplementationGenerator : CppCodeGenerator
             case DrBranch b:
                 RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray(), src);
                 break;
-            case DrComplete c when _syncBody && _packedReturnType != null:
-                RenderLine(c.Value.ToArray(), src);   // the pack2/memcpy shape, verbatim
+            case DrRaw r:   // a full return statement, already spelled by its parts
+                RenderLine(r.Value.ToArray(), src);
                 break;
             case DrComplete c when _syncBody:
                 RenderLine(c.Value.Count == 0 ? new object[] { "return;" } : P("return ", c.Value, ";").ToArray(), src);
                 break;
-            case DrComplete c when _workerType != null:
+            case DrComplete c when _workerType != null || _framelessAsync:
+                // a worker or frameless body completes with the packed result word
                 RenderLine(P("return _ASYNC_RES(", c.Value, ", AsyncResult::Complete);").ToArray(), src);
                 break;
             case DrComplete c:
                 RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
                 break;
-            case DrThrow t when _workerType != null:
+            case DrThrow t when _workerType != null || _framelessAsync:
                 RenderLine(P("return _ASYNC_RES(", t.Value, $", (AsyncResult)::kernel::ExceptionType({t.Type}));").ToArray(), src);
                 break;
             case DrThrow t:
@@ -1950,17 +1951,21 @@ class CppImplementationGenerator : CppCodeGenerator
                 case ReturnStatementSyntax r:
                     RecordRefs(r, _curState);
                     if (_syncBody && _packedReturnType != null && r.Expression != null)
-                        // a packed impl: RenderTerm prints these parts verbatim (the
-                        // pack2/memcpy shape), matching the base PackedReturn
-                        CloseTerm(new DrComplete(PackedReturnParts(r.Expression)), src: r);
+                        // a packed impl: DrRaw prints the pack2/memcpy shape verbatim,
+                        // matching the base PackedReturn
+                        CloseTerm(new DrRaw(PackedReturnParts(r.Expression)), src: r);
                     else if (_syncBody)
                         // a plain return: `return;` or `return <split>;` - the base
                         // emitter's shape, no frame completion (RenderTerm folds it)
                         CloseTerm(r.Expression == null ? new DrComplete(P())
                             : new DrComplete(P(new ExprPart(r.Expression, PartMode.Root))), src: r);
-                    else if (_workerType != null)
-                        // a worker packs its result folded (the base worker emitter
-                        // uses the whole expression, so its await stays inline)
+                    else if (_forwardAsync)
+                        // a bare-Task forwarder: DrRaw prints the whole forward
+                        // statement (child passthrough / intrinsic / completed task)
+                        CloseTerm(new DrRaw(P(ForwardReturn(r.Expression!))), src: r);
+                    else if (_workerType != null || _framelessAsync)
+                        // a worker or frameless body packs its result folded (the
+                        // base emitter uses the whole expression - await stays inline)
                         CloseTerm(r.Expression == null ? new DrComplete(P("0"))
                             : new DrComplete(P("(intptr_t)(", new ExprPart(r.Expression, PartMode.Plain), ")")), src: r);
                     else

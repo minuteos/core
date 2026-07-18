@@ -8,8 +8,9 @@ lowering build typed instructions, the state CFG derives from them, and
 printing — with folding — is a display decision); every await-free
 control-flow statement — down to the bare block — now dissolves into
 sub-state blocks the analyses read as real control flow, and every lowering
-— framed async, synchronous, and stackful worker — builds that same per-body
-IR (framing off for the latter two). The M3 inversion is structurally
+— framed async, frameless async, stackful worker, and every synchronous body
+(methods, constructors, operators, accessors) — builds that same per-body IR
+(framing off for all but framed async). The M3 inversion is structurally
 complete; what remains is the analyses that consume it (memory.md Tier 0).
 Companion to `memory.md` (whose
 ownership/escape/read-before-write analyses are the main customer) and
@@ -223,13 +224,16 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
   worker result (`_ASYNC_RES(..., Complete)`); its expression body packs the
   value directly (the base path reparented it out of the tree and threw). The
   sync path is every synchronous body, not just methods: constructors, free
-  and member operators, and property accessors run the same walk (the base
-  `GenerateBlock` stays only as the deferred-atom renderer the IR itself
-  calls). So framed async, worker, and every synchronous body now build one
-  per-body IR. The one lowering still emitting its body through the base path
-  is FRAMELESS async - a distinct async shape (tail-suspend, no frame) whose
-  await handling the IR walk does not yet cover; it is the remaining inversion
-  debt. The IR persists.
+  and member operators, and property accessors run the same walk. FRAMELESS
+  async builds it too: a frameless body has no await cut - NoSuspend and
+  Forward have no await at all, TailSuspend's single await IS its tail
+  terminator - so the framing-off walk covers the whole body and the shape
+  only picks the close (`DrComplete` -> `_ASYNC_RES(..., Complete)`, a `DrRaw`
+  forward or a `DrRaw` tail suspend). So EVERY body the transpiler emits -
+  framed async, frameless async, worker, and every synchronous body - now
+  builds one per-body IR. `GenerateBlock` survives only as the renderer the IR
+  path itself calls for a deferred atom (`unsafe`/`try`/a nested block); no
+  full body flows through it. The inversion is complete; the IR persists.
   Ownership/escape/read-before-write (memory.md Tier 0) land on that.
 
 ## Invariants (hold at every milestone)

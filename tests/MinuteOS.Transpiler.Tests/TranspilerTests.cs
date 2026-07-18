@@ -737,13 +737,14 @@ public class TranspilerTests
             """, "W.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // framed method: the dissolved for prints the brace-wrapped rewrite
-        // shape, the counter a plain scoped local
+        // both build the per-body IR, so both dissolve the for to the rewrite -
+        // the counter stays a plain scoped local in each (framed and frameless
+        // are both single-state for an await-free loop)
         Assert.Contains("int i = 0;", cpp);
-        Assert.Contains("for (;; i++)", cpp);
-        Assert.Contains("if (!(i < 3)) break;", cpp);
-        Assert.Contains("for (int i = 0; i < n; i++)", cpp);   // frameless method
-        Assert.DoesNotContain("f.i = 0", cpp);                 // never force-framed
+        Assert.Contains("if (!(i < 3)) break;", cpp);   // framed method
+        Assert.Contains("if (!(i < n)) break;", cpp);   // frameless method
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(cpp, @"for \(;; i\+\+\)").Count);
+        Assert.DoesNotContain("f.i = 0", cpp);          // never force-framed
     }
 
     [Fact]
@@ -764,6 +765,34 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("return _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(5)), AsyncResult::Delay);", cpp);
         Assert.DoesNotContain("__frame_T_Wait", cpp);   // no frame allocated
+    }
+
+    [Fact]
+    public void Transpile_FramelessBodies_BuildPerBodyIr()
+    {
+        // Frameless bodies build the IR too (docs/tac-ir.md), framing off: a
+        // TailSuspend's leading statements dissolve before its tail suspend
+        // terminator, and a Forward's control flow dissolves with each return
+        // forwarding the task - no frame, no base-emitter path.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class T
+            {
+                int n;
+                public async Task Wait() { n += 1; await Async.DelayMs(5); }
+                public Task<int> Fwd(bool b) { if (b) return Task.FromResult(1); return Task.FromResult(2); }
+            }
+            """, "T.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        // TailSuspend: the leading statement runs, then the tail suspend terminator
+        Assert.Matches(@"n \+= 1;\s*return _ASYNC_RES\(::Timeout::__raw_value\(::Timeout::Milliseconds\(5\)\), AsyncResult::Delay\);", cpp);
+        // Forward: the if dissolves, each return forwards the completed task
+        Assert.Contains("if (b)", cpp);
+        Assert.Contains("return _ASYNC_RES((intptr_t)(1), AsyncResult::Complete);", cpp);
+        Assert.Contains("return _ASYNC_RES((intptr_t)(2), AsyncResult::Complete);", cpp);
+        Assert.DoesNotContain("__frame_T_Wait", cpp);
+        Assert.DoesNotContain("__frame_T_Fwd", cpp);
     }
 
     [Fact]
