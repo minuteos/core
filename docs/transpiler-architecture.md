@@ -164,26 +164,29 @@ flowchart TD
     member --> method["method → GenerateMethodImpl"]
 
     method --> isAsync{"async / [Worker] /<br/>bare Task?"}
-    isAsync -- no --> sync["synchronous body"]
-    isAsync -- yes --> classify["GenerateAsyncMethodImpl"]
-
-    classify --> worker{"[Worker] marker?"}
-    worker -- yes --> wk["worker (stackful)<br/>awaits are inline yields"]
+    isAsync -- no --> sync["sync walk"]
+    isAsync -- yes --> worker{"[Worker] marker?"}
+    worker -- yes --> wk["worker walk<br/>awaits are inline yields"]
     worker -- no --> walk["the ONE walk<br/>awaits are flow breaks"]
 
-    walk --> realize["DeriveRealization<br/>(from the IR's continuation structure;<br/>AsyncRealization.Classify asserted equal)"]
-    realize --> framed["Framed<br/>(a real continuation)"]
-    realize --> frameless["NoSuspend / TailSuspend / Forward<br/>(frameless print)"]
+    ctor --> sync
+    op --> sync
+    prop --> sync
 
-    ctor --> ir
-    op --> ir
-    prop --> ir
     sync --> ir
     wk --> ir
-    frameless --> ir
-    framed --> framedpipe["Framed pipeline<br/>(state machine + frame)"]
-    framedpipe --> ir["The per-body IR"]
+    walk --> ir["BodyIr + analyses<br/>(the per-body middle end)"]
+
+    ir --> plain["inline print<br/>(a sync / worker body in its<br/>later-written definition)"]
+    ir --> realize["DeriveRealization<br/>(from the continuation structure;<br/>AsyncRealization.Classify asserted equal)"]
+    realize --> frameless["NoSuspend / TailSuspend / Forward<br/>frameless print"]
+    realize --> framed["Framed print<br/>(frame struct + state functions)"]
 ```
+
+Dispatch picks the **walk mode** (an authoring-level fact: sync, worker, or
+flow-break async); every mode lowers into the same `BodyIr`, and everything
+downstream of it is back-end print. Nothing is emitted for a member until its
+IR is fully built and analyzed.
 
 The **realization** is derived from the built IR (`DeriveRealization`), after
 the walk; `AsyncRealization.Classify` is the syntactic oracle that predicts the
