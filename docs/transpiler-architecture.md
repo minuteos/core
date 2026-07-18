@@ -76,7 +76,11 @@ attribute, placement attributes).
   any file is emitted.
 - **Per-body middle end** — every body lowers through the same walk into the
   per-body IR, a real object (`BodyIr`): the instruction stream over the
-  sub-state CFG with its structural annotations. The analyses read only that:
+  sub-state CFG with its structural annotations. The phase order holds per
+  member: the IR build and its analyses complete **before the first character
+  of that member's C++ is emitted** — sync bodies, workers and accessors
+  build first and print inside the later-written definition, exactly as the
+  async bodies do. The analyses read only that:
   CFG derivation (`BodyIr.DeriveCfg`), the continuation structure and
   realization evidence (`BodyIr.DeriveRealization`), the framing decision
   (`BodyIr.ComputeFrameLocals`), and liveness/interference (`TacLiveness` —

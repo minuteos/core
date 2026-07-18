@@ -366,14 +366,18 @@ class CppImplementationGenerator : CppCodeGenerator
         // [Operator("op")] escape hatch: a free friend operator, not a Class::method.
         if (MemberMarkers.OperatorToken(method, _model) is string op)
         {
-            BeginBody(method.Body);
+            // the body builds (and later prints) in free-function context; the
+            // signature renders outside it, as before the phase split
+            _inFreeFunction = true;
+            if (method.Body != null) BuildSyncBodyIr(method.Body);
+            _inFreeFunction = false;
             ResetLineDirective();
             EmitLineDirective(method);
             WriteLine($"{MapType(method.ReturnType)} operator{op}({GenerateParameterList(method.ParameterList)})");
             WriteLine("{");
             _indent++;
             _inFreeFunction = true;
-            if (method.Body != null) EmitSyncBodyViaIr(method.Body);
+            if (method.Body != null) PrintBuiltBody();
             _inFreeFunction = false;
             _indent--;
             WriteLine("}");
@@ -395,7 +399,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _packedReturnType = packedWords is int ? ret : null;
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;
-        BeginBody(method.Body);
+        if (method.Body != null)
+            BuildSyncBodyIr(method.Body);
         ResetLineDirective();
         EmitLineDirective(method);
         var mp = MemberMarkers.PlacementParts(method, _model);
@@ -403,31 +408,35 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine("{");
         _indent++;
         if (method.Body != null)
-            EmitSyncBodyViaIr(method.Body);
+            PrintBuiltBody();
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
         _packedReturnType = null;
     }
 
-    // Builds any synchronous body (method, constructor, operator, accessor)
-    // through the same per-body IR the async lowering uses, then prints it in
-    // place (docs/tac-ir.md). One group (no await cut), no framing (a used
-    // parameter is a real argument, a local a plain C++ local), terminators
-    // rendered as plain returns - so the emitted text matches the base
-    // emitter's, but every evaluation step and control-flow edge is now an IR
-    // node the whole-program analyses can read.
-    private void EmitSyncBodyViaIr(BlockSyntax body)
+    // Builds a synchronous body (method, constructor, operator, accessor)
+    // through the same per-body IR the async lowering uses (docs/tac-ir.md):
+    // one group (no await cut), no framing (a used parameter is a real
+    // argument, a local a plain C++ local), terminators rendered as plain
+    // returns. Build before the member emits anything; print inside it.
+    private void BuildSyncBodyIr(BlockSyntax body)
     {
         _syncBody = true;
-        BuildAndPrintIr(body, null);
-        _syncBody = false;
+        BuildBodyIr(body, null);
     }
 
-    // Builds a body into the per-body IR and prints it in place. The ambient
-    // flags (_syncBody / _workerType) select how the terminators render; the
-    // build itself is framing-free and the same for every non-framed body.
-    private void BuildAndPrintIr(BlockSyntax? body, ExpressionSyntax? exprBody)
+    // The middle-end phase for a non-framed body, run BEFORE any C++ for the
+    // member is emitted (the phase order docs/transpiler-architecture.md
+    // pins). The ambient flags (_syncBody / _workerType) select how the
+    // terminators will render; the build itself is framing-free and the same
+    // for every non-framed body. The render-state snapshot lets the print
+    // pass resume exactly where the build left off (temp/label numbering and
+    // #line dedup behave as if the passes ran adjacently), so the member
+    // emission between them cannot perturb the body text.
+    private ((string, int) Directive, int TempN, int CondLabelN) _buildEnd;
+
+    private void BuildBodyIr(BlockSyntax? body, ExpressionSyntax? exprBody)
     {
         _tempSlot.Clear();
         _recording = true;
@@ -435,7 +444,15 @@ class CppImplementationGenerator : CppCodeGenerator
         _recording = false;
         _stateSink = null;
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        _buildEnd = (DirectiveState, _tempN, _condLabelN);
+    }
+
+    // The back-end print of a body built by BuildBodyIr, in emission position.
+    private void PrintBuiltBody()
+    {
+        (DirectiveState, _tempN, _condLabelN) = _buildEnd;
         PrintChain(0, stop: -1);
+        _syncBody = false;
     }
 
     // Emits the direct-resume coroutine lowering (see docs/async-lowering).
@@ -657,10 +674,13 @@ class CppImplementationGenerator : CppCodeGenerator
         var name = method.Identifier.Text;
         var wkType = $"__wk_{className.Replace("::", "_")}_{name}";
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
-        BeginBody(method.Body);   // else temp numbering/jump-scope leak from the previous member
         _workerType = wkType;
         _inFreeFunction = true;
         _asyncSelf = isStatic ? null : "__self";
+
+        // Middle end first: the linear body builds its IR (awaits inline, one
+        // group, no framing) before any of the member's C++ is emitted.
+        BuildBodyIr(method.Body, method.ExpressionBody?.Expression);
 
         var selfDecl = isStatic ? "" : $" {className}* __self;";
         var paramDecls = string.Concat(method.ParameterList.Parameters.Select(p =>
@@ -683,7 +703,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         WriteLine($"[[maybe_unused]] {wkType}& f = *({wkType}*)__base;");
         if (!isStatic) WriteLine($"[[maybe_unused]] auto* __self = f.__self;");
-        EmitWorkerBodyViaIr(method);
+        PrintBuiltBody();
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
@@ -711,13 +731,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _inFreeFunction = false;
         _asyncSelf = null;
     }
-
-    // Builds a worker body through the per-body IR: like the sync path (one
-    // group, no framing, the body's awaits stay inline via TranslateAwait), but
-    // its terminators pack the worker result (RenderTerm's _workerType branch),
-    // and the fall-off close is the worker's `_ASYNC_RES(0, Complete)`.
-    private void EmitWorkerBodyViaIr(MethodDeclarationSyntax method)
-        => BuildAndPrintIr(method.Body, method.ExpressionBody?.Expression);
 
     // A worker-body await: call + yield-if-suspended as a statement expression.
     // Uniform result delivery: an inline completion leaves the result in __r,
@@ -2894,14 +2907,15 @@ class CppImplementationGenerator : CppCodeGenerator
         var simple = SimpleName(className);
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
 
-        BeginBody(ctor.Body);
+        if (ctor.Body != null)
+            BuildSyncBodyIr(ctor.Body);
         ResetLineDirective();
         EmitLineDirective(ctor);
         WriteLine($"{className}::{simple}({parms}){init}");
         WriteLine("{");
         _indent++;
         if (ctor.Body != null)
-            EmitSyncBodyViaIr(ctor.Body);
+            PrintBuiltBody();
         _indent--;
         WriteLine("}");
         _sb.AppendLine();
@@ -2912,7 +2926,10 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var ret = MapType(op.ReturnType);
         var parms = GenerateParameterList(op.ParameterList);
-        BeginBody(op.Body);
+        _inFreeFunction = true;
+        if (op.Body != null)
+            BuildSyncBodyIr(op.Body);
+        _inFreeFunction = false;
         ResetLineDirective();
         EmitLineDirective(op);
         WriteLine($"{ret} operator{op.OperatorToken.Text}({parms})");
@@ -2920,7 +2937,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         _inFreeFunction = true;
         if (op.Body != null)
-            EmitSyncBodyViaIr(op.Body);
+            PrintBuiltBody();
         _inFreeFunction = false;
         _indent--;
         WriteLine("}");
@@ -2960,32 +2977,31 @@ class CppImplementationGenerator : CppCodeGenerator
         foreach (var accessor in prop.AccessorList.Accessors)
         {
             if (accessor.Body == null) continue;
-            // Each accessor is its own body: without this, temp/label numbering and
-            // the jump-scope fact leak from the previously generated member - a
-            // goto-carrying accessor would split unwrapped, and the jump would
-            // cross the temp initializations.
-            BeginBody(accessor.Body);
-
+            // Each accessor is its own body (its own BuildStates/BeginBody):
+            // temp/label numbering and the jump-scope fact must not leak from
+            // the previously generated member.
             if (accessor.IsKind(SyntaxKind.GetAccessorDeclaration))
             {
+                BuildSyncBodyIr(accessor.Body);
                 ResetLineDirective();
                 EmitLineDirective(accessor);
                 WriteLine($"{type} {className}::{prop.Identifier.Text}(){constKw}");
                 WriteLine("{");
                 _indent++;
-                EmitSyncBodyViaIr(accessor.Body);
+                PrintBuiltBody();
                 _indent--;
                 WriteLine("}");
                 _sb.AppendLine();
             }
             else if (accessor.IsKind(SyntaxKind.SetAccessorDeclaration))
             {
+                BuildSyncBodyIr(accessor.Body);
                 ResetLineDirective();
                 EmitLineDirective(accessor);
                 WriteLine($"void {className}::{prop.Identifier.Text}({type} value)");
                 WriteLine("{");
                 _indent++;
-                EmitSyncBodyViaIr(accessor.Body);
+                PrintBuiltBody();
                 _indent--;
                 WriteLine("}");
                 _sb.AppendLine();
