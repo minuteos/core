@@ -47,15 +47,15 @@ sealed partial class CppEmitter
 
     private CppImplementationGenerator ImplGen(int i, SemanticModel model)
         => _implGens[i] ??= new CppImplementationGenerator(_options, _typeMapper, model)
-            { SourceHeaders = _sourceHeaders, ThrowAnalysis = _throwAnalysis };
+            { SourceHeaders = _sourceHeaders, ThrowAnalysis = _throwAnalysis, MiddleEnd = MiddleEnd };
 
-    /// <summary>Hands a file's analyzed bodies (the middle end's output) to
-    /// its emitters.</summary>
-    public void AttachBodies(int file, SemanticModel model, IReadOnlyDictionary<SyntaxNode, BuiltBody> bodies)
+    /// <summary>Registers a file's model and tree so its emitter can read the
+    /// middle end's built bodies back (through Get) at emission time.</summary>
+    public void AttachBodies(int file, SemanticModel model)
     {
         _models[file] = model;
         _fileOfTree[model.SyntaxTree] = file;
-        ImplGen(file, model).Bodies = bodies;
+        ImplGen(file, model);
     }
 
     // A header may inline a member merged from ANOTHER file's partial: the

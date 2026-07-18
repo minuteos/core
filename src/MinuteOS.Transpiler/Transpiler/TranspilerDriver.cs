@@ -342,7 +342,8 @@ public partial class TranspilerDriver
         for (int i = 0; i < files.Count; i++)
         {
             var model = compilation.GetSemanticModel(trees[i]);
-            backEnd.AttachBodies(i, model, middleEnd.BuildAll(trees[i].GetCompilationUnitRoot()));
+            middleEnd.BuildAll(trees[i].GetCompilationUnitRoot());
+            backEnd.AttachBodies(i, model);
         }
 
         // Back end: emission consumes the analyzed bodies.

@@ -34,16 +34,12 @@ sealed class MiddleEnd
 
     /// <summary>Builds every body in the file any emission could consume -
     /// scoped by FRONT-END facts alone (native stubs and suspend-intrinsic
-    /// definitions have no transpiled bodies). Where each body's text lands -
-    /// header or .cpp - is the back end's placement decision, made later.</summary>
-    public Dictionary<SyntaxNode, BuiltBody> BuildAll(CompilationUnitSyntax root)
+    /// definitions have no transpiled bodies) - into the memoized cache. The
+    /// emitters read it back through Get; where each body's text lands (header
+    /// or .cpp) is the back end's placement decision, made later.</summary>
+    public void BuildAll(CompilationUnitSyntax root)
     {
         var model = Model(root.SyntaxTree);
-        var map = new Dictionary<SyntaxNode, BuiltBody>();
-        void Try(SyntaxNode member)
-        {
-            if (Get(member) is BuiltBody built) map[member] = built;
-        }
         foreach (var type in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
             if (MemberMarkers.IsNativeStub(type, model)) continue;
@@ -52,21 +48,20 @@ sealed class MiddleEnd
                 {
                     case MethodDeclarationSyntax m when !MemberMarkers.IsNativeStub(m, model)
                         && !AsyncClassifier.IsIntrinsicDefinition(m, model, _options):
-                        Try(m);
+                        Get(m);
                         break;
                     case ConstructorDeclarationSyntax c:
-                        Try(c);
+                        Get(c);
                         break;
                     case OperatorDeclarationSyntax o:
-                        Try(o);
+                        Get(o);
                         break;
                     case PropertyDeclarationSyntax { AccessorList: not null } prop:
                         foreach (var accessor in prop.AccessorList.Accessors)
-                            Try(accessor);
+                            Get(accessor);
                         break;
                 }
         }
-        return map;
     }
 
     /// <summary>The member's built body, building it on demand (memoized). A

@@ -80,13 +80,13 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     // ===== The middle-end seam =====
-    // The driver runs the middle end (BodyIrBuilder) over the bodies this
-    // back end will emit out of line - the emit-policy answer, as syntax
-    // nodes only - and hands the analyzed results back before emission.
+    // The driver runs the middle end over every body before any emission; the
+    // emitter reads each built body back on demand through Get - one cache, no
+    // per-file copy handed across the seam.
 
-    /// <summary>The analyzed bodies, keyed by member node - built by the
-    /// driver's middle-end pass before any emission.</summary>
-    public IReadOnlyDictionary<SyntaxNode, BuiltBody>? Bodies { get; set; }
+    /// <summary>The program-wide middle end - the built bodies (Get) and the
+    /// cross-body realization it derives.</summary>
+    public required MiddleEnd MiddleEnd { get; init; }
 
     private BuiltBody? _printing;
 
@@ -100,7 +100,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // jump-scope fact).
     private BuiltBody RestoreBuilt(SyntaxNode key)
     {
-        var b = Bodies![key];
+        var b = MiddleEnd.Get(key)!;
         _printing = b;
         _ir = b.Ir;
         _frameLocals = b.FrameLocals;
