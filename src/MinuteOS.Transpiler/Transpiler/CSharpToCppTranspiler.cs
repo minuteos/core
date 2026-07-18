@@ -327,6 +327,22 @@ public partial class CSharpToCppTranspiler
             f => Path.Combine(prefix, Path.ChangeExtension(f.RelativePath, ".h")).Replace('\\', '/'));
         var results = new List<TranspileResult>(files.Count);
 
+        // The per-body MIDDLE END runs to completion for every body of the
+        // program before any back-end emission starts (the phase order
+        // docs/transpiler-architecture.md pins): each file's implementation
+        // generator builds and analyzes its bodies' IRs here; emission below
+        // consumes the stashes. DUMP_IR=1 dumps each analyzed IR as it is
+        // built - before a character of C++ exists.
+        var implGens = new CppImplementationGenerator?[files.Count];
+        if (!_options.HeaderOnly)
+            for (int i = 0; i < files.Count; i++)
+            {
+                var model = compilation.GetSemanticModel(trees[i]);
+                implGens[i] = new CppImplementationGenerator(_options, typeMapper, model)
+                    { SourceHeaders = sourceHeaders, ThrowAnalysis = throwAnalysis };
+                implGens[i]!.BuildBodies(trees[i].GetCompilationUnitRoot());
+            }
+
         for (int i = 0; i < files.Count; i++)
         {
             var tree = trees[i];
@@ -347,8 +363,7 @@ public partial class CSharpToCppTranspiler
 
             if (!_options.HeaderOnly)
             {
-                var implGen = new CppImplementationGenerator(_options, typeMapper, model)
-                    { SourceHeaders = sourceHeaders, ThrowAnalysis = throwAnalysis };
+                var implGen = implGens[i]!;
                 var implContent = implGen.Generate(root, baseName, headerPath);
                 if (!string.IsNullOrWhiteSpace(implContent))
                 {
