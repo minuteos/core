@@ -467,11 +467,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // the impl/wrapper naming. Fails loud on unsupported widths.
     private int? PackedContext(MethodDeclarationSyntax method)
     {
-        int? packedWords = method.ReturnType is NullableTypeSyntax ? null
-            : MemberMarkers.PackedWords(_model.GetTypeInfo(method.ReturnType).Type);
-        if (packedWords is int and not 2)
-            throw new TranspileException(
-                $"[Packed({packedWords})]: only 2-word packed returns are supported ({method.Identifier.Text})");
+        int? packedWords = MemberMarkers.ValidatedPackedWords(method, _model);
         _packedReturnType = packedWords is int ? MapType(method.ReturnType) : null;
         _packedReturnSymbol = packedWords is int ? _model.GetTypeInfo(method.ReturnType).Type : null;
         _packedReturnWords = packedWords ?? 0;

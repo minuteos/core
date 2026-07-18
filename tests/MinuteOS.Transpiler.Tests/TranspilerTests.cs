@@ -2025,6 +2025,30 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_UnsupportedPackedWidth_FailsHardWithLocation()
+    {
+        // Only a 2-word packed return is emittable; a wider one fails loud, and
+        // the rejection names the source location, not just the method name.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            namespace ported;
+            [Packed(3)]
+            public unsafe class Wide
+            {
+                internal byte* a;
+                internal byte* b;
+                internal byte* c;
+            }
+            public unsafe class Pool
+            {
+                internal Wide Get() { return default; }
+            }
+            """, "Pool.cs"));
+
+        Assert.Contains("only 2-word packed returns are supported", ex.Message);
+        Assert.Contains("Pool.cs:", ex.Message);   // fail-loud carries the source location
+    }
+
+    [Fact]
     public void Transpile_BclTaskStatics_MapToSuspendIntrinsics()
     {
         var result = _transpiler.Transpile("""
