@@ -544,13 +544,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _asyncSelf = !isStatic ? "__self" : null;
         _inFreeFunction = true;
 
-        // The syntactic oracle must predict the derived realization - callers
-        // and the header already relied on it for this method's ABI - so a
-        // disagreement is an internal inconsistency, failed loud.
-        if (shape != AsyncRealization.Classify(method, _model, _options))
-            throw new TranspileException(
-                $"internal: IR-derived realization {shape} disagrees with the syntactic oracle for {className}::{name}");
-
         if (shape != AsyncShape.Framed)
         {
             WriteFramelessBody(className, method, shape);

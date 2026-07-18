@@ -54,6 +54,10 @@ class CppHeaderGenerator
     /// ctor's init-list hoist).</summary>
     public Func<SyntaxNode, int, IParameterSymbol?, IReadOnlySet<SyntaxNode>?, string>? BuiltBodyRenderer { get; init; }
 
+    /// <summary>A member's IR-derived realization (MiddleEnd.ShapeOf) - the
+    /// header declares frame friendship from it.</summary>
+    public Func<SyntaxNode, AsyncShape?>? ShapeOf { get; init; }
+
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
     private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
@@ -945,7 +949,7 @@ class CppHeaderGenerator
             // reach this class's private members - a [Worker] befriends its wcb.
             if (pureSuffix == "" && MemberMarkers.IsWorker(method, _model))
                 WriteLine($"friend struct __wk_{className.Replace("::", "_")}_{n};");
-            else if (pureSuffix == "" && AsyncRealization.Classify(method, _model, _options) == AsyncShape.Framed)
+            else if (pureSuffix == "" && ShapeOf!(method) == AsyncShape.Framed)
                 WriteLine($"friend struct __frame_{className.Replace("::", "_")}_{n};");
         }
         else

@@ -87,7 +87,7 @@ flowchart TD
         walk --> ir --> an
     end
     subgraph BE["C++ back end"]
-        real["realization<br/>NoSuspend / TailSuspend / Forward / Framed<br/>(AsyncRealization oracle asserted equal)"]
+        real["realization<br/>NoSuspend / TailSuspend / Forward / Framed<br/>(read off the built IR)"]
         layout["frame layout<br/>slot coloring over the interference"]
         print["print<br/>ExpandPart + terminator spelling"]
         real --> layout --> print
@@ -110,9 +110,16 @@ it emits at all.
   per-body IR, a real object (`BodyIr`): the instruction stream over the
   sub-state CFG with its structural annotations. The walk lives in its own
   middle-end class, `BodyIrBuilder` — no type mapper, no renderer, no base
-  class from the render side — and the driver runs one over **every body of
-  the program** (`BuildAll`, scoped by front-end facts) before any emission;
-  the emitters consume the built bodies, wherever their text lands. The analyses read only the IR:
+  class from the render side — orchestrated program-wide by `MiddleEnd`: a
+  memoized, demand-building map over **every body of the program**
+  (`BuildAll`, scoped by front-end facts) that completes before any emission;
+  the emitters consume the built bodies, wherever their text lands. Cross-body
+  questions — a transpiled callee's realization at an await site
+  (`SuspendsFrameless`), frame friendship in the header (`ShapeOf`) — are
+  answered from the callee's built IR, demand-built across files; a member
+  queried mid-build sits on the demand chain of a transpiled await, so it
+  awaits a transpiled callee and is provably `Framed` (a tail suspend's sole
+  await is an intrinsic) — the cycle terminates with the right answer. The analyses read only the IR:
   CFG derivation (`BodyIr.DeriveCfg`), the continuation structure and
   realization evidence (`BodyIr.DeriveRealization`), the framing decision
   (`BodyIr.ComputeFrameLocals`), and liveness/interference (`TacLiveness` —
@@ -129,11 +136,10 @@ it emits at all.
   render: which terminator text closes a body, whether a frame struct and
   state functions exist at all, and the frame *layout* (slot coloring over the
   middle end's interference — same-typed non-overlapping values share a
-  field). `AsyncRealization.Classify` is the **syntactic oracle** for the
-  cross-body questions that cannot wait for a callee's IR (the header's frame
-  friendship, `SuspendsFrameless` at await sites); the emitter asserts the
-  derived realization agrees with it — the realization is the ABI, so a
-  disagreement fails loud.
+  field). There is no syntactic realization oracle: cross-body questions
+  resolve inside the middle end from built IRs (`MiddleEnd.ShapeOf` /
+  `SuspendsFrameless`) — the realization is the ABI, and it has exactly one
+  source.
 
 **The payload rule.** The instruction payloads the walk records carry no
 target text: typed parts (declarations, casts, result casts, suspend waits,
@@ -259,7 +265,7 @@ flowchart TD
     walk --> ir["BodyIr + analyses<br/>(the per-body middle end)"]
 
     ir --> plain["inline print<br/>(a sync / worker body in its<br/>later-written definition)"]
-    ir --> realize["DeriveRealization<br/>(from the continuation structure;<br/>AsyncRealization.Classify asserted equal)"]
+    ir --> realize["DeriveRealization<br/>(from the continuation structure)"]
     realize --> frameless["NoSuspend / TailSuspend / Forward<br/>frameless print"]
     realize --> framed["Framed print<br/>(frame struct + state functions)"]
 ```
@@ -270,8 +276,8 @@ downstream of it is back-end print. Nothing is emitted for a member until its
 IR is fully built and analyzed.
 
 The **realization** is derived from the built IR (`DeriveRealization`), after
-the walk; `AsyncRealization.Classify` is the syntactic oracle that predicts the
-same answer for cross-body ABI questions, asserted consistent:
+the walk — for the body's own emission and, through `MiddleEnd`, for every
+cross-body ABI question:
 
 | Realization | IR evidence | Lowering |
 |---|---|---|
@@ -300,7 +306,7 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 |---|---|
 | `TranspilerDriver.cs` | the driver: sequences front end (Roslyn compile, fail-hard gate), whole-program + per-body middle end, then the back end — no target logic of its own |
 | `AsyncClassifier.cs` | front-end async facts: is-async, awaited-callee ABI class (intrinsic / async_once) |
-| `AsyncRealization.cs` | back-end syntactic oracle: predicts the realization (Framed / NoSuspend / TailSuspend / Forward) for cross-body ABI questions; the emitter derives the same from the IR and asserts agreement |
+| `MiddleEnd.cs` | the program-wide middle end: memoized demand-building over every body; cross-body realization answers (`ShapeOf`, `SuspendsFrameless`) from built IRs |
 | `ThrowAnalyzer.cs` | whole-program can-throw closure (elides await-site exception checks) |
 | `CppCodeGenerator.cs` | shared base: expression translation + `SplitExpr`, deferred-atom statement emission |
 | `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, realization + print, consuming the built bodies |

@@ -102,6 +102,27 @@ enum PartMode
 }
 
 
+/// <summary>
+/// An async body's realization, derived from its built IR's continuation
+/// structure (DeriveRealization) - the one source of this answer, for the
+/// body's own emission and for every cross-body question (frame friendship,
+/// SuspendsFrameless at await sites; see MiddleEnd). A method needs no frame
+/// (no pool allocation) when no state must survive a suspension - either it
+/// never suspends, or its only suspension is a tail suspend (nothing runs
+/// after it, so the caller's next2 continuation just completes).
+/// </summary>
+enum AsyncShape
+{
+    /// <summary>Needs a frame: a suspension with a real continuation.</summary>
+    Framed,
+    /// <summary>No suspension at all - runs synchronously and returns Complete inline.</summary>
+    NoSuspend,
+    /// <summary>A sole suspend-intrinsic await with an empty continuation - returns the wait directly.</summary>
+    TailSuspend,
+    /// <summary>Not marked async but returns a Task - forwards the returned task (frameless).</summary>
+    Forward,
+}
+
 /// <summary>A built, analyzed body - the middle end's output for one member,
 /// consumed by a back end: the IR, the realization evidence (async bodies),
 /// the framing result with the raw slot names, the decomposition temps'
