@@ -35,11 +35,60 @@ readonly record struct Instr(string? Text, FrameRef[] Refs, StatementSyntax? Stm
 readonly record struct SlotPart(string Raw, bool Write);
 // A declaration target whose shape depends on the (post-walk) framing decision:
 // a framed local renders as its slot access, an unframed one as a typed local.
+// PRINT-ONLY (carries a C++ spelling): built by the back end's part expansion,
+// never by the walk - the walk records LocalDeclPart.
 readonly record struct DeclPart(ISymbol Sym, string Unframed);
 // A bare declaration (no initializer): a framed local needs no statement at all
 // (the slot lives in the frame), an unframed one declares the typed local.
+// PRINT-ONLY, like DeclPart.
 readonly record struct BareDeclPart(ISymbol Sym, string Unframed);
 readonly record struct ExprPart(SyntaxNode Node, PartMode Mode);
+
+// ===== Typed payload parts (build-legal) =====
+// The parts the WALK may record carry structure and semantic facts only - the
+// C++ spelling of each happens in the back end's part expansion at print
+// (docs/transpiler-architecture.md "Compiler phases"). What else the walk may
+// embed: string glue that is source-derived or target-neutral punctuation,
+// SlotPart (a slot name + role), and ExprPart (a deferred syntax render).
+
+/// <summary>A local declaration target: Type null means `var`; Declare says
+/// whether the spelling must route through Declare() (function-pointer decls
+/// need the name inside the `(*)`). Sym null is a declarator Roslyn gave no
+/// symbol - always an unframed plain local.</summary>
+readonly record struct LocalDeclPart(ISymbol? Sym, TypeSyntax? Type, string Name, bool Declare);
+/// <summary>A bare (initializer-less) declaration of the same target.</summary>
+readonly record struct BareLocalDeclPart(ISymbol? Sym, TypeSyntax? Type, string Name, bool Declare);
+/// <summary>`T name[` of a stackalloc-backed local array (the size expression
+/// and closing `];` follow as ordinary parts).</summary>
+readonly record struct StackAllocDeclPart(TypeSyntax Element, string Name);
+/// <summary>The opening `(<mapped type>)(` of a cast step (the operand and
+/// closing paren follow as ordinary parts).</summary>
+readonly record struct CastPart(TypeSyntax Type);
+/// <summary>The result-word cast of an async completion value.</summary>
+readonly record struct ResultCastPart(List<object> Inner);
+/// <summary>An awaited result value: the inline __r word, the resumed __in
+/// word, or zero (a void resume / the fall-off complete).</summary>
+enum ResVal { Inline, Resume, Zero }
+readonly record struct ResPart(ResVal V);
+/// <summary>The wait an intrinsic suspend parks with: the scheduler result
+/// kind (Delay/Sleep), the constexpr Timeout factory that raw-encodes the
+/// argument at the await site, and the argument itself (null: no argument).</summary>
+readonly record struct WaitPart(string Result, string? Factory, ExpressionSyntax? Arg);
+/// <summary>The awaited-call opening line of the framed machinery: declares
+/// __r and calls the callee - with our resume/frame linkage when Resume is
+/// set (a transpiled or forwarding callee), as a plain call for a direct
+/// async_once.</summary>
+readonly record struct AwaitCallPart(ExpressionSyntax Callee, InvocationExpressionSyntax Inv, int? Resume);
+/// <summary>A framed await-machinery check line (exception propagation or the
+/// suspend handoff; Resume is meaningful for SuspendRegister only).</summary>
+enum AwaitCheck
+{
+    ExcInline,        // exception in __r -> propagate out of our frame
+    ExcResume,        // exception in __in (a resumed completion) -> propagate
+    SuspendSelfReg,   // child self-registered its leaf: pass its wait through
+    SuspendRegister,  // register our resume as the leaf, then pass the wait
+}
+readonly record struct AwaitCheckPart(AwaitCheck Check, int Resume);
 enum PartMode
 {
     Operand,      // SplitOperand: TAC-lowered, parenthesized if non-primary
@@ -124,7 +173,8 @@ sealed class BodyIr
         // kept framed as before the inversion).
         var suspends = States.SelectMany(s => s).Where(i => i.Term is DrSuspend).ToList();
         if (ResumeStates.Count == 1 && suspends.Count == 1
-            && States[((DrSuspend)suspends[0].Term!).Resume] is [{ Term: DrComplete { Value: ["0"] }, Src: null }])
+            && States[((DrSuspend)suspends[0].Term!).Resume] is
+                [{ Term: DrComplete { Value: [ResPart { V: ResVal.Zero }] }, Src: null }])
             return AsyncShape.TailSuspend;
         return AsyncShape.Framed;
     }

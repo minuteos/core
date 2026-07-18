@@ -102,13 +102,26 @@ attribute, placement attributes).
   derived realization agrees with it — the realization is the ABI, so a
   disagreement fails loud.
 
-One residue, recorded rather than hidden: the walk that lowers syntax into
-`BodyIr` is hosted inside `CppImplementationGenerator`, because it shares the
-expression-render substrate with the print pass (deferred parts embed C++ type
-spellings, and the build/print passes must produce identical temp names — the
-`CHECK_REFS` harness scratch-renders instructions through the same machinery).
-The walk makes no realization decisions; its home is a mechanical residue, not
-a layering one.
+**The payload rule.** The instruction payloads the walk records carry no
+target text: typed parts (declarations, casts, result casts, suspend waits,
+the await-machinery lines, forward/packed closes, dispatch labels) hold syntax
+nodes and semantic facts, and every C++ spelling of them happens in the back
+end's part expansion at print (`ExpandPart` and the close spellers). Cross-arm
+matching (goto-case → section) keys on semantic constants, not rendered text.
+What a payload may still contain besides typed parts: slot names + roles,
+deferred expression nodes, and textual glue that is source-derived (operator
+tokens) or neutral punctuation — the honest remainder until the expression
+layer itself is fully typed (`TacIr`'s instruction records are that layer's
+substrate; extending them across statement parts is the recorded next step).
+
+One more residue, recorded rather than hidden: the walk that lowers syntax
+into `BodyIr` is hosted inside `CppImplementationGenerator`, because it shares
+the expression-render substrate with the print pass (the build/print passes
+must produce identical temp names — the `CHECK_REFS` harness scratch-renders
+instructions through the same machinery). The walk makes no realization
+decisions and spells no target text; its home is a mechanical residue, not a
+layering one. (`[ExternC]` bodies are the one lowering still on the base
+emitter, bypassing the IR — a recorded coverage debt.)
 
 ## Member dispatch (the impl generator)
 
@@ -199,7 +212,8 @@ are where the lowerings differ:
 | Terminator | Renders as | Used by |
 |---|---|---|
 | `DrComplete` | `return <v>;` (sync) · `_ASYNC_RES(v, Complete)` (worker/frameless) · `_drComplete(...)` (framed) | every lowering |
-| `DrRaw` | a verbatim `return …;` its parts already spell | `[Packed]` return, frameless forward, frameless tail suspend |
+| `DrForward` | the realized forward: linkage passthrough / direct wait / completed value | bare-Task forward closes |
+| `DrPacked` | the pack2/memcpy packed-return shape | `[Packed]` sync returns |
 | `DrThrow` | `_ASYNC_RES(v, ExceptionType)` · `_drThrow(...)` | worker / frameless / framed |
 | `DrJump` / `DrGoto` / `DrBranch` | fold target, `goto`, or a `musttail` state transition | dissolved control flow |
 | `DrSuspend` | `f.__dr.suspended = true; _drSuspend(&resume, …)` | framed suspension points |
@@ -212,8 +226,9 @@ printed inline in one function with framing off — the same walk, no frame.
 
 `GenerateBlock` (the base `CppCodeGenerator`) is no longer a body emitter: it
 survives only as the renderer the IR path calls back into for a **deferred
-atom** — an `unsafe`/`try`/bare nested block the IR keeps opaque. No full body of
-any kind flows through it.
+atom** — an `unsafe`/`try`/bare nested block the IR keeps opaque. The one full
+body still flowing through it is an `[ExternC]` definition (a C-ABI primitive
+like memset) — a recorded coverage debt, not a design.
 
 ## Shared base: `CppCodeGenerator`
 

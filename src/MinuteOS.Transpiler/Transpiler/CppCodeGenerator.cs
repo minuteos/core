@@ -531,12 +531,13 @@ class CppCodeGenerator
             $"throw outside an async method at {t.GetLocation().GetLineSpan()} - kernel exceptions are async results");
 
     /// <summary>Deconstructs `throw new ExType(value)` for an [Exception] type;
-    /// null value expression means 0.</summary>
-    protected (string Type, ExpressionSyntax? Value)? ExceptionParts(ThrowStatementSyntax t)
+    /// null value expression means 0. The type stays syntax - its C++ spelling
+    /// is a print-time decision (MapType at the render sites).</summary>
+    protected (TypeSyntax Type, ExpressionSyntax? Value)? ExceptionParts(ThrowStatementSyntax t)
     {
         if (t.Expression is ObjectCreationExpressionSyntax oc
             && MemberMarkers.IsExceptionType(_model.GetTypeInfo(oc.Type).Type))
-            return (MapType(oc.Type), oc.ArgumentList?.Arguments.FirstOrDefault()?.Expression);
+            return (oc.Type, oc.ArgumentList?.Arguments.FirstOrDefault()?.Expression);
         return null;
     }
 
