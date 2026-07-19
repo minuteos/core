@@ -1,12 +1,14 @@
-# Dynamic allocation — static ownership (design sketch)
+# Dynamic allocation — static ownership (specification)
 
-**Status: substrate program started** — the analyses below consume the TAC IR
-(`tac-ir.md`), whose milestone 1 (calls-as-instructions, condition/compound
-coverage) has shipped; the ownership tiers land on its M3 typed IR.
-Previously: This records the agreed
-direction so the design survives until the transpiler work frees up; nothing
-here is implemented. Companion to `abi-review.md` (whose transpiler-managed
-frame pools this composes with).
+**Status: SPEC.** The TAC IR inversion has shipped (`tac-ir.md` M3): every
+body the transpiler emits builds one typed per-body IR over a derived state
+CFG, and that doc closes with *"Ownership/escape/read-before-write (memory.md
+Tier 0) land on that."* The substrate the analyses need now exists, so this
+file moves from sketch to contract: it specifies the three ownership tiers,
+the attribute vocabulary that pins them, and the diagnostics they owe. No
+tier is implemented yet — this is the design the implementation is measured
+against. Companion to `abi-review.md` (whose transpiler-managed frame pools,
+item 2 DONE, this composes with).
 
 ## The question
 
@@ -36,73 +38,219 @@ block + count traffic (atomic by default), **cycles leak silently**;
 MCUs; a non-atomic refcount is cheap in a cooperative single-threaded kernel
 if ever needed.
 
-## Prior art (feasibility evidence)
+## The type axis this rides
 
-- **Lobster** — compile-time ownership inference over a whole program;
-  statically eliminates ~95% of refcount operations.
-- **Perceus (Koka)** — precise static reference counting with reuse.
-- **MLKit region inference** — allocation by inferred lifetime region with
-  bulk free; regions ≈ pools, a natural MCU fit.
-- **Rust** — chose annotations over inference because of *modular compilation*
-  and API-stability concerns (inference across module boundaries has poor
-  error locality). We are whole-program by construction, so inference is
-  defensible where Rust's constraints made it not.
+The dialect already fixes reference semantics on the **declared nullability**
+of a class type (`dialect.md`, `CppTypeMapper.MapType`):
 
-## Alignment with the pool plan
+- **non-nullable `T` = by-value C++ class.** A `new T(args)` bound to a `T`
+  location is already a stack/field value (`T(args)`); no pointer, no owner,
+  nothing to allocate. This is the value world and the analyses leave it
+  alone.
+- **`T?` = `T*`.** A pointer. `new T(args)` bound to a `T?` is the only shape
+  that needs an allocator, and today there is none — the value lowering
+  (`CppCodeGenerator.TranslateObjectCreation`) emits `T(args)`, which does not
+  type-match a `T*` target. So heap `new` is *unimplemented*, exactly as the
+  question frames it, and every tier below is about giving `new … → T?` a
+  statically-owned backing.
 
-`abi-review.md` item 2 already moves frame pools into the transpiler (sizes
-statically known, heuristic sizing). Ownership inference composes directly:
-every inferred allocation site gets a **typed pool**, and the statically
-placed release is a pool `Free`, not a heap `free()`. That answers the real
-MCU objection to dynamic allocation — fragmentation and nondeterminism — not
-just leaks.
+Declared types decide, not flow state (`dialect.md`). The analyses therefore
+key on the **`new`-expression whose static type is a pointer** (`T?`, `object`
+excepted — it is `void*` with no managed identity). Escape and ownership are
+questions about *those pointer values* and the locations they reach.
 
-## Tiered design
+## The analysis substrate (where the tiers live)
 
-1. **Tier 0 — escape analysis (first, cheap, big win).** C# syntax forces
-   `new` even for objects that never escape a method or an async frame.
-   Non-escaping → stack value / frame slot. No ownership machinery involved.
-   Likely covers the majority of `new` in kernel-style code.
-2. **Tier 1 — unique ownership inference.** Alias graph per allocation site;
-   single-owner-plus-borrows patterns (owner in a field/frame/local, borrows
-   provably shorter-lived) → typed-pool alloc + release at the owner's death.
-   The release placement must cover the async-exception unwind path
-   (`_drThrow`): frame-owned objects free when their frame unwinds.
-   Ownership *transfer* is the analysis proving the old alias is dead after
-   the handoff — no visible move machinery.
-3. **Tier 2 — refcount fallback (possibly never).** Genuinely shared
-   lifetimes get a non-atomic RC pointer, with **static cycle detection over
-   the type graph** (possible cycle → error, or demand a weak edge). Start by
-   making shared lifetimes an error and measure how far the OS gets without
-   them.
-4. **Everything else — a transpile error, loudly and legibly.** The
-   "error on unsolvable" stance is what makes this tractable. The usability
-   battle is diagnostic quality: name the conflicting aliases and their
-   locations. A small attribute vocabulary — `[Owned]`, `[Borrowed]`,
-   `[Shared]` — acts as *assertions that pin inference* (not requirements),
-   which also stabilizes inference at package boundaries.
+The tiers are middle-end analyses at the `TacLiveness` seam: target-independent
+passes over the same per-body state CFG the frame-slot analysis already uses,
+reading the same substrate and nothing about C++ types or frame layout.
 
-## Known hard cases (design these in, don't bolt on)
+- **CFG:** per-state successor sets (`succ`), `backedgeStates` (intra-state
+  re-execution — order-free), and `resumeStates` (states entered by a
+  suspension resume; their live-in is exactly what survives the suspension).
+- **Per-instruction refs:** `FrameRef(Name, Write, Cond)` — the raw slot a
+  step touches, whether the store is definite, whether it sits under await-free
+  conditional control flow. Ownership needs two derived relations layered on
+  this substrate, computed the same backward-fixpoint way as liveness:
+  - **points-to** — for each pointer-typed value, the set of `new`-sites it
+    may hold (a finite closed-world flow set; merges at CFG joins).
+  - **escape edges** — a `new`-site value assigned into a location that
+    outlives the allocating scope: a field of a longer-lived object, a
+    returned value, a `by-value` call argument the callee retains (per its
+    ownership summary, below), a capture, or a value **live into a
+    `resumeState`** whose owner is not itself frame-owned or static.
 
-- **Borrows across `await`** — a borrow held over a suspension while the
-  owner's task may complete is a use-after-free. The analysis must model
-  frame/task lifetimes; the conservative rule (borrows do not cross a
-  suspension unless the owner is frame-owned or static) is safe and probably
-  livable.
-- **Intrusive collections** — the kernel's `SelfLinkedList` idiom is exactly
-  the aliasing pattern unique ownership rejects. Acceptable while that
-  machinery lives in the native floor; the v2 stdlib needs blessed collection
-  types whose ownership contract the analysis understands natively.
-- **ISR-reachable data** — objects reachable from `[Handler]` code must be
-  static or pool-resident; an easy extra rule with a large safety payoff.
-- **Error drift** — whole-program inference means an edit in one file can
-  surface an error in another. Mitigate with per-signature/per-field
-  ownership summaries (report at the signature) and the attribute pins.
+Because the compilation is closed, points-to and the escape relation are
+whole-program: a call is resolved to its concrete target(s) and summarized,
+not treated as opaque.
+
+## Ownership signatures (the whole-program glue)
+
+Every function, and every class field of pointer type, carries an inferred
+**ownership summary** — the interface that keeps the analysis modular enough to
+report errors at a stable location and to stop one edit from re-coloring a
+distant file (the "error drift" hazard). A summary states, per pointer
+parameter / return / field, one of:
+
+- **`owns`** — the callee/field takes ownership; the caller's alias is dead
+  after the call/store. The release obligation moves with it.
+- **`borrows`** — the callee/field observes for no longer than the call
+  (parameters) or than the owner (fields); the caller keeps ownership and the
+  borrow must provably die first.
+- **`shared`** — Tier 2 only; refcounted.
+
+Summaries are **inferred** by default (whole-program, bottom-up over the call
+graph, fixed-point on recursion) and **pinnable** by the attribute vocabulary
+below. A pin is an assertion the analysis must satisfy or reject at the pin
+site — it never loosens a proof, only stabilizes and localizes it.
+
+## Tier 0 — escape analysis (first, cheap, big win)
+
+**Goal.** For every pointer `new`-site, decide *does the allocated object
+escape its allocating scope?* Non-escaping objects need no ownership machinery
+at all — they are materialized in place.
+
+**Input.** points-to + escape edges above, restricted to "escapes the
+allocating method/frame". A site escapes iff any value that may point to it
+reaches an escape edge on some CFG path.
+
+**Lowering.**
+
+- **Non-escaping.** Materialize the object as a **frame/stack slot** and let
+  the pointer be its address. The slot is an ordinary frame-slot-analysis
+  candidate: it colors and interferes like any other, and for an async body it
+  lands in the frame the state machine already carries — so its lifetime is the
+  activation's, freed with the frame on normal completion *and* on the
+  `DrThrow` unwind, no extra release site. A `new T()` bound to a `T?` local
+  that never escapes thus costs exactly what the by-value `T` form costs; the
+  pointer is `&slot`.
+- **Escaping.** Deferred to Tier 1 (single owner) or Tier 2 (shared). Under a
+  Tier-0-only build, an escaping site is the loud error of the "everything
+  else" rule below.
+
+**Why first.** C# syntax forces `new` and pointer types (`T?`) even for objects
+whose pointer never outlives the method or async frame — iterator state,
+scratch builders, a node handed to one call and dropped. Tier 0 alone is
+expected to cover the majority of `new` in kernel-style code, at zero runtime
+cost and with no new heap.
+
+**Read-before-write rider.** The same points-to substrate answers the
+uninitialized-field question the dialect leaves open (`dialect.md`: fields are
+uninitialized unless explicitly initialized; pool memory is not pre-cleared,
+`abi-review.md` item 3). Tier 0 flags a *read of a field before a definite
+write on some path from the `new`-site* as the same class of loud diagnostic —
+cheap because it rides the def/use refs already recorded.
+
+## Tier 1 — unique ownership inference
+
+**Goal.** An escaping site with exactly one live owner at every program point
+gets a typed-pool allocation and a statically placed release; every other
+alias is a borrow that provably dies before the owner.
+
+**Analysis.** Build the alias graph per `new`-site from points-to. The site is
+Tier-1-solvable iff there is a single **owning location** (a field, frame slot,
+or local) such that, at every program point, all other aliases are borrows
+whose live range is dominated by the owner's — i.e. no borrow is live at or
+after the owner's death, across calls (checked against callee summaries) and
+across suspensions (the borrow rule below).
+
+**Allocation & release.** The site allocates from a **typed pool**
+(`abi-review.md` item 2's size-class pools — `MemPoolGet<T>()` emitted in
+place, no pre-clear, deterministic, non-fragmenting) and the release is a pool
+`Free` placed at the owner's death, **not** a heap `free()`:
+
+- owner is a **frame slot / local** → release at the end of the owner's live
+  range, and on **every `DrThrow` unwind path** that abandons the frame
+  (`ThrowAnalyzer` already marks these; the release rides the same terminator
+  the frame teardown does). Frame-owned objects free when their frame unwinds —
+  the async-exception path is a first-class release site, not an afterthought.
+- owner is a **field** → release in the owning object's own teardown (which is
+  itself a placed release when that object is owned).
+
+**Transfer** is not a runtime move — it is the analysis proving the source
+alias is dead after a handoff into an `owns` location, so ownership (and the
+release obligation) relocates with no emitted machinery. A handoff into a
+`borrows` location transfers nothing.
+
+## Tier 2 — refcount fallback (possibly never)
+
+Genuinely shared lifetimes — no single dominating owner — get a **non-atomic**
+refcount pointer (cheap in a cooperative single-threaded kernel), with
+**static cycle detection over the type graph**: a potential ownership cycle is
+an error demanding a `[Borrowed]` (weak) edge to break it, never a silent
+leak. **Start by making every shared lifetime a Tier-1 failure (error)** and
+measure how far the OS gets with none; build Tier 2 only when a real case pays
+for it.
+
+## Everything else — a transpile error, loudly and legibly
+
+The "error on unsolvable" stance is what makes this tractable, and it inherits
+the dialect's fail-loud contract (`CLAUDE.md`: an unsupported construct throws
+`TranspileException` with the source location; silently degrading emits code
+that compiles and misbehaves). The usability battle is **diagnostic quality**,
+which is a hard contract here, not a courtesy:
+
+- name the `new`-site and the escape edge or conflicting aliases **with their
+  source locations** (the alias that forced the failure, and where);
+- report at the **owning signature/field** (its ownership summary), not at some
+  incidental downstream use, so the error is stable under distant edits;
+- when a single pin would resolve it, **say which** (`[Owned]` here, or a
+  `[Borrowed]` weak edge there).
+
+## Attribute vocabulary (inference pins)
+
+A small vocabulary of assertions that **pin** inference — they do not request a
+behavior, they assert an ownership summary the analysis must prove or reject at
+the pin, and they stabilize inference at package boundaries. They join the
+dialect attribute table (`dialect.md`); style matches the existing markers.
+
+| attribute | meaning |
+|---|---|
+| `[Owned]` | on a pointer parameter, return, or field: asserts this location **takes ownership** (summary `owns`). Rejected if inference proves an alias outlives it. |
+| `[Borrowed]` | asserts this location **only borrows** (summary `borrows`; on a field participating in a Tier-2 type-graph cycle, the **weak edge** that breaks it). Rejected if the value provably escapes through it. |
+| `[Shared]` | Tier 2 only: asserts a refcounted shared lifetime. An error while Tier 2 is unbuilt — the explicit spelling of "I need sharing here." |
+
+Pins are optional everywhere inference already succeeds; they earn their keep
+at signatures the analysis can't localize and as executable documentation of
+an owner's contract.
+
+## Known hard cases (designed in, not bolted on)
+
+- **Borrows across `await`.** A borrow held over a suspension while the owner's
+  task may complete is a use-after-free. The analysis models this directly: a
+  borrow **live into a `resumeState`** is rejected unless the owner is
+  frame-owned or static (the conservative rule — safe, and expected livable).
+  This is not a special case; it falls out of the escape relation keying on
+  `resumeStates`.
+- **Intrusive collections.** The kernel's `SelfLinkedList` idiom (native C++
+  floor) is exactly the multi-alias pattern unique ownership rejects.
+  Acceptable while that machinery stays in the native floor; the v2 stdlib
+  needs **blessed collection types** whose ownership contract the analysis
+  understands natively (an element is `[Owned]` by the container, iteration
+  yields `[Borrowed]`), co-designed with `components.md`.
+- **ISR-reachable data.** Objects reachable from `[Handler]` code
+  (`dialect.md`: whole-program vector registration) must be **static or
+  pool-resident** — never a frame slot that unwinds under them. An extra rule
+  keyed on reachability from `[Handler]` entry points, cheap in the
+  whole-program graph, large safety payoff.
+- **Error drift.** Whole-program inference means an edit in one file can
+  surface an error in another. Mitigated by the ownership summaries (report at
+  the signature/field, per-summary) and the attribute pins — the two together
+  are the localization contract, not optional polish.
 
 ## Sequencing
 
-Tier 0 is worth implementing as soon as transpiler work reopens. Tiers 1+ are
-a substantial compiler project: spec first (ownership signatures, diagnostics,
-attribute vocabulary), designed with the transpiler agent once the current
-fix wave lands. Platform contracts (`components.md`, deferred) and the stdlib
-collection design intersect this and should be co-designed.
+1. **Tier 0 + read-before-write** — implementable now on the shipped M3 IR at
+   the `TacLiveness` seam. escape analysis + non-escaping materialization is
+   the first, cheapest, highest-coverage step and touches no heap. Ship it
+   with the escape/read-before-write diagnostics.
+2. **Tier 1** — the substantial compiler project: ownership summaries + alias
+   graph + placed releases (including the `DrThrow` unwind sites) over the
+   existing size-class pools. Spec (this file) precedes code; co-design with
+   the transpiler and stdlib-collection work.
+3. **Tier 2** — only if measurement demands it. Until then, shared lifetimes
+   are a loud Tier-1 error.
+
+Platform contracts (`components.md`, deferred) and the v2 stdlib collection
+design intersect Tiers 1–2 (the blessed intrusive types) and are co-designed
+with them.
