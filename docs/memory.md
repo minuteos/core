@@ -145,11 +145,11 @@ frame-carried across an `await` (checked against `ComputeFrameLocals` once
 framing is known — a pointer that would be framed fails loud, its
 frame-resident storage a later slice). Escape analysis is syntactic: a use is a
 borrow if it is a field read/write on the receiver, a null guard, a **method
-call on the pointer whose callee keeps its receiver caged**, a **property access
-on the pointer** whose getter/setter keeps it caged (a property is an accessor
-call, analyzed like any method), or the pointer **passed to a parameter the
-callee keeps caged**; a return, an alias store, a cast, a capture, or a
-ref/out/by-value argument is an escape — sound by over-approximation. The call
+call on the pointer whose callee keeps its receiver caged**, a **property or
+indexer access on the pointer** whose getter/setter keeps it caged (an accessor
+is a method call, analyzed like any other), or the pointer **passed to a
+parameter the callee keeps caged**; a return, an alias store, a cast, a capture,
+or a ref/out/by-value argument is an escape — sound by over-approximation. The call
 cases consult a memoized, whole-program **escape summary**
 (`MiddleEnd.Escapes(method, position)`, position −1 the receiver, 0.. a
 parameter): does the value passed there leave the callee's body? A field
@@ -163,16 +163,15 @@ pointer is frame-carried across a suspension, fail loud with the source
 location.
 
 **Owed (recorded debts, not silent gaps).**
-- *Indexers, by-value copies, devirtualization.* An indexer access is left a
-  conservative escape for a concrete reason: `p[i]` on a `T?` receiver emits
-  raw pointer indexing (`n[i]`, not the accessor) — a separate emission gap, so
-  clearing it would materialize into broken code; once element access derefs a
-  pointer receiver it recurses like a property. Passing the pointer to a
+- *By-value copies, devirtualization, indexer writes.* Passing the pointer to a
   by-value parameter (a copy site whose emission is Tier-1 work) and a
   virtual/interface call (until whole-program devirtualization enumerates its
-  targets) also stay escapes. The summary is the borrow half of Tier 1's
-  parameter-direction ownership summaries (`owns`/`borrows`), which extend it
-  with the release obligation.
+  targets) stay escapes. An indexer *read* now borrows (its getter is analyzed
+  like any accessor); a *write* through a settable (ref-returning) indexer stays
+  a conservative escape, since indexer-write emission on a pointer receiver is
+  itself unbuilt. The summary is the borrow half of Tier 1's parameter-direction
+  ownership summaries (`owns`/`borrows`), which extend it with the release
+  obligation.
 - *Frame-resident owned storage.* An allocation whose pointer is live across a
   suspension needs its backing in the frame the state machine carries (a slot
   from `ComputeFrameSlots`, freed with the frame on completion and on the
@@ -296,7 +295,7 @@ an owner's contract.
    declarations, with the cross-body escape summary so owned objects can be
    used through their own methods, passed to functions that only borrow them,
    allocated in async bodies as long as they stay within one state group, and
-   used through borrowing property accessors); indexers, frame-resident owned
+   used through borrowing property/indexer accessors); frame-resident owned
    storage (a pointer live across a suspension), the remaining `new` positions,
    and the read-before-write diagnostic are the recorded debts under Tier 0
    above.
