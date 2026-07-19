@@ -55,29 +55,59 @@ static class TacEscape
 
     // A use of a pointer VALUE expression, classified by the context it sits in.
     static bool PointerUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
-    {
-        switch (e.Parent)
+        => e.Parent switch
         {
-            // `p.member`: a field access borrows; a method call on the pointer
-            // borrows when the callee keeps its receiver caged; a property or
-            // method-group access escapes.
-            case MemberAccessExpressionSyntax ma when ma.Expression == e:
-                var sym = model.GetSymbolInfo(ma).Symbol;
-                if (sym is IFieldSymbol) return false;
-                if (sym is IMethodSymbol m && ma.Parent is InvocationExpressionSyntax inv && inv.Expression == ma)
-                    return escapes(m, -1);
-                return true;
+            // `p.member`: a field is a borrow; a method call, or a property access
+            // (which desugars to an accessor call on the receiver), borrows when
+            // that callee keeps its receiver caged. An indexer `p[i]` is NOT
+            // cleared: its access emits raw pointer indexing on a `T?` receiver
+            // (a separate emission gap), so materializing through it would emit
+            // broken code - it stays a conservative escape via the default arm.
+            MemberAccessExpressionSyntax ma when ma.Expression == e => MemberEscapes(ma, model, escapes),
             // `f(p)` / `new T(p)`: borrows when the callee keeps that parameter caged.
-            case ArgumentSyntax arg:
-                return ArgumentEscapes(arg, model, escapes);
+            ArgumentSyntax arg => ArgumentEscapes(arg, model, escapes),
             // `p == null` / `p != null`: a guard reads the pointer, never keeps it.
-            case BinaryExpressionSyntax b when NullGuard(b):
-                return false;
-            // A return, an alias store, a cast, a capture - every other shape escapes.
-            default:
-                return true;
-        }
+            BinaryExpressionSyntax b when NullGuard(b) => false,
+            // A return, an alias store, a cast, a capture, an indexer - every other
+            // shape escapes.
+            _ => true,
+        };
+
+    // A member access on the pointer as receiver (`p.member` or a bare `member` =
+    // this.member): a field borrows; a method call, or a (non-indexer) property
+    // access (its getter/setter is a method call on the receiver), recurses; a
+    // method-group capture and anything unrecognized escapes.
+    static bool MemberEscapes(ExpressionSyntax node, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+        => model.GetSymbolInfo(node).Symbol switch
+        {
+            IFieldSymbol => false,
+            IMethodSymbol m when node.Parent is InvocationExpressionSyntax inv && inv.Expression == node
+                => escapes(m, -1),
+            IPropertySymbol { IsIndexer: false } prop => PropertyReceiverEscapes(prop, node, escapes),
+            _ => true,   // a method group captures the receiver; an event/indexer, the rest
+        };
+
+    // A property/indexer access: the read calls the getter and the write the
+    // setter, each a method call on the pointer as receiver, so the pointer
+    // escapes iff an invoked accessor lets its receiver escape (or is opaque - an
+    // auto-property/native accessor resolves to no body and escapes upstream).
+    static bool PropertyReceiverEscapes(IPropertySymbol prop, ExpressionSyntax access,
+        Func<IMethodSymbol, int, bool> escapes)
+    {
+        var (read, write) = AccessMode(access);
+        if (read && (prop.GetMethod is not { } g || escapes(g, -1))) return true;
+        if (write && (prop.SetMethod is not { } s || escapes(s, -1))) return true;
+        return false;
     }
+
+    // Whether a member access reads its target, writes it, or both.
+    static (bool Read, bool Write) AccessMode(ExpressionSyntax access) => access.Parent switch
+    {
+        AssignmentExpressionSyntax a when a.Left == access
+            => a.OperatorToken.IsKind(SyntaxKind.EqualsToken) ? (false, true) : (true, true),
+        PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax => (true, true),
+        _ => (true, false),
+    };
 
     static bool ArgumentEscapes(ArgumentSyntax arg, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
     {
@@ -141,25 +171,16 @@ static class TacEscape
             // call, so a closure that touches the receiver escapes it - conservative.
             if (InClosure(node, body))
                 return true;
-            // A bare `field`/`M()` is a member access on the implicit receiver;
-            // an explicit `this`/`base` IS the pointer value, so its own context
-            // (including `f(this)`) classifies like any pointer use.
+            // A bare `field`/`M()`/`Prop` is a member access on the implicit
+            // receiver; an explicit `this`/`base` IS the pointer value, so its own
+            // context (including `f(this)`) classifies like any pointer use.
             bool escaped = member != null
-                ? BareMemberEscapes((IdentifierNameSyntax)node, member, model, escapes)
+                ? MemberEscapes((ExpressionSyntax)node, model, escapes)
                 : PointerUseEscapes((ExpressionSyntax)node, model, escapes);
             if (escaped)
                 return true;
         }
         return false;
-    }
-
-    static bool BareMemberEscapes(IdentifierNameSyntax id, ISymbol member, SemanticModel model,
-        Func<IMethodSymbol, int, bool> escapes)
-    {
-        if (member is IFieldSymbol) return false;
-        if (member is IMethodSymbol m && id.Parent is InvocationExpressionSyntax inv && inv.Expression == id)
-            return escapes(m, -1);
-        return true;   // a property/event read, or a method group captured as a delegate
     }
 
     // A bare identifier binding to an instance member of the enclosing type (the

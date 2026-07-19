@@ -159,6 +159,49 @@ public class OwnedNewTests
         Assert.Contains("Node __own_n = Node();", cpp);
     }
 
+    [Theory]
+    [InlineData("public int P { get { return V; } }", "return n.P;")]                             // full-body getter read
+    [InlineData("public int P => V;", "int x = n.P; return x;")]                                  // expression-bodied
+    [InlineData("public int P { get { return V; } set { V = value; } }", "n.P = 4; return n.P;")] // read and write
+    public void Property_AccessorBorrows_Materializes(string member, string use)
+    {
+        // A property access is a getter/setter call on the receiver, analyzed like
+        // any method (docs/memory.md) - so `n.P` behaves like `n.Get()`, not an
+        // automatic escape.
+        var cpp = Cpp($$"""
+            public class Node { public int V; {{member}} }
+            public class W { static int F() { Node? n = new Node(); {{use}} } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+    }
+
+    [Theory]
+    [InlineData("public static Node? S; public int P { get { S = this; return V; } }", "return n.P;")]      // getter leaks this
+    [InlineData("public static Node? S; public int P { get { return V; } set { S = this; } }", "n.P = 1;")] // setter leaks this
+    public void Property_AccessorEscapes_FailsLoud(string member, string use)
+    {
+        // A property whose invoked accessor lets the receiver escape is no
+        // different from a method that does (docs/memory.md).
+        var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
+            public class Node { public int V; {{member}} }
+            public class W { static int F() { Node? n = new Node(); {{use}} return 0; } }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void Indexer_StaysConservativeEscape_FailsLoud()
+    {
+        // An indexer access emits raw pointer indexing on a `T?` receiver (a
+        // separate emission gap), so Tier 0 does not clear it - it rejects rather
+        // than materialize into a broken `n[i]` (docs/memory.md).
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            public class Node { public int V; public int this[int i] => V; }
+            public class W { static int F() { Node? n = new Node(); return n[0]; } }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
     [Fact]
     public void PointerNew_AsyncCrossesSuspension_FailsLoud()
     {
