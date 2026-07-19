@@ -56,7 +56,7 @@ public class TypeMap
                 ["float"] = "float",
                 ["double"] = "double",
                 ["char"] = "char",
-                ["string"] = "Span",
+                ["string"] = "ReadOnlySpan<char>",
                 ["void"] = "void",
                 ["object"] = "void*",
                 ["nint"] = "intptr_t",
@@ -64,10 +64,13 @@ public class TypeMap
             },
             Generics = new()
             {
-                new() { CSharp = "Span<T>", Cpp = "TypedSpan<T>", Description = "Mutable typed memory span" },
-                new() { CSharp = "ReadOnlySpan<T>", Cpp = "TypedSpan<const T>", Description = "Immutable typed memory span" },
-                new() { CSharp = "Memory<T>", Cpp = "TypedSpan<T>", Description = "Memory region" },
-                new() { CSharp = "ReadOnlyMemory<T>", Cpp = "TypedSpan<const T>", Description = "Immutable memory region" },
+                // System.Span/ReadOnlySpan resolve through their [CppName] stubs
+                // (base/Span.cs) to the native templates; these entries map the array
+                // (byte[] -> Span<T>) and Memory spellings onto the same C++ names.
+                new() { CSharp = "Span<T>", Cpp = "Span<T>", Description = "Writable memory span" },
+                new() { CSharp = "ReadOnlySpan<T>", Cpp = "ReadOnlySpan<T>", Description = "Read-only memory span" },
+                new() { CSharp = "Memory<T>", Cpp = "Span<T>", Description = "Memory region" },
+                new() { CSharp = "ReadOnlyMemory<T>", Cpp = "ReadOnlySpan<T>", Description = "Read-only memory region" },
                 new() { CSharp = "List<T>", Cpp = "LinkedList<T>", Description = "Dynamic collection" },
                 new() { CSharp = "Action<TArgs>", Cpp = "Delegate<void, TArgs>", Description = "Void delegate" },
                 new() { CSharp = "Func<TArgs, TResult>", Cpp = "Delegate<TResult, TArgs>", Description = "Delegate with return value" },
@@ -82,16 +85,18 @@ public class TypeMap
                 new() { CSharp = "Exception", Cpp = "/* Exception */", Description = "Exception type" },
                 new() { CSharp = "Action", Cpp = "Delegate<void>", Description = "Parameterless void delegate" },
                 // Reverse mappings (C++ -> C#) for reference assembly generation
-                new() { CSharp = "byte[]", Cpp = "Span", CppIsSource = true, Description = "Byte span" },
-                new() { CSharp = "byte[]", Cpp = "Buffer", CppIsSource = true, Description = "Mutable byte buffer" },
+                new() { CSharp = "byte[]", Cpp = "ReadOnlySpan", CppIsSource = true, Description = "Byte span" },
+                new() { CSharp = "byte[]", Cpp = "Span", CppIsSource = true, Description = "Mutable byte span" },
                 new() { CSharp = "long", Cpp = "mono_t", CppIsSource = true, Description = "Monotonic time" },
                 new() { CSharp = "int", Cpp = "async_res_t", CppIsSource = true, Description = "Async result" },
             },
             Includes = new()
             {
+                // System.Span/ReadOnlySpan are [CppName] stubs over the native floor
+                // (components/base/native/base/Span.h); arrays and string map onto the
+                // same C++ types and include it from there.
                 ["Span"] = "base/Span.h",
-                ["Buffer"] = "base/Span.h",
-                ["TypedSpan"] = "base/Span.h",
+                ["ReadOnlySpan"] = "base/Span.h",
                 ["Delegate"] = "base/Delegate.h",
                 ["LinkedList"] = "collections/LinkedList.h",
                 ["async_res_t"] = "kernel/async.h",

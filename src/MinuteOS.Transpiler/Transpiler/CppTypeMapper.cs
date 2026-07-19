@@ -82,8 +82,19 @@ class CppTypeMapper
     private string MapNamed(INamedTypeSymbol named)
     {
         // [CppName] pins an exact native type name (e.g. a mono_t typedef stand-in).
+        // A generic native type keeps its arguments (ReadOnlySpan -> ReadOnlySpan<T>).
         if (MemberMarkers.CppName(named) is string cpp)
-            return cpp;
+            return named.TypeArguments.Length > 0
+                ? $"{cpp}<{string.Join(", ", named.TypeArguments.Select(MapType))}>"
+                : cpp;
+
+        // A type authored in the compilation is emitted under its own name - the
+        // TypeMap only redirects BCL/native types (from metadata), so an authored
+        // type is never rewritten to the mapping target that shares its spelling.
+        if (named.OriginalDefinition.DeclaringSyntaxReferences.Length > 0)
+            return named.TypeArguments.Length > 0
+                ? $"{Qualify(named, named.Name)}<{string.Join(", ", named.TypeArguments.Select(MapType))}>"
+                : Qualify(named, named.Name);
 
         // Nullable<T> -> T (C++ has no nullable value types in this model)
         if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
@@ -134,12 +145,14 @@ class CppTypeMapper
         return name;
     }
 
+    // A C# array is a contiguous, writable view, so it maps to the writable span
+    // (Span<T>) - the BCL Span<T> entry.
     private string MapArray(string elementCpp)
     {
         var mapping = _map.FindGenericCsToCpp("Span");
         if (mapping != null)
             return ApplyGenericMapping(mapping.Cpp, elementCpp);
-        return $"TypedSpan<{elementCpp}>";
+        return $"Span<{elementCpp}>";
     }
 
     public string GetIncludeForType(string cppType)

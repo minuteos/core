@@ -1,0 +1,6 @@
+# Base primitives shared by every component. Provides System.Span<T> /
+# System.ReadOnlySpan<T> - a C# [CppName] stub (Span.cs) over the native floor
+# (native/base/Span.h) - plus the byte-span helper extensions. No dependencies;
+# everything requires it.
+requires: []
+native: [native]
