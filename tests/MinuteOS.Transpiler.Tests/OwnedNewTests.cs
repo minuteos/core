@@ -1,0 +1,86 @@
+using MinuteOS.Transpiler;
+
+namespace MinuteOS.Transpiler.Tests;
+
+// Tier-0 static ownership (docs/memory.md): a pointer-typed local bound to a
+// `new`-site is an owned allocation. Escape analysis decides whether it can
+// materialize in place (a backing value + address bind, zero heap) or must fail
+// loud pending the Tier-1 owner machinery / async frame-slot materialization.
+public class OwnedNewTests
+{
+    private readonly TranspilerDriver _transpiler = new(new TranspilerOptions());
+
+    private string Cpp(string src)
+        => _transpiler.Transpile(src, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+
+    [Fact]
+    public void PointerNew_NonEscaping_MaterializesInPlace()
+    {
+        // A `T? x = new T()` whose pointer never leaves the body is not a heap
+        // allocation - it is its own backing value with the pointer bound to its
+        // address, so every `x->` use stays valid at zero cost.
+        var cpp = Cpp("""
+            public class Node { public int V; }
+            public class W { static int Local() { Node? n = new Node(); n.V = 3; return n.V; } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+        Assert.Contains("Node* n = &__own_n;", cpp);
+        Assert.Contains("n->V = 3;", cpp);
+        // no heap: the pool alloc/free of the deferred tiers never appears
+        Assert.DoesNotContain("MemPool", cpp);
+    }
+
+    [Fact]
+    public void PointerNew_WithCtorArgs_MaterializesWithArgs()
+    {
+        var cpp = Cpp("""
+            public class Node { public Node(int a) { V = a; } public int V; }
+            public class W { static int Args() { Node? n = new Node(5); return n.V; } }
+            """);
+        Assert.Contains("Node __own_n = Node(5);", cpp);
+        Assert.Contains("Node* n = &__own_n;", cpp);
+    }
+
+    [Fact]
+    public void PointerNew_NullGuard_StaysMaterialized()
+    {
+        // A `!= null` guard reads the pointer without retaining it - a borrow - so
+        // the object still materializes.
+        var cpp = Cpp("""
+            public class Node { public int V; }
+            public class W { static int G() { Node? n = new Node(); if (n != null) n.V = 1; return n.V; } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+        Assert.Contains("Node* n = &__own_n;", cpp);
+    }
+
+    [Theory]
+    [InlineData("static Node? F() { Node? n = new Node(); return n; }")]                        // returned
+    [InlineData("static int F() { Node? n = new Node(); return n.Get(); }")]                    // method receiver
+    [InlineData("static void U(Node? x){} static void F(){ Node? n = new Node(); U(n); }")]     // argument
+    [InlineData("static void F() { Node? n = new Node(); Node? a = n; a.V = 1; }")]             // alias store
+    public void PointerNew_Escaping_FailsLoud(string body)
+    {
+        // An escape needs the Tier-1 owner machinery; Tier 0 rejects it with the
+        // source location rather than emit a dangling `&backing`.
+        var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
+            public class Node { public int V; public int Get() { return V; } }
+            public class W { {{body}} }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void PointerNew_InAsyncBody_FailsLoud()
+    {
+        // A frame-slot-resident allocation is deferred: async materialization is
+        // not built, so it fails loud rather than emit a backing local that would
+        // not survive a suspension.
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using System.Threading.Tasks;
+            public class Node { public int V; }
+            public class W { public async Task<int> M() { Node? n = new Node(); return n.V; } }
+            """));
+        Assert.Contains("async body", ex.Message);
+    }
+}

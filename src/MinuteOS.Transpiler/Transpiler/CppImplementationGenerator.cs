@@ -980,6 +980,7 @@ class CppImplementationGenerator : CppCodeGenerator
         AssignLine al => P(al.Target, $" {al.Op} ", al.Value, ";", al.CloseBrace ? " }" : null),
         DeclInitLine di => P(ExpandDecl(di.Decl), " = ", di.Init, ";"),
         StackAllocLine sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
+        AddrOfPart a => P($"&{a.Name}"),
         WrapVal wv => P("(", wv.Inner, ")"),
         PreVal pv => P(pv.Op, "(", pv.Operand, ")"),
         BinVal bv => P(bv.L, $" {bv.Op} ", bv.R),

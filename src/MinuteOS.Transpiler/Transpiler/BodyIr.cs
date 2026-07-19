@@ -63,6 +63,10 @@ readonly record struct DeclInitLine(LocalDeclPart Decl, List<object> Init);
 /// <summary>A stackalloc-backed local array: `T name[&lt;size&gt;];` (the C#
 /// variable is the decayed pointer).</summary>
 readonly record struct StackAllocLine(TypeSyntax Element, string Name, ExprPart Size);
+/// <summary>The address of a synthesized backing local: `&amp;name`. Tier-0
+/// materialization binds a non-escaping pointer `new` to its in-place storage
+/// (docs/memory.md).</summary>
+readonly record struct AddrOfPart(string Name);
 /// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
 /// decomposition's safety parens.</summary>
 readonly record struct WrapVal(List<object> Inner);
