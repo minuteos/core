@@ -9,66 +9,126 @@ namespace MinuteOS.Transpiler;
 /// <summary>
 /// Tier-0 escape analysis (docs/memory.md): does a pointer-typed local bound to
 /// a `new`-site leave the body that allocates it? A use is a borrow that dies in
-/// place - a field read/write on the receiver, a null guard, or a method call on
-/// the pointer whose callee keeps its own receiver caged - or it is an escape. A
-/// return, an alias store, a cast, a capture, or passing the pointer as an
-/// argument is an escape: proving those safe needs the full ownership summaries
-/// the spec sequences into Tier 1. The method-call case consults a cross-body
-/// receiver-escape summary (<see cref="MiddleEnd.ReceiverEscapes"/>) so an owned
-/// object can be used through its own methods. Sound by over-approximation - an
-/// unrecognized use escapes - so materialization fires only when every use is a
-/// proven borrow.
+/// place - a field read/write on the receiver, a null guard, a method call on the
+/// pointer whose callee keeps its receiver caged, or the pointer passed to a
+/// parameter the callee keeps caged - or it is an escape (a return, an alias
+/// store, a cast, a capture, a ref/out argument, a by-value copy site). The call
+/// cases consult a cross-body escape summary keyed on (method, position) where
+/// position -1 is the receiver (<see cref="MiddleEnd.Escapes"/>), so an owned
+/// object can flow through the calls that only borrow it. Sound by
+/// over-approximation - an unrecognized use, or an opaque callee, escapes.
 /// </summary>
 static class TacEscape
 {
     /// <summary>The first escaping use of <paramref name="local"/>, or null when
     /// the object never escapes and is safe to materialize in place. The scope is
     /// the callable that declares the local, so a use captured by a nested lambda
-    /// is seen (and, being unrecognized, escapes).</summary>
+    /// is seen (and, being unrecognized, escapes). <paramref name="escapes"/>
+    /// answers "does the value passed at this (method, position) escape the
+    /// callee?" - position -1 is the receiver.</summary>
     public static SyntaxNode? FirstEscape(ILocalSymbol local, SemanticModel model,
-        Func<IMethodSymbol, bool> receiverEscapes)
+        Func<IMethodSymbol, int, bool> escapes)
     {
         if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } decl)
             return null;
         var scope = decl.Ancestors().FirstOrDefault(a =>
             a is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or LocalFunctionStatementSyntax)
             ?? decl.SyntaxTree.GetRoot();
+        return FirstTrackedEscape(local, scope, model, escapes);
+    }
 
+    /// <summary>Whether the tracked parameter escapes the callee body - the
+    /// (method, position>=0) summary case.</summary>
+    public static bool ParameterEscapesBody(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
+        Func<IMethodSymbol, int, bool> escapes)
+        => FirstTrackedEscape(parameter, body, model, escapes) != null;
+
+    static SyntaxNode? FirstTrackedEscape(ISymbol tracked, SyntaxNode scope, SemanticModel model,
+        Func<IMethodSymbol, int, bool> escapes)
+    {
         foreach (var id in scope.DescendantNodes().OfType<IdentifierNameSyntax>())
-            if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, local)
-                && LocalUseEscapes(id, model, receiverEscapes))
+            if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, tracked)
+                && PointerUseEscapes(id, model, escapes))
                 return id;
         return null;
     }
 
-    // A use of the owned pointer itself.
-    static bool LocalUseEscapes(IdentifierNameSyntax use, SemanticModel model,
-        Func<IMethodSymbol, bool> receiverEscapes) => use.Parent switch
+    // A use of a pointer VALUE expression, classified by the context it sits in.
+    static bool PointerUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
     {
-        // `n.member`: a field access borrows; a method call on the pointer borrows
-        // when the callee keeps its receiver caged; a property/method-group access
-        // escapes.
-        MemberAccessExpressionSyntax ma when ma.Expression == use
-            => MemberUseEscapes(ma, model, receiverEscapes),
-        // `n == null` / `n != null`: a guard reads the pointer, never keeps it.
-        BinaryExpressionSyntax b when NullGuard(b) => false,
-        // An argument, a return, an alias store, a cast, a capture - every other
-        // shape is a potential escape.
-        _ => true,
-    };
+        switch (e.Parent)
+        {
+            // `p.member`: a field access borrows; a method call on the pointer
+            // borrows when the callee keeps its receiver caged; a property or
+            // method-group access escapes.
+            case MemberAccessExpressionSyntax ma when ma.Expression == e:
+                var sym = model.GetSymbolInfo(ma).Symbol;
+                if (sym is IFieldSymbol) return false;
+                if (sym is IMethodSymbol m && ma.Parent is InvocationExpressionSyntax inv && inv.Expression == ma)
+                    return escapes(m, -1);
+                return true;
+            // `f(p)` / `new T(p)`: borrows when the callee keeps that parameter caged.
+            case ArgumentSyntax arg:
+                return ArgumentEscapes(arg, model, escapes);
+            // `p == null` / `p != null`: a guard reads the pointer, never keeps it.
+            case BinaryExpressionSyntax b when NullGuard(b):
+                return false;
+            // A return, an alias store, a cast, a capture - every other shape escapes.
+            default:
+                return true;
+        }
+    }
+
+    static bool ArgumentEscapes(ArgumentSyntax arg, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+    {
+        // ref/out/in hands the callee the caller's pointer variable itself (to
+        // rebind or alias) - not a borrow.
+        if (!arg.RefKindKeyword.IsKind(SyntaxKind.None)) return true;
+        if (arg.Parent is not BaseArgumentListSyntax list || list.Parent is not { } call
+            || model.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
+            return true;
+        int index = ParamIndex(arg, list, callee);
+        if (index < 0 || index >= callee.Parameters.Length) return true;
+        var p = callee.Parameters[index];
+        // Only a pointer parameter can carry the pointer out; a by-value parameter
+        // takes a copy (the pointer does not escape through it), but proving that
+        // copy emission is Tier-1 work, so a non-pointer param is conservatively an
+        // escape. A params array is an aggregate the callee may retain wholesale.
+        if (p.IsParams || !IsPointer(p.Type)) return true;
+        return escapes(callee, index);
+    }
+
+    // The parameter an argument binds to: a named argument by name, else by
+    // position (the reduced form of an extension call already excludes the
+    // receiver, so positional indexing lines up).
+    static int ParamIndex(ArgumentSyntax arg, BaseArgumentListSyntax list, IMethodSymbol callee)
+    {
+        if (arg.NameColon?.Name.Identifier.Text is { } name)
+        {
+            for (int i = 0; i < callee.Parameters.Length; i++)
+                if (callee.Parameters[i].Name == name) return i;
+            return -1;
+        }
+        return list.Arguments.IndexOf(arg);
+    }
 
     static bool NullGuard(BinaryExpressionSyntax b)
         => (b.IsKind(SyntaxKind.EqualsExpression) || b.IsKind(SyntaxKind.NotEqualsExpression))
         && (b.Right is LiteralExpressionSyntax || b.Left is LiteralExpressionSyntax);
 
+    // The reference-semantics contract (dialect.md, CppTypeMapper): a nullable
+    // reference type is a pointer.
+    static bool IsPointer(ITypeSymbol t)
+        => t is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated };
+
     /// <summary>Whether an instance method's body lets its receiver (`this`)
-    /// escape: reading or writing a field of the receiver is a borrow, a method
-    /// call on the receiver recurses through <paramref name="receiverEscapes"/>,
-    /// and a property/method-group access, a `this` used as a whole value
-    /// (returned, stored, passed, captured), or any receiver reference inside a
-    /// closure that may outlive the call, escapes.</summary>
+    /// escape: a field access on the receiver is a borrow, a method call on the
+    /// receiver or the receiver passed to a caged parameter recurses through
+    /// <paramref name="escapes"/>, and a `this` used as a whole value or reached
+    /// through a property/method-group, or any receiver reference inside a closure
+    /// that may outlive the call, escapes.</summary>
     public static bool ReceiverEscapesBody(SyntaxNode body, SemanticModel model,
-        Func<IMethodSymbol, bool> receiverEscapes)
+        Func<IMethodSymbol, int, bool> escapes)
     {
         foreach (var node in body.DescendantNodes())
         {
@@ -81,37 +141,25 @@ static class TacEscape
             // call, so a closure that touches the receiver escapes it - conservative.
             if (InClosure(node, body))
                 return true;
-            bool escaped = node is ThisExpressionSyntax or BaseExpressionSyntax
-                ? node.Parent is MemberAccessExpressionSyntax ema && ema.Expression == node
-                    ? MemberUseEscapes(ema, model, receiverEscapes)
-                    : true   // `this`/`base` used as a whole value
-                : BareUseEscapes((IdentifierNameSyntax)node, member!, model, receiverEscapes);
+            // A bare `field`/`M()` is a member access on the implicit receiver;
+            // an explicit `this`/`base` IS the pointer value, so its own context
+            // (including `f(this)`) classifies like any pointer use.
+            bool escaped = member != null
+                ? BareMemberEscapes((IdentifierNameSyntax)node, member, model, escapes)
+                : PointerUseEscapes((ExpressionSyntax)node, model, escapes);
             if (escaped)
                 return true;
         }
         return false;
     }
 
-    // `<receiver>.member`: the shared shape of an owned-pointer use and an
-    // explicit-receiver use.
-    static bool MemberUseEscapes(MemberAccessExpressionSyntax ma, SemanticModel model,
-        Func<IMethodSymbol, bool> receiverEscapes)
+    static bool BareMemberEscapes(IdentifierNameSyntax id, ISymbol member, SemanticModel model,
+        Func<IMethodSymbol, int, bool> escapes)
     {
-        var sym = model.GetSymbolInfo(ma).Symbol;
-        if (sym is IFieldSymbol) return false;
-        if (sym is IMethodSymbol m && ma.Parent is InvocationExpressionSyntax inv && inv.Expression == ma)
-            return receiverEscapes(m);
-        return true;
-    }
-
-    // A bare instance member reference (implicit `this` receiver).
-    static bool BareUseEscapes(IdentifierNameSyntax id, ISymbol sym, SemanticModel model,
-        Func<IMethodSymbol, bool> receiverEscapes)
-    {
-        if (sym is IFieldSymbol) return false;
-        if (sym is IMethodSymbol m && id.Parent is InvocationExpressionSyntax inv && inv.Expression == id)
-            return receiverEscapes(m);
-        return true;
+        if (member is IFieldSymbol) return false;
+        if (member is IMethodSymbol m && id.Parent is InvocationExpressionSyntax inv && inv.Expression == id)
+            return escapes(m, -1);
+        return true;   // a property/event read, or a method group captured as a delegate
     }
 
     // A bare identifier binding to an instance member of the enclosing type (the
