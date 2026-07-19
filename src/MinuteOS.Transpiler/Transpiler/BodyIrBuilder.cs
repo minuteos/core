@@ -663,7 +663,7 @@ sealed class BodyIrBuilder
     private void EmitOwnedNew(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
         NullableTypeSyntax nt, ObjectCreationExpressionSyntax oc, ILocalSymbol owned)
     {
-        if (TacEscape.FirstEscape(owned, _model, _middleEnd.ReceiverEscapes) is { } escape)
+        if (TacEscape.FirstEscape(owned, _model, _middleEnd.Escapes) is { } escape)
             throw new TranspileException(
                 $"heap `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "

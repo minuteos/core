@@ -56,7 +56,6 @@ public class OwnedNewTests
 
     [Theory]
     [InlineData("static Node? F() { Node? n = new Node(); return n; }")]                        // returned
-    [InlineData("static void U(Node? x){} static void F(){ Node? n = new Node(); U(n); }")]     // argument
     [InlineData("static void F() { Node? n = new Node(); Node? a = n; a.V = 1; }")]             // alias store
     public void PointerNew_Escaping_FailsLoud(string body)
     {
@@ -106,6 +105,37 @@ public class OwnedNewTests
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
             public class Node { public int V; {{member}} }
             public class W { static int F() { Node? n = new Node(); {{call}} return n.V; } }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("public static void U(Node? x) {}")]                         // ignores the argument
+    [InlineData("public static int U(Node? x) { return x.V; }")]            // reads a field of it
+    [InlineData("public static void Inner(Node? y) {} public static void U(Node? x) { Inner(x); }")] // passes it onward
+    public void Argument_ParameterBorrowed_Materializes(string helper)
+    {
+        // Cross-body arguments (docs/memory.md): passing the owned object to a
+        // parameter the callee keeps caged is a borrow.
+        var cpp = Cpp($$"""
+            public class Node { public int V; }
+            public static class H { {{helper}} }
+            public class W { static int F() { Node? n = new Node(); H.U(n); return n.V; } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+    }
+
+    [Theory]
+    [InlineData("public static Node? S; public static void U(Node? x) { S = x; }")] // stashes the argument
+    [InlineData("public static Node? U(Node? x) { return x; }")]                    // returns the argument
+    [InlineData("public static void U(ref Node? x) {}", "ref n")]                   // by-ref: callee may rebind/alias
+    [InlineData("public static void U(Node x) {}")]                                 // by-value copy site (Tier 1)
+    public void Argument_ParameterEscapes_FailsLoud(string helper, string arg = "n")
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
+            public class Node { public int V; }
+            public static class H { {{helper}} }
+            public class W { static int F() { Node? n = new Node(); H.U({{arg}}); return n.V; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }

@@ -146,38 +146,54 @@ sealed class MiddleEnd
         }
     }
 
-    // Memoized receiver-escape summaries (docs/memory.md Tier 0, cross-body):
-    // does calling an instance method let its receiver (`this`) escape the
-    // callee's own body? Tier-0 escape analysis consults this so an owned object
-    // can be used through its own methods instead of being rejected the moment it
-    // is touched by a call.
-    private readonly Dictionary<IMethodSymbol, bool> _receiverEscapes = new(SymbolEqualityComparer.Default);
+    // Memoized escape summaries (docs/memory.md Tier 0, cross-body): does the
+    // value passed at (method, position) escape the callee's own body? Position
+    // -1 is the receiver (`this`), 0.. a parameter. Tier-0 escape analysis
+    // consults this so an owned object can flow through the calls that only borrow
+    // it - used through its own methods, or passed to a function that keeps it
+    // caged - instead of being rejected the moment a call touches it.
+    private static readonly IEqualityComparer<(IMethodSymbol, int)> s_keyCmp = new EscapeKeyComparer();
+    private readonly Dictionary<(IMethodSymbol, int), bool> _escapes = new(s_keyCmp);
 
-    public bool ReceiverEscapes(IMethodSymbol method)
+    public bool Escapes(IMethodSymbol method, int position)
     {
-        var m = (IMethodSymbol)method.OriginalDefinition;
-        return _receiverEscapes.TryGetValue(m, out var hit)
+        var key = ((IMethodSymbol)method.OriginalDefinition, position);
+        return _escapes.TryGetValue(key, out var hit)
             ? hit
-            : _receiverEscapes[m] = ReceiverEscapes(m, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+            : _escapes[key] = Escapes(method, position, new HashSet<(IMethodSymbol, int)>(s_keyCmp));
     }
 
     // The chain set breaks call cycles: a cycle reaching no real escape does not
     // escape (the least fixpoint), and only the top-level answer - a property of
     // the whole call graph - is memoized, never an in-progress optimistic false.
-    private bool ReceiverEscapes(IMethodSymbol method, HashSet<IMethodSymbol> chain)
+    private bool Escapes(IMethodSymbol method, int position, HashSet<(IMethodSymbol, int)> chain)
     {
         var m = (IMethodSymbol)method.OriginalDefinition;
-        if (_receiverEscapes.TryGetValue(m, out var hit)) return hit;
-        if (!chain.Add(m)) return false;
+        if (_escapes.TryGetValue((m, position), out var hit)) return hit;
+        if (!chain.Add((m, position))) return false;
         // A static method has no receiver; a native, unresolved, or dynamically
-        // dispatched target could stash `this` behind an unseen body, so it escapes
-        // conservatively - the analysis never guesses across an opaque edge.
-        if (m.IsStatic) return false;
+        // dispatched target could stash the value behind an unseen body, so it
+        // escapes conservatively - the analysis never guesses across an opaque edge.
+        if (position < 0 && m.IsStatic) return false;
         if (m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface
             || MemberMarkers.CppName(m) != null || BodyDeclaration(m) is not { } decl
             || (decl.Body ?? (SyntaxNode?)decl.ExpressionBody) is not { } body)
             return true;
-        return TacEscape.ReceiverEscapesBody(body, Model(decl.SyntaxTree), c => ReceiverEscapes(c, chain));
+        var model = Model(decl.SyntaxTree);
+        if (position < 0)
+            return TacEscape.ReceiverEscapesBody(body, model, (c, p) => Escapes(c, p, chain));
+        if (position >= decl.ParameterList.Parameters.Count
+            || model.GetDeclaredSymbol(decl.ParameterList.Parameters[position]) is not { } param)
+            return true;
+        return TacEscape.ParameterEscapesBody(param, body, model, (c, p) => Escapes(c, p, chain));
+    }
+
+    private sealed class EscapeKeyComparer : IEqualityComparer<(IMethodSymbol Method, int Position)>
+    {
+        public bool Equals((IMethodSymbol Method, int Position) a, (IMethodSymbol Method, int Position) b)
+            => a.Position == b.Position && SymbolEqualityComparer.Default.Equals(a.Method, b.Method);
+        public int GetHashCode((IMethodSymbol Method, int Position) k)
+            => SymbolEqualityComparer.Default.GetHashCode(k.Method) * 397 ^ k.Position;
     }
 
     // The declaration carrying the body: for a partial method that is the

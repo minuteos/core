@@ -140,25 +140,29 @@ across its inline yields) whose pointer is proven non-escaping materializes as
 `T __own_x = T(args); T* x = &__own_x;` — a backing value bound by address,
 zero heap (C++17 guaranteed elision constructs even a non-movable `T` in
 place). Escape analysis is syntactic: a use is a borrow if it is a field
-read/write on the receiver, a null guard, or a **method call on the pointer
-whose callee keeps its own receiver caged**; a return, an alias store, a cast,
-a capture, or passing the pointer as a call *argument* is an escape — sound by
-over-approximation. The method-call case consults a memoized, whole-program
-**receiver-escape summary** (`MiddleEnd.ReceiverEscapes`): does calling an
-instance method let `this` leave the callee's body? It is inferred bottom-up
-over the call graph and cycle-broken as a least fixpoint, exactly like
-`SuspendsFrameless` — a native, virtual/dynamically-dispatched, or otherwise
-unanalyzable target escapes conservatively (the analysis never guesses across
-an opaque edge). An escaping site, and any pointer `new` in a framed/frameless
-async body, fail loud with the source location.
+read/write on the receiver, a null guard, a **method call on the pointer whose
+callee keeps its receiver caged**, or the pointer **passed to a parameter the
+callee keeps caged**; a return, an alias store, a cast, a capture, or a
+ref/out/by-value argument is an escape — sound by over-approximation. The call
+cases consult a memoized, whole-program **escape summary**
+(`MiddleEnd.Escapes(method, position)`, position −1 the receiver, 0.. a
+parameter): does the value passed there leave the callee's body? A field
+access is a borrow; a nested call recurses (the receiver or the target
+parameter); a value returned, stored, or captured escapes. It is inferred
+bottom-up over the call graph and cycle-broken as a least fixpoint, exactly
+like `SuspendsFrameless` — a native, virtual/dynamically-dispatched, or
+otherwise unanalyzable target escapes conservatively (the analysis never
+guesses across an opaque edge). An escaping site, and any pointer `new` in a
+framed/frameless async body, fail loud with the source location.
 
 **Owed (recorded debts, not silent gaps).**
-- *Argument-position and property borrows.* Only a method call's *receiver*
-  clears through the summary; passing the pointer as an *argument*, and reading
-  it through a property/indexer accessor, are still escapes. Both need the
-  parameter-direction ownership summaries (`owns`/`borrows`) that Tier 1 builds
-  on the same `ReceiverEscapes` machinery; a virtual/interface call stays
-  conservative until whole-program devirtualization enumerates its targets.
+- *Property borrows, by-value copies, devirtualization.* Reading the pointer
+  through a property/indexer accessor, and passing it to a by-value parameter
+  (a copy site whose emission is Tier-1 work), stay escapes; a
+  virtual/interface call stays conservative until whole-program
+  devirtualization enumerates its targets. The summary is the borrow half of
+  Tier 1's parameter-direction ownership summaries (`owns`/`borrows`), which
+  extend it with the release obligation.
 - *Async frame-slot materialization.* A non-escaping allocation in a
   framed/frameless async body should land in the frame the state machine
   already carries (freed with it on completion and on the `DrThrow` unwind);
@@ -277,11 +281,12 @@ an owner's contract.
 
 1. **Tier 0 + read-before-write** — escape analysis + non-escaping
    materialization is the first, cheapest, highest-coverage step and touches no
-   heap. *Shipped* (`TacEscape.cs` + `MiddleEnd.ReceiverEscapes`: sync/worker
-   local declarations, with the cross-body receiver-escape summary so owned
-   objects can be used through their own methods); argument/property borrows,
-   async frame-slot materialization, the remaining `new` positions, and the
-   read-before-write diagnostic are the recorded debts under Tier 0 above.
+   heap. *Shipped* (`TacEscape.cs` + `MiddleEnd.Escapes`: sync/worker local
+   declarations, with the cross-body escape summary so owned objects can be
+   used through their own methods and passed to functions that only borrow
+   them); property borrows, async frame-slot materialization, the remaining
+   `new` positions, and the read-before-write diagnostic are the recorded debts
+   under Tier 0 above.
 2. **Tier 1** — the substantial compiler project: ownership summaries + alias
    graph + placed releases (including the `DrThrow` unwind sites) over the
    existing size-class pools. Spec (this file) precedes code; co-design with
