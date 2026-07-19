@@ -508,7 +508,7 @@ class CppCodeGenerator
                 : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
             ConditionalExpressionSyntax cond => $"{TranslateExpression(cond.Condition)} ? {TranslateExpression(cond.WhenTrue)} : {TranslateExpression(cond.WhenFalse)}",
             AssignmentExpressionSyntax assign => TranslateAssignment(assign),
-            ElementAccessExpressionSyntax elem => $"{TranslateExpression(elem.Expression)}[{string.Join(", ", elem.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))}]",
+            ElementAccessExpressionSyntax elem => TranslateElementAccess(elem),
             AwaitExpressionSyntax awaitExpr => TranslateAwait(awaitExpr),
             DefaultExpressionSyntax => "{}",
             SizeOfExpressionSyntax so => $"sizeof({MapType(so.Type)})",
@@ -698,6 +698,20 @@ class CppCodeGenerator
         if (!decl.Type.IsVar)
             return decl.Type is NullableTypeSyntax;
         return d.Initializer != null && IsPointerReceiver(d.Initializer.Value);
+    }
+
+    // A class indexer lowers to `operator[]` on the value class; on a `T?` (= T*)
+    // receiver, bare `n[i]` is C++'s built-in pointer subscript and bypasses the
+    // operator, so the receiver is dereferenced - the same pointer discipline
+    // member access applies with `->`. A raw pointer/array/Span subscript has no
+    // indexer symbol and is emitted unchanged.
+    private string TranslateElementAccess(ElementAccessExpressionSyntax elem)
+    {
+        var recv = TranslateExpression(elem.Expression);
+        var args = string.Join(", ", elem.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
+        return _model.GetSymbolInfo(elem).Symbol is IPropertySymbol { IsIndexer: true } && IsPointerReceiver(elem.Expression)
+            ? $"(*{recv})[{args}]"
+            : $"{recv}[{args}]";
     }
 
     protected virtual string TranslateIdentifier(IdentifierNameSyntax id)

@@ -8,8 +8,9 @@ drove every rule, and `ports/README.md` for validation workflow).
 - C# `class` = C++ **value class** (inheritance included); C# `struct` = value
   struct; `internal` = `public` (no assembly visibility in C++).
 - **`T?` = `T*`**: a nullable class type is a pointer (fields, params, locals);
-  member access emits `->`, `== null` compares NULL. Non-nullable = by value.
-  Declared types decide, not flow state.
+  member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
+  `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
+  = by value. Declared types decide, not flow state.
 - `unsafe` pointers = native pointers; `nint`/`nuint` = `intptr_t`/`size_t`;
   C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`.
 - **Fields are uninitialized unless explicitly initialized** (C++ semantics;
