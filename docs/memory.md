@@ -139,19 +139,26 @@ cost and with no new heap.
 across its inline yields) whose pointer is proven non-escaping materializes as
 `T __own_x = T(args); T* x = &__own_x;` — a backing value bound by address,
 zero heap (C++17 guaranteed elision constructs even a non-movable `T` in
-place). Escape analysis is intra-body and syntactic: a use is a borrow only if
-it is a field read/write on the receiver or a null guard; **any flow into a
-call (receiver or argument), a return, an alias store, a cast, or a capture is
-an escape** — sound by over-approximation. An escaping site, and any pointer
-`new` in a framed/frameless async body, fail loud with the source location.
+place). Escape analysis is syntactic: a use is a borrow if it is a field
+read/write on the receiver, a null guard, or a **method call on the pointer
+whose callee keeps its own receiver caged**; a return, an alias store, a cast,
+a capture, or passing the pointer as a call *argument* is an escape — sound by
+over-approximation. The method-call case consults a memoized, whole-program
+**receiver-escape summary** (`MiddleEnd.ReceiverEscapes`): does calling an
+instance method let `this` leave the callee's body? It is inferred bottom-up
+over the call graph and cycle-broken as a least fixpoint, exactly like
+`SuspendsFrameless` — a native, virtual/dynamically-dispatched, or otherwise
+unanalyzable target escapes conservatively (the analysis never guesses across
+an opaque edge). An escaping site, and any pointer `new` in a framed/frameless
+async body, fail loud with the source location.
 
 **Owed (recorded debts, not silent gaps).**
-- *Cross-body escape summaries.* Because a call is conservatively an escape, a
-  method call on an owned object (`x.Foo()`) is rejected today. Making it a
-  borrow needs the whole-program "does this callee retain the pointer" summary
-  — inferable bottom-up like `MiddleEnd.SuspendsFrameless`, and shared with
-  Tier 1's ownership summaries. Until then, `new` objects you call methods on
-  fall to the loud error.
+- *Argument-position and property borrows.* Only a method call's *receiver*
+  clears through the summary; passing the pointer as an *argument*, and reading
+  it through a property/indexer accessor, are still escapes. Both need the
+  parameter-direction ownership summaries (`owns`/`borrows`) that Tier 1 builds
+  on the same `ReceiverEscapes` machinery; a virtual/interface call stays
+  conservative until whole-program devirtualization enumerates its targets.
 - *Async frame-slot materialization.* A non-escaping allocation in a
   framed/frameless async body should land in the frame the state machine
   already carries (freed with it on completion and on the `DrThrow` unwind);
@@ -270,10 +277,11 @@ an owner's contract.
 
 1. **Tier 0 + read-before-write** — escape analysis + non-escaping
    materialization is the first, cheapest, highest-coverage step and touches no
-   heap. *First slice shipped* (`TacEscape.cs`: sync/worker local
-   declarations); the cross-body escape summary that lets an owned object be
-   called, async frame-slot materialization, the remaining `new` positions, and
-   the read-before-write diagnostic are the recorded debts under Tier 0 above.
+   heap. *Shipped* (`TacEscape.cs` + `MiddleEnd.ReceiverEscapes`: sync/worker
+   local declarations, with the cross-body receiver-escape summary so owned
+   objects can be used through their own methods); argument/property borrows,
+   async frame-slot materialization, the remaining `new` positions, and the
+   read-before-write diagnostic are the recorded debts under Tier 0 above.
 2. **Tier 1** — the substantial compiler project: ownership summaries + alias
    graph + placed releases (including the `DrThrow` unwind sites) over the
    existing size-class pools. Spec (this file) precedes code; co-design with

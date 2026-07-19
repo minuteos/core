@@ -56,7 +56,6 @@ public class OwnedNewTests
 
     [Theory]
     [InlineData("static Node? F() { Node? n = new Node(); return n; }")]                        // returned
-    [InlineData("static int F() { Node? n = new Node(); return n.Get(); }")]                    // method receiver
     [InlineData("static void U(Node? x){} static void F(){ Node? n = new Node(); U(n); }")]     // argument
     [InlineData("static void F() { Node? n = new Node(); Node? a = n; a.V = 1; }")]             // alias store
     public void PointerNew_Escaping_FailsLoud(string body)
@@ -66,6 +65,47 @@ public class OwnedNewTests
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
             public class Node { public int V; public int Get() { return V; } }
             public class W { {{body}} }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void MethodCall_ReceiverBorrowed_Materializes()
+    {
+        // Cross-body (docs/memory.md): a method call on the owned object is a
+        // borrow when the callee keeps its own receiver caged - so an object can
+        // be used through its methods, not just its fields.
+        var cpp = Cpp("""
+            public class Node { public int V; int Inner() { return V; } public int Get() { return Inner(); } }
+            public class W { static int F() { Node? n = new Node(); return n.Get(); } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+        Assert.Contains("return n->Get();", cpp);
+    }
+
+    [Fact]
+    public void MethodCall_MutuallyRecursive_Materializes()
+    {
+        // A call cycle that reaches no real escape does not escape (the least
+        // fixpoint the summary computes) - the analysis terminates and borrows.
+        var cpp = Cpp("""
+            public class Node { public int V; public int A() { return V > 0 ? B() : V; } public int B() { return A(); } }
+            public class W { static int F() { Node? n = new Node(); return n.A(); } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+    }
+
+    [Theory]
+    [InlineData("public Node Self() { return this; }", "n.Self();")]              // callee returns the receiver
+    [InlineData("public static Node? S; public void K() { S = this; }", "n.K();")] // callee stashes the receiver
+    [InlineData("public virtual int Get() { return V; }", "n.Get();")]            // dynamic dispatch - target unknown
+    public void MethodCall_ReceiverEscapes_FailsLoud(string member, string call)
+    {
+        // A callee that lets `this` escape, or a call whose dynamic target is
+        // unknown, keeps the object off the stack (docs/memory.md).
+        var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
+            public class Node { public int V; {{member}} }
+            public class W { static int F() { Node? n = new Node(); {{call}} return n.V; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }

@@ -146,6 +146,40 @@ sealed class MiddleEnd
         }
     }
 
+    // Memoized receiver-escape summaries (docs/memory.md Tier 0, cross-body):
+    // does calling an instance method let its receiver (`this`) escape the
+    // callee's own body? Tier-0 escape analysis consults this so an owned object
+    // can be used through its own methods instead of being rejected the moment it
+    // is touched by a call.
+    private readonly Dictionary<IMethodSymbol, bool> _receiverEscapes = new(SymbolEqualityComparer.Default);
+
+    public bool ReceiverEscapes(IMethodSymbol method)
+    {
+        var m = (IMethodSymbol)method.OriginalDefinition;
+        return _receiverEscapes.TryGetValue(m, out var hit)
+            ? hit
+            : _receiverEscapes[m] = ReceiverEscapes(m, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+    }
+
+    // The chain set breaks call cycles: a cycle reaching no real escape does not
+    // escape (the least fixpoint), and only the top-level answer - a property of
+    // the whole call graph - is memoized, never an in-progress optimistic false.
+    private bool ReceiverEscapes(IMethodSymbol method, HashSet<IMethodSymbol> chain)
+    {
+        var m = (IMethodSymbol)method.OriginalDefinition;
+        if (_receiverEscapes.TryGetValue(m, out var hit)) return hit;
+        if (!chain.Add(m)) return false;
+        // A static method has no receiver; a native, unresolved, or dynamically
+        // dispatched target could stash `this` behind an unseen body, so it escapes
+        // conservatively - the analysis never guesses across an opaque edge.
+        if (m.IsStatic) return false;
+        if (m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface
+            || MemberMarkers.CppName(m) != null || BodyDeclaration(m) is not { } decl
+            || (decl.Body ?? (SyntaxNode?)decl.ExpressionBody) is not { } body)
+            return true;
+        return TacEscape.ReceiverEscapesBody(body, Model(decl.SyntaxTree), c => ReceiverEscapes(c, chain));
+    }
+
     // The declaration carrying the body: for a partial method that is the
     // implementing part, not the bodiless defining part DeclaringSyntaxReferences
     // may list first (whose empty IR would misclassify the callee's realization).
