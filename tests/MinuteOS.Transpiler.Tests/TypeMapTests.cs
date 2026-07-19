@@ -11,7 +11,7 @@ public class TypeMapTests
     [InlineData("byte", "uint8_t")]
     [InlineData("int", "int")]
     [InlineData("long", "int64_t")]
-    [InlineData("string", "Span")]
+    [InlineData("string", "ReadOnlySpan<char>")]
     [InlineData("uint", "unsigned")]
     public void PrimitiveMapping_CsToCpp(string csType, string expectedCpp)
     {
@@ -21,9 +21,11 @@ public class TypeMapTests
     [Fact]
     public void GenericMapping_SpanToCpp()
     {
+        // The ported pair carries the .NET names verbatim - the BCL spelling maps
+        // onto the same C++ name.
         var mapping = _map.FindGenericCsToCpp("Span");
         Assert.NotNull(mapping);
-        Assert.Equal("TypedSpan<T>", mapping.Cpp);
+        Assert.Equal("Span<T>", mapping.Cpp);
     }
 
     [Fact]
@@ -31,7 +33,7 @@ public class TypeMapTests
     {
         var mapping = _map.FindGenericCsToCpp("ReadOnlySpan");
         Assert.NotNull(mapping);
-        Assert.Equal("TypedSpan<const T>", mapping.Cpp);
+        Assert.Equal("ReadOnlySpan<T>", mapping.Cpp);
     }
 
     [Fact]
@@ -59,11 +61,12 @@ public class TypeMapTests
     }
 
     [Fact]
-    public void ReverseMapping_TypedSpanToCs()
+    public void ReverseMapping_ReadOnlySpanToCs()
     {
-        var mapping = _map.FindGenericCppToCs("TypedSpan");
+        // The read-only ReadOnlySpan<T> reverses to the same .NET name.
+        var mapping = _map.FindGenericCppToCs("ReadOnlySpan");
         Assert.NotNull(mapping);
-        Assert.Equal("Span<T>", mapping.CSharp);
+        Assert.Equal("ReadOnlySpan<T>", mapping.CSharp);
     }
 
     [Fact]
@@ -86,7 +89,7 @@ public class TypeMapTests
     public void IncludeMapping()
     {
         Assert.Equal("base/Span.h", _map.GetInclude("Span"));
-        Assert.Equal("base/Span.h", _map.GetInclude("TypedSpan"));
+        Assert.Equal("base/Span.h", _map.GetInclude("ReadOnlySpan"));
         Assert.Equal("base/Delegate.h", _map.GetInclude("Delegate"));
         Assert.Equal("collections/LinkedList.h", _map.GetInclude("LinkedList"));
         Assert.Equal("kernel/async.h", _map.GetInclude("async_res_t"));

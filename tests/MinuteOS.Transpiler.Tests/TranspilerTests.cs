@@ -639,7 +639,7 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_ByteArray_MapsToTypedSpan()
+    public void Transpile_ByteArray_MapsToWritableSpan()
     {
         var result = _transpiler.Transpile("""
             public class Foo
@@ -649,7 +649,9 @@ public class TranspilerTests
             """, "Foo.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("TypedSpan<uint8_t> Data;", header);
+        // A C# array is a contiguous writable view -> the ported writable Span<T>.
+        Assert.Contains("Span<uint8_t> Data;", header);
+        Assert.Contains("#include <base/Span.h>", header);
     }
 
     [Fact]
@@ -1526,6 +1528,30 @@ public class TranspilerTests
         Assert.Contains("mono_t stamp;", header);          // [CppName] type
         Assert.Contains("t = MONO_CLOCKS;", cpp);          // [CppName] property -> bare macro
         Assert.Contains("return MonoFromMilliseconds(ms);", header);  // [CppName] method (single-return -> header)
+    }
+
+    [Fact]
+    public void Transpile_CppNameGenericType_KeepsTypeArguments()
+    {
+        // A [CppName] stub over a native template (System.Span<T>) must carry its
+        // type arguments into the emitted spelling - the pinned name is the template
+        // head, not the whole type. Bare `ReadOnlySpan` would be a different C++ type.
+        var deps = new SourceFile("Span.cs", """
+            using MinuteOS.Attributes;
+            namespace System {
+                [CppName("ReadOnlySpan"), Include("base/Span.h")]
+                public unsafe class ReadOnlySpan<T> { public nuint Length => 0; }
+            }
+            """);
+        var main = new SourceFile("Use.cs", """
+            using System;
+            public class Use { public ReadOnlySpan<byte> Data; }
+            """);
+        var result = new TranspilerDriver(new TranspilerOptions()).Transpile(new[] { main, deps });
+
+        var header = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("ReadOnlySpan<uint8_t> Data;", header);
+        Assert.Contains("#include <base/Span.h>", header);
     }
 
     [Fact]
