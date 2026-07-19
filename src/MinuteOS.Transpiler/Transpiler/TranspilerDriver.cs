@@ -289,9 +289,10 @@ public partial class TranspilerDriver
 
     public IReadOnlyList<TranspileResult> Transpile(IReadOnlyList<SourceFile> files)
     {
-        var parseOptions = _options.PreprocessorSymbols.Count > 0
-            ? new CSharpParseOptions(preprocessorSymbols: _options.PreprocessorSymbols)
-            : null;
+        // C# 14 is the minimum target - the dialect uses its extension blocks
+        // (base/ByteSpan.cs) and pins the version so newer previews don't leak in.
+        var parseOptions = new CSharpParseOptions(LanguageVersion.CSharp14,
+            preprocessorSymbols: _options.PreprocessorSymbols);
         var trees = files
             .Select(f => CSharpSyntaxTree.ParseText(f.Source, parseOptions, path: f.RelativePath))
             .ToList();
@@ -304,9 +305,9 @@ public partial class TranspilerDriver
             throw new TranspileException(FormatDiagnostics("Parse errors", parseErrors));
 
         var references = ReferenceResolver.Resolve(_options.ReferencePaths);
-        var attributesTree = CSharpSyntaxTree.ParseText(AttributesSource, path: "__minuteos_attributes.cs");
-        var asyncTree = CSharpSyntaxTree.ParseText(AsyncSurfaceSource, path: "__minuteos_async.cs");
-        var ptrTree = CSharpSyntaxTree.ParseText(PtrSurfaceSource, path: "__minuteos_ptr.cs");
+        var attributesTree = CSharpSyntaxTree.ParseText(AttributesSource, parseOptions, path: "__minuteos_attributes.cs");
+        var asyncTree = CSharpSyntaxTree.ParseText(AsyncSurfaceSource, parseOptions, path: "__minuteos_async.cs");
+        var ptrTree = CSharpSyntaxTree.ParseText(PtrSurfaceSource, parseOptions, path: "__minuteos_ptr.cs");
         var compilation = CSharpCompilation.Create(
             "transpiler-input",
             trees.Append(attributesTree).Append(asyncTree).Append(ptrTree),

@@ -370,9 +370,26 @@ class CppImplementationGenerator : CppCodeGenerator
                             case StructDeclarationSyntax nestedStruct:
                                 CollectStruct(nestedStruct, ns, className + "::", methods, ctors);
                                 break;
+
+                            // A C# 14 extension block: its statement-bodied methods are
+                            // out-of-line holder methods with the receiver prepended.
+                            case ExtensionBlockDeclarationSyntax ext:
+                                var recv = ext.ParameterList?.Parameters.FirstOrDefault();
+                                foreach (var em in ext.Members.OfType<MethodDeclarationSyntax>())
+                                    if (em.Body is { Statements.Count: > 0 } && em.TypeParameterList == null
+                                        && !AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
+                                        && !MemberMarkers.ForcesHeaderBody(em, _model) && !MemberMarkers.IsInlinableBody(em, _model) && !MemberMarkers.IsDeferInline(em, _model))
+                                    {
+                                        if (recv != null) _extReceiverOf[em] = recv;
+                                        methods.Add((ns, className, em));
+                                    }
+                                break;
                         }
                     }
     }
+
+    // Receiver parameter for each collected extension-block method (see CollectClass).
+    private readonly Dictionary<MethodDeclarationSyntax, ParameterSyntax> _extReceiverOf = new();
 
     private void CollectStruct(
         StructDeclarationSyntax str, string ns, string prefix,
@@ -398,6 +415,15 @@ class CppImplementationGenerator : CppCodeGenerator
     }
 
     private void GenerateMethodImpl(string className, MethodDeclarationSyntax method)
+    {
+        // An extension-block method carries its block's receiver as a prepended first
+        // parameter (GenerateParameterList); cleared below so it never leaks to a sibling.
+        _extensionReceiver = _extReceiverOf.GetValueOrDefault(method);
+        try { GenerateMethodImplBody(className, method); }
+        finally { _extensionReceiver = null; }
+    }
+
+    private void GenerateMethodImplBody(string className, MethodDeclarationSyntax method)
     {
         if (AsyncClassifier.IsAsync(method, _model))
         {
