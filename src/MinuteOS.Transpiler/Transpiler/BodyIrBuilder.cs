@@ -125,7 +125,17 @@ sealed class BodyIrBuilder
         // the framing decision follows it (a frameless body frames nothing).
         var shape = _ir.DeriveRealization(_forwardAsync);
         if (shape == AsyncShape.Framed)
+        {
             _frameLocals = _ir.ComputeFrameLocals();
+            // A materialized owned object whose pointer the frame carries would
+            // point at a backing local that a suspension unwinds - frame-resident
+            // owned storage is a later slice, so reject it loud (docs/memory.md).
+            foreach (var (owned, oc) in _ownedLocals)
+                if (_frameLocals.Contains(owned))
+                    throw new TranspileException(
+                        $"heap `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} outlives a suspension - "
+                        + "frame-resident owned storage is not yet supported (docs/memory.md)");
+        }
         return Finish(method, shape);
     }
 
@@ -140,6 +150,7 @@ sealed class BodyIrBuilder
         _syncBody = false; _worker = false; _forwardAsync = false; _packed = false;
         _frameSlot = new(SymbolEqualityComparer.Default);
         _frameLocals = new(SymbolEqualityComparer.Default);
+        _ownedLocals.Clear();
         return built;
     }
 
@@ -656,10 +667,12 @@ sealed class BodyIrBuilder
     // A non-escaping pointer `new` becomes its own backing value with the pointer
     // bound to its address: `T backing = T(args); T* x = &backing;`. C++17
     // guaranteed copy-elision constructs even a non-movable T in place, and every
-    // use was proven a borrow, so &backing outlives them all. An escaping site is
-    // Tier 1; an allocation in a framed/frameless async body needs frame-slot
-    // materialization - both are deferred and fail loud (docs/memory.md). A worker
-    // owns a real stack, so it materializes like a sync body.
+    // use was proven a borrow, so &backing outlives them all. The backing is a
+    // plain local (no symbol, never framed); in an async body it therefore lives
+    // in one state function, which is sound as long as the pointer does not
+    // outlive a suspension - checked once framing is known (BuildAsync). An
+    // escaping site is Tier 1 and fails loud. A worker owns a real stack, so it
+    // materializes like a sync body.
     private void EmitOwnedNew(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
         NullableTypeSyntax nt, ObjectCreationExpressionSyntax oc, ILocalSymbol owned)
     {
@@ -668,17 +681,23 @@ sealed class BodyIrBuilder
                 $"heap `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
-        if (!_syncBody && !_worker)
-            throw new TranspileException(
-                $"heap `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} in an async body - Tier-0 frame-slot "
-                + "materialization is not yet supported (docs/memory.md)");
 
         var backing = $"__own_{v.Identifier.Text}";
         EmitParts(P(new DeclInitLine(new LocalDeclPart(null, nt.ElementType, backing, Declare: true),
             P(new ExprPart(oc, PartMode.Plain)))), src: ld);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(owned, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new AddrOfPart(backing)))), src: ld);
+
+        // A framed body may place the pointer in the frame; its backing is a plain
+        // local, so a pointer that outlives a suspension would dangle. Recorded and
+        // rejected once ComputeFrameLocals has run (frame-resident owned storage is
+        // a later slice).
+        if (!_syncBody && !_worker)
+            _ownedLocals.Add((owned, oc));
     }
+    // Owned `new` locals materialized in a (possibly framed) async body, checked
+    // against the framing decision in BuildAsync.
+    private readonly List<(ILocalSymbol Owned, ObjectCreationExpressionSyntax New)> _ownedLocals = new();
     // An await-free `if` at state scope dissolves into sub-state blocks
     // (docs/tac-ir.md M3): the same lowering shape as EmitIf, but the branch,
     // arms and join are same-group blocks the printer re-folds into structured
