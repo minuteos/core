@@ -202,6 +202,8 @@ sealed class MiddleEnd
                     return (b, s_noParams);
                 case PropertyDeclarationSyntax { ExpressionBody: { } e }:
                     return (e, s_noParams);
+                case IndexerDeclarationSyntax { ExpressionBody: { } e }:
+                    return (e, s_noParams);
                 case ArrowExpressionClauseSyntax arrow:
                     return (arrow, s_noParams);
             }

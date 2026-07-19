@@ -190,13 +190,23 @@ public class OwnedNewTests
     }
 
     [Fact]
-    public void Indexer_StaysConservativeEscape_FailsLoud()
+    public void Indexer_ReadBorrows_Materializes()
     {
-        // An indexer access emits raw pointer indexing on a `T?` receiver (a
-        // separate emission gap), so Tier 0 does not clear it - it rejects rather
-        // than materialize into a broken `n[i]` (docs/memory.md).
+        // With the pointer-receiver deref fixed, an indexer read is an accessor
+        // call on the receiver like any property - it borrows (docs/memory.md).
+        var cpp = Cpp("""
+            public class Node { public int V; public int this[int i] => V + i; }
+            public class W { static int F() { Node? n = new Node(); return n[2]; } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+        Assert.Contains("return (*n)[2];", cpp);
+    }
+
+    [Fact]
+    public void Indexer_AccessorLeaks_FailsLoud()
+    {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V; public int this[int i] => V; }
+            public class Node { public int V; public static Node? S; public int this[int i] => (S = this).V; }
             public class W { static int F() { Node? n = new Node(); return n[0]; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);

@@ -48,7 +48,10 @@ static class TacEscape
     {
         foreach (var id in scope.DescendantNodes().OfType<IdentifierNameSyntax>())
             if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, tracked)
-                && PointerUseEscapes(id, model, escapes))
+                // A lambda/local function captures by reference ([&]) and may
+                // outlive the frame, so any use of the pointer inside a closure
+                // escapes - the same rule the receiver walk applies.
+                && (InClosure(id, scope) || PointerUseEscapes(id, model, escapes)))
                 return id;
         return null;
     }
@@ -57,34 +60,58 @@ static class TacEscape
     static bool PointerUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
         => e.Parent switch
         {
-            // `p.member`: a field is a borrow; a method call, or a property access
-            // (which desugars to an accessor call on the receiver), borrows when
-            // that callee keeps its receiver caged. An indexer `p[i]` is NOT
-            // cleared: its access emits raw pointer indexing on a `T?` receiver
-            // (a separate emission gap), so materializing through it would emit
-            // broken code - it stays a conservative escape via the default arm.
+            // `p.member` / `p[i]`: a field is a borrow; a method call, or a
+            // property/indexer access (which desugars to an accessor call on the
+            // receiver), borrows when that callee keeps its receiver caged.
             MemberAccessExpressionSyntax ma when ma.Expression == e => MemberEscapes(ma, model, escapes),
+            ElementAccessExpressionSyntax ea when ea.Expression == e => MemberEscapes(ea, model, escapes),
             // `f(p)` / `new T(p)`: borrows when the callee keeps that parameter caged.
             ArgumentSyntax arg => ArgumentEscapes(arg, model, escapes),
             // `p == null` / `p != null`: a guard reads the pointer, never keeps it.
             BinaryExpressionSyntax b when NullGuard(b) => false,
-            // A return, an alias store, a cast, a capture, an indexer - every other
-            // shape escapes.
+            // A return, an alias store, a cast, a capture - every other shape escapes.
             _ => true,
         };
 
-    // A member access on the pointer as receiver (`p.member` or a bare `member` =
-    // this.member): a field borrows; a method call, or a (non-indexer) property
-    // access (its getter/setter is a method call on the receiver), recurses; a
-    // method-group capture and anything unrecognized escapes.
+    // A member access on the pointer as receiver (`p.member`, `p[i]`, or a bare
+    // `member` = this.member): a field borrows; a method call, or a property or
+    // indexer access (its getter/setter is a method call on the receiver),
+    // recurses; a method-group capture and anything unrecognized escapes.
     static bool MemberEscapes(ExpressionSyntax node, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
         => model.GetSymbolInfo(node).Symbol switch
         {
+            // A field embedded BY VALUE is part of the owned object's storage, so
+            // its own uses classify like the receiver's: a method on it can hand
+            // out `this` (an interior pointer into the backing), a ref/in argument
+            // or address-of takes its address. A scalar/pointer field's value is
+            // unrelated to the backing - reading it is always a borrow.
+            IFieldSymbol f when IsByValueObject(f.Type) => ByValueUseEscapes(node, model, escapes),
             IFieldSymbol => false,
             IMethodSymbol m when node.Parent is InvocationExpressionSyntax inv && inv.Expression == node
                 => escapes(m, -1),
-            IPropertySymbol { IsIndexer: false } prop => PropertyReceiverEscapes(prop, node, escapes),
-            _ => true,   // a method group captures the receiver; an event/indexer, the rest
+            IPropertySymbol prop => PropertyReceiverEscapes(prop, node, escapes),
+            _ => true,   // a method group captures the receiver; an event, the rest
+        };
+
+    // A class or struct held by value (the dialect's value class): not a pointer,
+    // not a scalar, not an enum.
+    static bool IsByValueObject(ITypeSymbol t)
+        => t.NullableAnnotation != NullableAnnotation.Annotated && t.SpecialType == SpecialType.None
+        && t.TypeKind is TypeKind.Class or TypeKind.Struct;
+
+    // The uses of an embedded value that never take its address: a further
+    // member access recurses (a nested value field, a method's receiver summary,
+    // an accessor), a plain argument/return/assignment/initializer copies it.
+    // ref/in/out arguments, address-of and anything unrecognized escape.
+    static bool ByValueUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+        => e.Parent switch
+        {
+            MemberAccessExpressionSyntax ma when ma.Expression == e => MemberEscapes(ma, model, escapes),
+            ElementAccessExpressionSyntax ea when ea.Expression == e => MemberEscapes(ea, model, escapes),
+            ArgumentSyntax arg => !arg.RefKindKeyword.IsKind(SyntaxKind.None),
+            AssignmentExpressionSyntax or EqualsValueClauseSyntax or ReturnStatementSyntax
+                or ArrowExpressionClauseSyntax => false,
+            _ => true,
         };
 
     // A property/indexer access: the read calls the getter and the write the
@@ -111,6 +138,11 @@ static class TacEscape
 
     static bool ArgumentEscapes(ArgumentSyntax arg, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
     {
+        // nameof(x) is a compile-time string; its operand's value is never read.
+        if (arg.Parent is BaseArgumentListSyntax { Parent: InvocationExpressionSyntax nameofInv }
+            && nameofInv.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" }
+            && model.GetConstantValue(nameofInv).HasValue)
+            return false;
         // ref/out/in hands the callee the caller's pointer variable itself (to
         // rebind or alias) - not a borrow.
         if (!arg.RefKindKeyword.IsKind(SyntaxKind.None)) return true;
