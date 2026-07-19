@@ -870,6 +870,12 @@ class CppCodeGenerator
         if (MemberMarkers.ExternCName(symbol) is string flat)
             return flat;
 
+        // A C# 14 extension property read `recv.P` lowers to the holder's static
+        // getter `Holder::P(recv)` (the receiver is the getter's parameter).
+        if (symbol is IPropertySymbol { ContainingType: { TypeKind: TypeKind.Extension } extProp })
+            return $"{extProp.ContainingType.ToDisplayString().Replace(".", "::")}::{access.Name.Identifier.Text}"
+                + $"({TranslateExpression(access.Expression)})";
+
         // Register-field read (E.F on a [RegisterFields] view): masked extract.
         // Fully parenthesized - `>>` binds looser than arithmetic around it.
         if (symbol is IPropertySymbol
@@ -964,6 +970,16 @@ class CppCodeGenerator
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)
             return $"{fn}({string.Join(", ", args)})";
+        // An extension call `recv.M(a)` lowers to the holder's static `M(recv, a)` -
+        // the receiver is a real first parameter (see GenerateParameterList). Covers
+        // both classic `this`-parameter extensions and C# 14 extension blocks.
+        if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol im
+            && MemberMarkers.ExtensionHolder(im) is INamedTypeSymbol holder
+            && invocation.Expression is MemberAccessExpressionSyntax ema)
+        {
+            var qn = holder.ToDisplayString().Replace(".", "::");
+            return $"{qn}::{im.Name}({string.Join(", ", args.Prepend(TranslateExpression(ema.Expression)))})";
+        }
         // The unsafe intrinsics and the callee render with splitting off - they build
         // their own sub-renders (method groups, punning casts, possibly lambdas) that
         // must not hoist temps to statement scope.
@@ -1092,9 +1108,15 @@ class CppCodeGenerator
             : $"((({TranslateExpression(w.Expression)}) & ~({masks})) | {values})";
     }
 
+    // The receiver of the C# 14 extension block whose member is being emitted out of
+    // line; prepended to the parameter list so the definition matches the declaration.
+    protected ParameterSyntax? _extensionReceiver;
+
     protected string GenerateParameterList(ParameterListSyntax paramList)
     {
         var parms = new List<string>();
+        if (_extensionReceiver is { Type: not null } recv)
+            parms.Add(Declare(MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text));
         foreach (var p in paramList.Parameters)
         {
             if (p.Type == null) continue;

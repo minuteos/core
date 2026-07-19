@@ -57,6 +57,15 @@ class CppHeaderGenerator
     /// header declares frame friendship from it.</summary>
     public Func<SyntaxNode, AsyncShape?>? ShapeOf { get; init; }
 
+    // Set while emitting a [Peripheral] subclass view, where an extension method's
+    // receiver becomes `this` and is dropped from its parameter list.
+    private bool _peripheralView;
+
+    // The receiver parameter of the C# 14 extension block whose member is currently
+    // being emitted; prepended to the member's parameter list, which turns the member
+    // into a static holder method (the block itself emits nothing).
+    private ParameterSyntax? _extensionReceiver;
+
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
     private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
@@ -127,8 +136,14 @@ class CppHeaderGenerator
             if (MemberMarkers.IncludeOf(symbol) is string native)
                 _includes.Add(native);
 
-            if (SourceHeaders == null || symbol is not INamedTypeSymbol type) continue;
-            foreach (var r in type.DeclaringSyntaxReferences)
+            if (SourceHeaders == null) continue;
+            // A plain type reference needs the header declaring that type; an
+            // extension call (`x.M()`) references only the method, so pull the header
+            // that declares its holder class instead.
+            var owner = symbol as INamedTypeSymbol
+                ?? (symbol is IMethodSymbol m ? MemberMarkers.ExtensionHolder(m) : null);
+            if (owner == null) continue;
+            foreach (var r in owner.DeclaringSyntaxReferences)
             {
                 var path = r.SyntaxTree.FilePath;
                 if (path != self && SourceHeaders.TryGetValue(path, out var h))
@@ -347,27 +362,43 @@ class CppHeaderGenerator
         }
 
         // Group members by access, across all partials (each carries its own model).
-        var publicMembers = new List<(MemberDeclarationSyntax m, SemanticModel model)>();
-        var privateMembers = new List<(MemberDeclarationSyntax m, SemanticModel model)>();
+        // A C# 14 extension block contributes its members as static holder members
+        // with the block's receiver prepended (recv) - see GenerateParameterList.
+        var publicMembers = new List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)>();
+        var privateMembers = new List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)>();
+
+        void Classify(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)
+        {
+            // internal maps to public: C++ has no assembly visibility, and internal
+            // members are reachable from the rest of the ported codebase. An extension
+            // member with no access modifier is public (unlike a class member).
+            if (HasModifier(m, SyntaxKind.PublicKeyword) || HasModifier(m, SyntaxKind.ProtectedKeyword)
+                || HasModifier(m, SyntaxKind.InternalKeyword)
+                || (recv != null && !HasModifier(m, SyntaxKind.PrivateKeyword)))
+                publicMembers.Add((m, model, recv));
+            else
+                privateMembers.Add((m, model, recv));
+        }
 
         foreach (var (decl, model) in memberSets)
             foreach (var m in decl.Members)
             {
+                if (m is ExtensionBlockDeclarationSyntax ext)
+                {
+                    var recv = ext.ParameterList?.Parameters.FirstOrDefault();
+                    foreach (var em in ext.Members) Classify(em, model, recv);
+                    continue;
+                }
                 if (unionFields.Contains(m)) continue;
-                // internal maps to public: C++ has no assembly visibility, and internal
-                // members are reachable from the rest of the ported codebase.
-                if (HasModifier(m, SyntaxKind.PublicKeyword) || HasModifier(m, SyntaxKind.ProtectedKeyword)
-                    || HasModifier(m, SyntaxKind.InternalKeyword))
-                    publicMembers.Add((m, model));
-                else
-                    privateMembers.Add((m, model));
+                Classify(m, model, null);
             }
 
         if (publicMembers.Count > 0)
         {
             WriteLine("public:");
             _indent++;
-            foreach (var (m, model) in publicMembers) { UseModel(model); GenerateClassMember(m, qualifiedName); }
+            foreach (var (m, model, recv) in publicMembers) { UseModel(model); _extensionReceiver = recv; GenerateClassMember(m, qualifiedName); }
+            _extensionReceiver = null;
             UseModel(_fileModel);
             _indent--;
         }
@@ -384,7 +415,8 @@ class CppHeaderGenerator
             _body.AppendLine();
             WriteLine("private:");
             _indent++;
-            foreach (var (m, model) in privateMembers) { UseModel(model); GenerateClassMember(m, qualifiedName); }
+            foreach (var (m, model, recv) in privateMembers) { UseModel(model); _extensionReceiver = recv; GenerateClassMember(m, qualifiedName); }
+            _extensionReceiver = null;
             foreach (var (prop, model) in autoProps)
             {
                 UseModel(model);
@@ -455,7 +487,11 @@ class CppHeaderGenerator
         WriteLine("{");
         WriteLine("public:");
         _indent++;
+        // In the subclass view the receiver becomes `this`, so its parameter is
+        // dropped from each method's signature (elsewhere it stays a real parameter).
+        _peripheralView = true;
         foreach (var m in methods) EmitExtensionMethod(m);
+        _peripheralView = false;
         _indent--;
         WriteLine("};");
         EmitTypeMacros(cls);
@@ -823,16 +859,24 @@ class CppHeaderGenerator
 
         var type = MapType(prop.Type);
         TrackInclude(type);
-        bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword);
+        // A C# 14 extension property is a static holder getter/setter that takes the
+        // block's receiver; like any static member function it cannot be const.
+        var recv = _extensionReceiver;
+        bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword) || recv != null;
         var staticKw = isStatic ? "static " : "";
-        // A static member function cannot be const; only instance getters are const.
         var constKw = isStatic ? "" : " const";
+        // The receiver, as a leading getter parameter / a setter parameter before value.
+        var recvParm = recv is { Type: not null }
+            ? CppCodeGenerator.Declare(MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text)
+            : "";
+        var getParms = recvParm;
+        var setParms = recvParm.Length > 0 ? $"{recvParm}, {type} value" : $"{type} value";
 
         if (prop.ExpressionBody != null)
         {
             // Expression-bodied property => inline getter
             var expr = TranslateExpression(prop.ExpressionBody.Expression);
-            WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw} {{ return {expr}; }}");
+            WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} {{ return {expr}; }}");
             return;
         }
 
@@ -847,17 +891,17 @@ class CppHeaderGenerator
             var fieldName = AutoPropBackingName(prop);
 
             if (hasGetter)
-                WriteLine($"{staticKw}{type} {prop.Identifier.Text}(){constKw} {{ return {fieldName}; }}");
+                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} {{ return {fieldName}; }}");
             if (hasSetter)
-                WriteLine($"{staticKw}void {prop.Identifier.Text}({type} value) {{ {fieldName} = value; }}");
+                WriteLine($"{staticKw}void {prop.Identifier.Text}({setParms}) {{ {fieldName} = value; }}");
         }
         else
         {
             foreach (var accessor in prop.AccessorList.Accessors)
             {
                 var head = accessor.IsKind(SyntaxKind.GetAccessorDeclaration)
-                    ? $"{staticKw}{type} {prop.Identifier.Text}(){constKw}"
-                    : $"{staticKw}void {prop.Identifier.Text}({type} value)";
+                    ? $"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw}"
+                    : $"{staticKw}void {prop.Identifier.Text}({setParms})";
                 bool isGet = accessor.IsKind(SyntaxKind.GetAccessorDeclaration);
 
                 if (accessor.ExpressionBody != null)
@@ -868,10 +912,10 @@ class CppHeaderGenerator
                 else if (accessor.Body is { } body)
                 {
                     // A statement-bodied accessor is defined out-of-line in the .cpp -
-                    // except in a class template, where it must be inline in the header
-                    // (the definition can never be emitted out-of-line). The setter
-                    // declaration also keeps `static` (H4).
-                    if (_inGenericType) EmitInlineBody(head, accessor);
+                    // except in a class template or an extension block, where it must be
+                    // inline in the header (the definition can never be emitted out of
+                    // line). The setter declaration also keeps `static` (H4).
+                    if (_inGenericType || recv != null) EmitInlineBody(head, accessor);
                     else WriteLine($"{head};");
                 }
                 else
@@ -910,7 +954,8 @@ class CppHeaderGenerator
         var ret = MapType(method.ReturnType);
         TrackInclude(ret);
         var parms = GenerateParameterList(method.ParameterList);
-        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        // An extension-block member is a static holder method (receiver = first param).
+        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword) || _extensionReceiver != null;
         bool isVirtual = HasModifier(method, SyntaxKind.VirtualKeyword) || HasModifier(method, SyntaxKind.AbstractKeyword);
         bool isOverride = HasModifier(method, SyntaxKind.OverrideKeyword);
         bool isAsync = AsyncClassifier.IsAsync(method, _model);
@@ -1005,7 +1050,11 @@ class CppHeaderGenerator
                 var n = method.Identifier.Text;
                 var constPart = MemberMarkers.IsConst(method, _model) ? " const" : "";
                 var staticKw = isStatic ? "static " : "";
-                var argNames = string.Join(", ", method.ParameterList.Parameters.Select(p => p.Identifier.Text));
+                // The wrapper forwards every parameter to the impl - including an
+                // extension block's receiver, which is the prepended first parameter.
+                var forwarded = method.ParameterList.Parameters.Select(p => p.Identifier.Text);
+                if (_extensionReceiver != null) forwarded = forwarded.Prepend(_extensionReceiver.Identifier.Text);
+                var argNames = string.Join(", ", forwarded);
                 WriteLine($"{staticKw}{AlwaysInline}{ret} {n}({parms}){constPart};");
                 WriteLine($"{staticKw}__minute_packed2 _{n}_impl({parms}){constPart};   // transpiler-internal");
                 _deferredInline.Add($"{AlwaysInline}{ret} {className}::{n}({parms}){constPart} "
@@ -1210,11 +1259,20 @@ class CppHeaderGenerator
     private string GenerateParameterList(ParameterListSyntax paramList)
     {
         var parms = new List<string>();
+        // A C# 14 extension member gains its block's receiver as the first parameter.
+        if (_extensionReceiver is { Type: not null } recv)
+        {
+            var rtype = MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type);
+            TrackInclude(rtype);
+            parms.Add(CppCodeGenerator.Declare(rtype, recv.Identifier.Text));
+        }
         foreach (var p in paramList.Parameters)
         {
             if (p.Type == null) continue;
-            // an extension method's `this T self` receiver becomes C++ `this` - dropped
-            if (p.Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))) continue;
+            // In a [Peripheral] subclass view the `this T self` receiver becomes C++
+            // `this` and is dropped; a general extension keeps it as a real first
+            // parameter (call sites pass the receiver - see TranslateInvocation).
+            if (_peripheralView && p.Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))) continue;
             var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
             if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
             TrackInclude(type);

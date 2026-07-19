@@ -226,6 +226,15 @@ static class MemberMarkers
         return a.ConstructorArguments is [{ Value: int n }] ? n : 2;
     }
 
+    // The static holder class of an extension method, or null when it is not an
+    // extension. A classic `this`-parameter extension lives directly in the holder;
+    // a C# 14 extension block is a nested Extension type, so the holder is its
+    // container. Call sites lower `recv.M(a)` to `holder::M(recv, a)`.
+    public static INamedTypeSymbol? ExtensionHolder(IMethodSymbol m)
+        => m.MethodKind == MethodKind.ReducedExtension ? m.ContainingType
+         : m.ContainingType is { TypeKind: TypeKind.Extension } ext ? ext.ContainingType
+         : null;
+
     /// <summary>The validated [Packed] word count of a method's by-value return:
     /// null when the return is not packed (a nullable/pointer return needs none),
     /// the word count when supported, and a fail-loud throw WITH the source

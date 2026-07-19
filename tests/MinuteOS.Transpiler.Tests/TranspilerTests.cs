@@ -2075,6 +2075,45 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ExtensionBlock_LowersMembersToStaticHolder()
+    {
+        // A C# 14 extension block lowers each member to a static holder method/getter
+        // with the block receiver prepended; `x.M(a)`/`x.P` lower to `Holder::M(x, a)`
+        // / `Holder::P(x)`. Classic `this`-parameter extensions lower the same way.
+        var result = _transpiler.Transpile("""
+            public static class Ext
+            {
+                extension(int x)
+                {
+                    public int Dbl() => x + x;
+                    public bool IsZero => x == 0;
+                }
+            }
+            public static class Use { public static int Go(int n) => n.Dbl() + (n.IsZero ? 1 : 0); }
+            """, "Ext.cs");
+
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("static int Dbl(int x) { return x + x; }", header);       // method, receiver prepended
+        Assert.Contains("static bool IsZero(int x) { return x == 0; }", header);  // property -> static getter
+        Assert.Contains("static int Go(int n) { return Ext::Dbl(n) + (Ext::IsZero(n) ? 1 : 0); }", header);
+    }
+
+    [Fact]
+    public void Transpile_ExtensionCall_PullsHolderHeader()
+    {
+        // The extension call references only the member, so include tracking must
+        // pull the header declaring its holder (not just plain type references).
+        var ext = new SourceFile("Ext.cs",
+            "public static class Ext { extension(int x) { public int Dbl() => x + x; } }");
+        var use = new SourceFile("app/Use.cs",
+            "public static class Use { public static int Go(int n) => n.Dbl(); }");
+        var result = _transpiler.Transpile(new[] { ext, use });
+
+        var useHeader = result[1].OutputFiles.First(f => f.RelativePath.EndsWith("Use.h")).Content;
+        Assert.Contains("#include <Ext.h>", useHeader);
+    }
+
+    [Fact]
     public void Transpile_BclTaskStatics_MapToSuspendIntrinsics()
     {
         var result = _transpiler.Transpile("""
