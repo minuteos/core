@@ -143,9 +143,11 @@ bodies where the object does not outlive a suspension**: the backing is a plain
 local in one state function, so it is sound exactly when the pointer is not
 frame-carried across an `await` (checked against `ComputeFrameLocals` once
 framing is known — a pointer that would be framed fails loud, its
-frame-resident storage a later slice). Escape analysis is syntactic: a use is a borrow if it is a field
-read/write on the receiver, a null guard, a **method call on the pointer whose
-callee keeps its receiver caged**, or the pointer **passed to a parameter the
+frame-resident storage a later slice). Escape analysis is syntactic: a use is a
+borrow if it is a field read/write on the receiver, a null guard, a **method
+call on the pointer whose callee keeps its receiver caged**, a **property access
+on the pointer** whose getter/setter keeps it caged (a property is an accessor
+call, analyzed like any method), or the pointer **passed to a parameter the
 callee keeps caged**; a return, an alias store, a cast, a capture, or a
 ref/out/by-value argument is an escape — sound by over-approximation. The call
 cases consult a memoized, whole-program **escape summary**
@@ -161,13 +163,16 @@ pointer is frame-carried across a suspension, fail loud with the source
 location.
 
 **Owed (recorded debts, not silent gaps).**
-- *Property borrows, by-value copies, devirtualization.* Reading the pointer
-  through a property/indexer accessor, and passing it to a by-value parameter
-  (a copy site whose emission is Tier-1 work), stay escapes; a
-  virtual/interface call stays conservative until whole-program
-  devirtualization enumerates its targets. The summary is the borrow half of
-  Tier 1's parameter-direction ownership summaries (`owns`/`borrows`), which
-  extend it with the release obligation.
+- *Indexers, by-value copies, devirtualization.* An indexer access is left a
+  conservative escape for a concrete reason: `p[i]` on a `T?` receiver emits
+  raw pointer indexing (`n[i]`, not the accessor) — a separate emission gap, so
+  clearing it would materialize into broken code; once element access derefs a
+  pointer receiver it recurses like a property. Passing the pointer to a
+  by-value parameter (a copy site whose emission is Tier-1 work) and a
+  virtual/interface call (until whole-program devirtualization enumerates its
+  targets) also stay escapes. The summary is the borrow half of Tier 1's
+  parameter-direction ownership summaries (`owns`/`borrows`), which extend it
+  with the release obligation.
 - *Frame-resident owned storage.* An allocation whose pointer is live across a
   suspension needs its backing in the frame the state machine carries (a slot
   from `ComputeFrameSlots`, freed with the frame on completion and on the
@@ -290,10 +295,11 @@ an owner's contract.
    heap. *Shipped* (`TacEscape.cs` + `MiddleEnd.Escapes`: sync/worker local
    declarations, with the cross-body escape summary so owned objects can be
    used through their own methods, passed to functions that only borrow them,
-   and allocated in async bodies as long as they stay within one state group);
-   property borrows, frame-resident owned storage (a pointer live across a
-   suspension), the remaining `new` positions, and the read-before-write
-   diagnostic are the recorded debts under Tier 0 above.
+   allocated in async bodies as long as they stay within one state group, and
+   used through borrowing property accessors); indexers, frame-resident owned
+   storage (a pointer live across a suspension), the remaining `new` positions,
+   and the read-before-write diagnostic are the recorded debts under Tier 0
+   above.
 2. **Tier 1** — the substantial compiler project: ownership summaries + alias
    graph + placed releases (including the `DrThrow` unwind sites) over the
    existing size-class pools. Spec (this file) precedes code; co-design with

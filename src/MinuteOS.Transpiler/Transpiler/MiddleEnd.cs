@@ -176,17 +176,38 @@ sealed class MiddleEnd
         // escapes conservatively - the analysis never guesses across an opaque edge.
         if (position < 0 && m.IsStatic) return false;
         if (m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface
-            || MemberMarkers.CppName(m) != null || BodyDeclaration(m) is not { } decl
-            || (decl.Body ?? (SyntaxNode?)decl.ExpressionBody) is not { } body)
+            || MemberMarkers.CppName(m) != null || CalleeBody(m) is not { } cb)
             return true;
-        var model = Model(decl.SyntaxTree);
+        var model = Model(cb.Body.SyntaxTree);
         if (position < 0)
-            return TacEscape.ReceiverEscapesBody(body, model, (c, p) => Escapes(c, p, chain));
-        if (position >= decl.ParameterList.Parameters.Count
-            || model.GetDeclaredSymbol(decl.ParameterList.Parameters[position]) is not { } param)
+            return TacEscape.ReceiverEscapesBody(cb.Body, model, (c, p) => Escapes(c, p, chain));
+        if (position >= cb.Params.Count || model.GetDeclaredSymbol(cb.Params[position]) is not { } param)
             return true;
-        return TacEscape.ParameterEscapesBody(param, body, model, (c, p) => Escapes(c, p, chain));
+        return TacEscape.ParameterEscapesBody(param, cb.Body, model, (c, p) => Escapes(c, p, chain));
     }
+
+    // The body a callee analysis reads plus its parameter declarations: a method,
+    // or a property/indexer accessor - a property read/write desugars to a getter
+    // or setter call, analyzed like any other method. An accessor with no source
+    // body (an auto-property, a native stub) resolves to null and escapes
+    // conservatively, the same opaque-edge rule as any unseen callee.
+    private static (SyntaxNode Body, IReadOnlyList<ParameterSyntax> Params)? CalleeBody(IMethodSymbol m)
+    {
+        foreach (var r in m.DeclaringSyntaxReferences)
+            switch (r.GetSyntax())
+            {
+                case MethodDeclarationSyntax d when (d.Body ?? (SyntaxNode?)d.ExpressionBody) is { } b:
+                    return (b, d.ParameterList.Parameters);
+                case AccessorDeclarationSyntax a when (a.Body ?? (SyntaxNode?)a.ExpressionBody) is { } b:
+                    return (b, s_noParams);
+                case PropertyDeclarationSyntax { ExpressionBody: { } e }:
+                    return (e, s_noParams);
+                case ArrowExpressionClauseSyntax arrow:
+                    return (arrow, s_noParams);
+            }
+        return null;
+    }
+    private static readonly IReadOnlyList<ParameterSyntax> s_noParams = System.Array.Empty<ParameterSyntax>();
 
     private sealed class EscapeKeyComparer : IEqualityComparer<(IMethodSymbol Method, int Position)>
     {
