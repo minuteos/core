@@ -140,17 +140,37 @@ public class OwnedNewTests
         Assert.Contains("docs/memory.md", ex.Message);
     }
 
-    [Fact]
-    public void PointerNew_InAsyncBody_FailsLoud()
+    [Theory]
+    // no suspension at all - a frameless body materializes like a sync one
+    [InlineData("public async Task<int> M() { Node? n = new Node(); n.V = 3; return n.V; }")]
+    // used only before the await - the object never crosses the suspension
+    [InlineData("public async Task<int> M() { Node? n = new Node(); int v = n.V; await Other(); return v; }")]
+    // allocated and used entirely after the await - stays within the resumed group
+    [InlineData("public async Task<int> M() { await Other(); Node? n = new Node(); return n.V; }")]
+    public void PointerNew_AsyncNotCrossingSuspension_Materializes(string m)
     {
-        // A frame-slot-resident allocation is deferred: async materialization is
-        // not built, so it fails loud rather than emit a backing local that would
-        // not survive a suspension.
+        // A materialized backing is a plain local in one state function; that is
+        // sound whenever the pointer does not outlive a suspension (docs/memory.md).
+        var cpp = Cpp($$"""
+            using System.Threading.Tasks;
+            public class Node { public int V; }
+            public class W { async Task<int> Other() { return 1; } {{m}} }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
+    }
+
+    [Fact]
+    public void PointerNew_AsyncCrossesSuspension_FailsLoud()
+    {
+        // The pointer is live across the await, so the frame would carry it while
+        // its backing local unwinds - frame-resident owned storage is a later
+        // slice, so it fails loud (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using System.Threading.Tasks;
             public class Node { public int V; }
-            public class W { public async Task<int> M() { Node? n = new Node(); return n.V; } }
+            public class W { async Task<int> Other() { return 1; }
+                public async Task<int> M() { Node? n = new Node(); await Other(); return n.V; } }
             """));
-        Assert.Contains("async body", ex.Message);
+        Assert.Contains("outlives a suspension", ex.Message);
     }
 }

@@ -134,12 +134,16 @@ scratch builders, a node handed to one call and dropped. Tier 0 alone is
 expected to cover the majority of `new` in kernel-style code, at zero runtime
 cost and with no new heap.
 
-**Shipped (first slice, `TacEscape.cs`).** A `T? x = new T(args)` local in a
-**sync or worker body** (a worker owns a real stack, so its locals persist
-across its inline yields) whose pointer is proven non-escaping materializes as
-`T __own_x = T(args); T* x = &__own_x;` — a backing value bound by address,
-zero heap (C++17 guaranteed elision constructs even a non-movable `T` in
-place). Escape analysis is syntactic: a use is a borrow if it is a field
+**Shipped (`TacEscape.cs`).** A `T? x = new T(args)` local whose pointer is
+proven non-escaping materializes as `T __own_x = T(args); T* x = &__own_x;` — a
+backing value bound by address, zero heap (C++17 guaranteed elision constructs
+even a non-movable `T` in place). It applies to **sync bodies, workers** (which
+own a real stack, so their locals persist across inline yields), and **async
+bodies where the object does not outlive a suspension**: the backing is a plain
+local in one state function, so it is sound exactly when the pointer is not
+frame-carried across an `await` (checked against `ComputeFrameLocals` once
+framing is known — a pointer that would be framed fails loud, its
+frame-resident storage a later slice). Escape analysis is syntactic: a use is a borrow if it is a field
 read/write on the receiver, a null guard, a **method call on the pointer whose
 callee keeps its receiver caged**, or the pointer **passed to a parameter the
 callee keeps caged**; a return, an alias store, a cast, a capture, or a
@@ -152,8 +156,9 @@ parameter); a value returned, stored, or captured escapes. It is inferred
 bottom-up over the call graph and cycle-broken as a least fixpoint, exactly
 like `SuspendsFrameless` — a native, virtual/dynamically-dispatched, or
 otherwise unanalyzable target escapes conservatively (the analysis never
-guesses across an opaque edge). An escaping site, and any pointer `new` in a
-framed/frameless async body, fail loud with the source location.
+guesses across an opaque edge). An escaping site, and an async allocation whose
+pointer is frame-carried across a suspension, fail loud with the source
+location.
 
 **Owed (recorded debts, not silent gaps).**
 - *Property borrows, by-value copies, devirtualization.* Reading the pointer
@@ -163,11 +168,12 @@ framed/frameless async body, fail loud with the source location.
   devirtualization enumerates its targets. The summary is the borrow half of
   Tier 1's parameter-direction ownership summaries (`owns`/`borrows`), which
   extend it with the release obligation.
-- *Async frame-slot materialization.* A non-escaping allocation in a
-  framed/frameless async body should land in the frame the state machine
-  already carries (freed with it on completion and on the `DrThrow` unwind);
-  that integration with `ComputeFrameSlots` is not built, so such sites fail
-  loud rather than emit a backing local that a suspension would not survive.
+- *Frame-resident owned storage.* An allocation whose pointer is live across a
+  suspension needs its backing in the frame the state machine carries (a slot
+  from `ComputeFrameSlots`, freed with the frame on completion and on the
+  `DrThrow` unwind), not a state-function local. That backing-in-frame emission
+  is not built, so a frame-carried owned pointer fails loud; an async object
+  that stays within one state group already materializes (above).
 - *Other `new` positions.* Only the local-declaration shape is handled;
   `return new`, `field = new`, `f(new …)`, and target-typed `new()` bound to a
   pointer are not yet analyzed (they are escaping-by-construction, i.e. Tier 1).
@@ -283,10 +289,11 @@ an owner's contract.
    materialization is the first, cheapest, highest-coverage step and touches no
    heap. *Shipped* (`TacEscape.cs` + `MiddleEnd.Escapes`: sync/worker local
    declarations, with the cross-body escape summary so owned objects can be
-   used through their own methods and passed to functions that only borrow
-   them); property borrows, async frame-slot materialization, the remaining
-   `new` positions, and the read-before-write diagnostic are the recorded debts
-   under Tier 0 above.
+   used through their own methods, passed to functions that only borrow them,
+   and allocated in async bodies as long as they stay within one state group);
+   property borrows, frame-resident owned storage (a pointer live across a
+   suspension), the remaining `new` positions, and the read-before-write
+   diagnostic are the recorded debts under Tier 0 above.
 2. **Tier 1** — the substantial compiler project: ownership summaries + alias
    graph + placed releases (including the `DrThrow` unwind sites) over the
    existing size-class pools. Spec (this file) precedes code; co-design with
