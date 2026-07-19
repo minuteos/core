@@ -1,14 +1,14 @@
 # Dynamic allocation — static ownership (specification)
 
-**Status: SPEC.** The TAC IR inversion has shipped (`tac-ir.md` M3): every
-body the transpiler emits builds one typed per-body IR over a derived state
-CFG, and that doc closes with *"Ownership/escape/read-before-write (memory.md
-Tier 0) land on that."* The substrate the analyses need now exists, so this
-file moves from sketch to contract: it specifies the three ownership tiers,
-the attribute vocabulary that pins them, and the diagnostics they owe. No
-tier is implemented yet — this is the design the implementation is measured
-against. Companion to `abi-review.md` (whose transpiler-managed frame pools,
-item 2 DONE, this composes with).
+**Status: Tier 0 landing.** The TAC IR inversion has shipped (`tac-ir.md` M3):
+every body the transpiler emits builds one typed per-body IR over a derived
+state CFG, and that doc closes with *"Ownership/escape/read-before-write
+(memory.md Tier 0) land on that."* This file specifies the three ownership
+tiers, the attribute vocabulary that pins them, and the diagnostics they owe.
+The **first Tier-0 slice is implemented** (`TacEscape.cs`, sync + worker
+bodies — see that tier below for what ships and what is still owed); Tiers 1–2
+and the attribute vocabulary remain design. Companion to `abi-review.md`
+(whose transpiler-managed frame pools, item 2 DONE, this composes with).
 
 ## The question
 
@@ -134,6 +134,34 @@ scratch builders, a node handed to one call and dropped. Tier 0 alone is
 expected to cover the majority of `new` in kernel-style code, at zero runtime
 cost and with no new heap.
 
+**Shipped (first slice, `TacEscape.cs`).** A `T? x = new T(args)` local in a
+**sync or worker body** (a worker owns a real stack, so its locals persist
+across its inline yields) whose pointer is proven non-escaping materializes as
+`T __own_x = T(args); T* x = &__own_x;` — a backing value bound by address,
+zero heap (C++17 guaranteed elision constructs even a non-movable `T` in
+place). Escape analysis is intra-body and syntactic: a use is a borrow only if
+it is a field read/write on the receiver or a null guard; **any flow into a
+call (receiver or argument), a return, an alias store, a cast, or a capture is
+an escape** — sound by over-approximation. An escaping site, and any pointer
+`new` in a framed/frameless async body, fail loud with the source location.
+
+**Owed (recorded debts, not silent gaps).**
+- *Cross-body escape summaries.* Because a call is conservatively an escape, a
+  method call on an owned object (`x.Foo()`) is rejected today. Making it a
+  borrow needs the whole-program "does this callee retain the pointer" summary
+  — inferable bottom-up like `MiddleEnd.SuspendsFrameless`, and shared with
+  Tier 1's ownership summaries. Until then, `new` objects you call methods on
+  fall to the loud error.
+- *Async frame-slot materialization.* A non-escaping allocation in a
+  framed/frameless async body should land in the frame the state machine
+  already carries (freed with it on completion and on the `DrThrow` unwind);
+  that integration with `ComputeFrameSlots` is not built, so such sites fail
+  loud rather than emit a backing local that a suspension would not survive.
+- *Other `new` positions.* Only the local-declaration shape is handled;
+  `return new`, `field = new`, `f(new …)`, and target-typed `new()` bound to a
+  pointer are not yet analyzed (they are escaping-by-construction, i.e. Tier 1).
+- *Read-before-write rider (below) is not yet implemented.*
+
 **Read-before-write rider.** The same points-to substrate answers the
 uninitialized-field question the dialect leaves open (`dialect.md`: fields are
 uninitialized unless explicitly initialized; pool memory is not pre-cleared,
@@ -240,10 +268,12 @@ an owner's contract.
 
 ## Sequencing
 
-1. **Tier 0 + read-before-write** — implementable now on the shipped M3 IR at
-   the `TacLiveness` seam. escape analysis + non-escaping materialization is
-   the first, cheapest, highest-coverage step and touches no heap. Ship it
-   with the escape/read-before-write diagnostics.
+1. **Tier 0 + read-before-write** — escape analysis + non-escaping
+   materialization is the first, cheapest, highest-coverage step and touches no
+   heap. *First slice shipped* (`TacEscape.cs`: sync/worker local
+   declarations); the cross-body escape summary that lets an owned object be
+   called, async frame-slot materialization, the remaining `new` positions, and
+   the read-before-write diagnostic are the recorded debts under Tier 0 above.
 2. **Tier 1** — the substantial compiler project: ownership summaries + alias
    graph + placed releases (including the `DrThrow` unwind sites) over the
    existing size-class pools. Spec (this file) precedes code; co-design with
