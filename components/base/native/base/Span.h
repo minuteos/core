@@ -22,6 +22,13 @@ template<typename T> struct ReadOnlySpan
     ReadOnlySpan() : _ptr(nullptr), _len(0) {}
     ReadOnlySpan(const void* p, size_t n) : _ptr((T*)p), _len(n) {}
 
+    // A C string literal is a char view over its N-1 characters, excluding the
+    // terminating NUL - this is how the `string` spelling (which lowers to
+    // ReadOnlySpan<char>) accepts literals: `foo("x")` and every interpolation
+    // literal run land here. Bound to char arrays only, so a real T[] array of
+    // some other element type never picks up the wrong (N-1) length.
+    template<size_t N> ReadOnlySpan(const char (&s)[N]) : _ptr((T*)s), _len(N - 1) {}
+
     static ReadOnlySpan Empty() { return {}; }
 
     size_t Length() const { return _len; }

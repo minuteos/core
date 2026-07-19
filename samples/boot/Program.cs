@@ -35,6 +35,13 @@ public static unsafe class Program
         ok = ok && KernelTest.RunAll();
 
         bootResult = ok ? 0x600DB007u : 0xBADB007u;
+
+        // Trace the verdict over ITM - the interpolation expands to direct
+        // stimulus-port writes (docs/interpolated-strings.md). Enable trace first
+        // (no debug probe in the loop); a trace model such as Renode captures it.
+        Itm.Enable();
+        Debug.Line($"boot ok={ok} initseq={Board.InitSeq} verdict={KernelTest.verdict} done={KernelTest.doneCount}");
+
         Print(ok ? "RESULT:PASS\n" : "RESULT:FAIL\n");
         Exit(ok ? 0 : 8);
     }

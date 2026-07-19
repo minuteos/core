@@ -150,9 +150,13 @@ the gates:
   (literal run, `{n,4:X}` alignment+format, `{{ok}}`→`{ok}`); the
   constant-fold-to-literal case; and the fail-loud throws (`string`-typed
   target, `bool`-returning handler) with the source location in the message.
-- The boot / `-Os` size gates are unaffected: nothing in `samples/boot` uses an
-  interpolated string, so every existing emission path is byte-identical (the
-  exact-string suite stays green and the C#-authored OS + boot sample still
-  transpiles under `CHECK_REFS=1`, compiles and links). A handler-based logger
-  in the sample is the natural end-to-end once a runtime handler exists — the
-  recorded next step.
+- The first runtime handler is the ITM debug logger (`components/cortex-m/`,
+  `Itm` + `DebugLine`/`Debug`): `Debug.Line($"…")` expands the holes at compile
+  time into direct stimulus-port writes — no runtime format parse, no `va_list`,
+  the v2 answer to 1.x's `DBG()`/`vformat`. `samples/boot` traces its verdict
+  through it, so the boot gate now compiles, links and boots that path on both
+  toolchains. The formatted bytes are pinned by a host-capture check (the
+  transpiled `Debug.cpp` compiled against a capturing `Itm::Write`):
+  `$"boot ok={ok} …"` renders `boot ok=true initseq=3 verdict=ff done=7\n`.
+  ITM output is not observable under QEMU (it models no ITM); a Renode trace
+  model captures the stimulus port for a live end-to-end.
