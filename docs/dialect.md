@@ -10,7 +10,9 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **`T?` = `T*`**: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
-  = by value. Declared types decide, not flow state.
+  = by value. Declared types decide, not flow state. Passing a `T?` argument to a
+  by-value `T` parameter is rejected loud (no implicit deref/copy is inserted -
+  pass a `T?` parameter).
 - `unsafe` pointers = native pointers; `nint`/`nuint` = `intptr_t`/`size_t`;
   C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`.
 - **Fields are uninitialized unless explicitly initialized** (C++ semantics;

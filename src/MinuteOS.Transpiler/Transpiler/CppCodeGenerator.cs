@@ -976,6 +976,20 @@ class CppCodeGenerator
             // into its own instruction (calls are instructions - docs/tac-ir.md)
             var text = split && a.RefKindKeyword.IsKind(SyntaxKind.None)
                 ? SplitOperand(a.Expression) : TranslateExpression(a.Expression);
+            // A pointer (T?) argument to a by-value user-class parameter (T) would
+            // pass a pointer where a value is required; the dialect inserts no
+            // deref/copy, so fail loud rather than emit broken `f(n)` (docs/dialect.md).
+            if (a.RefKindKeyword.IsKind(SyntaxKind.None)
+                && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol byVal && i < byVal.Parameters.Length
+                && !byVal.Parameters[i].IsParams
+                && byVal.Parameters[i].Type is
+                    { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None,
+                      NullableAnnotation: not NullableAnnotation.Annotated }
+                && IsPointerReceiver(a.Expression))
+                throw new TranspileException(
+                    $"pointer (T?) argument at {a.GetLocation().GetLineSpan()} passed to by-value parameter "
+                    + $"`{byVal.Parameters[i].Name}` of type `{byVal.Parameters[i].Type.Name}` - pass a T? parameter "
+                    + "or copy explicitly; the dialect does not deref here (docs/dialect.md)");
             if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
                 && i < callee.Parameters.Length
                 && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
