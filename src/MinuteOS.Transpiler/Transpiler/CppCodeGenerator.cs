@@ -278,6 +278,7 @@ class CppCodeGenerator
                     is not ("MinuteOS.Ptr" or "MinuteOS.Va" or "MinuteOS.KernelTask"
                         or "System.Runtime.CompilerServices.Unsafe"):
             {
+                CheckOwnedReceipt(hi);
                 var save = _stmtSplit;
                 _stmtSplit = false;
                 var callee = TranslateExpression(hi.Expression);
@@ -496,9 +497,11 @@ class CppCodeGenerator
                 when ioc.Parent is not EqualsValueClauseSyntax
                         { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
                     && TargetIsPointer(ioc)
-                => throw new TranspileException(
-                    $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
-                    + "outlives its scope - an owned allocation needing Tier 1, not yet supported (docs/memory.md)"),
+                => IsOwnedReturnContext(ioc)
+                    ? EmitOwnedPoolNew(_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!), ioc.ArgumentList, ioc)
+                    : throw new TranspileException(
+                        $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
+                        + "outlives its scope - an owned allocation needing Tier 1, not yet supported (docs/memory.md)"),
             // `new()`: value-init for no args, else a constructor call on the target type
             ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
                 ? "{}"
@@ -1005,6 +1008,7 @@ class CppCodeGenerator
         if (invocation.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" }
             && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
             return $"\"{nm}\"";
+        CheckOwnedReceipt(invocation);
         var args = TranslateArguments(invocation);
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)
@@ -1114,9 +1118,17 @@ class CppCodeGenerator
         if (creation.Parent is not EqualsValueClauseSyntax
                 { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
             && TargetIsPointer(creation))
+        {
+            // The producer half of Tier-1 return-transfer (docs/memory.md): a `new`
+            // returned from an [Owned] method is pool-allocated and placement-
+            // constructed, handing the caller an owner. Any other pointer target
+            // still needs the release placement Tier 1 does not yet emit - fail loud.
+            if (IsOwnedReturnContext(creation))
+                return EmitOwnedPoolNew(MapType(creation.Type), creation.ArgumentList, creation);
             throw new TranspileException(
                 $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
                 + "target that outlives its scope - an owned allocation needing Tier 1, not yet supported (docs/memory.md)");
+        }
         // No C++ equivalent in expression position - dropping the member
         // assignments would compile and run with default-valued members.
         if (creation.Initializer != null)
@@ -1125,6 +1137,54 @@ class CppCodeGenerator
         var type = MapType(creation.Type);
         var args = creation.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
         return $"{type}({string.Join(", ", args)})";
+    }
+
+    // A pool-allocated owner (docs/memory.md Tier 1): raw memory from the type's
+    // size-class pool, placement-constructed in place, yielding a `T*` the caller
+    // owns. `MemPoolGet<T>()` is the same allocator async frames already use.
+    private string EmitOwnedPoolNew(string type, BaseArgumentListSyntax? argList, BaseObjectCreationExpressionSyntax at)
+    {
+        if (at is ObjectCreationExpressionSyntax { Initializer: not null }
+            or ImplicitObjectCreationExpressionSyntax { Initializer: not null })
+            throw new TranspileException(
+                $"Object initializer at {at.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
+        var args = argList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
+        return $"new (MemPoolGet<{type}>()->Alloc()) {type}({string.Join(", ", args)})";
+    }
+
+    // An [Owned] call yields an owner the receiving scope must release. Pure
+    // pass-through (the call is directly returned from another [Owned] member)
+    // transfers that obligation onward; anything else - binding it to a local,
+    // storing it, passing it, discarding it - needs the consumer release placement
+    // Tier 1 does not yet emit, so fail loud rather than leak silently
+    // (docs/memory.md). Guards both call-render routes: the direct one and the
+    // hoisted-operand one, which lowers through its own TAC path.
+    private void CheckOwnedReceipt(InvocationExpressionSyntax invocation)
+    {
+        if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
+            && MemberMarkers.IsOwnedReturn(callee)
+            && !IsOwnedReturnContext(invocation))
+            throw new TranspileException(
+                $"result of owned call `{invocation.Expression}` at {invocation.GetLocation().GetLineSpan()} is "
+                + "received into a scope that must release it - Tier-1 consumer release placement not yet supported (docs/memory.md)");
+    }
+
+    // Whether an expression is the return value of an enclosing [Owned] member -
+    // the one context where an owned pointer flows out without a local release
+    // obligation (the ownership transfers to the caller). Stops at a lambda
+    // boundary (its return type is inferred, its ownership contract unknown).
+    private bool IsOwnedReturnContext(ExpressionSyntax e)
+    {
+        if (e.Parent is not (ReturnStatementSyntax or ArrowExpressionClauseSyntax))
+            return false;
+        foreach (var a in e.Ancestors())
+            switch (a)
+            {
+                case AnonymousFunctionExpressionSyntax: return false;
+                case MethodDeclarationSyntax or LocalFunctionStatementSyntax or AccessorDeclarationSyntax:
+                    return MemberMarkers.IsOwnedReturn(_model.GetDeclaredSymbol(a) as IMethodSymbol);
+            }
+        return false;
     }
 
     // ---- register field views ([RegisterFields(prefix)]): a [CppName("uint32_t")]

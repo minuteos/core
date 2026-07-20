@@ -5,10 +5,12 @@ every body the transpiler emits builds one typed per-body IR over a derived
 state CFG, and that doc closes with *"Ownership/escape/read-before-write
 (memory.md Tier 0) land on that."* This file specifies the three ownership
 tiers, the attribute vocabulary that pins them, and the diagnostics they owe.
-The **first Tier-0 slice is implemented** (`TacEscape.cs`, sync + worker
-bodies — see that tier below for what ships and what is still owed); Tiers 1–2
-and the attribute vocabulary remain design. Companion to `abi-review.md`
-(whose transpiler-managed frame pools, item 2 DONE, this composes with).
+**Tier 0 is implemented** (`TacEscape.cs`, sync + worker bodies — see that tier
+below for what ships and what is still owed) and **Tier-1 slice 1a** (the
+`[Owned]` producer pool-alloc + guarded receipt — see the slice list); Tier-1
+slices 1b onward and Tier 2 remain design, as does the wider attribute
+vocabulary. Companion to `abi-review.md` (whose transpiler-managed frame pools,
+item 2 DONE, this composes with).
 
 ## The question
 
@@ -280,7 +282,19 @@ is spec-first — the correctness is in the placement, not the allocation.
    a caller `T? n = Make()` keeping `n` a single non-escaping owner frees it at
    scope end. The minimal end-to-end alloc + transfer + placed free — and it
    flips today's "`return new` fails loud" into the real path for `[Owned]`
-   methods.
+   methods. Split in two so the delicate half lands alone:
+   - **1a — producer + guarded receipt (shipped).** A `new` (or target-typed
+     `new()`) returned from an `[Owned]` member emits
+     `new (MemPoolGet<T>()->Alloc()) T(args)` — the pool alloc + placement
+     construct handing the caller an owner; a pass-through `return Make()`
+     between `[Owned]` members transfers ownership onward untouched. Every other
+     receipt of an owned result — bound to a local, stored, passed, discarded —
+     fails loud (`CheckOwnedReceipt`, guarding both the direct and the
+     hoisted-operand render routes): sound, never a silent leak, until 1b emits
+     the release. `[Owned]` is the pin (`MemberMarkers.IsOwnedReturn`).
+   - **1b — consumer release placement.** `T? n = Make()` keeping `n` a single
+     non-escaping owner frees it via `MemPoolGet<T>()->Free(n)` on every sync
+     exit — the placement, done in isolation with the totality invariant above.
 2. **The unwind release.** The same in an async consumer — the `Free` on the
    `DrThrow` path, reusing the frame-teardown terminators.
 3. **Field ownership.** `[Owned]` field: the object lives in `this.f`, released

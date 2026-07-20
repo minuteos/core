@@ -36,6 +36,14 @@ static class MemberMarkers
     public static bool IsExternC(MemberDeclarationSyntax member, SemanticModel model)
         => HasAttribute(member, model, "MinuteOS.Attributes.ExternCAttribute");
 
+    /// <summary>Whether a method's return is [Owned] - it transfers ownership of
+    /// the returned pointer to the caller (docs/memory.md Tier 1). Accepts the
+    /// marker on the method or on its return value (`[return: Owned]`).</summary>
+    public static bool IsOwnedReturn(IMethodSymbol? m)
+        => m != null
+        && (m.GetAttributes().Concat(m.GetReturnTypeAttributes())).Any(a =>
+               a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
+
     /// <summary>The flat C symbol an [ExternC] callee resolves to, or null.</summary>
     public static string? ExternCName(ISymbol? symbol)
         => symbol != null && symbol.GetAttributes().Any(a =>

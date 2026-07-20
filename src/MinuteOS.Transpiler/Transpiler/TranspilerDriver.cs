@@ -73,6 +73,12 @@ public partial class TranspilerDriver
             // C# cannot express pointer-to-const; marks a parameter as const T*.
             [System.AttributeUsage(System.AttributeTargets.Parameter)]
             internal sealed class ConstPointerAttribute : System.Attribute { }
+            // Static ownership (docs/memory.md Tier 1): the return, parameter, or
+            // field takes ownership of the pointer - the caller's alias is dead
+            // after the handoff, and the value's release obligation moves here.
+            [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.ReturnValue
+                | System.AttributeTargets.Parameter | System.AttributeTargets.Field)]
+            internal sealed class OwnedAttribute : System.Attribute { }
             // Pins the emitted C++ type of a parameter (async methods cannot take
             // pointer parameters in C#; they travel as nint, emitted as the pointer).
             [System.AttributeUsage(System.AttributeTargets.Parameter)]
