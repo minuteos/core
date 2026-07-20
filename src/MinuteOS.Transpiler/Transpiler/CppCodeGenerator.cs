@@ -489,6 +489,16 @@ class CppCodeGenerator
             ImplicitObjectCreationExpressionSyntax { Initializer: not null } ioc
                 => throw new TranspileException(
                     $"Object initializer at {ioc.GetLocation().GetLineSpan()} is not supported - assign the members after construction"),
+            // A `new()` used as a pointer (T?) is an owned heap allocation; the
+            // materialized local shape renders its backing value here (excluded), so
+            // any other pointer target escapes and needs Tier 1 (docs/memory.md).
+            ImplicitObjectCreationExpressionSyntax ioc
+                when ioc.Parent is not EqualsValueClauseSyntax
+                        { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
+                    && TargetIsPointer(ioc)
+                => throw new TranspileException(
+                    $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
+                    + "outlives its scope - an owned allocation needing Tier 1, not yet supported (docs/memory.md)"),
             // `new()`: value-init for no args, else a constructor call on the target type
             ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
                 ? "{}"

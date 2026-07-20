@@ -248,6 +248,53 @@ public class OwnedNewTests
     }
 
     [Fact]
+    public void TargetTypedNew_Local_Materializes()
+    {
+        // `T? x = new()` is the same owned allocation as `new T()`, materialized
+        // consistently (docs/memory.md).
+        var cpp = Cpp("""
+            public class Node { public int V; }
+            public class W { static int F() { Node? n = new(); n.V = 3; return n.V; } }
+            """);
+        Assert.Contains("Node __own_n = ", cpp);
+        Assert.Contains("Node* n = &__own_n;", cpp);
+    }
+
+    [Theory]
+    [InlineData("static Node? F() { return new(); }")]                             // returned
+    [InlineData("static void Take(Node? x){} static void F(){ Take(new()); }")]    // passed as argument
+    public void TargetTypedNew_InNonLocalPosition_FailsLoud(string body)
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
+            public class Node { public int V = 0; }
+            public class W { {{body}} }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("public class Node { public int V; public void Set(int v) { V = v; } }",
+                "Node? n = new Node(); n.Set(3); return n.V;")]                        // written by a method on the owner
+    [InlineData("public class Node { public int V; public Node() { Init(); } void Init() { V = 0; } }",
+                "Node? n = new Node(); return n.V;")]                                   // written by a method the ctor calls
+    [InlineData("public class Inner { public int X = 0; } public class Node { public Inner V; }",
+                "Node? n = new Node(); return n.V.X;")]                                 // a by-value field is constructed
+    [InlineData("public class Node { public int V; } public static class H { public static void Fill(Node? n) { n.V = 1; } }",
+                "Node? n = new Node(); H.Fill(n); return n.V;")]                       // written through a callee the owner is passed to
+    public void FieldInitializedIndirectly_IsNotFlagged(string types, string body)
+    {
+        // The read-before-write rider is the sound subset: a field written
+        // through a method on the owner, through a method the constructor
+        // calls, through a callee the owner is passed to, or by its own
+        // by-value type's construction, is initialized - never a false positive.
+        var cpp = Cpp($$"""
+            {{types}}
+            public class W { static int F() { {{body}} } }
+            """);
+        Assert.Contains("__own_n", cpp);
+    }
+
+    [Fact]
     public void UninitializedFieldRead_FailsLoud()
     {
         // The dialect leaves fields raw, so reading one that construction never
