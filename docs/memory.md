@@ -136,7 +136,10 @@ cost and with no new heap.
 
 **Shipped (`TacEscape.cs`).** A `T? x = new T(args)` local whose pointer is
 proven non-escaping materializes as a backing value bound by address, zero heap
-(C++17 guaranteed elision constructs even a non-movable `T` in place). It
+(C++17 guaranteed elision constructs even a non-movable `T` in place). The
+backing takes the **created** type (`new Derived()` → `Derived __own_x`, not the
+declared base — else it slices, and fails to compile for an abstract base) while
+the pointer keeps the declared type (the backing address upcasts to it). It
 applies to **sync bodies, workers** (which own a real stack, so their locals
 persist across inline yields), and **async bodies**. Where the backing lives
 follows the pointer's framing (`ComputeFrameLocals`, known once the walk is
@@ -180,13 +183,12 @@ source location.
   interleave the object's construction with a suspension; materialization stores
   the whole object at one site, so this fails loud rather than split the
   construction across states.
-- *Other `new` positions.* Only the local-declaration shape is materialized. A
-  `new` flowing into any other pointer (`T?`) target — a return, a
-  field/assignment, an argument — is escaping-by-construction (Tier 1) and now
-  **fails loud** (`TranslateObjectCreation`, via `TargetIsPointer`) rather than
-  emit a value where a pointer is required. Still open: target-typed `new()`
-  (implicit) into a pointer routes through a different translation and is not yet
-  caught.
+- *Other `new` positions.* Only the local-declaration shape is materialized -
+  both `T? x = new T(...)` and the target-typed `T? x = new()`. A `new`/`new()`
+  flowing into any other pointer (`T?`) target — a return, a field/assignment, an
+  argument — is escaping-by-construction (Tier 1) and **fails loud** (via
+  `TargetIsPointer`, on both the explicit and implicit translation) rather than
+  emit a value where a pointer is required.
 
 **Read-before-write rider (`TacInit.cs`).** The dialect leaves fields raw
 (`dialect.md`: fields are uninitialized unless explicitly initialized; pool

@@ -625,12 +625,13 @@ sealed class BodyIrBuilder
         foreach (var v in ld.Declaration.Variables)
         {
             RecordRefs(v, _curState);
-            // Tier-0 heap `new`: a pointer-typed local (`T? x = new T(...)`) is an
-            // owned allocation. Escape analysis proving it never leaves this body
-            // materializes it in place - a backing value plus an address bind,
-            // zero heap; an escape needs the Tier-1 owner machinery (docs/memory.md).
+            // Tier-0 heap `new`: a pointer-typed local (`T? x = new T(...)` or the
+            // target-typed `T? x = new()`) is an owned allocation. Escape analysis
+            // proving it never leaves this body materializes it in place - a backing
+            // value plus an address bind, zero heap; an escape needs the Tier-1
+            // owner machinery (docs/memory.md).
             if (ld.Declaration.Type is NullableTypeSyntax nt
-                && v.Initializer?.Value is ObjectCreationExpressionSyntax oc
+                && v.Initializer?.Value is BaseObjectCreationExpressionSyntax oc
                 && _model.GetDeclaredSymbol(v) is ILocalSymbol { Type.IsReferenceType: true } owned)
             {
                 EmitOwnedNew(ld, v, nt, oc, owned);
@@ -663,11 +664,11 @@ sealed class BodyIrBuilder
     // proven a borrow, so `&backing` outlives them all; an escaping site is Tier 1
     // and fails loud.
     private void EmitOwnedNew(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
-        NullableTypeSyntax nt, ObjectCreationExpressionSyntax oc, ILocalSymbol owned)
+        NullableTypeSyntax nt, BaseObjectCreationExpressionSyntax oc, ILocalSymbol owned)
     {
         if (TacEscape.FirstEscape(owned, _model, _middleEnd.Escapes) is { } escape)
             throw new TranspileException(
-                $"heap `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
+                $"heap `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
 
@@ -676,12 +677,20 @@ sealed class BodyIrBuilder
         // read - fail loud (docs/memory.md read-before-write rider).
         if (TacInit.FirstUninitRead(owned, oc, _model) is { } uninit)
             throw new TranspileException(
-                $"field `{uninit.Field}` of `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} is read at "
+                $"field `{uninit.Field}` of `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} is read at "
                 + $"{uninit.Read.GetLocation().GetLineSpan().StartLinePosition} but never initialized - the dialect "
                 + "does not zero-init fields (docs/dialect.md, docs/memory.md)");
 
-        var backing = $"__own_{v.Identifier.Text}";
-        EmitParts(P(new OwnedBackingLine(backing, nt.ElementType, P(new ExprPart(oc, PartMode.Plain)))), src: ld);
+        // Name the backing off the disambiguated slot (`n`, `n_2`, ...), not the
+        // raw identifier: two same-named owned locals that are both frame-resident
+        // would otherwise emit two `__own_n` fields into the flat frame struct.
+        var backing = $"__own_{Slot(owned)}";
+        // The backing is the CREATED type (`new Derived()`), not the declared base
+        // (`Node?`) - else it slices, and won't compile for an abstract base; the
+        // pointer keeps the declared type (a Derived* upcasts to the base pointer).
+        // The target-typed `new()` creates the declared element type.
+        var backingType = oc is ObjectCreationExpressionSyntax { Type: var created } ? created : (TypeSyntax)nt.ElementType;
+        EmitParts(P(new OwnedBackingLine(backing, backingType, P(new ExprPart(oc, PartMode.Plain)))), src: ld);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(owned, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new AddrOfPart(backing)))), src: ld);
 
@@ -691,7 +700,7 @@ sealed class BodyIrBuilder
         // reads this and frames the matching backings. A worker/sync body never
         // frames, so the backing stays a plain local.
         if (!_syncBody && !_worker)
-            _ownedBackings.Add((owned, backing, nt.ElementType));
+            _ownedBackings.Add((owned, backing, backingType));
     }
     // Owned `new` backings materialized in an async body; ComputeFrameSlots frames
     // each whose pointer the framing analysis placed in the frame.
@@ -1433,10 +1442,10 @@ sealed class BodyIrBuilder
                 // await-free form, framed or not, is EmitSyncDecl): the object's
                 // construction would span a suspension, which materialization does
                 // not model, so fail loud (docs/memory.md).
-                if (ld.Declaration.Type is NullableTypeSyntax && init.Value is ObjectCreationExpressionSyntax nc
+                if (ld.Declaration.Type is NullableTypeSyntax cnt && init.Value is BaseObjectCreationExpressionSyntax nc
                     && _model.GetDeclaredSymbol(vd) is ILocalSymbol { Type.IsReferenceType: true })
                     throw new TranspileException(
-                        $"heap `new {nc.Type}` at {nc.GetLocation().GetLineSpan()} has an awaited constructor "
+                        $"heap `new {cnt.ElementType}` at {nc.GetLocation().GetLineSpan()} has an awaited constructor "
                         + "argument - an allocation whose construction spans a suspension is not supported (docs/memory.md)");
                 var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);
