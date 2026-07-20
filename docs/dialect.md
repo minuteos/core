@@ -47,6 +47,7 @@ in `memory.md` ("The larger arc").
 | `[Include("h")]` | header a native stub lives in |
 | `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back) |
 | `[ConstPointer]` | parameter is `const T*` |
+| `[Owned]` | static ownership pin (docs/memory.md Tier 1). On a `T?` **return**: the method hands the caller an owner — its `return new T()` pool-allocates (`new (MemPoolGet<T>()->Alloc()) T()`), the receiving local gets `MemPoolGet<T>()->Free` placed on every exit; inferred without the pin when every return is an exact-type `new` or producer call. On a `T?` **parameter**: the callee assumes the release; the argument must carry ownership (fresh `new`, producer call, or a top-level non-awaited handoff of an owner). On a `T?` **field**: the container's teardown frees it; every ctor assigns it exactly once, it is borrow-only elsewhere, and the carrying type cannot travel by value |
 | `[Packed(words)]` | out-of-line methods returning the type get the register-return impl/wrapper split |
 | `[AsyncOnce]` | frameless wait intrinsic (called bare; the wait subscription goes to the TCB) |
 | `[Structural]` | C#-only constraint interface: gives the compiler the members a C++ template duck-types; never emitted |
