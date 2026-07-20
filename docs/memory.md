@@ -240,6 +240,55 @@ alias is dead after a handoff into an `owns` location, so ownership (and the
 release obligation) relocates with no emitted machinery. A handoff into a
 `borrows` location transfers nothing.
 
+### Implementation (grounded in the real primitives)
+
+**Pool ABI.** A Tier-1 object uses the same size-class pool a frame does
+(`abi-review.md` item 2; `Kernel.cs`'s `MemPool` = `void* Alloc()` /
+`void Free(void*)`): allocation is `MemPoolGet<T>()->Alloc()` — raw, un-cleared
+memory — with the object **placement-constructed** into it (`Ptr.Construct<T>`,
+the pattern `KernelTask` already uses for a TCB), and release is
+`MemPoolGet<T>()->Free(p)`. `MemPoolGet<T>` resolves to the size class
+statically, so every alloc/free site names its pool in place — no runtime
+handle. This is exactly the frame lifecycle: `_drEnter` allocates the frame,
+`_drComplete`/`_drThrow`/`_drPropagate` free it. A Tier-1 object is a
+frame-shaped lifetime that is not a frame.
+
+**Ownership summaries — the `owns` half.** The borrow half is already built:
+`MiddleEnd.Escapes(method, position)` answers "does the value passed here leave
+the callee's body?" The location a value escapes *into* is where ownership
+transfers — Tier 1 refines the boolean to a direction: `borrows` (escapes
+nowhere persistent — the Tier-0 result), `owns` (escapes into exactly one
+persistent location: a field of the receiver, or the return), or ambiguous
+(two persistent locations, or a shared one — a Tier-1 failure → Tier 2).
+Inferred bottom-up over the same call graph, pinned by `[Owned]`/`[Borrowed]`.
+
+**Release placement — total or it is an error.** The single owner's death is
+where the `Free` lands, and every exit path must free exactly once:
+- *owner a local / frame slot* — every `return`/fall-off and every `DrThrow`
+  unwind (the terminators `_drComplete`/`_drThrow` already free the frame at;
+  the object `Free` rides the same ones, `ThrowAnalyzer` supplying the throw
+  set). A borrow live past the owner's death is the analysis error.
+- *owner a field* — the containing object's teardown, itself a placed release
+  when that object is owned; the recursion bottoms out at a stack/frame owner
+  or a static.
+Totality is a checked invariant: a `new` whose owner death the placement cannot
+cover on some path is an internal error, never a silent leak. This is why Tier 1
+is spec-first — the correctness is in the placement, not the allocation.
+
+**Vertical slices (each a shippable, TDD-first increment).**
+1. **Return transfer, sync.** `[Owned] T? Make()` pool-allocates and returns;
+   a caller `T? n = Make()` keeping `n` a single non-escaping owner frees it at
+   scope end. The minimal end-to-end alloc + transfer + placed free — and it
+   flips today's "`return new` fails loud" into the real path for `[Owned]`
+   methods.
+2. **The unwind release.** The same in an async consumer — the `Free` on the
+   `DrThrow` path, reusing the frame-teardown terminators.
+3. **Field ownership.** `[Owned]` field: the object lives in `this.f`, released
+   in the container's teardown.
+4. **Parameter transfer.** `[Owned]` parameter: the callee assumes the release.
+5. **Summary inference.** Drop the pins where bottom-up `owns`/`borrows`
+   inference is unambiguous, keeping them as assertions at package boundaries.
+
 ## Tier 2 — refcount fallback (possibly never)
 
 Genuinely shared lifetimes — no single dominating owner — get a **non-atomic**
