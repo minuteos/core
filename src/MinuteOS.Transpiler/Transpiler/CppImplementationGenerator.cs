@@ -20,6 +20,11 @@ class CppImplementationGenerator : CppCodeGenerator
     private int _packedReturnWords;
     private HashSet<ISymbol> _frameLocals = new(SymbolEqualityComparer.Default);
     private Dictionary<ISymbol, string> _frameSlot = new(SymbolEqualityComparer.Default);
+    // Materialized owned `new` backings (docs/memory.md): the per-body list from
+    // the build, and the subset ComputeFrameSlots put in the frame (a frame-slot
+    // store `f.name` vs a plain local `T name`, resolved when rendering the parts).
+    private IReadOnlyList<(ISymbol Pointer, string Name, TypeSyntax Type)> _ownedBackings = System.Array.Empty<(ISymbol, string, TypeSyntax)>();
+    private readonly HashSet<string> _framedOwned = new();
 
     // The frame field a framed variable lives in (a shared slot after coloring, or
     // its own name before/without coloring).
@@ -107,6 +112,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _frameSlot = new Dictionary<ISymbol, string>(b.RawSlots, SymbolEqualityComparer.Default);
         _exprTempDecls.Clear();
         _exprTempDecls.AddRange(b.TempDecls);
+        _ownedBackings = b.OwnedBackings;
+        _framedOwned.Clear();   // ComputeFrameSlots re-populates for a framed body
         ResetPrintState(b);
         return b;
     }
@@ -916,6 +923,17 @@ class CppImplementationGenerator : CppCodeGenerator
             }
             decls.Add($"{type} {field}");
         }
+        // An owned `new` whose pointer is framed needs its backing in the frame too
+        // (docs/memory.md): a dedicated field, reclaimed with the frame on
+        // completion and on the DrThrow unwind. It never shares a slot - its
+        // lifetime is the whole activation, and it carries no liveness of its own
+        // (every access rides the pointer).
+        foreach (var (pointer, name, elemType) in _ownedBackings)
+            if (_frameLocals.Contains(pointer))
+            {
+                _framedOwned.Add(name);
+                decls.Add($"{MapType(elemType)} {name}");
+            }
         return decls;
     }
 
@@ -980,7 +998,12 @@ class CppImplementationGenerator : CppCodeGenerator
         AssignLine al => P(al.Target, $" {al.Op} ", al.Value, ";", al.CloseBrace ? " }" : null),
         DeclInitLine di => P(ExpandDecl(di.Decl), " = ", di.Init, ";"),
         StackAllocLine sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
-        AddrOfPart a => P($"&{a.Name}"),
+        // A frame-resident owned backing stores into its frame slot; a plain one
+        // declares a local (docs/memory.md).
+        OwnedBackingLine o => _framedOwned.Contains(o.Name)
+            ? P($"f.{o.Name} = ", o.Init, ";")
+            : P($"{MapType(o.Type)} {o.Name} = ", o.Init, ";"),
+        AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         WrapVal wv => P("(", wv.Inner, ")"),
         PreVal pv => P(pv.Op, "(", pv.Operand, ")"),
         BinVal bv => P(bv.L, $" {bv.Op} ", bv.R),
