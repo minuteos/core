@@ -306,6 +306,29 @@ an owner's contract.
   the signature/field, per-summary) and the attribute pins — the two together
   are the localization contract, not optional polish.
 
+## The larger arc — byref-default without a GC
+
+The tiers above read as opt-in: today a class is a value by default, and only a
+`T?` (pointer) allocation engages this machinery. The intended destination
+inverts that (`dialect.md`, "Value vs reference"): a class becomes **by
+reference** by default — every instance a pool/stack object under static
+ownership — with `[ByVal]` the explicit opt-out for value types (registers,
+packed/hardware structs, small PODs), and `?` demoted to meaning only
+nullability. That is C#'s own reference model, delivered without a GC: escape
+analysis keeps a non-escaping object on the stack/frame (Tier 0, zero heap), a
+single-owner escaping object in a typed pool with a placed release (Tier 1), and
+only a genuinely shared object refcounted (Tier 2). Seen this way the tiers are
+not a bolt-on for `T?`; they are what makes a reference-default language
+tractable on an MCU.
+
+The flip is **gated on Tier 1**. By-reference makes most objects escape (into
+fields, returns), so without the pool + placed-release path they would all be
+errors — the default must stay value until Tier 1 lands and proves robust, and
+`[ByVal]` joins the pin attributes then. What is already shipped (Tier 0: escape
+→ in-place/frame materialization) is precisely the part that makes the eventual
+by-reference default *cheap* rather than allocation-heavy; the friction it
+removes for `T?` today is the same friction it removes for every reference then.
+
 ## Sequencing
 
 1. **Tier 0 + read-before-write** — escape analysis + non-escaping
@@ -323,7 +346,12 @@ an owner's contract.
    graph + placed releases (including the `DrThrow` unwind sites) over the
    existing size-class pools. Spec (this file) precedes code; co-design with
    the transpiler and stdlib-collection work.
-3. **Tier 2** — only if measurement demands it. Until then, shared lifetimes
+3. **byref-default + `[ByVal]`** — the payoff of Tier 1 (see "The larger arc"):
+   once escaping objects have a sound pool + placed-release path, the class
+   default can flip from value to reference and `[ByVal]` becomes the opt-out.
+   A migration in its own right (every current value class earns a `[ByVal]`),
+   sequenced *after* Tier 1 proves robust, never before.
+4. **Tier 2** — only if measurement demands it. Until then, shared lifetimes
    are a loud Tier-1 error.
 
 Platform contracts (`components.md`, deferred) and the v2 stdlib collection
