@@ -213,17 +213,34 @@ public class OwnedNewTests
     }
 
     [Fact]
-    public void PointerNew_AsyncCrossesSuspension_FailsLoud()
+    public void PointerNew_AsyncCrossesSuspension_FrameResident()
     {
-        // The pointer is live across the await, so the frame would carry it while
-        // its backing local unwinds - frame-resident owned storage is a later
-        // slice, so it fails loud (docs/memory.md).
-        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+        // The pointer is live across the await, so both it and its backing live in
+        // the frame - reclaimed with the frame on completion and on the DrThrow
+        // unwind: the backing stores into its slot, the pointer binds to its
+        // address (docs/memory.md).
+        var cpp = Cpp("""
             using System.Threading.Tasks;
             public class Node { public int V; }
             public class W { async Task<int> Other() { return 1; }
-                public async Task<int> M() { Node? n = new Node(); await Other(); return n.V; } }
+                public async Task<int> M() { Node? n = new Node(); n.V = 7; await Other(); return n.V; } }
+            """);
+        Assert.Contains("Node* n; Node __own_n;", cpp);   // both carried in the frame struct
+        Assert.Contains("f.__own_n = Node();", cpp);      // backing constructs into its slot
+        Assert.Contains("f.n = &f.__own_n;", cpp);        // pointer binds to the slot's address
+    }
+
+    [Fact]
+    public void PointerNew_AsyncAwaitedCtorArg_FailsLoud()
+    {
+        // The construction itself spans a suspension (an awaited ctor argument);
+        // materialization does not model that, so it fails loud (docs/memory.md).
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using System.Threading.Tasks;
+            public class Node { public Node(int a) { V = a; } public int V; }
+            public class W { async Task<int> Other() { return 3; }
+                public async Task<int> M() { Node? n = new Node(await Other()); return n.V; } }
             """));
-        Assert.Contains("outlives a suspension", ex.Message);
+        Assert.Contains("docs/memory.md", ex.Message);
     }
 }

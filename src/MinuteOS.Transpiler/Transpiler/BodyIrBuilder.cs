@@ -125,17 +125,7 @@ sealed class BodyIrBuilder
         // the framing decision follows it (a frameless body frames nothing).
         var shape = _ir.DeriveRealization(_forwardAsync);
         if (shape == AsyncShape.Framed)
-        {
             _frameLocals = _ir.ComputeFrameLocals();
-            // A materialized owned object whose pointer the frame carries would
-            // point at a backing local that a suspension unwinds - frame-resident
-            // owned storage is a later slice, so reject it loud (docs/memory.md).
-            foreach (var (owned, oc) in _ownedLocals)
-                if (_frameLocals.Contains(owned))
-                    throw new TranspileException(
-                        $"heap `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} outlives a suspension - "
-                        + "frame-resident owned storage is not yet supported (docs/memory.md)");
-        }
         return Finish(method, shape);
     }
 
@@ -143,14 +133,14 @@ sealed class BodyIrBuilder
     {
         var built = new BuiltBody(_ir, shape, _frameLocals,
             new Dictionary<ISymbol, string>(_frameSlot, SymbolEqualityComparer.Default),
-            _exprTempDecls.ToList(), _jumpScope);
+            _exprTempDecls.ToList(), _jumpScope, _ownedBackings.ToList());
         if (Environment.GetEnvironmentVariable("DUMP_IR") != null)
             TacDump.Dump(_model.GetDeclaredSymbol(key)?.ToDisplayString() ?? key.ToString(),
                 _ir, shape, _frameLocals, Console.Error);
         _syncBody = false; _worker = false; _forwardAsync = false; _packed = false;
         _frameSlot = new(SymbolEqualityComparer.Default);
         _frameLocals = new(SymbolEqualityComparer.Default);
-        _ownedLocals.Clear();
+        _ownedBackings.Clear();
         return built;
     }
 
@@ -665,14 +655,13 @@ sealed class BodyIrBuilder
         }
     }
     // A non-escaping pointer `new` becomes its own backing value with the pointer
-    // bound to its address: `T backing = T(args); T* x = &backing;`. C++17
-    // guaranteed copy-elision constructs even a non-movable T in place, and every
-    // use was proven a borrow, so &backing outlives them all. The backing is a
-    // plain local (no symbol, never framed); in an async body it therefore lives
-    // in one state function, which is sound as long as the pointer does not
-    // outlive a suspension - checked once framing is known (BuildAsync). An
-    // escaping site is Tier 1 and fails loud. A worker owns a real stack, so it
-    // materializes like a sync body.
+    // bound to its address: `T backing = T(args); T* x = &backing;`. The backing
+    // is a plain local when the pointer stays within one state function, and a
+    // frame slot when the pointer outlives a suspension (so `&backing` survives
+    // it) - the choice falls out of the framing decision (ComputeFrameSlots), and
+    // both the backing store and the address-of render accordingly. Every use was
+    // proven a borrow, so `&backing` outlives them all; an escaping site is Tier 1
+    // and fails loud.
     private void EmitOwnedNew(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
         NullableTypeSyntax nt, ObjectCreationExpressionSyntax oc, ILocalSymbol owned)
     {
@@ -683,21 +672,21 @@ sealed class BodyIrBuilder
                 + "feature, not yet supported (docs/memory.md)");
 
         var backing = $"__own_{v.Identifier.Text}";
-        EmitParts(P(new DeclInitLine(new LocalDeclPart(null, nt.ElementType, backing, Declare: true),
-            P(new ExprPart(oc, PartMode.Plain)))), src: ld);
+        EmitParts(P(new OwnedBackingLine(backing, nt.ElementType, P(new ExprPart(oc, PartMode.Plain)))), src: ld);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(owned, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new AddrOfPart(backing)))), src: ld);
 
-        // A framed body may place the pointer in the frame; its backing is a plain
-        // local, so a pointer that outlives a suspension would dangle. Recorded and
-        // rejected once ComputeFrameLocals has run (frame-resident owned storage is
-        // a later slice).
+        // A framed body places the pointer in the frame; its backing then needs a
+        // frame slot too, so `&backing` survives the suspension. Which owned
+        // pointers are framed is known only after the walk, so ComputeFrameSlots
+        // reads this and frames the matching backings. A worker/sync body never
+        // frames, so the backing stays a plain local.
         if (!_syncBody && !_worker)
-            _ownedLocals.Add((owned, oc));
+            _ownedBackings.Add((owned, backing, nt.ElementType));
     }
-    // Owned `new` locals materialized in a (possibly framed) async body, checked
-    // against the framing decision in BuildAsync.
-    private readonly List<(ILocalSymbol Owned, ObjectCreationExpressionSyntax New)> _ownedLocals = new();
+    // Owned `new` backings materialized in an async body; ComputeFrameSlots frames
+    // each whose pointer the framing analysis placed in the frame.
+    private readonly List<(ISymbol Pointer, string Name, TypeSyntax Type)> _ownedBackings = new();
     // An await-free `if` at state scope dissolves into sub-state blocks
     // (docs/tac-ir.md M3): the same lowering shape as EmitIf, but the branch,
     // arms and join are same-group blocks the printer re-folds into structured
@@ -1431,14 +1420,15 @@ sealed class BodyIrBuilder
             case LocalDeclarationStatementSyntax { Declaration.Variables: [{ Initializer: { } init } vd] } ld:
             {
                 MemberMarkers.RejectUsingDeclaration(ld);
-                // A pointer `new` whose arguments await lands here (the await-free
-                // form is EmitSyncDecl): an async allocation still needs the
-                // deferred frame-slot materialization, so fail loud (docs/memory.md).
+                // A pointer `new` whose constructor arguments await lands here (the
+                // await-free form, framed or not, is EmitSyncDecl): the object's
+                // construction would span a suspension, which materialization does
+                // not model, so fail loud (docs/memory.md).
                 if (ld.Declaration.Type is NullableTypeSyntax && init.Value is ObjectCreationExpressionSyntax nc
                     && _model.GetDeclaredSymbol(vd) is ILocalSymbol { Type.IsReferenceType: true })
                     throw new TranspileException(
-                        $"heap `new {nc.Type}` at {nc.GetLocation().GetLineSpan()} in an async body - Tier-0 "
-                        + "frame-slot materialization is not yet supported (docs/memory.md)");
+                        $"heap `new {nc.Type}` at {nc.GetLocation().GetLineSpan()} has an awaited constructor "
+                        + "argument - an allocation whose construction spans a suspension is not supported (docs/memory.md)");
                 var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);
                 if (sym != null) Add(sym, _curState);

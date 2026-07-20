@@ -63,10 +63,14 @@ readonly record struct DeclInitLine(LocalDeclPart Decl, List<object> Init);
 /// <summary>A stackalloc-backed local array: `T name[&lt;size&gt;];` (the C#
 /// variable is the decayed pointer).</summary>
 readonly record struct StackAllocLine(TypeSyntax Element, string Name, ExprPart Size);
-/// <summary>The address of a synthesized backing local: `&amp;name`. Tier-0
-/// materialization binds a non-escaping pointer `new` to its in-place storage
-/// (docs/memory.md).</summary>
+/// <summary>The address of a materialized owned `new`'s backing store: `&amp;name`
+/// as a plain local, or `&amp;f.name` when the store is frame-resident (the pointer
+/// outlives a suspension) - resolved at print from the framing decision.</summary>
 readonly record struct AddrOfPart(string Name);
+/// <summary>A materialized owned `new`'s backing store initializer: `T name =
+/// &lt;init&gt;;` as a plain local, or `f.name = &lt;init&gt;;` (a store into the frame
+/// slot) when frame-resident (docs/memory.md).</summary>
+readonly record struct OwnedBackingLine(string Name, TypeSyntax Type, List<object> Init);
 /// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
 /// decomposition's safety parens.</summary>
 readonly record struct WrapVal(List<object> Inner);
@@ -155,7 +159,8 @@ enum AsyncShape
 /// declarations, and the body's jump-scope fact (a lowering discipline the
 /// printer re-applies).</summary>
 sealed record BuiltBody(BodyIr Ir, AsyncShape? Shape, HashSet<ISymbol> FrameLocals,
-    Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls, bool JumpScope);
+    Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls, bool JumpScope,
+    IReadOnlyList<(ISymbol Pointer, string Name, TypeSyntax Type)> OwnedBackings);
 
 /// <summary>One body's IR: the recorded states with their structural
 /// annotations (groups, fold shapes, labels), the derived CFG, and the
