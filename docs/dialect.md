@@ -21,6 +21,21 @@ drove every rule, and `ports/README.md` for validation workflow).
   bare-Task forwarders are frameless; `throw new <[Exception] T>(value)` is
   the transpiled `async_throw`, propagating through awaits.
 
+### Value vs reference — a recorded direction, not the current contract
+
+Today `class` = by value, and the `?` annotation carries **two** things at once:
+nullability *and* the value/pointer choice (`T` = value, `T?` = pointer). Those
+are orthogonal axes, and overloading them is the root of the `T?`/`T` interop
+friction (the rejected `T?`→`T` by-value argument above is one symptom). The
+intended end state inverts the default and separates the axes: a class is **by
+reference** — a pool/stack object under static ownership — unless marked
+`[ByVal]` (a value class: registers, packed/hardware types, small PODs), and `?`
+returns to meaning only nullability. This is C#'s own reference model delivered
+without a GC. It is **not yet in effect**: value stays the default until static
+ownership (`memory.md`) can keep by-reference deterministic and heap-free, at
+which point `[ByVal]` joins the attribute table. Rationale and sequencing live
+in `memory.md` ("The larger arc").
+
 ## Attributes
 
 | attribute | meaning |
