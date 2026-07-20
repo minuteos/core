@@ -118,7 +118,7 @@ public class OwnedNewTests
         // Cross-body arguments (docs/memory.md): passing the owned object to a
         // parameter the callee keeps caged is a borrow.
         var cpp = Cpp($$"""
-            public class Node { public int V; }
+            public class Node { public int V = 0; }
             public static class H { {{helper}} }
             public class W { static int F() { Node? n = new Node(); H.U(n); return n.V; } }
             """);
@@ -153,7 +153,7 @@ public class OwnedNewTests
         // sound whenever the pointer does not outlive a suspension (docs/memory.md).
         var cpp = Cpp($$"""
             using System.Threading.Tasks;
-            public class Node { public int V; }
+            public class Node { public int V = 0; }
             public class W { async Task<int> Other() { return 1; } {{m}} }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
@@ -228,6 +228,43 @@ public class OwnedNewTests
         Assert.Contains("Node* n; Node __own_n;", cpp);   // both carried in the frame struct
         Assert.Contains("f.__own_n = Node();", cpp);      // backing constructs into its slot
         Assert.Contains("f.n = &f.__own_n;", cpp);        // pointer binds to the slot's address
+    }
+
+    [Fact]
+    public void UninitializedFieldRead_FailsLoud()
+    {
+        // The dialect leaves fields raw, so reading one that construction never
+        // sets and the body never assigns is an uninitialized read (docs/memory.md).
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            public class Node { public int V; }
+            public class W { static int F() { Node? n = new Node(); return n.V; } }
+            """));
+        Assert.Contains("never initialized", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("public class Node { public int V = 3; }")]                       // field initializer
+    [InlineData("public class Node { public int V; public Node() { V = 0; } }")]  // constructor
+    [InlineData("public class Node { public int V; public Node() : this(0) {} public Node(int a) { V = a; } }")] // this-chain
+    public void FieldInitializedByConstruction_Materializes(string node)
+    {
+        var cpp = Cpp($$"""
+            {{node}}
+            public class W { static int F() { Node? n = new Node(); return n.V; } }
+            """);
+        Assert.Contains("Node __own_n = ", cpp);
+    }
+
+    [Fact]
+    public void FieldWrittenBeforeRead_Materializes()
+    {
+        // A field the body assigns is backed, order-insensitively - the sound,
+        // cheap subset (docs/memory.md).
+        var cpp = Cpp("""
+            public class Node { public int V; }
+            public class W { static int F() { Node? n = new Node(); n.V = 5; return n.V; } }
+            """);
+        Assert.Contains("Node __own_n = Node();", cpp);
     }
 
     [Fact]

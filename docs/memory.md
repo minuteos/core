@@ -183,14 +183,22 @@ source location.
 - *Other `new` positions.* Only the local-declaration shape is handled;
   `return new`, `field = new`, `f(new …)`, and target-typed `new()` bound to a
   pointer are not yet analyzed (they are escaping-by-construction, i.e. Tier 1).
-- *Read-before-write rider (below) is not yet implemented.*
 
-**Read-before-write rider.** The same points-to substrate answers the
-uninitialized-field question the dialect leaves open (`dialect.md`: fields are
-uninitialized unless explicitly initialized; pool memory is not pre-cleared,
-`abi-review.md` item 3). Tier 0 flags a *read of a field before a definite
-write on some path from the `new`-site* as the same class of loud diagnostic —
-cheap because it rides the def/use refs already recorded.
+**Read-before-write rider (`TacInit.cs`).** The dialect leaves fields raw
+(`dialect.md`: fields are uninitialized unless explicitly initialized; pool
+memory is not pre-cleared, `abi-review.md` item 3), so a field of a materialized
+owned object read without any initialization is an uninitialized read - flagged
+loud with the field name and the read location. Construction that initializes a
+field is a field initializer, the invoked constructor (and its `this(...)`
+chain), or an object initializer; the body assigning a field anywhere also backs
+it. The shipped check is the **sound, order-free subset** - a field neither
+initialized by construction nor written anywhere - which needs no dataflow and
+is over-inclusive on writes, so it never false-positives. The *path-sensitive*
+case (a field written on some paths but read before them) needs per-field
+definite-assignment over the state CFG - the recorded refs are slot-level, not
+field-level, so this is real dataflow, not the free rider the sketch imagined;
+it is a debt (a missed diagnostic, never a wrong one). Inherited fields, and
+fields read only through an accessor body, are likewise out of the subset.
 
 ## Tier 1 — unique ownership inference
 
@@ -298,8 +306,9 @@ an owner's contract.
    used through their own methods, passed to functions that only borrow them,
    allocated in async bodies whether or not they cross a suspension — a
    frame-resident backing when they do — and used through borrowing
-   property/indexer accessors); the remaining `new` positions, awaited
-   construction, and the read-before-write diagnostic are the recorded debts
+   property/indexer accessors; plus the read-before-write diagnostic,
+   `TacInit.cs`); the remaining `new` positions, awaited
+   construction, and path-sensitive read-before-write are the recorded debts
    under Tier 0 above.
 2. **Tier 1** — the substantial compiler project: ownership summaries + alias
    graph + placed releases (including the `DrThrow` unwind sites) over the

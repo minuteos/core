@@ -671,6 +671,15 @@ sealed class BodyIrBuilder
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
 
+        // The dialect leaves fields raw (docs/dialect.md), so reading one the
+        // construction never set and the body never assigns is an uninitialized
+        // read - fail loud (docs/memory.md read-before-write rider).
+        if (TacInit.FirstUninitRead(owned, oc, _model) is { } uninit)
+            throw new TranspileException(
+                $"field `{uninit.Field}` of `new {oc.Type}` at {oc.GetLocation().GetLineSpan()} is read at "
+                + $"{uninit.Read.GetLocation().GetLineSpan().StartLinePosition} but never initialized - the dialect "
+                + "does not zero-init fields (docs/dialect.md, docs/memory.md)");
+
         var backing = $"__own_{v.Identifier.Text}";
         EmitParts(P(new OwnedBackingLine(backing, nt.ElementType, P(new ExprPart(oc, PartMode.Plain)))), src: ld);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(owned, ld.Declaration.Type, v.Identifier.Text, Declare: true),
