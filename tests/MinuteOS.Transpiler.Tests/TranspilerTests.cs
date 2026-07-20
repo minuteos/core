@@ -246,7 +246,7 @@ public class TranspilerTests
             public class W
             {
                 static N? Probe() { return null; }
-                static N? Fallback() { return new N(); }
+                static N? Fallback() { return null; }
                 public N? M(N? given)
                 {
                     N? r = Probe() ?? Fallback();

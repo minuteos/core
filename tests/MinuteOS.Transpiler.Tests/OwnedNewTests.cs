@@ -230,6 +230,23 @@ public class OwnedNewTests
         Assert.Contains("f.n = &f.__own_n;", cpp);        // pointer binds to the slot's address
     }
 
+    [Theory]
+    [InlineData("static Node? F() { return new Node(); }")]                            // returned
+    [InlineData("Node? f; void F() { f = new Node(); }")]                              // stored in a field
+    [InlineData("static void Take(Node? x){} static void F(){ Take(new Node()); }")]   // passed as an argument
+    public void PointerNew_InNonLocalPosition_FailsLoud(string body)
+    {
+        // A `new` flowing into a pointer (T?) target other than a local declaration
+        // is an owned allocation that escapes its scope - Tier 1, not yet supported.
+        // It must fail loud, not emit a value where a pointer is required
+        // (docs/memory.md).
+        var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
+            public class Node { public int V = 0; }
+            public class W { {{body}} }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
     [Fact]
     public void UninitializedFieldRead_FailsLoud()
     {

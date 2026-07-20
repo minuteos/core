@@ -180,9 +180,13 @@ source location.
   interleave the object's construction with a suspension; materialization stores
   the whole object at one site, so this fails loud rather than split the
   construction across states.
-- *Other `new` positions.* Only the local-declaration shape is handled;
-  `return new`, `field = new`, `f(new …)`, and target-typed `new()` bound to a
-  pointer are not yet analyzed (they are escaping-by-construction, i.e. Tier 1).
+- *Other `new` positions.* Only the local-declaration shape is materialized. A
+  `new` flowing into any other pointer (`T?`) target — a return, a
+  field/assignment, an argument — is escaping-by-construction (Tier 1) and now
+  **fails loud** (`TranslateObjectCreation`, via `TargetIsPointer`) rather than
+  emit a value where a pointer is required. Still open: target-typed `new()`
+  (implicit) into a pointer routes through a different translation and is not yet
+  caught.
 
 **Read-before-write rider (`TacInit.cs`).** The dialect leaves fields raw
 (`dialect.md`: fields are uninitialized unless explicitly initialized; pool
