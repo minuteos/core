@@ -171,14 +171,17 @@ source location.
 
 **Owed (recorded debts, not silent gaps).**
 - *By-value copies, devirtualization, indexer writes.* Passing the pointer to a
-  by-value parameter (a copy site whose emission is Tier-1 work) and a
-  virtual/interface call (until whole-program devirtualization enumerates its
-  targets) stay escapes. An indexer *read* now borrows (its getter is analyzed
-  like any accessor); a *write* through a settable (ref-returning) indexer stays
-  a conservative escape, since indexer-write emission on a pointer receiver is
-  itself unbuilt. The summary is the borrow half of Tier 1's parameter-direction
-  ownership summaries (`owns`/`borrows`), which extend it with the release
-  obligation.
+  **by-value** parameter would be a copy (hence a borrow), but the argument
+  emission does not deref a `T?` into a `T` parameter - it emitted broken `f(n)`,
+  now a **loud rejection** (`TranslateArguments`, `dialect.md`); supporting it
+  (emit `f(*n)`) would enable the borrow and is an open design choice, so it
+  stays a conservative escape for now. A virtual/interface call stays
+  conservative until whole-program devirtualization enumerates its targets. An
+  indexer *read* now borrows (its getter is analyzed like any accessor); a
+  *write* through a settable (ref-returning) indexer stays a conservative escape,
+  since indexer-write emission on a pointer receiver is itself unbuilt. The
+  summary is the borrow half of Tier 1's parameter-direction ownership summaries
+  (`owns`/`borrows`), which extend it with the release obligation.
 - *Awaited construction.* A `new` whose constructor argument awaits would
   interleave the object's construction with a suspension; materialization stores
   the whole object at one site, so this fails loud rather than split the
