@@ -503,7 +503,7 @@ class CppCodeGenerator
             // Standalone `this` is the object (*this) - except where the declared
             // target is a nullable class type, i.e. a pointer per the T? = T*
             // contract. `this.x` never reaches here (handled in TranslateMemberAccess).
-            ThisExpressionSyntax t => ThisTargetIsPointer(t)
+            ThisExpressionSyntax t => TargetIsPointer(t)
                 ? (_asyncSelf ?? "this")
                 : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
             ConditionalExpressionSyntax cond => $"{TranslateExpression(cond.Condition)} ? {TranslateExpression(cond.WhenTrue)} : {TranslateExpression(cond.WhenFalse)}",
@@ -622,12 +622,13 @@ class CppCodeGenerator
     private static bool IsPointerType(ITypeSymbol? t)
         => t is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated };
 
-    // Whether standalone `this` flows into a declared T? (= pointer) target.
-    // Roslyn flow-types `this` as non-null, so the conversion target's annotation
-    // is unusable - the *declared* type of the destination decides.
-    private bool ThisTargetIsPointer(ThisExpressionSyntax t)
+    // Whether an expression flows into a declared T? (= pointer) target. Used for
+    // `this` (Roslyn flow-types it non-null, so the conversion target's annotation
+    // is unusable - the *declared* type of the destination decides) and for a
+    // heap `new` (whose own type is non-nullable - the target decides likewise).
+    private bool TargetIsPointer(ExpressionSyntax e)
     {
-        switch (t.Parent)
+        switch (e.Parent)
         {
             // argument: the corresponding parameter's declared type
             case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
@@ -636,7 +637,7 @@ class CppCodeGenerator
                 return idx >= 0 && idx < m.Parameters.Length && IsPointerType(m.Parameters[idx].Type);
 
             // assignment: the declared type of the left-hand side
-            case AssignmentExpressionSyntax a when a.Right == t:
+            case AssignmentExpressionSyntax a when a.Right == e:
                 return IsPointerType(_model.GetSymbolInfo(a.Left).Symbol switch
                 {
                     IFieldSymbol f => f.Type,
@@ -651,7 +652,7 @@ class CppCodeGenerator
             // property/indexer accessor, or a local function - not the outer method).
             case ReturnStatementSyntax:
             case ArrowExpressionClauseSyntax:
-                return EnclosingReturnType(t) is NullableTypeSyntax;
+                return EnclosingReturnType(e) is NullableTypeSyntax;
 
             // initializer: the declared type of the local
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
@@ -1080,6 +1081,18 @@ class CppCodeGenerator
         // An explicit register-view creation composes like the target-typed form.
         if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
             return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
+        // A `new` used as a pointer (T?) is an owned heap allocation. The
+        // materialized local shape (`T? x = new T()`) renders its backing value
+        // here and is handled by EmitOwnedNew; a `new` flowing into any other
+        // pointer target - a return, a field/assignment, an argument - escapes its
+        // scope and needs Tier 1, so fail loud rather than emit a value where a
+        // pointer is required (docs/memory.md).
+        if (creation.Parent is not EqualsValueClauseSyntax
+                { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
+            && TargetIsPointer(creation))
+            throw new TranspileException(
+                $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
+                + "target that outlives its scope - an owned allocation needing Tier 1, not yet supported (docs/memory.md)");
         // No C++ equivalent in expression position - dropping the member
         // assignments would compile and run with default-valued members.
         if (creation.Initializer != null)
