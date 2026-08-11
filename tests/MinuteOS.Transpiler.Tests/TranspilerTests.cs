@@ -4219,6 +4219,27 @@ public class TranspilerTests
         Assert.Contains("(AsyncResult)::kernel::ExceptionType(Fault));", cpp);
     }
 
+    [Fact]
+    public void Transpile_AwaitOfUnqualifiedSameClassStatic_QualifiesCallee()
+    {
+        // A state function prints at namespace scope (a frame-struct static), so
+        // a bare same-class static awaited callee must be type-qualified - the
+        // same rule TranslateIdentifier applies to plain calls in that scope.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class W
+            {
+                static async Task<int> Pure(int x) { await Async.DelayTicks(1); return x; }
+                public async Task M() { int v = await Pure(1); Use(v); await Async.DelayTicks((uint)v); }
+                static void Use(int v) { }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("W::Pure(", cpp);
+        Assert.DoesNotContain("{ Pure(", cpp);
+    }
+
     // ===== whole-program can-throw analysis: exception-check elision =====
 
     [Fact]
