@@ -133,7 +133,7 @@ sealed class BodyIrBuilder
     {
         var built = new BuiltBody(_ir, shape, _frameLocals,
             new Dictionary<ISymbol, string>(_frameSlot, SymbolEqualityComparer.Default),
-            _exprTempDecls.ToList(), _jumpScope, _ownedBackings.ToList());
+            _exprTempDecls.ToList(), _jumpScope, _ownedBackings.ToList(), _ownedReceipts.ToList());
         if (Environment.GetEnvironmentVariable("DUMP_IR") != null)
             TacDump.Dump(_model.GetDeclaredSymbol(key)?.ToDisplayString() ?? key.ToString(),
                 _ir, shape, _frameLocals, Console.Error);
@@ -141,6 +141,7 @@ sealed class BodyIrBuilder
         _frameSlot = new(SymbolEqualityComparer.Default);
         _frameLocals = new(SymbolEqualityComparer.Default);
         _ownedBackings.Clear();
+        _ownedReceipts.Clear();
         return built;
     }
 
@@ -197,6 +198,9 @@ sealed class BodyIrBuilder
         _loops.Clear();
         _exprTempDecls.Clear();
         _exprTempN = 0;
+        _ownedConsumers.Clear();
+        _ownedReceipts.Clear();
+        _retN = 0;
         SwitchTo(NewState());   // state 0
 
         // Used parameters are snapshotted into the frame by the entry, not here, so
@@ -217,7 +221,10 @@ sealed class BodyIrBuilder
             EmitStatement(SyntaxFactoryReturn(exprBody));
 
         // A sync body falls off its end like the base emitter (no trailing
-        // return); every async lowering must complete.
+        // return); the fall-off is an exit, so owed releases land before it.
+        if (!_closed && _syncBody)
+            EmitOwnedReleases(src: null);
+        // Every async lowering must complete.
         if (!_closed && !_syncBody)
             CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
     }
@@ -270,6 +277,14 @@ sealed class BodyIrBuilder
     // loop or jump (mirroring the base generator's NoteBackedge sites).
     private void DeferStatement(StatementSyntax stmt)
     {
+        // A deferred statement renders through the fold, so a return inside it
+        // would bypass the placed Tier-1 releases - fail loud, never leak
+        // (docs/memory.md slice 1b).
+        if (_ownedConsumers.Count > 0
+            && stmt.DescendantNodes().OfType<ReturnStatementSyntax>().Any(r => ExitsMethod(r, stmt)))
+            throw new TranspileException(
+                $"a return inside `{stmt.Kind()}` at {stmt.GetLocation().GetLineSpan()} would bypass the placed "
+                + "release of an owned local - not yet supported (docs/memory.md)");
         var edges = new HashSet<int>();
         foreach (var j in stmt.DescendantNodesAndSelf().OfType<StatementSyntax>())
         {
@@ -514,6 +529,10 @@ sealed class BodyIrBuilder
                     if (_syncBody && _packed && r.Expression != null)
                         // a packed impl: the back end spells the pack2/memcpy shape
                         CloseTerm(new DrPacked(r.Expression), src: r);
+                    else if (_syncBody && _ownedConsumers.Count > 0)
+                        // a return with owed Tier-1 releases: value first, frees,
+                        // then the plain close (docs/memory.md slice 1b)
+                        EmitSyncReturnWithReleases(r);
                     else if (_syncBody)
                         // a plain return: `return;` or `return <split>;` - the base
                         // emitter's shape, no frame completion (RenderTerm folds it)
@@ -637,6 +656,18 @@ sealed class BodyIrBuilder
                 EmitOwnedNew(ld, v, nt, oc, owned);
                 continue;
             }
+            // Tier-1 receipt (docs/memory.md slice 1b): a pointer local bound from
+            // an [Owned] call takes the callee's release obligation - the local
+            // becomes the single owner, freed on every exit of this body.
+            if (ld.Declaration.Type is NullableTypeSyntax cnt
+                && v.Initializer?.Value is InvocationExpressionSyntax cInv
+                && _model.GetSymbolInfo(cInv).Symbol is IMethodSymbol producer
+                && MemberMarkers.IsOwnedReturn(producer)
+                && _model.GetDeclaredSymbol(v) is ILocalSymbol recv)
+            {
+                EmitOwnedConsumer(ld, v, cnt, cInv, producer, recv);
+                continue;
+            }
             // `byte* buf = stackalloc byte[16]` is a local array; the C# variable
             // is the decayed pointer (the base decl path's shape).
             if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
@@ -705,6 +736,118 @@ sealed class BodyIrBuilder
     // Owned `new` backings materialized in an async body; ComputeFrameSlots frames
     // each whose pointer the framing analysis placed in the frame.
     private readonly List<(ISymbol Pointer, string Name, TypeSyntax Type)> _ownedBackings = new();
+
+    // Tier-1 receipt (docs/memory.md slice 1b): the local becomes the single
+    // owner of the [Owned] callee's allocation, and this body owes its release
+    // - `MemPoolGet<T>()->Free` placed on every exit. The slice covers a plain
+    // sync body with the owner at top level: there every return and the
+    // fall-off are the complete exit set (a sync throw is already rejected),
+    // and lexical order is dominance. Everything outside that placement -
+    // async/packed bodies, goto scopes, nested owners, an escaping owner -
+    // fails loud rather than leak.
+    private void EmitOwnedConsumer(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
+        NullableTypeSyntax nt, InvocationExpressionSyntax inv, IMethodSymbol producer, ILocalSymbol recv)
+    {
+        var at = $"at {inv.GetLocation().GetLineSpan()}";
+        if (!_syncBody || _packed)
+            throw new TranspileException(
+                $"owned call `{inv}` {at} received in an async/worker/packed body - the unwind release is a "
+                + "later Tier-1 slice, not yet supported (docs/memory.md)");
+        if (_jumpScope)
+            throw new TranspileException(
+                $"owned call `{inv}` {at} received in a goto-carrying body - a jump can bypass or re-run the "
+                + "placed release, not yet supported (docs/memory.md)");
+        if (ld.Parent is not BlockSyntax { Parent: BaseMethodDeclarationSyntax or AccessorDeclarationSyntax })
+            throw new TranspileException(
+                $"owned call `{inv}` {at} received in a nested scope - release placement covers only a "
+                + "top-level owner, not yet supported (docs/memory.md)");
+        // The release names the pool by the local's declared type, so it must be
+        // the producer's exact return type - pools are per-type size classes, and
+        // freeing a Derived block through the Node pool corrupts both freelists.
+        if (!SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(nt.ElementType).Type, producer.ReturnType))
+            throw new TranspileException(
+                $"owned local `{v.Identifier.Text}` {at} is declared `{nt}` but the producer returns "
+                + $"`{producer.ReturnType.ToDisplayString()}` - the declared type names the release pool and must "
+                + "match exactly (docs/memory.md)");
+        if (TacEscape.FirstEscape(recv, _model, _middleEnd.Escapes) is { } escape)
+            throw new TranspileException(
+                $"owned local `{v.Identifier.Text}` {at} escapes via `{escape}` at "
+                + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - an escaping owner needs a later "
+                + "Tier-1 slice, not yet supported (docs/memory.md)");
+        _ownedReceipts.Add(inv);
+        EmitParts(P(new DeclInitLine(new LocalDeclPart(recv, ld.Declaration.Type, v.Identifier.Text, Declare: true),
+            P(new ExprPart(inv, PartMode.Root)))), src: ld);
+        _ownedConsumers.Add((recv, nt.ElementType, v.Identifier.Text));
+    }
+    // The owners this sync body must release, in declaration order; every one is
+    // top-level, so every return after its declaration (and the fall-off) is an
+    // exit of its lifetime.
+    private readonly List<(ILocalSymbol Sym, TypeSyntax Type, string Name)> _ownedConsumers = new();
+    // Receipt invocations sanctioned by a placed release; the render's
+    // CheckOwnedReceipt guard passes exactly these.
+    private readonly List<SyntaxNode> _ownedReceipts = new();
+    private int _retN;
+
+    private void EmitOwnedReleases(SyntaxNode? src)
+    {
+        for (int i = _ownedConsumers.Count - 1; i >= 0; i--)
+            EmitParts(P(new OwnedFreeLine(_ownedConsumers[i].Type, _ownedConsumers[i].Name)), src: src);
+    }
+
+    // A sync return with releases owed: Free overwrites the block's first word
+    // (the freelist link), so a return value that reads an owner must be
+    // computed into a temp BEFORE any release lands.
+    private void EmitSyncReturnWithReleases(ReturnStatementSyntax r)
+    {
+        List<object>? value = null;
+        if (r.Expression is { } expr)
+        {
+            if (ReferencesOwned(expr))
+            {
+                var retType = ReturnTypeOf(r) ?? throw new TranspileException(
+                    $"return at {r.GetLocation().GetLineSpan()} reads an owned local but its enclosing return "
+                    + "type cannot be resolved for the release hoist (docs/memory.md)");
+                _retN++;
+                var tmp = _retN == 1 ? "__ret" : $"__ret_{_retN}";
+                EmitParts(P(new OwnedBackingLine(tmp, retType, P(new ExprPart(expr, PartMode.Root)))), src: r);
+                value = P(tmp);
+            }
+            else
+                value = P(new ExprPart(expr, PartMode.Root));
+        }
+        EmitOwnedReleases(src: r);
+        CloseTerm(new DrComplete(value ?? P()), src: r);
+    }
+
+    private bool ReferencesOwned(ExpressionSyntax e)
+        => e.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(id =>
+            _ownedConsumers.Any(c => SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(id).Symbol, c.Sym)));
+
+    // The declared return type of the member a return exits: a method, an
+    // accessor (the property's type), or a local function.
+    private static TypeSyntax? ReturnTypeOf(SyntaxNode n)
+    {
+        foreach (var a in n.Ancestors())
+            switch (a)
+            {
+                case AnonymousFunctionExpressionSyntax: return null;
+                case LocalFunctionStatementSyntax lf: return lf.ReturnType;
+                case MethodDeclarationSyntax m: return m.ReturnType;
+                case PropertyDeclarationSyntax p: return p.Type;
+                case IndexerDeclarationSyntax ix: return ix.Type;
+            }
+        return null;
+    }
+
+    // Whether a return inside a deferred statement exits the enclosing member
+    // (a return belonging to a lambda/local function inside it does not).
+    private static bool ExitsMethod(ReturnStatementSyntax r, StatementSyntax stmt)
+    {
+        for (SyntaxNode? a = r.Parent; a != null && a != stmt.Parent; a = a.Parent)
+            if (a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
+                return false;
+        return true;
+    }
     // An await-free `if` at state scope dissolves into sub-state blocks
     // (docs/tac-ir.md M3): the same lowering shape as EmitIf, but the branch,
     // arms and join are same-group blocks the printer re-folds into structured

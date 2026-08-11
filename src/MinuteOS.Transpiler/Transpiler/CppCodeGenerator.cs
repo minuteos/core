@@ -1152,16 +1152,21 @@ class CppCodeGenerator
         return $"new (MemPoolGet<{type}>()->Alloc()) {type}({string.Join(", ", args)})";
     }
 
-    // An [Owned] call yields an owner the receiving scope must release. Pure
-    // pass-through (the call is directly returned from another [Owned] member)
-    // transfers that obligation onward; anything else - binding it to a local,
-    // storing it, passing it, discarding it - needs the consumer release placement
-    // Tier 1 does not yet emit, so fail loud rather than leak silently
+    // Receipt invocations the middle end sanctioned with a placed release (the
+    // built body carries them; RestoreBuilt loads them before the body prints).
+    protected readonly HashSet<SyntaxNode> _ownedReceipts = new();
+
+    // An [Owned] call yields an owner the receiving scope must release. A receipt
+    // the middle end placed a release for is sanctioned; pure pass-through (the
+    // call is directly returned from another [Owned] member) transfers the
+    // obligation onward; anything else - stored, passed, discarded - needs a
+    // placement Tier 1 does not yet emit, so fail loud rather than leak silently
     // (docs/memory.md). Guards both call-render routes: the direct one and the
     // hoisted-operand one, which lowers through its own TAC path.
     private void CheckOwnedReceipt(InvocationExpressionSyntax invocation)
     {
-        if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
+        if (!_ownedReceipts.Contains(invocation)
+            && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
             && MemberMarkers.IsOwnedReturn(callee)
             && !IsOwnedReturnContext(invocation))
             throw new TranspileException(
