@@ -497,7 +497,7 @@ class CppCodeGenerator
                 when ioc.Parent is not EqualsValueClauseSyntax
                         { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
                     && TargetIsPointer(ioc)
-                => IsOwnedReturnContext(ioc)
+                => IsOwnedReturnContext(ioc) || IsOwnedFieldCtorAssign(ioc)
                     ? EmitOwnedPoolNew(_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!), ioc.ArgumentList, ioc)
                     : throw new TranspileException(
                         $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
@@ -1128,10 +1128,11 @@ class CppCodeGenerator
             && TargetIsPointer(creation))
         {
             // The producer half of Tier-1 return-transfer (docs/memory.md): a `new`
-            // returned from an [Owned] method is pool-allocated and placement-
-            // constructed, handing the caller an owner. Any other pointer target
-            // still needs the release placement Tier 1 does not yet emit - fail loud.
-            if (IsOwnedReturnContext(creation))
+            // returned from an [Owned] method - or assigned to an [Owned] field in
+            // its constructor - is pool-allocated and placement-constructed, handing
+            // an owner onward. Any other pointer target still needs a release
+            // placement Tier 1 does not yet emit - fail loud.
+            if (IsOwnedReturnContext(creation) || IsOwnedFieldCtorAssign(creation))
                 return EmitOwnedPoolNew(MapType(creation.Type), creation.ArgumentList, creation);
             throw new TranspileException(
                 $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
@@ -1176,11 +1177,24 @@ class CppCodeGenerator
         if (!_ownedReceipts.Contains(invocation)
             && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
             && MemberMarkers.IsOwnedReturn(callee)
-            && !IsOwnedReturnContext(invocation))
+            && !IsOwnedReturnContext(invocation)
+            && !IsOwnedFieldCtorAssign(invocation))
             throw new TranspileException(
                 $"result of owned call `{invocation.Expression}` at {invocation.GetLocation().GetLineSpan()} is "
                 + "received into a scope that must release it - Tier-1 consumer release placement not yet supported (docs/memory.md)");
     }
+
+    // The [Owned]-field definite-assignment write in a constructor of the
+    // field's own type - the one place an owned value lands in a field
+    // (docs/memory.md slice 3); OwnedContract has already enforced its
+    // exactly-once shape, so recognizing the shape here is sound.
+    private bool IsOwnedFieldCtorAssign(ExpressionSyntax rhs)
+        => rhs.Parent is AssignmentExpressionSyntax { Parent: ExpressionStatementSyntax { Parent: BlockSyntax
+                { Parent: ConstructorDeclarationSyntax ctor } } } a
+        && a.Right == rhs && a.IsKind(SyntaxKind.SimpleAssignmentExpression)
+        && _model.GetSymbolInfo(a.Left).Symbol is IFieldSymbol fld && MemberMarkers.IsOwnedField(fld)
+        && _model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
+        && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);
 
     // Whether an expression is the return value of an enclosing [Owned] member -
     // the one context where an owned pointer flows out without a local release

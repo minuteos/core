@@ -6,11 +6,12 @@ state CFG, and that doc closes with *"Ownership/escape/read-before-write
 (memory.md Tier 0) land on that."* This file specifies the three ownership
 tiers, the attribute vocabulary that pins them, and the diagnostics they owe.
 **Tier 0 is implemented** (`TacEscape.cs`, sync + worker bodies — see that tier
-below for what ships and what is still owed), as are **Tier-1 slices 1 and 2**
-(return-transfer with the placed release, sync and async — see the slice list
-for scope and debts); Tier-1 slices 3 onward and Tier 2 remain design, as does
-the wider attribute vocabulary. Companion to `abi-review.md` (whose
-transpiler-managed frame pools, item 2 DONE, this composes with).
+below for what ships and what is still owed), as are **Tier-1 slices 1–3**
+(return-transfer with the placed release, sync and async, and field ownership
+with the recursive teardown — see the slice list for scope and debts); Tier-1
+slices 4–5 and Tier 2 remain design, as does the wider attribute vocabulary.
+Companion to `abi-review.md` (whose transpiler-managed frame pools, item 2
+DONE, this composes with).
 
 ## The question
 
@@ -338,8 +339,41 @@ is spec-first — the correctness is in the placement, not the allocation.
    accesses against them. Workers and bare-Task forwarders stay rejected
    (debts): a worker completes by packed result with no frame teardown to
    ride, and a forwarder's returned task outlives the body.
-3. **Field ownership.** `[Owned]` field: the object lives in `this.f`, released
-   in the container's teardown.
+3. **Field ownership (shipped).** `[Owned]` instance field `T? f` on a class:
+   the pointed-to object belongs to the containing instance, and the
+   container's teardown frees it — the release a consumer places for the
+   container expands to the flattened owns-tree, deepest chain first
+   (`Free(c->f->g); Free(c->f); Free(c);`, base-chain fields included), on
+   every exit slice 1b/2 already covers. The teardown made this contract
+   load-bearing (`OwnedContract.ValidateOwnedFields`, program-wide pre-build;
+   everything outside it fails loud):
+   - **Definite assignment.** The dialect zero-inits nothing and `Free` takes
+     neither garbage nor null, so every constructor assigns each own `[Owned]`
+     field exactly once, as a top-level statement (`f = ...`/`this.f = ...` —
+     lexical dominance, no conditional assignment, no `: this(...)`
+     delegation, no use of the field before the assignment completes, RHS
+     included), from a fresh `new` of the exact field type (pool-allocated and
+     placement-constructed like a producer return) or an `[Owned]` producer
+     call of the exact type. A type with owned fields and no constructor is
+     rejected. Teardown then frees unconditionally — no guard, no null.
+   - **Borrow-only everywhere else.** A write outside the constructor would
+     leak the current value; a read classifies through the Tier-0 use rules
+     (`TacEscape.PointerUseEscapes`) — member access and caged arguments
+     borrow, an alias/return/capture/ref would outlive the teardown and fails
+     loud (a borrow-local of an owned field is a recorded debt).
+   - **No by-value travel.** A value copy of a type carrying owned fields
+     (directly or via its base chain) duplicates the ownership and
+     double-frees: by-value locals, parameters, returns, property types, and
+     fields of such a type are rejected, as is `[Owned]` on a non-class type.
+   - **Tier-1 births only.** `new C()` of such a type is legal only as an
+     `[Owned]` producer return or a constructor owned-field assignment — a
+     Tier-0 materialization has no teardown to free the ctor-allocated
+     fields.
+   - **Acyclic owns-graph.** The emitted teardown flattens the ownership tree,
+     so a cycle (checked over type symbols, whole-program) fails loud until
+     Tier 2's `[Borrowed]` edge exists to break it.
+   Debts: static `[Owned]` fields (the static container bottom-out), owned
+   arrays/collections, partial classes assumed single-declaration.
 4. **Parameter transfer.** `[Owned]` parameter: the callee assumes the release.
 5. **Summary inference.** Drop the pins where bottom-up `owns`/`borrows`
    inference is unambiguous, keeping them as assertions at package boundaries.

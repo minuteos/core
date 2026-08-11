@@ -71,11 +71,14 @@ readonly record struct AddrOfPart(string Name);
 /// &lt;init&gt;;` as a plain local, or `f.name = &lt;init&gt;;` (a store into the frame
 /// slot) when frame-resident (docs/memory.md).</summary>
 readonly record struct OwnedBackingLine(string Name, TypeSyntax Type, List<object> Init);
-/// <summary>A Tier-1 owner's placed release: `MemPoolGet&lt;T&gt;()->Free(&lt;owner&gt;);`
+/// <summary>A Tier-1 owner's placed release: `MemPoolGet&lt;T&gt;()->Free(&lt;owner&gt;&lt;Path&gt;);`
 /// at an exit of the owning body (docs/memory.md). The owner renders by symbol -
 /// its frame slot when the framing decision placed it in the frame, its raw name
-/// otherwise - so the same release lands in sync and async bodies.</summary>
-readonly record struct OwnedFreeLine(TypeSyntax Type, ISymbol Sym, string Raw);
+/// otherwise - so the same release lands in sync and async bodies. Path is the
+/// [Owned]-field chain off the owner ("" for the owner itself, "->f" for a
+/// field, deepest first in the emitted order); Type names the freed pool and is
+/// the un-annotated element type of what the path reaches.</summary>
+readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw, string Path);
 /// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
 /// decomposition's safety parens.</summary>
 readonly record struct WrapVal(List<object> Inner);

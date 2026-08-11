@@ -1,4 +1,7 @@
+using System;
+using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace MinuteOS.Transpiler;
@@ -71,4 +74,234 @@ static class OwnedContract
                 return false;
         return true;
     }
+
+    /// <summary>The [Owned]-field contract (docs/memory.md Tier 1 slice 3). The
+    /// dialect zero-inits nothing and `Free` cannot take garbage or null, so an
+    /// owned field must be definitely assigned from birth: every constructor of
+    /// the containing type assigns it exactly once, top-level, from an owned
+    /// source of the exact field type - then the container's teardown frees it
+    /// unconditionally. Everywhere else the field is a borrow: writes fail loud
+    /// (reassignment would leak the old value), reads classify through the
+    /// escape rules (an aliased/returned/captured owned field would dangle after
+    /// the teardown). A type carrying owned fields must never travel by value -
+    /// a copy would duplicate the ownership and double-free - and its `new` is
+    /// only meaningful under Tier-1 ownership (a Tier-0 materialization has no
+    /// teardown to free the fields). The owns-graph must be acyclic - the
+    /// emitted teardown recurses through it.</summary>
+    public static void ValidateOwnedFields(SemanticModel model, SyntaxNode root,
+        Func<IMethodSymbol, int, bool> escapes)
+    {
+        foreach (var cls in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+        {
+            if (model.GetDeclaredSymbol(cls) is not INamedTypeSymbol type) continue;
+            var own = type.GetMembers().OfType<IFieldSymbol>().Where(MemberMarkers.IsOwnedField).ToList();
+            if (own.Count == 0) continue;
+            // Only a class (a pointer-dwelling type) can carry ownership - a
+            // struct copies freely, which duplicates the owner.
+            if (cls is not ClassDeclarationSyntax)
+                throw new TranspileException(
+                    $"[Owned] field on non-class type `{type.Name}` at {cls.Identifier.GetLocation().GetLineSpan()} "
+                    + "- ownership lives behind pointers; a value type copies its owner (docs/memory.md)");
+            foreach (var f in own)
+            {
+                var at = $"at {f.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax().GetLocation().GetLineSpan()}";
+                if (f.IsStatic)
+                    throw new TranspileException(
+                        $"[Owned] static field `{f.Name}` {at} - static ownership is not yet supported (docs/memory.md)");
+                if (f.Type is not { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated })
+                    throw new TranspileException(
+                        $"[Owned] field `{f.Name}` {at} must be a pointer (T?) - "
+                        + $"`{f.Type.ToDisplayString()}` carries no ownership (docs/memory.md)");
+                CheckOwnsCycle(f, new System.Collections.Generic.HashSet<ITypeSymbol>(SymbolEqualityComparer.Default) { type });
+            }
+            ValidateCtors(cls, type, own, model);
+        }
+        // Every use of an owned field program-wide, and every birth/by-value use
+        // of a type carrying owned fields, must fit the contract - checked in
+        // the same walk over this tree.
+        ValidateOwnedFieldUses(model, root, escapes);
+    }
+
+    // The emitted teardown flattens the owns-graph at each release site, so a
+    // cycle would never terminate; Tier 2's [Borrowed] edge is the designed
+    // break (docs/memory.md) - until then, fail loud.
+    static void CheckOwnsCycle(IFieldSymbol f, System.Collections.Generic.HashSet<ITypeSymbol> stack)
+    {
+        var elem = f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+        if (!stack.Add(elem))
+            throw new TranspileException(
+                $"[Owned] field `{f.ContainingType.Name}.{f.Name}` closes an ownership cycle through "
+                + $"`{elem.ToDisplayString()}` - a cycle has no teardown order; break it with a borrowed "
+                + "edge (docs/memory.md Tier 2)");
+        foreach (var inner in MemberMarkers.OwnedFields(elem))
+            CheckOwnsCycle(inner, stack);
+        stack.Remove(elem);
+    }
+
+    static void ValidateCtors(TypeDeclarationSyntax cls, INamedTypeSymbol type,
+        System.Collections.Generic.List<IFieldSymbol> own, SemanticModel model)
+    {
+        var ctors = cls.Members.OfType<ConstructorDeclarationSyntax>().ToList();
+        if (ctors.Count == 0)
+            throw new TranspileException(
+                $"type `{type.Name}` at {cls.Identifier.GetLocation().GetLineSpan()} has [Owned] fields but no "
+                + "constructor - each constructor must assign every owned field exactly once (docs/memory.md)");
+        foreach (var ctor in ctors)
+        {
+            if (ctor.Initializer is { } init && init.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword))
+                throw new TranspileException(
+                    $"constructor delegation `: this(...)` at {init.GetLocation().GetLineSpan()} on a type with "
+                    + "[Owned] fields is not yet supported (docs/memory.md)");
+            if (ctor.Body == null)
+                throw new TranspileException(
+                    $"constructor of `{type.Name}` at {ctor.Identifier.GetLocation().GetLineSpan()} must have a "
+                    + "block body assigning every [Owned] field (docs/memory.md)");
+            foreach (var f in own)
+            {
+                var assigns = ctor.Body.Statements
+                    .OfType<ExpressionStatementSyntax>()
+                    .Select(s => s.Expression)
+                    .OfType<AssignmentExpressionSyntax>()
+                    .Where(a => a.IsKind(SyntaxKind.SimpleAssignmentExpression)
+                        // this instance's field, not another instance's (`other.f =`
+                        // would leave `this.f` garbage and leak other's)
+                        && a.Left is IdentifierNameSyntax
+                            or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }
+                        && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(a.Left).Symbol, f))
+                    .ToList();
+                if (assigns.Count != 1)
+                    throw new TranspileException(
+                        $"constructor of `{type.Name}` at {ctor.Identifier.GetLocation().GetLineSpan()} must assign "
+                        + $"[Owned] field `{f.Name}` exactly once as a top-level statement (found {assigns.Count}) - "
+                        + "definite assignment is what lets the teardown free it unconditionally (docs/memory.md)");
+                var assign = assigns[0];
+                ValidateOwnedFieldSource(assign.Right, f, model);
+                // No use of the field may precede the completion of its
+                // assignment (the RHS included - `f = new T(f.V)` reads garbage);
+                // the dialect does not zero-init.
+                foreach (var id in ctor.Body.DescendantNodes().OfType<SimpleNameSyntax>())
+                    if (id.SpanStart <= assign.Span.End && id != assign.Left
+                        && !(assign.Left is MemberAccessExpressionSyntax lma && lma.Name == id)
+                        && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, f))
+                        throw new TranspileException(
+                            $"[Owned] field `{f.Name}` is used at {id.GetLocation().GetLineSpan()} before its "
+                            + "constructor assignment completes - the field is garbage until assigned (docs/memory.md)");
+            }
+        }
+    }
+
+    // The one legal owned-field source: a fresh `new` of the exact field type,
+    // or an [Owned] producer of the exact type - the teardown frees through the
+    // pool this type names.
+    static void ValidateOwnedFieldSource(ExpressionSyntax rhs, IFieldSymbol f, SemanticModel model)
+    {
+        switch (rhs)
+        {
+            case BaseObjectCreationExpressionSyntax oc
+                when SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(oc).Type, f.Type):
+                return;
+            case InvocationExpressionSyntax inv
+                when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && MemberMarkers.IsOwnedReturn(callee)
+                    && SymbolEqualityComparer.Default.Equals(callee.ReturnType, f.Type):
+                return;
+        }
+        throw new TranspileException(
+            $"[Owned] field `{f.Name}` is assigned `{rhs}` at {rhs.GetLocation().GetLineSpan()} - the source "
+            + $"must be a fresh `new {f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString()}` "
+            + "or an [Owned] call of the exact field type (docs/memory.md)");
+    }
+
+    static void ValidateOwnedFieldUses(SemanticModel model, SyntaxNode root,
+        Func<IMethodSymbol, int, bool> escapes)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            switch (node)
+            {
+                // A read of an owned field yields the owned pointer; any context
+                // that would let it outlive the container's teardown escapes.
+                case SimpleNameSyntax id when model.GetSymbolInfo(id).Symbol is IFieldSymbol fld
+                    && MemberMarkers.IsOwnedField(fld):
+                {
+                    // the value expression the context classifies: `x.f` as a
+                    // whole, or the bare `f` (implicit this)
+                    var expr = id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id
+                        ? (ExpressionSyntax)ma : id;
+                    if (IsSanctionedCtorAssignTarget(expr, fld, model))
+                        break;
+                    if (expr.Parent is AssignmentExpressionSyntax a && a.Left == expr)
+                        throw new TranspileException(
+                            $"[Owned] field `{fld.Name}` is written at {expr.GetLocation().GetLineSpan()} outside "
+                            + "its constructor - reassignment would leak the current value (docs/memory.md)");
+                    if (expr.Parent is ArgumentSyntax { RefKindKeyword.RawKind: not (int)SyntaxKind.None })
+                        throw new TranspileException(
+                            $"[Owned] field `{fld.Name}` passed by ref/out at {expr.GetLocation().GetLineSpan()} - "
+                            + "the callee could rebind the owner (docs/memory.md)");
+                    if (TacEscape.PointerUseEscapes(expr, model, escapes))
+                        throw new TranspileException(
+                            $"[Owned] field `{fld.Name}` escapes via its use at {expr.GetLocation().GetLineSpan()} - "
+                            + "an owned field is a borrow everywhere outside its constructor; the pointer dies with "
+                            + "the container's teardown (docs/memory.md)");
+                    break;
+                }
+                // A type carrying owned fields must not travel by value, and its
+                // `new` is only legal under Tier-1 ownership.
+                case BaseObjectCreationExpressionSyntax oc
+                    when model.GetTypeInfo(oc).Type is { } created && MemberMarkers.OwnedFields(created).Any()
+                        && !IsOwnedBirth(oc, model):
+                    throw new TranspileException(
+                        $"`new {created.Name}` at {oc.GetLocation().GetLineSpan()} - a type with [Owned] fields "
+                        + "needs a teardown, so it can only be born as the return of an [Owned] producer or as an "
+                        + "[Owned] field assignment in a constructor (docs/memory.md)");
+                case ParameterSyntax { Type: { } pt } p when ByValueOwnedCarrier(pt, model):
+                    throw new TranspileException(ByValueMessage(pt, p.GetLocation()));
+                case VariableDeclarationSyntax { Type: { } vt } when ByValueOwnedCarrier(vt, model):
+                    throw new TranspileException(ByValueMessage(vt, vt.GetLocation()));
+                case MethodDeclarationSyntax { ReturnType: { } rt } when ByValueOwnedCarrier(rt, model):
+                    throw new TranspileException(ByValueMessage(rt, rt.GetLocation()));
+                case BasePropertyDeclarationSyntax { Type: { } bt } when ByValueOwnedCarrier(bt, model):
+                    throw new TranspileException(ByValueMessage(bt, bt.GetLocation()));
+            }
+        }
+    }
+
+    static string ByValueMessage(TypeSyntax t, Location loc)
+        => $"`{t}` used by value at {loc.GetLineSpan()} - a type with [Owned] fields must live behind a "
+        + "pointer (T?): a value copy would duplicate the ownership and double-free (docs/memory.md)";
+
+    static bool ByValueOwnedCarrier(TypeSyntax t, SemanticModel model)
+        => t is not NullableTypeSyntax && !t.IsVar
+        && model.GetTypeInfo(t).Type is { TypeKind: TypeKind.Class } sym
+        && MemberMarkers.OwnedFields(sym).Any();
+
+    // The two legal births of an owned-carrying value: the return of an [Owned]
+    // member, or the RHS of an owned-field constructor assignment.
+    static bool IsOwnedBirth(BaseObjectCreationExpressionSyntax oc, SemanticModel model)
+    {
+        if (oc.Parent is (ReturnStatementSyntax or ArrowExpressionClauseSyntax))
+        {
+            foreach (var a in oc.Ancestors())
+                switch (a)
+                {
+                    case AnonymousFunctionExpressionSyntax: return false;
+                    case MethodDeclarationSyntax or LocalFunctionStatementSyntax or AccessorDeclarationSyntax:
+                        return model.GetDeclaredSymbol(a) is IMethodSymbol m && MemberMarkers.IsOwnedReturn(m);
+                }
+            return false;
+        }
+        return oc.Parent is AssignmentExpressionSyntax { Parent: ExpressionStatementSyntax } assign
+            && assign.Right == oc
+            && model.GetSymbolInfo(assign.Left).Symbol is IFieldSymbol fld
+            && MemberMarkers.IsOwnedField(fld);
+    }
+
+    // The ctor's sanctioned definite-assignment write (`f = ...` / `this.f = ...`
+    // as a top-level ctor statement) - the one write the use walk skips; its
+    // exactly-once shape is enforced by ValidateCtors.
+    static bool IsSanctionedCtorAssignTarget(ExpressionSyntax expr, IFieldSymbol fld, SemanticModel model)
+        => expr.Parent is AssignmentExpressionSyntax { Parent: ExpressionStatementSyntax { Parent: BlockSyntax
+                { Parent: ConstructorDeclarationSyntax ctor } } } a
+        && a.Left == expr && a.IsKind(SyntaxKind.SimpleAssignmentExpression)
+        && model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
+        && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);
 }

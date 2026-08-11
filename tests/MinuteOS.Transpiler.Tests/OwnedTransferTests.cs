@@ -343,6 +343,223 @@ public class OwnedTransferTests
         Assert.Contains("not yet supported", ex.Message);
     }
 
+    // ---- slice 3: field ownership - the container's teardown frees its fields ----
+
+    private const string MsgScaffold = """
+        using MinuteOS.Attributes;
+        public class Node { public int V = 0; }
+        public class Msg {
+            [Owned] public Node? payload;
+            public int T = 0;
+            public Msg() { payload = new Node(); payload.V = 1; } }
+        """;
+
+    [Fact]
+    public void OwnedField_CtorNewAssignment_PoolAllocates()
+    {
+        var cpp = Cpp(MsgScaffold + """
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); } }
+            """);
+        Assert.Contains("payload = new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+    }
+
+    [Fact]
+    public void OwnedField_CtorProducerAssignment_Transfers()
+    {
+        var cpp = Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public static class H { [Owned] public static Node? Make() { return new Node(); } }
+            public class Msg {
+                [Owned] public Node? payload;
+                public Msg() { payload = H.Make(); } }
+            public class W { [Owned] static Msg? MakeMsg() { return new Msg(); } }
+            """);
+        Assert.Contains("payload = H::Make()", cpp);
+    }
+
+    [Fact]
+    public void OwnedField_ConsumerRelease_FreesFieldThenContainer()
+    {
+        // The container's teardown frees the field's pool block before its own -
+        // after the container Free, c->payload is unreachable.
+        var cpp = Cpp(MsgScaffold + """
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); }
+                static int F() { Msg? m = MakeMsg(); return m.T; } }
+            """);
+        int ffield = cpp.IndexOf("MemPoolGet<Node>()->Free(m->payload);");
+        int fself = cpp.IndexOf("MemPoolGet<Msg>()->Free(m);");
+        Assert.True(0 <= ffield && ffield < fself, cpp);
+    }
+
+    [Fact]
+    public void OwnedField_NestedOwnership_FreesDeepestFirst()
+    {
+        var cpp = Cpp(MsgScaffold + """
+            public class Box {
+                [Owned] public Msg? inner;
+                public Box() { inner = MakeMsg(); }
+                [Owned] public static Msg? MakeMsg() { return new Msg(); } }
+            public class W {
+                [Owned] static Box? MakeBox() { return new Box(); }
+                static void F() { Box? b = MakeBox(); b.inner.T = 2; } }
+            """);
+        int deep = cpp.IndexOf("MemPoolGet<Node>()->Free(b->inner->payload);");
+        int mid = cpp.IndexOf("MemPoolGet<Msg>()->Free(b->inner);");
+        int self = cpp.IndexOf("MemPoolGet<Box>()->Free(b);");
+        Assert.True(0 <= deep && deep < mid && mid < self, cpp);
+    }
+
+    [Fact]
+    public void OwnedField_AsyncConsumer_FieldFreesRideExceptionPaths()
+    {
+        var cpp = Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
+            public class Node { public int V = 0; }
+            public class Msg {
+                [Owned] public Node? payload;
+                public int T = 0;
+                public Msg() { payload = new Node(); } }
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); }
+                static async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
+                public async Task<int> M() { Msg? m = MakeMsg(); int v = await W.Risky(2); return m.T + v; } }
+            """);
+        Assert.Contains(
+            "if (__r.u.IsException()) { MemPoolGet<Node>()->Free(f.m->payload); MemPoolGet<Msg>()->Free(f.m); "
+            + "return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
+    }
+
+    [Fact]
+    public void OwnedField_InheritedFromBase_FreedByDerivedOwner()
+    {
+        // A derived owner tears down the whole object: the base chain's owned
+        // fields free too, base-first, before the object itself.
+        var cpp = Cpp(MsgScaffold + """
+            public class Big : Msg { [Owned] public Node? extra; public Big() { extra = new Node(); } }
+            public class W {
+                [Owned] static Big? MakeBig() { return new Big(); }
+                static void F() { Big? b = MakeBig(); b.T = 1; } }
+            """);
+        int basef = cpp.IndexOf("MemPoolGet<Node>()->Free(b->payload);");
+        int ownf = cpp.IndexOf("MemPoolGet<Node>()->Free(b->extra);");
+        int self = cpp.IndexOf("MemPoolGet<Big>()->Free(b);");
+        Assert.True(0 <= basef && basef < ownf && ownf < self, cpp);
+    }
+
+    [Fact]
+    public void OwnedField_ReadAsBorrow_Ok()
+    {
+        // Passing the field to a caging callee and reading through it are borrows.
+        var cpp = Cpp(MsgScaffold + """
+            public static class H { public static void Use(Node? n) {} }
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); }
+                static int F() { Msg? m = MakeMsg(); H.Use(m.payload); return m.payload.V; } }
+            """);
+        Assert.Contains("H::Use(", cpp);
+    }
+
+    [Fact]
+    public void OwnedField_ReassignedOutsideCtor_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); }
+                static void F() { Msg? m = MakeMsg(); m.payload = new Node(); } }
+            """));
+        Assert.Contains("outside", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedField_AliasedIntoLocal_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); }
+                static int F() { Msg? m = MakeMsg(); Node? p = m.payload; return p.V; } }
+            """));
+        Assert.Contains("escapes", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedField_CtorMissingAssignment_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public class Msg {
+                [Owned] public Node? payload;
+                public Msg(int mode) { if (mode > 0) payload = new Node(); } }
+            """));
+        Assert.Contains("exactly once", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedField_NoCtor_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public class Msg { [Owned] public Node? payload; }
+            """));
+        Assert.Contains("no constructor", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedField_ReadBeforeCtorAssign_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public class Msg {
+                [Owned] public Node? payload;
+                public int T;
+                public Msg() { T = payload.V; payload = new Node(); } }
+            """));
+        Assert.Contains("before its constructor assignment", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedCarrier_ByValueLocal_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
+            public class W { static void F() { Msg m = new Msg(); } }
+            """));
+        Assert.Contains("by value", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedCarrier_Tier0Materialization_FailsLoud()
+    {
+        // A Tier-0 backing dies silently - nothing would free the ctor-allocated
+        // fields, so a non-Tier-1 birth is rejected.
+        var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
+            public class W { static int F() { Msg? m = new Msg(); return m.T; } }
+            """));
+        Assert.Contains("born", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedField_OwnershipCycle_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using MinuteOS.Attributes;
+            public class A { [Owned] public B? b; public A() { b = B.Make(); } }
+            public class B {
+                [Owned] public A? a;
+                public B() { a = A2.Make(); }
+                [Owned] public static B? Make() { return new B(); } }
+            public static class A2 { [Owned] public static A? Make() { return new A(); } }
+            """));
+        Assert.Contains("cycle", ex.Message);
+    }
+
     // ---- the producer contract the placed release relies on ----
 
     [Fact]
