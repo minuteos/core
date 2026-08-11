@@ -349,9 +349,11 @@ public partial class TranspilerDriver
         for (int i = 0; i < files.Count; i++)
         {
             var model = compilation.GetSemanticModel(trees[i]);
-            // The [Owned] producer contract holds program-wide before any body
-            // builds - a consumer's placed release relies on it (docs/memory.md).
+            // The [Owned] producer and field contracts hold program-wide before
+            // any body builds - a consumer's placed release (and the recursive
+            // teardown it emits) relies on them (docs/memory.md).
             OwnedContract.ValidateProducers(model, trees[i].GetCompilationUnitRoot());
+            OwnedContract.ValidateOwnedFields(model, trees[i].GetCompilationUnitRoot(), middleEnd.Escapes);
             middleEnd.BuildAll(trees[i].GetCompilationUnitRoot());
             backEnd.AttachBodies(i, model);
         }

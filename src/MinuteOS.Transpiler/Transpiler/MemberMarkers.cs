@@ -44,6 +44,24 @@ static class MemberMarkers
         && (m.GetAttributes().Concat(m.GetReturnTypeAttributes())).Any(a =>
                a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
 
+    /// <summary>Whether a field is [Owned] - the object it points to belongs to
+    /// the containing instance and is freed in its teardown (docs/memory.md
+    /// Tier 1 slice 3).</summary>
+    public static bool IsOwnedField(IFieldSymbol? f)
+        => f != null && f.GetAttributes().Any(a =>
+               a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
+
+    /// <summary>The [Owned] fields a value of this type carries - its own and the
+    /// base chain's (a derived owner tears the whole object down). Declaration
+    /// order, base-first.</summary>
+    public static IEnumerable<IFieldSymbol> OwnedFields(ITypeSymbol? type)
+    {
+        if (type == null) yield break;
+        foreach (var f in OwnedFields(type.BaseType)) yield return f;
+        foreach (var f in type.GetMembers().OfType<IFieldSymbol>())
+            if (IsOwnedField(f)) yield return f;
+    }
+
     /// <summary>The flat C symbol an [ExternC] callee resolves to, or null.</summary>
     public static string? ExternCName(ISymbol? symbol)
         => symbol != null && symbol.GetAttributes().Any(a =>

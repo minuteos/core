@@ -57,7 +57,9 @@ static class TacEscape
     }
 
     // A use of a pointer VALUE expression, classified by the context it sits in.
-    static bool PointerUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+    // Internal: [Owned]-field reads classify through the same context rules
+    // (OwnedContract, docs/memory.md Tier 1 slice 3).
+    internal static bool PointerUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
         => e.Parent switch
         {
             // `p.member` / `p[i]`: a field is a borrow; a method call, or a

@@ -804,7 +804,8 @@ sealed class BodyIrBuilder
         // The release names the pool by the local's declared type, so it must be
         // the producer's exact return type - pools are per-type size classes, and
         // freeing a Derived block through the Node pool corrupts both freelists.
-        if (!SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(nt.ElementType).Type, producer.ReturnType))
+        var elem = _model.GetTypeInfo(nt.ElementType).Type;
+        if (!SymbolEqualityComparer.Default.Equals(elem, producer.ReturnType))
             throw new TranspileException(
                 $"owned local `{v.Identifier.Text}` {at} is declared `{nt}` but the producer returns "
                 + $"`{producer.ReturnType.ToDisplayString()}` - the declared type names the release pool and must "
@@ -817,11 +818,32 @@ sealed class BodyIrBuilder
         _ownedReceipts.Add(inv);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(recv, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new ExprPart(inv, PartMode.Root)))), src: ld);
-        _ownedConsumers.Add((recv, nt.ElementType, Slot(recv)));
+        _ownedConsumers.Add((recv, OwnedFrees(elem!, recv, Slot(recv))));
+    }
+    // An owner's complete release: its [Owned]-field chains (deepest first -
+    // a field's own owned fields free before it does), then the owner itself.
+    // Flattened once at receipt; OwnedContract has already proven the
+    // owns-graph acyclic and every field definitely assigned.
+    private List<OwnedFreeLine> OwnedFrees(ITypeSymbol type, ISymbol sym, string raw)
+    {
+        var lines = new List<OwnedFreeLine>();
+        void AddChains(ITypeSymbol t, string path)
+        {
+            foreach (var f in MemberMarkers.OwnedFields(t))
+            {
+                var elem = f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+                AddChains(elem, $"{path}->{f.Name}");
+                lines.Add(new OwnedFreeLine(elem, sym, raw, $"{path}->{f.Name}"));
+            }
+        }
+        AddChains(type, "");
+        lines.Add(new OwnedFreeLine(type, sym, raw, ""));
+        return lines;
     }
     // The owners this body must release, in declaration order; every one is
-    // top-level, so every exit after its declaration ends its lifetime.
-    private readonly List<(ILocalSymbol Sym, TypeSyntax Type, string Raw)> _ownedConsumers = new();
+    // top-level, so every exit after its declaration ends its lifetime. Each
+    // carries its flattened free list (fields deepest-first, then itself).
+    private readonly List<(ILocalSymbol Sym, List<OwnedFreeLine> Frees)> _ownedConsumers = new();
     // Receipt invocations sanctioned by a placed release; the render's
     // CheckOwnedReceipt guard passes exactly these.
     private readonly List<SyntaxNode> _ownedReceipts = new();
@@ -840,12 +862,12 @@ sealed class BodyIrBuilder
     private IReadOnlyList<OwnedFreeLine>? OwnedReleasesFor(int state)
     {
         if (_ownedConsumers.Count == 0) return null;
-        var rel = new List<OwnedFreeLine>(_ownedConsumers.Count);
+        var rel = new List<OwnedFreeLine>();
         for (int i = _ownedConsumers.Count - 1; i >= 0; i--)
         {
             var c = _ownedConsumers[i];
             Add(c.Sym, state);
-            rel.Add(new OwnedFreeLine(c.Type, c.Sym, c.Raw));
+            rel.AddRange(c.Frees);
         }
         return rel;
     }

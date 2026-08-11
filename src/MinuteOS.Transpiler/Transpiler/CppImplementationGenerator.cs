@@ -1007,9 +1007,10 @@ class CppImplementationGenerator : CppCodeGenerator
             : P($"{MapType(o.Type)} {o.Name} = ", o.Init, ";"),
         // The owner reads through its frame slot when framed (it crossed a
         // suspension), else by its raw name - a SlotPart carries the CHECK_REFS
-        // role either way (docs/memory.md).
-        OwnedFreeLine fr => P($"MemPoolGet<{MapType(fr.Type)}>()->Free(",
-            _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),
+        // role either way; Path walks the [Owned]-field chain being freed
+        // (docs/memory.md).
+        OwnedFreeLine fr => P($"MemPoolGet<{_typeMapper.MapType(fr.Type)}>()->Free(",
+            _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, $"{fr.Path});"),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         WrapVal wv => P("(", wv.Inner, ")"),
         PreVal pv => P(pv.Op, "(", pv.Operand, ")"),
