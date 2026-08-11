@@ -873,9 +873,17 @@ class CppCodeGenerator
             return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
         }
         if (callee is IdentifierNameSyntax cid)
-            return _asyncSelf != null && _model.GetSymbolInfo(cid).Symbol is { IsStatic: false } and IMethodSymbol
-                ? $"{_asyncSelf}->{cid.Identifier.Text}"
-                : cid.Identifier.Text;
+        {
+            var sym = _model.GetSymbolInfo(cid).Symbol;
+            if (_asyncSelf != null && sym is IMethodSymbol { IsStatic: false })
+                return $"{_asyncSelf}->{cid.Identifier.Text}";
+            // A state function prints at namespace scope (a frame-struct static),
+            // so a bare same-class static needs its type - the same rule
+            // TranslateIdentifier applies to plain calls in that scope.
+            if (_inFreeFunction && sym is IMethodSymbol { IsStatic: true } m)
+                return $"{m.ContainingType.ToDisplayString().Replace(".", "::")}::{cid.Identifier.Text}";
+            return cid.Identifier.Text;
+        }
         return TranslateExpression(callee);
     }
 
