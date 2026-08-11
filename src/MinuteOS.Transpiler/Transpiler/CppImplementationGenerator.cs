@@ -1005,7 +1005,11 @@ class CppImplementationGenerator : CppCodeGenerator
         OwnedBackingLine o => _framedOwned.Contains(o.Name)
             ? P($"f.{o.Name} = ", o.Init, ";")
             : P($"{MapType(o.Type)} {o.Name} = ", o.Init, ";"),
-        OwnedFreeLine fr => P($"MemPoolGet<{MapType(fr.Type)}>()->Free({fr.Name});"),
+        // The owner reads through its frame slot when framed (it crossed a
+        // suspension), else by its raw name - a SlotPart carries the CHECK_REFS
+        // role either way (docs/memory.md).
+        OwnedFreeLine fr => P($"MemPoolGet<{MapType(fr.Type)}>()->Free(",
+            _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         WrapVal wv => P("(", wv.Inner, ")"),
         PreVal pv => P(pv.Op, "(", pv.Operand, ")"),
@@ -1027,15 +1031,32 @@ class CppImplementationGenerator : CppCodeGenerator
                 new ExprPart(a.Inv, PartMode.AwaitArgs), ") };")
             : P("{ __async_res_t __r { ", new ExprPart(a.Callee, PartMode.AwaitCallee), "(",
                 new ExprPart(a.Inv, PartMode.CallArgs), ") };"),
-        AwaitCheckPart c => P(c.Check switch
-        {
-            AwaitCheck.ExcInline => $"if (__r.u.IsException()) {Propagate("__r.p")}",
-            AwaitCheck.ExcResume => $"if (_ASYNC_RES_IS_EXCEPTION(__in)) {Propagate("__in")}",
-            AwaitCheck.SuspendSelfReg => "if (__r.u.type != AsyncResult::Complete) { f.__dr.suspended = true; return __r.p; }",
-            _ => $"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return _drSuspend({ContRef(c.Resume)}, __base, __r.p); }}",
-        }),
+        AwaitCheckPart c => ExpandAwaitCheck(c),
         _ => throw new InvalidOperationException(),
     };
+
+    // An exception check whose propagate carries owed Tier-1 releases braces
+    // them in: the propagate is a body exit, so the owners free before the
+    // frame unwinds (docs/memory.md); a release-free check keeps the flat shape.
+    private List<object> ExpandAwaitCheck(AwaitCheckPart c)
+    {
+        var (cond, res) = c.Check switch
+        {
+            AwaitCheck.ExcInline => ("__r.u.IsException()", "__r.p"),
+            AwaitCheck.ExcResume => ("_ASYNC_RES_IS_EXCEPTION(__in)", "__in"),
+            AwaitCheck.SuspendSelfReg => (null, "if (__r.u.type != AsyncResult::Complete) { f.__dr.suspended = true; return __r.p; }"),
+            _ => (null, $"if (__r.u.type != AsyncResult::Complete) {{ f.__dr.suspended = true; return _drSuspend({ContRef(c.Resume)}, __base, __r.p); }}"),
+        };
+        if (cond == null)
+            return P(res);
+        if (c.Releases is not { Count: > 0 } rel)
+            return P($"if ({cond}) {Propagate(res)}");
+        var parts = P($"if ({cond}) {{ ");
+        foreach (var r in rel) { parts.Add(r); parts.Add(" "); }
+        parts.Add(Propagate(res));
+        parts.Add(" }");
+        return parts;
+    }
 
     // The raw-Timeout encoding of a suspend wait's argument (every realization
     // applies the same encoding).

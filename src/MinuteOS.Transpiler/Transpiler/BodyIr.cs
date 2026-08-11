@@ -71,9 +71,11 @@ readonly record struct AddrOfPart(string Name);
 /// &lt;init&gt;;` as a plain local, or `f.name = &lt;init&gt;;` (a store into the frame
 /// slot) when frame-resident (docs/memory.md).</summary>
 readonly record struct OwnedBackingLine(string Name, TypeSyntax Type, List<object> Init);
-/// <summary>A Tier-1 owner's placed release: `MemPoolGet&lt;T&gt;()->Free(name);` at
-/// an exit of the owning scope (docs/memory.md).</summary>
-readonly record struct OwnedFreeLine(TypeSyntax Type, string Name);
+/// <summary>A Tier-1 owner's placed release: `MemPoolGet&lt;T&gt;()->Free(&lt;owner&gt;);`
+/// at an exit of the owning body (docs/memory.md). The owner renders by symbol -
+/// its frame slot when the framing decision placed it in the frame, its raw name
+/// otherwise - so the same release lands in sync and async bodies.</summary>
+readonly record struct OwnedFreeLine(TypeSyntax Type, ISymbol Sym, string Raw);
 /// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
 /// decomposition's safety parens.</summary>
 readonly record struct WrapVal(List<object> Inner);
@@ -121,7 +123,9 @@ enum AwaitCheck
     SuspendSelfReg,   // child self-registered its leaf: pass its wait through
     SuspendRegister,  // register our resume as the leaf, then pass the wait
 }
-readonly record struct AwaitCheckPart(AwaitCheck Check, int Resume);
+/// <summary>Releases carries the Tier-1 owner frees an exception check performs
+/// before propagating - the propagate is a body exit (docs/memory.md).</summary>
+readonly record struct AwaitCheckPart(AwaitCheck Check, int Resume, IReadOnlyList<OwnedFreeLine>? Releases = null);
 enum PartMode
 {
     Operand,      // SplitOperand: TAC-lowered, parenthesized if non-primary

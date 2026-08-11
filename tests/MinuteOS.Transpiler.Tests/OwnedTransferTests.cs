@@ -160,6 +160,20 @@ public class OwnedTransferTests
     }
 
     [Fact]
+    public void Consumer_ReturnInSwitchSection_HoistIsBraced()
+    {
+        // The hoisted `__ret` is a declaration; a later `case` label jumping
+        // over its initialization is ill-formed C++, so the hoist+free+return
+        // sequence gets its own braces.
+        var cpp = Cpp(MakeNode + """
+            public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                static int F(int c) { Node? n = Make(); switch (c) { case 1: return n.V; case 2: return 7; } return 0; } }
+            """);
+        Assert.Matches(@"case 1:\s*\{\s*int __ret = n->V;\s*MemPoolGet<Node>\(\)->Free\(n\);\s*return __ret;\s*\}", cpp);
+    }
+
+    [Fact]
     public void Consumer_MultipleOwners_AllFreedAtExit()
     {
         var cpp = Cpp(MakeNode + """
@@ -195,10 +209,12 @@ public class OwnedTransferTests
     }
 
     [Fact]
-    public void Consumer_InAsyncBody_FailsLoud()
+    public void Consumer_InAsyncBody_OwnerLastReadBeforeAwait_StillFramedAndFreed()
     {
-        // The unwind release (DrThrow paths) is a later slice.
-        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+        // The release at the exit is itself a use, so an owner whose last source
+        // read precedes the await must still be frame-resident - the free reads
+        // it after the suspension.
+        var cpp = Cpp("""
             using MinuteOS.Attributes;
             using System.Threading.Tasks;
             public class Node { public int V = 0; }
@@ -206,8 +222,8 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 async Task<int> X() { return 1; }
                 public async Task<int> M() { Node? n = Make(); int r = n.V; await X(); return r; } }
-            """));
-        Assert.Contains("later Tier-1 slice", ex.Message);
+            """);
+        Assert.Contains("MemPoolGet<Node>()->Free(f.n);", cpp);
     }
 
     [Fact]
@@ -222,6 +238,109 @@ public class OwnedTransferTests
                 static int F() { Node? n = Make(); return n.V; } }
             """));
         Assert.Contains("match exactly", ex.Message);
+    }
+
+    // ---- slice 2: the async consumer - the release rides every frame exit ----
+
+    private const string AsyncScaffold = """
+        using System.Threading.Tasks;
+        using MinuteOS;
+        using MinuteOS.Attributes;
+        [Exception] public class Fault : System.Exception { public Fault(int code) { } }
+        public class Node { public int V = 0; }
+        """;
+
+    [Fact]
+    public void AsyncConsumer_ReturnAfterAwait_FreesFramedOwnerOnEveryExit()
+    {
+        // The owner crosses a suspension (framed, `f.n`); the release lands on the
+        // return (value hoisted first - Free clobbers the block's first word) AND
+        // on both exception-propagate paths of the throwing await.
+        var cpp = Cpp(AsyncScaffold + """
+            public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
+                public async Task<int> M() { Node? n = Make(); n.V = 1; int v = await Risky(2); return n.V + v; } }
+            """);
+        Assert.Contains("MemPoolGet<Node>()->Free(f.n);", cpp);
+        Assert.Contains(
+            "if (__r.u.IsException()) { MemPoolGet<Node>()->Free(f.n); "
+            + "return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
+        Assert.Contains(
+            "if (_ASYNC_RES_IS_EXCEPTION(__in)) { MemPoolGet<Node>()->Free(f.n); "
+            + "return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __in); }", cpp);
+        int hoist = cpp.IndexOf("intptr_t __ret = ");
+        int free = cpp.IndexOf("MemPoolGet<Node>()->Free(f.n);", hoist);
+        int complete = cpp.IndexOf("return _drComplete(MemPoolGet<__frame_W_M>(), __base, __ret);");
+        Assert.True(0 <= hoist && hoist < free && free < complete, cpp);
+    }
+
+    [Fact]
+    public void AsyncConsumer_ThrowAfterReceipt_FreesBeforeDrThrow()
+    {
+        var cpp = Cpp(AsyncScaffold + """
+            public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                public async Task<int> M() { Node? n = Make(); n.V = 1; await Async.DelayTicks(1);
+                    if (n.V > 0) throw new Fault(n.V); return 0; } }
+            """);
+        int free = cpp.IndexOf("MemPoolGet<Node>()->Free(f.n);");
+        int thr = cpp.IndexOf("return _drThrow(MemPoolGet<__frame_W_M>()");
+        Assert.True(0 <= free && free < thr, cpp);
+    }
+
+    [Fact]
+    public void AsyncConsumer_AwaitBeforeReceipt_ThatPathDoesNotFree()
+    {
+        // The first await precedes the receipt - its propagate exits own nothing;
+        // only the second await's paths free.
+        var cpp = Cpp(AsyncScaffold + """
+            public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
+                public async Task<int> M() { int v = await Risky(1); Node? n = Make(); n.V = v;
+                    await Risky(2); return n.V; } }
+            """);
+        Assert.Contains("if (__r.u.IsException()) return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p);", cpp);
+        Assert.Contains("if (__r.u.IsException()) { MemPoolGet<Node>()->Free(f.n); return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
+    }
+
+    [Fact]
+    public void AsyncConsumer_VoidFallOff_FreesBeforeComplete()
+    {
+        var cpp = Cpp(AsyncScaffold + """
+            public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                public async Task M() { Node? n = Make(); n.V = 1; await Async.DelayTicks(1); n.V = 2; } }
+            """);
+        int free = cpp.IndexOf("MemPoolGet<Node>()->Free(f.n);");
+        int complete = cpp.IndexOf("return _drComplete(MemPoolGet<__frame_W_M>(), __base, 0);");
+        Assert.True(0 <= free && free < complete, cpp);
+    }
+
+    [Fact]
+    public void AsyncConsumer_ReturnAwait_FreesOnBothCompletionPaths()
+    {
+        // `return await X()` completes inline or on resume; the owner frees on both.
+        var cpp = Cpp(AsyncScaffold + """
+            public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
+                public async Task<int> M() { Node? n = Make(); n.V = 1; return await Risky(n.V); } }
+            """);
+        Assert.True(cpp.Split("MemPoolGet<Node>()->Free(f.n);").Length - 1 >= 2, cpp);
+    }
+
+    [Fact]
+    public void WorkerConsumer_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp(AsyncScaffold + """
+            public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                [Worker] public async Task<int> M() { Node? n = Make(); int v = n.V;
+                    await Async.DelayTicks(1); return v; } }
+            """));
+        Assert.Contains("not yet supported", ex.Message);
     }
 
     // ---- the producer contract the placed release relies on ----
