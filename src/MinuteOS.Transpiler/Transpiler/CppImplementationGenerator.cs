@@ -114,6 +114,8 @@ class CppImplementationGenerator : CppCodeGenerator
         _exprTempDecls.AddRange(b.TempDecls);
         _ownedBackings = b.OwnedBackings;
         _framedOwned.Clear();   // ComputeFrameSlots re-populates for a framed body
+        _ownedReceipts.Clear();
+        foreach (var n in b.OwnedReceipts) _ownedReceipts.Add(n);
         ResetPrintState(b);
         return b;
     }
@@ -1003,6 +1005,7 @@ class CppImplementationGenerator : CppCodeGenerator
         OwnedBackingLine o => _framedOwned.Contains(o.Name)
             ? P($"f.{o.Name} = ", o.Init, ";")
             : P($"{MapType(o.Type)} {o.Name} = ", o.Init, ";"),
+        OwnedFreeLine fr => P($"MemPoolGet<{MapType(fr.Type)}>()->Free({fr.Name});"),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         WrapVal wv => P("(", wv.Inner, ")"),
         PreVal pv => P(pv.Op, "(", pv.Operand, ")"),

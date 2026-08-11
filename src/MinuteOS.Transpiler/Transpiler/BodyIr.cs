@@ -71,6 +71,9 @@ readonly record struct AddrOfPart(string Name);
 /// &lt;init&gt;;` as a plain local, or `f.name = &lt;init&gt;;` (a store into the frame
 /// slot) when frame-resident (docs/memory.md).</summary>
 readonly record struct OwnedBackingLine(string Name, TypeSyntax Type, List<object> Init);
+/// <summary>A Tier-1 owner's placed release: `MemPoolGet&lt;T&gt;()->Free(name);` at
+/// an exit of the owning scope (docs/memory.md).</summary>
+readonly record struct OwnedFreeLine(TypeSyntax Type, string Name);
 /// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
 /// decomposition's safety parens.</summary>
 readonly record struct WrapVal(List<object> Inner);
@@ -160,7 +163,8 @@ enum AsyncShape
 /// printer re-applies).</summary>
 sealed record BuiltBody(BodyIr Ir, AsyncShape? Shape, HashSet<ISymbol> FrameLocals,
     Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls, bool JumpScope,
-    IReadOnlyList<(ISymbol Pointer, string Name, TypeSyntax Type)> OwnedBackings);
+    IReadOnlyList<(ISymbol Pointer, string Name, TypeSyntax Type)> OwnedBackings,
+    IReadOnlyList<SyntaxNode> OwnedReceipts);
 
 /// <summary>One body's IR: the recorded states with their structural
 /// annotations (groups, fold shapes, labels), the derived CFG, and the

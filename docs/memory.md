@@ -6,9 +6,10 @@ state CFG, and that doc closes with *"Ownership/escape/read-before-write
 (memory.md Tier 0) land on that."* This file specifies the three ownership
 tiers, the attribute vocabulary that pins them, and the diagnostics they owe.
 **Tier 0 is implemented** (`TacEscape.cs`, sync + worker bodies — see that tier
-below for what ships and what is still owed) and **Tier-1 slice 1a** (the
-`[Owned]` producer pool-alloc + guarded receipt — see the slice list); Tier-1
-slices 1b onward and Tier 2 remain design, as does the wider attribute
+below for what ships and what is still owed) and **Tier-1 slice 1** (sync
+return-transfer, both halves: the `[Owned]` producer pool-alloc and the
+consumer's placed release — see the slice list for scope and debts); Tier-1
+slices 2 onward and Tier 2 remain design, as does the wider attribute
 vocabulary. Companion to `abi-review.md` (whose transpiler-managed frame pools,
 item 2 DONE, this composes with).
 
@@ -292,9 +293,32 @@ is spec-first — the correctness is in the placement, not the allocation.
      fails loud (`CheckOwnedReceipt`, guarding both the direct and the
      hoisted-operand render routes): sound, never a silent leak, until 1b emits
      the release. `[Owned]` is the pin (`MemberMarkers.IsOwnedReturn`).
-   - **1b — consumer release placement.** `T? n = Make()` keeping `n` a single
-     non-escaping owner frees it via `MemPoolGet<T>()->Free(n)` on every sync
-     exit — the placement, done in isolation with the totality invariant above.
+   - **1b — consumer release placement (shipped).** `T? n = Make()` makes `n`
+     the single owner; `MemPoolGet<T>()->Free(n)` lands on every exit of the
+     body — each `return` after the receipt and the fall-off (a sync throw is
+     already rejected wholesale, so these ARE the exit set). `Free` overwrites
+     the block's first word (the freelist link), so a return value that reads
+     the owner is hoisted into a typed temp (`__ret`) before the frees.
+     Placement soundness is bought by scope, every violation failing loud:
+     the owner must be **top-level in a plain sync body** (lexical order =
+     dominance), non-escaping (`TacEscape`, reassignment included), not in a
+     goto-carrying body, and a deferred statement hiding a method-exit
+     `return` from the placed frees is rejected. Two riders shipped with it,
+     because a real `Free` makes them reachable:
+     - **The producer contract** (`OwnedContract`, validated program-wide
+       before any body builds): every return of an `[Owned]` member is a
+       fresh `new` of the **exact** return type or a pass-through `[Owned]`
+       call of the same type — pools are per-type size classes, so a covariant
+       `new Derived()` behind a `Node?` return (or a forwarded producer of a
+       different type, or `null`, or a borrowed pointer) would have the
+       consumer free through the wrong pool. The contract also makes `[Owned]`
+       returns non-null, so the placed `Free` needs no guard.
+     - **The receipt type pin**: the consumer local's declared type must equal
+       the producer's return type — the release names the pool by it.
+     Debts (each fails loud today): nested-scope owners, async/worker/packed
+     bodies (slice 2), goto scopes, a consumer re-transferring its owner
+     (`return n` from an `[Owned]` member), and a discarded owned result
+     (`Make();` — an immediate-free placement, trivially placeable later).
 2. **The unwind release.** The same in an async consumer — the `Free` on the
    `DrThrow` path, reusing the frame-teardown terminators.
 3. **Field ownership.** `[Owned]` field: the object lives in `this.f`, released
