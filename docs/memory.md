@@ -6,12 +6,11 @@ state CFG, and that doc closes with *"Ownership/escape/read-before-write
 (memory.md Tier 0) land on that."* This file specifies the three ownership
 tiers, the attribute vocabulary that pins them, and the diagnostics they owe.
 **Tier 0 is implemented** (`TacEscape.cs`, sync + worker bodies — see that tier
-below for what ships and what is still owed) and **Tier-1 slice 1** (sync
-return-transfer, both halves: the `[Owned]` producer pool-alloc and the
-consumer's placed release — see the slice list for scope and debts); Tier-1
-slices 2 onward and Tier 2 remain design, as does the wider attribute
-vocabulary. Companion to `abi-review.md` (whose transpiler-managed frame pools,
-item 2 DONE, this composes with).
+below for what ships and what is still owed), as are **Tier-1 slices 1 and 2**
+(return-transfer with the placed release, sync and async — see the slice list
+for scope and debts); Tier-1 slices 3 onward and Tier 2 remain design, as does
+the wider attribute vocabulary. Companion to `abi-review.md` (whose
+transpiler-managed frame pools, item 2 DONE, this composes with).
 
 ## The question
 
@@ -315,12 +314,30 @@ is spec-first — the correctness is in the placement, not the allocation.
        returns non-null, so the placed `Free` needs no guard.
      - **The receipt type pin**: the consumer local's declared type must equal
        the producer's return type — the release names the pool by it.
-     Debts (each fails loud today): nested-scope owners, async/worker/packed
-     bodies (slice 2), goto scopes, a consumer re-transferring its owner
+     Debts (each fails loud today): nested-scope owners, worker/packed
+     bodies, goto scopes, a consumer re-transferring its owner
      (`return n` from an `[Owned]` member), and a discarded owned result
      (`Make();` — an immediate-free placement, trivially placeable later).
-2. **The unwind release.** The same in an async consumer — the `Free` on the
-   `DrThrow` path, reusing the frame-teardown terminators.
+2. **The unwind release (shipped).** The same receipt in an async (framed)
+   consumer — the release rides every frame-teardown exit, which async
+   widens beyond returns:
+   - each `return` (value hoisted into an `intptr_t` result-word temp when it
+     reads an owner — the cast happens anyway), incl. both completion paths
+     of `return await`;
+   - the `DrThrow` close (a statement-position `throw`), its value hoisted
+     under the same rule;
+   - **every awaited child's exception-propagate path**: the `ExcInline` and
+     `ExcResume` checks brace the frees in before `_drPropagate` unwinds the
+     frame. Owners received *after* an await do not free on that await's
+     paths (lexical order is dominance; the owner is top-level).
+   The placed release is itself a use, recorded as a synthetic read ref at
+   each exit: an owner whose last source read precedes a suspension is still
+   frame-resident, because the late `Free` reads it — the framing and slot
+   coloring see the release through the same `FrameRef`/`LocalStates`
+   channel as source uses, and CHECK_REFS validates the rendered slot
+   accesses against them. Workers and bare-Task forwarders stay rejected
+   (debts): a worker completes by packed result with no frame teardown to
+   ride, and a forwarder's returned task outlives the body.
 3. **Field ownership.** `[Owned]` field: the object lives in `this.f`, released
    in the container's teardown.
 4. **Parameter transfer.** `[Owned]` parameter: the callee assumes the release.

@@ -220,9 +220,10 @@ sealed class BodyIrBuilder
         else if (exprBody != null)
             EmitStatement(SyntaxFactoryReturn(exprBody));
 
-        // A sync body falls off its end like the base emitter (no trailing
-        // return); the fall-off is an exit, so owed releases land before it.
-        if (!_closed && _syncBody)
+        // The fall-off is an exit, so owed Tier-1 releases land before it - in
+        // a sync body before falling off the end (no trailing return, the base
+        // emitter's shape), in an async one before the completing terminator.
+        if (!_closed)
             EmitOwnedReleases(src: null);
         // Every async lowering must complete.
         if (!_closed && !_syncBody)
@@ -403,6 +404,12 @@ sealed class BodyIrBuilder
                 refs.AddRange(PartsRefs(di.Init));
             }
             else if (p is StackAllocLine sa) refs.AddRange(WalkRefs(sa.Size.Node));
+            // a placed release reads the owner (the framing/liveness must keep it
+            // to the exit); an exception check's embedded releases read under the
+            // propagate conditional
+            else if (p is OwnedFreeLine fr) refs.Add(new FrameRef(fr.Raw, false, _condDepth > 0));
+            else if (p is AwaitCheckPart { Releases: { } rel })
+                foreach (var r in rel) refs.Add(new FrameRef(r.Raw, false, true));
             else if (p is WrapVal wv) refs.AddRange(PartsRefs(wv.Inner));
             else if (p is PreVal pv) refs.AddRange(PartsRefs(pv.Operand));
             else if (p is BinVal bv) { refs.AddRange(PartsRefs(bv.L)); refs.AddRange(PartsRefs(bv.R)); }
@@ -545,6 +552,10 @@ sealed class BodyIrBuilder
                         AsyncClassifier.ClassifyForward(r.Expression!, _model, _options);
                         CloseTerm(new DrForward(r.Expression!), src: r);
                     }
+                    else if (_ownedConsumers.Count > 0)
+                        // an async return with owed Tier-1 releases: value first,
+                        // frees, then the complete (docs/memory.md slice 2)
+                        EmitAsyncReturnWithReleases(r);
                     else
                         // the async result value: Result mode resolves at render -
                         // folded for a worker/frameless body (the base emitter's
@@ -604,7 +615,20 @@ sealed class BodyIrBuilder
         if (ExprContainsAwait(expr))
         {
             var v = DecomposeTop(expr);
-            CloseTerm(new DrComplete(P(new ResultCastPart(v))));
+            List<object> value = P(new ResultCastPart(v));
+            // owed Tier-1 releases: the residual expression may still read an
+            // owner at the terminator, so it hoists before the frees
+            if (_ownedConsumers.Count > 0)
+            {
+                if (ReferencesOwned(expr))
+                {
+                    var tmp = NextRetTemp();
+                    EmitParts(P($"intptr_t {tmp} = ", value, ";"));
+                    value = P(tmp);
+                }
+                EmitOwnedReleases(src: null);
+            }
+            CloseOwnedExit(new DrComplete(value));
             return;
         }
         RecordRefs(expr, _curState);
@@ -613,6 +637,7 @@ sealed class BodyIrBuilder
         if (_model.GetTypeInfo(expr).Type is { SpecialType: SpecialType.System_Void })
         {
             EmitParts(P(new StmtLine(P(new ExprPart(expr, PartMode.Plain)))));
+            EmitOwnedReleases(src: null);
             CloseTerm(new DrComplete(P(new ResPart(ResVal.Zero))));
             return;
         }
@@ -627,8 +652,21 @@ sealed class BodyIrBuilder
             ?? throw new TranspileException(
                 $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
         RecordRefs(t, _curState);
-        CloseTerm(new DrThrow(parts.Type, parts.Value != null
-            ? P(new ResultCastPart(P(new ExprPart(parts.Value, PartMode.Plain)))) : P(new ResPart(ResVal.Zero))), src: t);
+        // The DrThrow unwind is a body exit: owed Tier-1 releases land before it,
+        // the exception value hoisted first when it reads an owner (docs/memory.md).
+        List<object> value = parts.Value != null
+            ? P(new ResultCastPart(P(new ExprPart(parts.Value, PartMode.Plain)))) : P(new ResPart(ResVal.Zero));
+        if (_ownedConsumers.Count > 0)
+        {
+            if (parts.Value != null && ReferencesOwned(parts.Value))
+            {
+                var tmp = NextRetTemp();
+                EmitParts(P($"intptr_t {tmp} = ", value, ";"), src: t);
+                value = P(tmp);
+            }
+            EmitOwnedReleases(src: t);
+        }
+        CloseOwnedExit(new DrThrow(parts.Type, value), src: t);
     }
     // Statement-position declarations are parts instructions, the same shape as
     // the for-loop init path (EmitForInit): a framed local renders as its slot
@@ -737,22 +775,24 @@ sealed class BodyIrBuilder
     // each whose pointer the framing analysis placed in the frame.
     private readonly List<(ISymbol Pointer, string Name, TypeSyntax Type)> _ownedBackings = new();
 
-    // Tier-1 receipt (docs/memory.md slice 1b): the local becomes the single
+    // Tier-1 receipt (docs/memory.md slices 1b/2): the local becomes the single
     // owner of the [Owned] callee's allocation, and this body owes its release
-    // - `MemPoolGet<T>()->Free` placed on every exit. The slice covers a plain
-    // sync body with the owner at top level: there every return and the
-    // fall-off are the complete exit set (a sync throw is already rejected),
-    // and lexical order is dominance. Everything outside that placement -
-    // async/packed bodies, goto scopes, nested owners, an escaping owner -
-    // fails loud rather than leak.
+    // - `MemPoolGet<T>()->Free` placed on every exit. The owner must sit at top
+    // level of a plain sync or async (framed) body, where lexical order is
+    // dominance and the exit set is closed: in sync, every return and the
+    // fall-off (sync throws are rejected wholesale); in async, additionally
+    // every DrThrow and every awaited child's exception-propagate path - the
+    // same terminators that tear the frame down. Everything outside that
+    // placement - worker/forwarder/packed bodies, goto scopes, nested owners,
+    // an escaping owner - fails loud rather than leak.
     private void EmitOwnedConsumer(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
         NullableTypeSyntax nt, InvocationExpressionSyntax inv, IMethodSymbol producer, ILocalSymbol recv)
     {
         var at = $"at {inv.GetLocation().GetLineSpan()}";
-        if (!_syncBody || _packed)
+        if (_worker || _forwardAsync || _packed)
             throw new TranspileException(
-                $"owned call `{inv}` {at} received in an async/worker/packed body - the unwind release is a "
-                + "later Tier-1 slice, not yet supported (docs/memory.md)");
+                $"owned call `{inv}` {at} received in a worker/forwarder/packed body - release placement "
+                + "covers sync and framed async bodies only, not yet supported here (docs/memory.md)");
         if (_jumpScope)
             throw new TranspileException(
                 $"owned call `{inv}` {at} received in a goto-carrying body - a jump can bypass or re-run the "
@@ -777,12 +817,11 @@ sealed class BodyIrBuilder
         _ownedReceipts.Add(inv);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(recv, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new ExprPart(inv, PartMode.Root)))), src: ld);
-        _ownedConsumers.Add((recv, nt.ElementType, v.Identifier.Text));
+        _ownedConsumers.Add((recv, nt.ElementType, Slot(recv)));
     }
-    // The owners this sync body must release, in declaration order; every one is
-    // top-level, so every return after its declaration (and the fall-off) is an
-    // exit of its lifetime.
-    private readonly List<(ILocalSymbol Sym, TypeSyntax Type, string Name)> _ownedConsumers = new();
+    // The owners this body must release, in declaration order; every one is
+    // top-level, so every exit after its declaration ends its lifetime.
+    private readonly List<(ILocalSymbol Sym, TypeSyntax Type, string Raw)> _ownedConsumers = new();
     // Receipt invocations sanctioned by a placed release; the render's
     // CheckOwnedReceipt guard passes exactly these.
     private readonly List<SyntaxNode> _ownedReceipts = new();
@@ -790,8 +829,25 @@ sealed class BodyIrBuilder
 
     private void EmitOwnedReleases(SyntaxNode? src)
     {
+        foreach (var fr in OwnedReleasesFor(_curState) ?? Array.Empty<OwnedFreeLine>())
+            EmitParts(P(fr), src: src);
+    }
+
+    // The owners live at an exit emitted into `state`, as release parts (reverse
+    // declaration order). Registers each owner in the state so the framing
+    // decision sees the synthetic use - an owner crossing a suspension must be
+    // frame-resident for the late frees to read it.
+    private IReadOnlyList<OwnedFreeLine>? OwnedReleasesFor(int state)
+    {
+        if (_ownedConsumers.Count == 0) return null;
+        var rel = new List<OwnedFreeLine>(_ownedConsumers.Count);
         for (int i = _ownedConsumers.Count - 1; i >= 0; i--)
-            EmitParts(P(new OwnedFreeLine(_ownedConsumers[i].Type, _ownedConsumers[i].Name)), src: src);
+        {
+            var c = _ownedConsumers[i];
+            Add(c.Sym, state);
+            rel.Add(new OwnedFreeLine(c.Type, c.Sym, c.Raw));
+        }
+        return rel;
     }
 
     // A sync return with releases owed: Free overwrites the block's first word
@@ -807,8 +863,7 @@ sealed class BodyIrBuilder
                 var retType = ReturnTypeOf(r) ?? throw new TranspileException(
                     $"return at {r.GetLocation().GetLineSpan()} reads an owned local but its enclosing return "
                     + "type cannot be resolved for the release hoist (docs/memory.md)");
-                _retN++;
-                var tmp = _retN == 1 ? "__ret" : $"__ret_{_retN}";
+                var tmp = NextRetTemp();
                 EmitParts(P(new OwnedBackingLine(tmp, retType, P(new ExprPart(expr, PartMode.Root)))), src: r);
                 value = P(tmp);
             }
@@ -816,7 +871,47 @@ sealed class BodyIrBuilder
                 value = P(new ExprPart(expr, PartMode.Root));
         }
         EmitOwnedReleases(src: r);
-        CloseTerm(new DrComplete(value ?? P()), src: r);
+        CloseOwnedExit(new DrComplete(value ?? P()), src: r);
+    }
+
+    // An async return with releases owed: the completion value casts to the
+    // result word anyway, so the hoist temp is the word itself - typed local
+    // syntax is not needed. Same discipline as the sync path: value before
+    // frees, because Free clobbers the block's first word.
+    private void EmitAsyncReturnWithReleases(ReturnStatementSyntax r)
+    {
+        List<object> value;
+        if (r.Expression == null)
+            value = P(new ResPart(ResVal.Zero));
+        else if (ReferencesOwned(r.Expression))
+        {
+            var tmp = NextRetTemp();
+            EmitParts(P($"intptr_t {tmp} = ",
+                new ResultCastPart(P(new ExprPart(r.Expression, PartMode.Result))), ";"), src: r);
+            value = P(tmp);
+        }
+        else
+            value = P(new ResultCastPart(P(new ExprPart(r.Expression, PartMode.Result))));
+        EmitOwnedReleases(src: r);
+        CloseOwnedExit(new DrComplete(value), src: r);
+    }
+
+    // A hoisted exit value is a declaration, and a later `case` label jumping
+    // over its initialization is ill-formed C++ - so every hoist opens a brace
+    // that CloseOwnedExit shuts after the terminator (the trailing brace just
+    // closes the scope; both paths returned).
+    private string NextRetTemp()
+    {
+        EmitParts(P("{"));
+        _hoistOpen = true;
+        _retN++;
+        return _retN == 1 ? "__ret" : $"__ret_{_retN}";
+    }
+    private bool _hoistOpen;
+    private void CloseOwnedExit(DrTerm term, SyntaxNode? src = null)
+    {
+        CloseTerm(term, src);
+        if (_hoistOpen) { EmitParts(P(new BraceClose())); _hoistOpen = false; }
     }
 
     private bool ReferencesOwned(ExpressionSyntax e)
@@ -1339,7 +1434,9 @@ sealed class BodyIrBuilder
     // return, so the trailing brace just closes the scope).
     private void EmitAwaitResult(ResVal value, AwaitKind kind, (List<object> Target, string Op)? store, (int T, int F)? branch, int cont, bool brace)
     {
-        if (kind == AwaitKind.Return) { CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) EmitParts(P(new BraceClose())); return; }
+        // A `return await` completion is a body exit; the result word is already
+        // out of the owner, so owed releases land right before the close.
+        if (kind == AwaitKind.Return) { EmitOwnedReleases(src: null); CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) EmitParts(P(new BraceClose())); return; }
         if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) EmitParts(P(new BraceClose())); return; }
         if (store is { } st)
             EmitParts(P(new AssignLine(st.Target, st.Op, P(new ResPart(value)), CloseBrace: brace)));
@@ -1366,7 +1463,9 @@ sealed class BodyIrBuilder
     {
         bool canThrow = _throwAnalysis?.CanThrow(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol) ?? true;
         EmitAwaitCall(inv, resume);
-        if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcInline, resume)));
+        // A propagate is a body exit: owners received before this await free
+        // inside the exception branch, before the frame unwinds (docs/memory.md).
+        if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcInline, resume, OwnedReleasesFor(_curState))));
         EmitParts(P(new AwaitCheckPart(childSelfRegisters ? AwaitCheck.SuspendSelfReg : AwaitCheck.SuspendRegister, resume)));
         EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true);
 
@@ -1374,7 +1473,7 @@ sealed class BodyIrBuilder
         if (childSelfRegisters)
         {
             // the child delivered its completion result (or exception) in __in
-            if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume)));
+            if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume, OwnedReleasesFor(resume))));
             EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false);
         }
         else
