@@ -497,7 +497,7 @@ class CppCodeGenerator
                 when ioc.Parent is not EqualsValueClauseSyntax
                         { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
                     && TargetIsPointer(ioc)
-                => IsOwnedReturnContext(ioc) || IsOwnedFieldCtorAssign(ioc)
+                => IsOwnedReturnContext(ioc) || IsOwnedFieldCtorAssign(ioc) || IsOwnedParamArg(ioc)
                     ? EmitOwnedPoolNew(_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!), ioc.ArgumentList, ioc)
                     : throw new TranspileException(
                         $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
@@ -1132,7 +1132,7 @@ class CppCodeGenerator
             // its constructor - is pool-allocated and placement-constructed, handing
             // an owner onward. Any other pointer target still needs a release
             // placement Tier 1 does not yet emit - fail loud.
-            if (IsOwnedReturnContext(creation) || IsOwnedFieldCtorAssign(creation))
+            if (IsOwnedReturnContext(creation) || IsOwnedFieldCtorAssign(creation) || IsOwnedParamArg(creation))
                 return EmitOwnedPoolNew(MapType(creation.Type), creation.ArgumentList, creation);
             throw new TranspileException(
                 $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
@@ -1178,7 +1178,8 @@ class CppCodeGenerator
             && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
             && MemberMarkers.IsOwnedReturn(callee)
             && !IsOwnedReturnContext(invocation)
-            && !IsOwnedFieldCtorAssign(invocation))
+            && !IsOwnedFieldCtorAssign(invocation)
+            && !IsOwnedParamArg(invocation))
             throw new TranspileException(
                 $"result of owned call `{invocation.Expression}` at {invocation.GetLocation().GetLineSpan()} is "
                 + "received into a scope that must release it - Tier-1 consumer release placement not yet supported (docs/memory.md)");
@@ -1195,6 +1196,18 @@ class CppCodeGenerator
         && _model.GetSymbolInfo(a.Left).Symbol is IFieldSymbol fld && MemberMarkers.IsOwnedField(fld)
         && _model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
         && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);
+
+    // An argument bound to an [Owned] parameter - ownership hands over at the
+    // call, so a fresh `new` pool-allocates here and a producer-call receipt is
+    // sanctioned (docs/memory.md slice 4); OwnedContract has already enforced
+    // argument legality, so recognizing the binding here is sound.
+    private bool IsOwnedParamArg(ExpressionSyntax e)
+        => e.Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.None } arg
+        && arg.Parent is BaseArgumentListSyntax list
+        && _model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol callee
+        && TacEscape.ParamIndex(arg, list, callee) is int idx
+        && idx >= 0 && idx < callee.Parameters.Length
+        && MemberMarkers.IsOwnedParam(callee.Parameters[idx]);
 
     // Whether an expression is the return value of an enclosing [Owned] member -
     // the one context where an owned pointer flows out without a local release

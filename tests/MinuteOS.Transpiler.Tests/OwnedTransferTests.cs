@@ -560,6 +560,194 @@ public class OwnedTransferTests
         Assert.Contains("cycle", ex.Message);
     }
 
+    // ---- slice 4: parameter transfer - the callee assumes the release ----
+
+    private const string SinkScaffold = """
+        using MinuteOS.Attributes;
+        public class Node { public int V = 0; }
+        public static class H {
+            public static void Push([Owned] Node? n) { n.V = 1; }
+            [Owned] public static Node? Make() { return new Node(); } }
+        """;
+
+    [Fact]
+    public void OwnedParam_FreshNewArgument_PoolAllocatesAtCallSite()
+    {
+        // The sink pattern: the allocation transfers straight into the callee.
+        var cpp = Cpp(SinkScaffold + """
+            public class W { static void F() { H.Push(new Node()); } }
+            """);
+        Assert.Contains("H::Push(new (MemPoolGet<Node>()->Alloc()) Node())", cpp);
+    }
+
+    [Fact]
+    public void OwnedParam_CalleeFreesOnEveryExit()
+    {
+        var cpp = Cpp(SinkScaffold + """
+            public class W { static void F() { H.Push(new Node()); } }
+            """);
+        // Push's body frees its parameter at the fall-off.
+        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+    }
+
+    [Fact]
+    public void OwnedParam_ProducerCallArgument_Transfers()
+    {
+        // The statement split hoists the call argument (calls are instructions,
+        // docs/tac-ir.md); the temp hands straight over - no caller free.
+        var cpp = Cpp(SinkScaffold + """
+            public class W { static void F() { H.Push(H.Make()); } }
+            """);
+        Assert.Contains("auto&& __t0 = H::Make();", cpp);
+        Assert.Contains("H::Push(__t0);", cpp);
+        Assert.DoesNotContain("Free(__t0)", cpp);
+    }
+
+    [Fact]
+    public void OwnedParam_LocalOwnerTransfer_CallerStopsFreeing()
+    {
+        // The handoff statement moves the obligation: the caller's body must not
+        // free `q` anywhere - the only Free of the pointer lives in Push.
+        var cpp = Cpp(SinkScaffold + """
+            public class W {
+                static void F() { Node? q = H.Make(); q.V = 2; H.Push(q); } }
+            """);
+        Assert.DoesNotContain("Free(q)", cpp);
+        Assert.Contains("H::Push(q)", cpp);
+        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+    }
+
+    [Fact]
+    public void OwnedParam_ExitBeforeTransfer_StillFrees()
+    {
+        // An exit before the handoff still owns the local; only exits after it
+        // must not free.
+        var cpp = Cpp(SinkScaffold + """
+            public class W {
+                static int F(int c) { Node? q = H.Make(); if (c > 0) return c; H.Push(q); return 0; } }
+            """);
+        Assert.Equal(1, cpp.Split("MemPoolGet<Node>()->Free(q);").Length - 1);
+    }
+
+    [Fact]
+    public void OwnedParam_OnwardTransfer_CalleeToCallee()
+    {
+        // A's parameter hands off to Push; A frees nothing itself.
+        var cpp = Cpp(SinkScaffold + """
+            public class W {
+                static void A([Owned] Node? m) { H.Push(m); }
+                static void F() { A(new Node()); } }
+            """);
+        Assert.DoesNotContain("Free(m)", cpp);
+        Assert.Contains("H::Push(m)", cpp);
+    }
+
+    [Fact]
+    public void OwnedParam_UseAfterTransfer_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
+            public class W {
+                static int F() { Node? q = H.Make(); H.Push(q); return q.V; } }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedParam_ConditionalTransfer_FailsLoud()
+    {
+        // A conditional handoff leaks on the untaken path - not a top-level
+        // statement, so it is rejected.
+        var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
+            public class W {
+                static void F(int c) { Node? q = H.Make(); if (c > 0) { H.Push(q); } } }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedParam_BorrowedArgument_FailsLoud()
+    {
+        // A plain pointer parameter carries no ownership to hand over - the
+        // callee would free what the caller's caller still holds.
+        var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
+            public class W { static void F(Node? borrowed) { H.Push(borrowed); } }
+            """));
+        Assert.Contains("carries no ownership", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedParam_NullArgument_FailsLoud()
+    {
+        // Free(nullptr) corrupts the freelist - null never carries ownership.
+        var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
+            public class W { static void F() { H.Push(null); } }
+            """));
+        Assert.Contains("carries no ownership", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedParam_OwnedFieldArgument_FailsLoud()
+    {
+        // A field's ownership belongs to its container's teardown; handing it
+        // to a callee would double-free.
+        var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
+            public class Msg {
+                [Owned] public Node? payload;
+                public Msg() { payload = new Node(); } }
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); }
+                static void F() { Msg? m = MakeMsg(); H.Push(m.payload); } }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedParam_AwaitedIdentifierTransfer_FailsLoud()
+    {
+        // An awaited handoff is not the sanctioned sync shape (later slice).
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public static class H { [Owned] public static Node? Make() { return new Node(); } }
+            public class W {
+                static async Task Send([Owned] Node? n) { n.V = 1; await Async.DelayTicks(1); }
+                public async Task M() { Node? q = H.Make(); await W.Send(q); } }
+            """));
+        Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedParam_AsyncCallee_FreesRideItsExits()
+    {
+        // An async callee owns the parameter across its suspensions: framed and
+        // freed at its completion.
+        var cpp = Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public class W {
+                static async Task Send([Owned] Node? n) { n.V = 1; await Async.DelayTicks(1); n.V = 2; }
+                public static async Task M() { await W.Send(new Node()); } }
+            """);
+        Assert.Contains("Send(", cpp);
+        Assert.Contains("MemPoolGet<Node>()->Free(f.n);", cpp);
+        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+    }
+
+    [Fact]
+    public void OwnedParam_OnAbstractMethod_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public abstract class B { public abstract void Push([Owned] Node? n); }
+            """));
+        Assert.Contains("block body", ex.Message);
+    }
+
     // ---- the producer contract the placed release relies on ----
 
     [Fact]

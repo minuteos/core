@@ -95,7 +95,7 @@ sealed class BodyIrBuilder
     {
         _syncBody = true;
         _packed = packed;
-        BuildStates(body, null);
+        BuildStates(key, body, null);
         _ir.DeriveCfg();
         return Finish(key, shape: null);
     }
@@ -103,7 +103,7 @@ sealed class BodyIrBuilder
     private BuiltBody BuildWorker(MethodDeclarationSyntax method)
     {
         _worker = true;
-        BuildStates(method.Body, method.ExpressionBody?.Expression);
+        BuildStates(method, method.Body, method.ExpressionBody?.Expression);
         _ir.DeriveCfg();
         return Finish(method, shape: null);
     }
@@ -118,7 +118,7 @@ sealed class BodyIrBuilder
         // (v2 has no native async ABI).
         _forwardAsync = !method.Modifiers.Any(mod => mod.IsKind(SyntaxKind.AsyncKeyword));
         PopulateRawSlots(method);
-        BuildStates(method.Body, method.ExpressionBody?.Expression);
+        BuildStates(method, method.Body, method.ExpressionBody?.Expression);
         _ir.DeriveCfg();
 
         // The realization falls out of the built IR's continuation structure;
@@ -188,7 +188,7 @@ sealed class BodyIrBuilder
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 if (_model.GetDeclaredSymbol(d) is ILocalSymbol l) Assign(l);
     }
-    private void BuildStates(BlockSyntax? body, ExpressionSyntax? exprBody)
+    private void BuildStates(SyntaxNode key, BlockSyntax? body, ExpressionSyntax? exprBody)
     {
         _ir = new BodyIr();
         _blockLoops.Clear();
@@ -200,8 +200,11 @@ sealed class BodyIrBuilder
         _exprTempN = 0;
         _ownedConsumers.Clear();
         _ownedReceipts.Clear();
+        _ownedTransfers.Clear();
         _retN = 0;
         SwitchTo(NewState());   // state 0
+        if (body != null)
+            TrackOwnedParams(key, body);
 
         // Used parameters are snapshotted into the frame by the entry, not here, so
         // the body needs no parameter handling - references to framed parameters go
@@ -530,6 +533,7 @@ sealed class BodyIrBuilder
                 case ExpressionStatementSyntax es:
                     RecordRefs(es, _curState);
                     EmitParts(P(new StmtLine(P(new ExprPart(es.Expression, PartMode.Stmt)))), src: es);
+                    DropTransferred(es);
                     return;
                 case ReturnStatementSyntax r:
                     RecordRefs(r, _curState);
@@ -810,7 +814,8 @@ sealed class BodyIrBuilder
                 $"owned local `{v.Identifier.Text}` {at} is declared `{nt}` but the producer returns "
                 + $"`{producer.ReturnType.ToDisplayString()}` - the declared type names the release pool and must "
                 + "match exactly (docs/memory.md)");
-        if (TacEscape.FirstEscape(recv, _model, _middleEnd.Escapes) is { } escape)
+        if (TacEscape.FirstEscape(recv, _model, _middleEnd.Escapes) is { } escape
+            && !TryRecordTransfer(escape, recv))
             throw new TranspileException(
                 $"owned local `{v.Identifier.Text}` {at} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - an escaping owner needs a later "
@@ -840,14 +845,72 @@ sealed class BodyIrBuilder
         lines.Add(new OwnedFreeLine(type, sym, raw, ""));
         return lines;
     }
-    // The owners this body must release, in declaration order; every one is
-    // top-level, so every exit after its declaration ends its lifetime. Each
-    // carries its flattened free list (fields deepest-first, then itself).
-    private readonly List<(ILocalSymbol Sym, List<OwnedFreeLine> Frees)> _ownedConsumers = new();
+    // The owners this body must release ([Owned] parameters from entry, then
+    // Tier-1 receipt locals in declaration order); every one is top-level, so
+    // every exit after its birth ends its lifetime - unless a sanctioned
+    // transfer statement hands it off first. Each carries its flattened free
+    // list (fields deepest-first, then itself).
+    private readonly List<(ISymbol Sym, List<OwnedFreeLine> Frees)> _ownedConsumers = new();
     // Receipt invocations sanctioned by a placed release; the render's
     // CheckOwnedReceipt guard passes exactly these.
     private readonly List<SyntaxNode> _ownedReceipts = new();
+    // Sanctioned handoffs (docs/memory.md slice 4): at this top-level statement
+    // the owner's obligation moves to the callee - exits before it free the
+    // owner, exits after it must not, so the walk drops the owner here.
+    private readonly Dictionary<ExpressionStatementSyntax, List<ISymbol>> _ownedTransfers = new();
     private int _retN;
+
+    // An [Owned] parameter is an owner from entry: the callee assumed the
+    // caller's release obligation (docs/memory.md slice 4). Same placement
+    // scope as receipt locals - everything else fails loud, never leaks.
+    private void TrackOwnedParams(SyntaxNode member, BlockSyntax body)
+    {
+        if (_model.GetDeclaredSymbol(member) is not IMethodSymbol m) return;
+        foreach (var p in m.Parameters)
+        {
+            if (!MemberMarkers.IsOwnedParam(p)) continue;
+            var at = $"`{p.Name}` of `{m.Name}` at {member.GetLocation().GetLineSpan()}";
+            if (_worker || _forwardAsync || _packed)
+                throw new TranspileException(
+                    $"[Owned] parameter {at} in a worker/forwarder/packed body - release placement "
+                    + "covers sync and framed async bodies only, not yet supported here (docs/memory.md)");
+            if (_jumpScope)
+                throw new TranspileException(
+                    $"[Owned] parameter {at} in a goto-carrying body - a jump can bypass the placed "
+                    + "release, not yet supported (docs/memory.md)");
+            if (TacEscape.FirstEscape(p, body, _model, _middleEnd.Escapes) is { } escape
+                && !TryRecordTransfer(escape, p))
+                throw new TranspileException(
+                    $"[Owned] parameter {at} escapes via `{escape}` at "
+                    + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - an escaping owner needs a "
+                    + "later Tier-1 slice, not yet supported (docs/memory.md)");
+            var elem = p.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+            _ownedConsumers.Add((p, OwnedFrees(elem, p, Slot(p))));
+        }
+    }
+
+    // An escaping use that is the sanctioned lexical handoff (OwnedContract
+    // proves the shape and the no-use-after) records where the owner dies
+    // instead of failing the receipt.
+    private bool TryRecordTransfer(SyntaxNode escape, ISymbol owner)
+    {
+        if (escape is not IdentifierNameSyntax id
+            || !SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(id).Symbol, owner)
+            || OwnedContract.SanctionedTransferStatement(id, _model) is not { } stmt)
+            return false;
+        if (!_ownedTransfers.TryGetValue(stmt, out var list))
+            _ownedTransfers[stmt] = list = new List<ISymbol>();
+        list.Add(owner);
+        return true;
+    }
+
+    // The walk crossed a sanctioned handoff: the listed owners' obligations
+    // now live in the callee; exits emitted from here on must not free them.
+    private void DropTransferred(ExpressionStatementSyntax es)
+    {
+        if (!_ownedTransfers.TryGetValue(es, out var moved)) return;
+        _ownedConsumers.RemoveAll(c => moved.Any(s => SymbolEqualityComparer.Default.Equals(s, c.Sym)));
+    }
 
     private void EmitOwnedReleases(SyntaxNode? src)
     {
