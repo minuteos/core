@@ -354,6 +354,7 @@ public partial class TranspilerDriver
             // teardown it emits) relies on them (docs/memory.md).
             OwnedContract.ValidateProducers(model, trees[i].GetCompilationUnitRoot());
             OwnedContract.ValidateOwnedFields(model, trees[i].GetCompilationUnitRoot(), middleEnd.Escapes);
+            OwnedContract.ValidateOwnedParams(model, trees[i].GetCompilationUnitRoot());
             middleEnd.BuildAll(trees[i].GetCompilationUnitRoot());
             backEnd.AttachBodies(i, model);
         }

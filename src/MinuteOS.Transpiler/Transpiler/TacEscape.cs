@@ -43,6 +43,13 @@ static class TacEscape
         Func<IMethodSymbol, int, bool> escapes)
         => FirstTrackedEscape(parameter, body, model, escapes) != null;
 
+    /// <summary>The first escaping use of an [Owned] parameter inside its own
+    /// body - the callee owns it, so its uses classify exactly like an owned
+    /// local's (docs/memory.md Tier 1 slice 4).</summary>
+    public static SyntaxNode? FirstEscape(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
+        Func<IMethodSymbol, int, bool> escapes)
+        => FirstTrackedEscape(parameter, body, model, escapes);
+
     static SyntaxNode? FirstTrackedEscape(ISymbol tracked, SyntaxNode scope, SemanticModel model,
         Func<IMethodSymbol, int, bool> escapes)
     {
@@ -159,13 +166,18 @@ static class TacEscape
         // copy emission is Tier-1 work, so a non-pointer param is conservatively an
         // escape. A params array is an aggregate the callee may retain wholesale.
         if (p.IsParams || !IsPointer(p.Type)) return true;
+        // An [Owned] parameter takes ownership - the value escapes the caller's
+        // frame unconditionally (the callee will free it); the sanctioned
+        // transfer shapes re-legitimize specific sites (OwnedContract).
+        if (MemberMarkers.IsOwnedParam(p)) return true;
         return escapes(callee, index);
     }
 
     // The parameter an argument binds to: a named argument by name, else by
     // position (the reduced form of an extension call already excludes the
-    // receiver, so positional indexing lines up).
-    static int ParamIndex(ArgumentSyntax arg, BaseArgumentListSyntax list, IMethodSymbol callee)
+    // receiver, so positional indexing lines up). Internal: the [Owned]-param
+    // argument checks resolve through the same binding.
+    internal static int ParamIndex(ArgumentSyntax arg, BaseArgumentListSyntax list, IMethodSymbol callee)
     {
         if (arg.NameColon?.Name.Identifier.Text is { } name)
         {

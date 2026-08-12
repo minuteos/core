@@ -44,6 +44,13 @@ static class MemberMarkers
         && (m.GetAttributes().Concat(m.GetReturnTypeAttributes())).Any(a =>
                a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
 
+    /// <summary>Whether a parameter is [Owned] - the callee assumes the release
+    /// obligation of the passed pointer; from the caller's frame the value
+    /// escapes (docs/memory.md Tier 1 slice 4).</summary>
+    public static bool IsOwnedParam(IParameterSymbol? p)
+        => p != null && p.GetAttributes().Any(a =>
+               a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
+
     /// <summary>Whether a field is [Owned] - the object it points to belongs to
     /// the containing instance and is freed in its teardown (docs/memory.md
     /// Tier 1 slice 3).</summary>

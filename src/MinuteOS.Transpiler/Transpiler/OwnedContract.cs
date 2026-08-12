@@ -304,4 +304,139 @@ static class OwnedContract
         && a.Left == expr && a.IsKind(SyntaxKind.SimpleAssignmentExpression)
         && model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
         && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);
+
+    /// <summary>The [Owned]-parameter contract (docs/memory.md Tier 1 slice 4):
+    /// the callee assumes the argument's release obligation, so a declaration
+    /// must sit where the release machinery can honor it (a transpiled block
+    /// body the middle end builds, or a native callee as a trust boundary), and
+    /// every argument must actually carry ownership - a fresh `new` of the
+    /// exact parameter type, an [Owned] producer call of the exact type, or a
+    /// sanctioned lexical transfer of an existing owner. A borrowed pointer,
+    /// null, or a conditional/awaited handoff would have the callee free what
+    /// the caller still holds (or nothing at all).</summary>
+    public static void ValidateOwnedParams(SemanticModel model, SyntaxNode root)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            switch (node)
+            {
+                case ParameterSyntax ps when model.GetDeclaredSymbol(ps) is IParameterSymbol p
+                    && MemberMarkers.IsOwnedParam(p):
+                    ValidateOwnedParamDecl(ps, p);
+                    break;
+                case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
+                    && model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol callee
+                    && TacEscape.ParamIndex(arg, list, callee) is int idx
+                    && idx >= 0 && idx < callee.Parameters.Length
+                    && MemberMarkers.IsOwnedParam(callee.Parameters[idx]):
+                    ValidateOwnedArgument(arg, callee.Parameters[idx], model);
+                    break;
+            }
+        }
+    }
+
+    static void ValidateOwnedParamDecl(ParameterSyntax ps, IParameterSymbol p)
+    {
+        var at = $"at {ps.GetLocation().GetLineSpan()}";
+        if (p.Type is not { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated })
+            throw new TranspileException(
+                $"[Owned] parameter `{p.Name}` {at} must be a pointer (T?) - "
+                + $"`{p.Type.ToDisplayString()}` carries no ownership (docs/memory.md)");
+        if (p.RefKind != RefKind.None || p.IsParams || p.HasExplicitDefaultValue)
+            throw new TranspileException(
+                $"[Owned] parameter `{p.Name}` {at} cannot be ref/out/in, params, or defaulted - "
+                + "ownership transfers by value, always explicitly (docs/memory.md)");
+        if (p.ContainingSymbol is not IMethodSymbol m)
+            throw new TranspileException($"[Owned] parameter `{p.Name}` {at} on an unsupported member (docs/memory.md)");
+        // A native callee is a trust boundary - the attribute documents that the
+        // native side frees; everything transpiled must have a body the middle
+        // end builds, or the release machinery cannot place the frees.
+        if (MemberMarkers.CppName(m) != null || MemberMarkers.ExternCName(m) != null)
+            return;
+        if (ps.Parent?.Parent is not MethodDeclarationSyntax { Body: not null }
+            || m.MethodKind != MethodKind.Ordinary
+            || m.IsAbstract || m.IsVirtual || m.IsOverride
+            || m.ContainingType?.TypeKind == TypeKind.Interface)
+            throw new TranspileException(
+                $"[Owned] parameter `{p.Name}` {at} needs a non-virtual ordinary method with a block body - "
+                + "the callee owes the release on every exit, which the middle end can only place there; "
+                + "accessors, constructors, operators and local functions are not yet supported "
+                + "(docs/memory.md)");
+    }
+
+    static void ValidateOwnedArgument(ArgumentSyntax arg, IParameterSymbol p, SemanticModel model)
+    {
+        if (!arg.RefKindKeyword.IsKind(SyntaxKind.None))
+            throw new TranspileException(
+                $"argument to [Owned] parameter `{p.Name}` at {arg.GetLocation().GetLineSpan()} cannot be "
+                + "ref/out (docs/memory.md)");
+        switch (arg.Expression)
+        {
+            case BaseObjectCreationExpressionSyntax oc
+                when SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(oc).Type, p.Type):
+                return;
+            case InvocationExpressionSyntax inv
+                when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && MemberMarkers.IsOwnedReturn(callee)
+                    && SymbolEqualityComparer.Default.Equals(callee.ReturnType, p.Type):
+                return;
+            case IdentifierNameSyntax id when SanctionedTransferStatement(id, model) != null:
+                return;
+        }
+        throw new TranspileException(
+            $"argument `{arg.Expression}` to [Owned] parameter `{p.Name}` at {arg.GetLocation().GetLineSpan()} "
+            + "carries no ownership to hand over - pass a fresh `new` of the exact parameter type, an [Owned] "
+            + "call of the exact type, or transfer an owned local/parameter as a top-level, non-awaited "
+            + "statement with no later use (docs/memory.md)");
+    }
+
+    /// <summary>The sanctioned lexical handoff of an existing owner to an
+    /// [Owned] parameter, or null. The shape makes the placement sound with
+    /// pure lexical reasoning: the transfer is a top-level, non-awaited
+    /// expression statement of the member body (every path crosses it - exits
+    /// before it still free the owner, exits after it must not), the owner is
+    /// a Tier-1 receipt local or the member's own [Owned] parameter of the
+    /// exact target type, and nothing references the owner after the statement.
+    /// Shared with the builder so validation and placement cannot drift.</summary>
+    internal static ExpressionStatementSyntax? SanctionedTransferStatement(IdentifierNameSyntax id, SemanticModel model)
+    {
+        if (id.Parent is not ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.None } arg
+            || arg.Parent is not BaseArgumentListSyntax { Parent: InvocationExpressionSyntax inv } list
+            || model.GetSymbolInfo(inv).Symbol is not IMethodSymbol callee)
+            return null;
+        int idx = TacEscape.ParamIndex(arg, list, callee);
+        if (idx < 0 || idx >= callee.Parameters.Length || !MemberMarkers.IsOwnedParam(callee.Parameters[idx]))
+            return null;
+        if (inv.Parent is not ExpressionStatementSyntax
+            { Parent: BlockSyntax { Parent: BaseMethodDeclarationSyntax member } } es)
+            return null;
+        var target = callee.Parameters[idx];
+        var sym = model.GetSymbolInfo(id).Symbol;
+        bool owner = sym switch
+        {
+            // a Tier-1 receipt: `T? x = <owned call>` at top level of this body
+            ILocalSymbol l => l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
+                    is VariableDeclaratorSyntax
+                    {
+                        Initializer.Value: InvocationExpressionSyntax rcv,
+                        Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } d
+                    }
+                && d.Parent is LocalDeclarationStatementSyntax { Parent: BlockSyntax declBlock }
+                && declBlock == es.Parent
+                && model.GetSymbolInfo(rcv).Symbol is IMethodSymbol prod && MemberMarkers.IsOwnedReturn(prod)
+                && SymbolEqualityComparer.Default.Equals(l.Type, target.Type),
+            // the member's own [Owned] parameter, transferred onward
+            IParameterSymbol pp => MemberMarkers.IsOwnedParam(pp)
+                && SymbolEqualityComparer.Default.Equals(pp.ContainingSymbol, model.GetDeclaredSymbol(member))
+                && SymbolEqualityComparer.Default.Equals(pp.Type, target.Type),
+            _ => false,
+        };
+        if (!owner) return null;
+        // No use after the handoff - the owner is dead; a later borrow would
+        // read through a pointer the callee may already have freed.
+        foreach (var use in member.DescendantNodes().OfType<SimpleNameSyntax>())
+            if (use.SpanStart > es.Span.End
+                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(use).Symbol, sym))
+                return null;
+        return es;
+    }
 }

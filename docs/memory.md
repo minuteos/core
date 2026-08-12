@@ -6,12 +6,12 @@ state CFG, and that doc closes with *"Ownership/escape/read-before-write
 (memory.md Tier 0) land on that."* This file specifies the three ownership
 tiers, the attribute vocabulary that pins them, and the diagnostics they owe.
 **Tier 0 is implemented** (`TacEscape.cs`, sync + worker bodies — see that tier
-below for what ships and what is still owed), as are **Tier-1 slices 1–3**
-(return-transfer with the placed release, sync and async, and field ownership
-with the recursive teardown — see the slice list for scope and debts); Tier-1
-slices 4–5 and Tier 2 remain design, as does the wider attribute vocabulary.
-Companion to `abi-review.md` (whose transpiler-managed frame pools, item 2
-DONE, this composes with).
+below for what ships and what is still owed), as are **Tier-1 slices 1–4**
+(return-transfer with the placed release, sync and async; field ownership with
+the recursive teardown; parameter transfer with the lexical handoff — see the
+slice list for scope and debts); Tier-1 slice 5 and Tier 2 remain design, as
+does the wider attribute vocabulary. Companion to `abi-review.md` (whose
+transpiler-managed frame pools, item 2 DONE, this composes with).
 
 ## The question
 
@@ -374,7 +374,37 @@ is spec-first — the correctness is in the placement, not the allocation.
      Tier 2's `[Borrowed]` edge exists to break it.
    Debts: static `[Owned]` fields (the static container bottom-out), owned
    arrays/collections, partial classes assumed single-declaration.
-4. **Parameter transfer.** `[Owned]` parameter: the callee assumes the release.
+4. **Parameter transfer (shipped).** `[Owned]` parameter: the callee assumes
+   the argument's release obligation.
+   - **Callee side is free.** The parameter joins the owner list from entry,
+     and the whole placement machinery of slices 1b–3 applies verbatim: freed
+     (with its recursive field teardown) on every return, fall-off, `DrThrow`
+     and exception-propagate path, framed when it crosses a suspension.
+     Placement scope as before — sync or framed async block bodies;
+     workers/forwarders/packed/goto bodies, accessors, ctors, operators,
+     local functions and virtual/abstract members fail loud. A native-mapped
+     callee ([CppName]/[ExternC]) is a trust boundary: the attribute documents
+     that the native side frees.
+   - **Caller side is a legality check** (`OwnedContract.ValidateOwnedParams`):
+     an argument to an `[Owned]` parameter must actually carry ownership —
+     a fresh `new` of the exact parameter type (pool-allocated at the call
+     site: the sink pattern `q.Push(new Item())`, awaited callees included),
+     an `[Owned]` producer call of the exact type, or a **sanctioned lexical
+     handoff** of an existing owner. Borrowed pointers, `null`, owned fields
+     (their release belongs to the container's teardown), ref/out, params
+     arrays and defaulted `[Owned]` parameters fail loud.
+   - **The handoff** (`SanctionedTransferStatement`, shared between validation
+     and the builder so they cannot drift): a top-level, non-awaited
+     expression statement whose argument is a receipt local or the member's
+     own `[Owned]` parameter, with **no use of the owner after it**. Lexical
+     order is dominance, so exits before the statement still free the owner
+     and exits after it do not — the walk drops the owner as it crosses the
+     statement. A conditional or awaited handoff (leak on the untaken path /
+     needs resume-aware placement) fails loud — the awaited handoff is a
+     recorded debt.
+   - In the caller's escape analysis an `[Owned]`-parameter argument is an
+     unconditional escape, which keeps Tier-0 stack backings out of callee
+     frees for free.
 5. **Summary inference.** Drop the pins where bottom-up `owns`/`borrows`
    inference is unambiguous, keeping them as assertions at package boundaries.
 
