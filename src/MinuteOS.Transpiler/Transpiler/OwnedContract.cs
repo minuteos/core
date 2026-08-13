@@ -19,7 +19,7 @@ namespace MinuteOS.Transpiler;
 /// </summary>
 static class OwnedContract
 {
-    public static void ValidateProducers(SemanticModel model, SyntaxNode root)
+    public static void ValidateProducers(SemanticModel model, SyntaxNode root, Func<IMethodSymbol, bool> owns)
     {
         foreach (var node in root.DescendantNodes())
         {
@@ -38,26 +38,35 @@ static class OwnedContract
                 _ => (null, null),
             };
             if (arrow != null)
-                ValidateReturnValue(arrow, m, model);
+                ValidateReturnValue(arrow, m, model, owns);
             if (body != null)
                 foreach (var r in body.DescendantNodes().OfType<ReturnStatementSyntax>())
                     if (OwnReturn(r, body) && r.Expression is { } e)
-                        ValidateReturnValue(e, m, model);
+                        ValidateReturnValue(e, m, model, owns);
         }
     }
 
-    static void ValidateReturnValue(ExpressionSyntax e, IMethodSymbol m, SemanticModel model)
-    {
-        switch (e)
+    /// <summary>Whether one return expression conforms as an owned handout: a
+    /// fresh `new` of the exact return type or a call to an owning method of
+    /// the same type. Shared with the inference (MiddleEnd.OwnsReturn), so a
+    /// pinned producer and an inferred one obey the same shape.</summary>
+    internal static bool ConformsAsOwnedReturn(ExpressionSyntax e, IMethodSymbol m, SemanticModel model,
+        Func<IMethodSymbol, bool> owns)
+        => e switch
         {
-            case BaseObjectCreationExpressionSyntax oc
-                when SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(oc).Type, m.ReturnType):
-                return;
-            case InvocationExpressionSyntax inv
-                when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && MemberMarkers.IsOwnedReturn(callee)
-                    && SymbolEqualityComparer.Default.Equals(callee.ReturnType, m.ReturnType):
-                return;
-        }
+            BaseObjectCreationExpressionSyntax oc
+                => SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(oc).Type, m.ReturnType),
+            InvocationExpressionSyntax inv
+                => model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && owns(callee)
+                    && SymbolEqualityComparer.Default.Equals(callee.ReturnType, m.ReturnType),
+            _ => false,
+        };
+
+    static void ValidateReturnValue(ExpressionSyntax e, IMethodSymbol m, SemanticModel model,
+        Func<IMethodSymbol, bool> owns)
+    {
+        if (ConformsAsOwnedReturn(e, m, model, owns))
+            return;
         throw new TranspileException(
             $"[Owned] `{m.Name}` returns `{e}` at {e.GetLocation().GetLineSpan()} - an [Owned] member must "
             + $"return a fresh `new {m.ReturnType.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString()}` "
@@ -89,7 +98,7 @@ static class OwnedContract
     /// teardown to free the fields). The owns-graph must be acyclic - the
     /// emitted teardown recurses through it.</summary>
     public static void ValidateOwnedFields(SemanticModel model, SyntaxNode root,
-        Func<IMethodSymbol, int, bool> escapes)
+        Func<IMethodSymbol, int, bool> escapes, Func<IMethodSymbol, bool> owns)
     {
         foreach (var cls in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
@@ -114,12 +123,12 @@ static class OwnedContract
                         + $"`{f.Type.ToDisplayString()}` carries no ownership (docs/memory.md)");
                 CheckOwnsCycle(f, new System.Collections.Generic.HashSet<ITypeSymbol>(SymbolEqualityComparer.Default) { type });
             }
-            ValidateCtors(cls, type, own, model);
+            ValidateCtors(cls, type, own, model, owns);
         }
         // Every use of an owned field program-wide, and every birth/by-value use
         // of a type carrying owned fields, must fit the contract - checked in
         // the same walk over this tree.
-        ValidateOwnedFieldUses(model, root, escapes);
+        ValidateOwnedFieldUses(model, root, escapes, owns);
     }
 
     // The emitted teardown flattens the owns-graph at each release site, so a
@@ -139,7 +148,7 @@ static class OwnedContract
     }
 
     static void ValidateCtors(TypeDeclarationSyntax cls, INamedTypeSymbol type,
-        System.Collections.Generic.List<IFieldSymbol> own, SemanticModel model)
+        System.Collections.Generic.List<IFieldSymbol> own, SemanticModel model, Func<IMethodSymbol, bool> owns)
     {
         var ctors = cls.Members.OfType<ConstructorDeclarationSyntax>().ToList();
         if (ctors.Count == 0)
@@ -175,7 +184,7 @@ static class OwnedContract
                         + $"[Owned] field `{f.Name}` exactly once as a top-level statement (found {assigns.Count}) - "
                         + "definite assignment is what lets the teardown free it unconditionally (docs/memory.md)");
                 var assign = assigns[0];
-                ValidateOwnedFieldSource(assign.Right, f, model);
+                ValidateOwnedFieldSource(assign.Right, f, model, owns);
                 // No use of the field may precede the completion of its
                 // assignment (the RHS included - `f = new T(f.V)` reads garbage);
                 // the dialect does not zero-init.
@@ -193,7 +202,8 @@ static class OwnedContract
     // The one legal owned-field source: a fresh `new` of the exact field type,
     // or an [Owned] producer of the exact type - the teardown frees through the
     // pool this type names.
-    static void ValidateOwnedFieldSource(ExpressionSyntax rhs, IFieldSymbol f, SemanticModel model)
+    static void ValidateOwnedFieldSource(ExpressionSyntax rhs, IFieldSymbol f, SemanticModel model,
+        Func<IMethodSymbol, bool> owns)
     {
         switch (rhs)
         {
@@ -201,7 +211,7 @@ static class OwnedContract
                 when SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(oc).Type, f.Type):
                 return;
             case InvocationExpressionSyntax inv
-                when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && MemberMarkers.IsOwnedReturn(callee)
+                when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && owns(callee)
                     && SymbolEqualityComparer.Default.Equals(callee.ReturnType, f.Type):
                 return;
         }
@@ -212,7 +222,7 @@ static class OwnedContract
     }
 
     static void ValidateOwnedFieldUses(SemanticModel model, SyntaxNode root,
-        Func<IMethodSymbol, int, bool> escapes)
+        Func<IMethodSymbol, int, bool> escapes, Func<IMethodSymbol, bool> owns)
     {
         foreach (var node in root.DescendantNodes())
         {
@@ -248,7 +258,7 @@ static class OwnedContract
                 // `new` is only legal under Tier-1 ownership.
                 case BaseObjectCreationExpressionSyntax oc
                     when model.GetTypeInfo(oc).Type is { } created && MemberMarkers.OwnedFields(created).Any()
-                        && !IsOwnedBirth(oc, model):
+                        && !IsOwnedBirth(oc, model, owns):
                     throw new TranspileException(
                         $"`new {created.Name}` at {oc.GetLocation().GetLineSpan()} - a type with [Owned] fields "
                         + "needs a teardown, so it can only be born as the return of an [Owned] producer or as an "
@@ -276,7 +286,8 @@ static class OwnedContract
 
     // The two legal births of an owned-carrying value: the return of an [Owned]
     // member, or the RHS of an owned-field constructor assignment.
-    static bool IsOwnedBirth(BaseObjectCreationExpressionSyntax oc, SemanticModel model)
+    static bool IsOwnedBirth(BaseObjectCreationExpressionSyntax oc, SemanticModel model,
+        Func<IMethodSymbol, bool> owns)
     {
         if (oc.Parent is (ReturnStatementSyntax or ArrowExpressionClauseSyntax))
         {
@@ -285,7 +296,7 @@ static class OwnedContract
                 {
                     case AnonymousFunctionExpressionSyntax: return false;
                     case MethodDeclarationSyntax or LocalFunctionStatementSyntax or AccessorDeclarationSyntax:
-                        return model.GetDeclaredSymbol(a) is IMethodSymbol m && MemberMarkers.IsOwnedReturn(m);
+                        return model.GetDeclaredSymbol(a) is IMethodSymbol m && owns(m);
                 }
             return false;
         }
@@ -314,7 +325,7 @@ static class OwnedContract
     /// sanctioned lexical transfer of an existing owner. A borrowed pointer,
     /// null, or a conditional/awaited handoff would have the callee free what
     /// the caller still holds (or nothing at all).</summary>
-    public static void ValidateOwnedParams(SemanticModel model, SyntaxNode root)
+    public static void ValidateOwnedParams(SemanticModel model, SyntaxNode root, Func<IMethodSymbol, bool> owns)
     {
         foreach (var node in root.DescendantNodes())
         {
@@ -329,7 +340,7 @@ static class OwnedContract
                     && TacEscape.ParamIndex(arg, list, callee) is int idx
                     && idx >= 0 && idx < callee.Parameters.Length
                     && MemberMarkers.IsOwnedParam(callee.Parameters[idx]):
-                    ValidateOwnedArgument(arg, callee.Parameters[idx], model);
+                    ValidateOwnedArgument(arg, callee.Parameters[idx], model, owns);
                     break;
             }
         }
@@ -364,7 +375,8 @@ static class OwnedContract
                 + "(docs/memory.md)");
     }
 
-    static void ValidateOwnedArgument(ArgumentSyntax arg, IParameterSymbol p, SemanticModel model)
+    static void ValidateOwnedArgument(ArgumentSyntax arg, IParameterSymbol p, SemanticModel model,
+        Func<IMethodSymbol, bool> owns)
     {
         if (!arg.RefKindKeyword.IsKind(SyntaxKind.None))
             throw new TranspileException(
@@ -376,10 +388,10 @@ static class OwnedContract
                 when SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(oc).Type, p.Type):
                 return;
             case InvocationExpressionSyntax inv
-                when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && MemberMarkers.IsOwnedReturn(callee)
+                when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && owns(callee)
                     && SymbolEqualityComparer.Default.Equals(callee.ReturnType, p.Type):
                 return;
-            case IdentifierNameSyntax id when SanctionedTransferStatement(id, model) != null:
+            case IdentifierNameSyntax id when SanctionedTransferStatement(id, model, owns) != null:
                 return;
         }
         throw new TranspileException(
@@ -397,7 +409,8 @@ static class OwnedContract
     /// a Tier-1 receipt local or the member's own [Owned] parameter of the
     /// exact target type, and nothing references the owner after the statement.
     /// Shared with the builder so validation and placement cannot drift.</summary>
-    internal static ExpressionStatementSyntax? SanctionedTransferStatement(IdentifierNameSyntax id, SemanticModel model)
+    internal static ExpressionStatementSyntax? SanctionedTransferStatement(IdentifierNameSyntax id, SemanticModel model,
+        Func<IMethodSymbol, bool> owns)
     {
         if (id.Parent is not ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.None } arg
             || arg.Parent is not BaseArgumentListSyntax { Parent: InvocationExpressionSyntax inv } list
@@ -408,6 +421,11 @@ static class OwnedContract
             return null;
         if (inv.Parent is not ExpressionStatementSyntax
             { Parent: BlockSyntax { Parent: BaseMethodDeclarationSyntax member } } es)
+            return null;
+        // An await anywhere in the statement routes it through the decomposed
+        // lowering, which never crosses the handoff bookkeeping - the caller
+        // would keep freeing an owner the callee already freed.
+        if (es.DescendantNodes().OfType<AwaitExpressionSyntax>().Any())
             return null;
         var target = callee.Parameters[idx];
         var sym = model.GetSymbolInfo(id).Symbol;
@@ -422,7 +440,7 @@ static class OwnedContract
                     }
                 && d.Parent is LocalDeclarationStatementSyntax { Parent: BlockSyntax declBlock }
                 && declBlock == es.Parent
-                && model.GetSymbolInfo(rcv).Symbol is IMethodSymbol prod && MemberMarkers.IsOwnedReturn(prod)
+                && model.GetSymbolInfo(rcv).Symbol is IMethodSymbol prod && owns(prod)
                 && SymbolEqualityComparer.Default.Equals(l.Type, target.Type),
             // the member's own [Owned] parameter, transferred onward
             IParameterSymbol pp => MemberMarkers.IsOwnedParam(pp)

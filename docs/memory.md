@@ -6,12 +6,12 @@ state CFG, and that doc closes with *"Ownership/escape/read-before-write
 (memory.md Tier 0) land on that."* This file specifies the three ownership
 tiers, the attribute vocabulary that pins them, and the diagnostics they owe.
 **Tier 0 is implemented** (`TacEscape.cs`, sync + worker bodies — see that tier
-below for what ships and what is still owed), as are **Tier-1 slices 1–4**
-(return-transfer with the placed release, sync and async; field ownership with
-the recursive teardown; parameter transfer with the lexical handoff — see the
-slice list for scope and debts); Tier-1 slice 5 and Tier 2 remain design, as
-does the wider attribute vocabulary. Companion to `abi-review.md` (whose
-transpiler-managed frame pools, item 2 DONE, this composes with).
+below for what ships and what is still owed), and **Tier 1 is implemented
+end-to-end** (slices 1–5: return-transfer with the placed release, sync and
+async; field ownership with the recursive teardown; parameter transfer with
+the lexical handoff; owned-return inference — see the slice list for scope
+and per-slice debts); Tier 2 remains design. Companion to `abi-review.md`
+(whose transpiler-managed frame pools, item 2 DONE, this composes with).
 
 ## The question
 
@@ -405,8 +405,32 @@ is spec-first — the correctness is in the placement, not the allocation.
    - In the caller's escape analysis an `[Owned]`-parameter argument is an
      unconditional escape, which keeps Tier-0 stack backings out of callee
      frees for free.
-5. **Summary inference.** Drop the pins where bottom-up `owns`/`borrows`
-   inference is unambiguous, keeping them as assertions at package boundaries.
+5. **Summary inference (shipped — returns).** `MiddleEnd.OwnsReturn`: a method
+   whose every own return is a fresh `new` of the exact return type or a call
+   to an owning method of the same type **is a producer, no pin needed** —
+   bottom-up over the call graph, memoized, sharing the exact conformance
+   predicate with the pinned-producer validation
+   (`OwnedContract.ConformsAsOwnedReturn`) so the two cannot drift. The
+   inference is deliberately narrower than the pin:
+   - **Pessimistic on cycles** — recursion is not inferred; the explicit
+     `[Owned]` pin breaks the cycle (and reads as documentation where the
+     shape is non-obvious). Since a non-inferred `return new` fails loud
+     exactly as before, inference only ever legalizes programs that
+     previously failed — it never changes a compiling program's meaning
+     (verified: the kernel boot tree is byte-identical under it).
+   - Sync ordinary methods and local functions only — no accessors (a
+     property that allocates should say so at its declaration), no
+     virtual/abstract (unverifiable dispatch), no native (trust needs a
+     visible pin).
+   The inferred producer is a first-class owned source everywhere the pinned
+   one is: receipts, `[Owned]`-parameter arguments, owned-field constructor
+   assignments, transfer chains, pass-through returns. **Parameters and
+   fields stay pinned by design**, not as debt: a parameter's ownership has
+   no callee-side signal (a borrow body and an own body look identical —
+   the frees are ours to emit), and an owned field rewrites its whole type's
+   contract (teardown, no-by-value travel) — a change that must be visible
+   at the declaration, never inferred in from a distance. The pins double as
+   the package-boundary assertions the tier promised.
 
 ## Tier 2 — refcount fallback (possibly never)
 

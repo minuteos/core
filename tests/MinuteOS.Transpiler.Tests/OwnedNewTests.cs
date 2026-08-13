@@ -231,15 +231,23 @@ public class OwnedNewTests
     }
 
     [Theory]
-    [InlineData("static Node? F() { return new Node(); }")]                            // returned
-    [InlineData("Node? f; void F() { f = new Node(); }")]                              // stored in a field
-    [InlineData("static void Take(Node? x){} static void F(){ Take(new Node()); }")]   // passed as an argument
+    [InlineData("Node? f; void F() { f = new Node(); }")]                              // stored in a plain field
+    [InlineData("static void Take(Node? x){} static void F(){ Take(new Node()); }")]   // passed to a borrowing param
+    [InlineData("static Node? F(int c) { if (c > 0) return new Node(); return null; }")] // mixed returns: not a producer
+    [InlineData("Node? f = new Node();")]                                               // field initializer
+    [InlineData("static Node? g = new Node();")]                                        // static field initializer
+    [InlineData("static void F() { for (Node? n = new Node(); n.V < 3; n.V++) { } }")] // for-initializer
+    [InlineData("static void F(bool c) { Node? n = c ? new Node() : null; }")]          // through a conditional
+    [InlineData("static void F(Node? m) { Node? n = m ?? new Node(); }")]               // through a coalesce
+    [InlineData("static void F() { Node? n = (new Node()); }")]                         // through parentheses
     public void PointerNew_InNonLocalPosition_FailsLoud(string body)
     {
-        // A `new` flowing into a pointer (T?) target other than a local declaration
-        // is an owned allocation that escapes its scope - Tier 1, not yet supported.
-        // It must fail loud, not emit a value where a pointer is required
-        // (docs/memory.md).
+        // A `new` flowing into a pointer (T?) target that carries no ownership -
+        // a plain field, a borrowing parameter, a return of a method whose
+        // other returns disqualify it from producer inference, a field or
+        // for-initializer (no materialization path), or any pointer target
+        // reached through a conditional/coalesce/parentheses - must fail loud,
+        // not emit a value where a pointer is required (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
             public class Node { public int V = 0; }
             public class W { {{body}} }
@@ -261,8 +269,10 @@ public class OwnedNewTests
     }
 
     [Theory]
-    [InlineData("static Node? F() { return new(); }")]                             // returned
-    [InlineData("static void Take(Node? x){} static void F(){ Take(new()); }")]    // passed as argument
+    [InlineData("static void Take(Node? x){} static void F(){ Take(new()); }")]    // passed to a borrowing param
+    [InlineData("static Node? F(int c) { if (c > 0) return new(); return null; }")] // mixed returns: not a producer
+    [InlineData("Node? f = new();")]                                                // field initializer
+    [InlineData("static void F(bool c) { Node? n = c ? new() : null; }")]           // through a conditional
     public void TargetTypedNew_InNonLocalPosition_FailsLoud(string body)
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""

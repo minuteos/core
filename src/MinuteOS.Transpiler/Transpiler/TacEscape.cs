@@ -239,6 +239,10 @@ static class TacEscape
         return sym is IFieldSymbol or IPropertySymbol or IMethodSymbol or IEventSymbol && !sym.IsStatic ? sym : null;
     }
 
+    // Internal: the owned-return inference walks a body's OWN returns with the
+    // same nested-callable exclusion (MiddleEnd.OwnsReturn).
+    internal static bool InNestedCallable(SyntaxNode node, SyntaxNode body) => InClosure(node, body);
+
     static bool InClosure(SyntaxNode node, SyntaxNode body)
     {
         for (var a = node.Parent; a != null && a != body; a = a.Parent)

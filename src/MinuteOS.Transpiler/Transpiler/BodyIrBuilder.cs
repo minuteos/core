@@ -704,7 +704,7 @@ sealed class BodyIrBuilder
             if (ld.Declaration.Type is NullableTypeSyntax cnt
                 && v.Initializer?.Value is InvocationExpressionSyntax cInv
                 && _model.GetSymbolInfo(cInv).Symbol is IMethodSymbol producer
-                && MemberMarkers.IsOwnedReturn(producer)
+                && _middleEnd.OwnsReturn(producer)
                 && _model.GetDeclaredSymbol(v) is ILocalSymbol recv)
             {
                 EmitOwnedConsumer(ld, v, cnt, cInv, producer, recv);
@@ -896,7 +896,7 @@ sealed class BodyIrBuilder
     {
         if (escape is not IdentifierNameSyntax id
             || !SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(id).Symbol, owner)
-            || OwnedContract.SanctionedTransferStatement(id, _model) is not { } stmt)
+            || OwnedContract.SanctionedTransferStatement(id, _model, _middleEnd.OwnsReturn) is not { } stmt)
             return false;
         if (!_ownedTransfers.TryGetValue(stmt, out var list))
             _ownedTransfers[stmt] = list = new List<ISymbol>();

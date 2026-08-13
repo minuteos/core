@@ -495,13 +495,15 @@ class CppCodeGenerator
             // any other pointer target escapes and needs Tier 1 (docs/memory.md).
             ImplicitObjectCreationExpressionSyntax ioc
                 when ioc.Parent is not EqualsValueClauseSyntax
-                        { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
+                        { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax, Parent: LocalDeclarationStatementSyntax } } }
                     && TargetIsPointer(ioc)
                 => IsOwnedReturnContext(ioc) || IsOwnedFieldCtorAssign(ioc) || IsOwnedParamArg(ioc)
                     ? EmitOwnedPoolNew(_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!), ioc.ArgumentList, ioc)
                     : throw new TranspileException(
                         $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
-                        + "outlives its scope - an owned allocation needing Tier 1, not yet supported (docs/memory.md)"),
+                        + "carries no ownership - make every return of the enclosing method an owned source so it "
+                        + "is inferred as a producer, pin it [Owned], or hand the value to an [Owned] "
+                        + "parameter/field (docs/memory.md)"),
             // `new()`: value-init for no args, else a constructor call on the target type
             ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
                 ? "{}"
@@ -641,8 +643,18 @@ class CppCodeGenerator
     // heap `new` (whose own type is non-nullable - the target decides likewise).
     private bool TargetIsPointer(ExpressionSyntax e)
     {
+        // A target reached through parentheses, a conditional arm or a coalesce
+        // is the same target: classify the outermost such operand.
+        while (e.Parent is ParenthesizedExpressionSyntax
+               || (e.Parent is ConditionalExpressionSyntax ce && ce.Condition != e)
+               || e.Parent is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression })
+            e = (ExpressionSyntax)e.Parent;
         switch (e.Parent)
         {
+            // cast: the cast's own type
+            case CastExpressionSyntax cast:
+                return cast.Type is NullableTypeSyntax;
+
             // argument: the corresponding parameter's declared type
             case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
                 && _model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol m:
@@ -1124,7 +1136,7 @@ class CppCodeGenerator
         // scope and needs Tier 1, so fail loud rather than emit a value where a
         // pointer is required (docs/memory.md).
         if (creation.Parent is not EqualsValueClauseSyntax
-                { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } } }
+                { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax, Parent: LocalDeclarationStatementSyntax } } }
             && TargetIsPointer(creation))
         {
             // The producer half of Tier-1 return-transfer (docs/memory.md): a `new`
@@ -1136,7 +1148,9 @@ class CppCodeGenerator
                 return EmitOwnedPoolNew(MapType(creation.Type), creation.ArgumentList, creation);
             throw new TranspileException(
                 $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
-                + "target that outlives its scope - an owned allocation needing Tier 1, not yet supported (docs/memory.md)");
+                + "target that carries no ownership - make every return of the enclosing method an owned source "
+                + "so it is inferred as a producer, pin it [Owned], or hand the value to an [Owned] "
+                + "parameter/field (docs/memory.md)");
         }
         // No C++ equivalent in expression position - dropping the member
         // assignments would compile and run with default-valued members.
@@ -1165,6 +1179,13 @@ class CppCodeGenerator
     // built body carries them; RestoreBuilt loads them before the body prints).
     protected readonly HashSet<SyntaxNode> _ownedReceipts = new();
 
+    // The owned-return oracle: pinned [Owned] plus the middle end's bottom-up
+    // inference (docs/memory.md Tier 1 slice 5). The emitter wires it to
+    // MiddleEnd.OwnsReturn; a bare generator falls back to the pins alone.
+    internal Func<IMethodSymbol, bool>? OwnsReturnOracle { get; set; }
+    private bool OwnsReturn(IMethodSymbol? m)
+        => m != null && (OwnsReturnOracle?.Invoke(m) ?? MemberMarkers.IsOwnedReturn(m));
+
     // An [Owned] call yields an owner the receiving scope must release. A receipt
     // the middle end placed a release for is sanctioned; pure pass-through (the
     // call is directly returned from another [Owned] member) transfers the
@@ -1176,7 +1197,7 @@ class CppCodeGenerator
     {
         if (!_ownedReceipts.Contains(invocation)
             && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
-            && MemberMarkers.IsOwnedReturn(callee)
+            && OwnsReturn(callee)
             && !IsOwnedReturnContext(invocation)
             && !IsOwnedFieldCtorAssign(invocation)
             && !IsOwnedParamArg(invocation))
@@ -1222,7 +1243,7 @@ class CppCodeGenerator
             {
                 case AnonymousFunctionExpressionSyntax: return false;
                 case MethodDeclarationSyntax or LocalFunctionStatementSyntax or AccessorDeclarationSyntax:
-                    return MemberMarkers.IsOwnedReturn(_model.GetDeclaredSymbol(a) as IMethodSymbol);
+                    return OwnsReturn(_model.GetDeclaredSymbol(a) as IMethodSymbol);
             }
         return false;
     }
