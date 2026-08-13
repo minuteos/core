@@ -157,17 +157,28 @@ sealed class MiddleEnd
 
     public bool Escapes(IMethodSymbol method, int position)
     {
+        (method, position) = Unreduce(method, position);
         var key = ((IMethodSymbol)method.OriginalDefinition, position);
         return _escapes.TryGetValue(key, out var hit)
             ? hit
             : _escapes[key] = Escapes(method, position, new HashSet<(IMethodSymbol, int)>(s_keyCmp));
     }
 
+    // A reduced extension call (`x.Ext(a)`) presents the receiver as `this` and
+    // its parameter list without it, but the declaration is a static method
+    // whose first parameter IS the receiver: analyze that form, or the receiver
+    // is never seen (a body stashing it reads as a borrow) and every argument
+    // resolves one parameter off.
+    private static (IMethodSymbol, int) Unreduce(IMethodSymbol m, int position)
+        => m.MethodKind == MethodKind.ReducedExtension && m.ReducedFrom is { } from
+            ? (from, position + 1) : (m, position);
+
     // The chain set breaks call cycles: a cycle reaching no real escape does not
     // escape (the least fixpoint), and only the top-level answer - a property of
     // the whole call graph - is memoized, never an in-progress optimistic false.
     private bool Escapes(IMethodSymbol method, int position, HashSet<(IMethodSymbol, int)> chain)
     {
+        (method, position) = Unreduce(method, position);
         var m = (IMethodSymbol)method.OriginalDefinition;
         if (_escapes.TryGetValue((m, position), out var hit)) return hit;
         if (!chain.Add((m, position))) return false;
@@ -184,6 +195,69 @@ sealed class MiddleEnd
         if (position >= cb.Params.Count || model.GetDeclaredSymbol(cb.Params[position]) is not { } param)
             return true;
         return TacEscape.ParameterEscapesBody(param, cb.Body, model, (c, p) => Escapes(c, p, chain));
+    }
+
+    private readonly Dictionary<IMethodSymbol, bool> _ownsReturn = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Whether a call to this method hands the caller an owner: pinned
+    /// by [Owned], or INFERRED - every return of a pointer-returning sync body
+    /// is a fresh `new` of the exact return type or a call to another owning
+    /// method of the same type (docs/memory.md Tier 1 slice 5). Bottom-up over
+    /// the call graph; a cycle is pessimistically not owning (recursion keeps
+    /// the explicit pin), so inference only ever legalizes programs that today
+    /// fail loud - it never changes a compiling program's meaning.</summary>
+    public bool OwnsReturn(IMethodSymbol? method)
+    {
+        if (method == null) return false;
+        if (method.MethodKind == MethodKind.ReducedExtension && method.ReducedFrom is { } from) method = from;
+        var m = (IMethodSymbol)method.OriginalDefinition;
+        if (_ownsReturn.TryGetValue(m, out var hit)) return hit;
+        return _ownsReturn[m] = OwnsReturn(m, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+    }
+
+    private bool OwnsReturn(IMethodSymbol m, HashSet<IMethodSymbol> chain)
+    {
+        if (_ownsReturn.TryGetValue(m, out var hit)) return hit;
+        if (MemberMarkers.IsOwnedReturn(m)) return true;
+        if (!chain.Add(m)) return false;
+        if (m.IsAsync || m.MethodKind is not (MethodKind.Ordinary or MethodKind.LocalFunction)
+            || m.IsVirtual || m.IsAbstract || m.IsOverride
+            || m.ReturnType is not { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+            || MemberMarkers.CppName(m) != null || MemberMarkers.ExternCName(m) != null)
+            return false;
+        var (body, arrow) = ProducerBody(m);
+        if (body == null && arrow == null) return false;
+        var tree = (body ?? (SyntaxNode)arrow!).SyntaxTree;
+        var model = Model(tree);
+        bool owns(IMethodSymbol c) => OwnsReturn((IMethodSymbol)c.OriginalDefinition, chain);
+        if (arrow != null && !OwnedContract.ConformsAsOwnedReturn(arrow, m, model, owns))
+            return false;
+        if (body != null)
+        {
+            bool any = false;
+            foreach (var r in body.DescendantNodes().OfType<ReturnStatementSyntax>())
+            {
+                if (TacEscape.InNestedCallable(r, body) || r.Expression is not { } e) continue;
+                any = true;
+                if (!OwnedContract.ConformsAsOwnedReturn(e, m, model, owns)) return false;
+            }
+            if (!any) return false;
+        }
+        return true;
+    }
+
+    // The syntax an inference reads: a method or local function's block body or
+    // arrow expression (never accessors - a property that allocates should say
+    // so at its declaration).
+    private static (SyntaxNode? Body, ExpressionSyntax? Arrow) ProducerBody(IMethodSymbol m)
+    {
+        foreach (var r in m.DeclaringSyntaxReferences)
+            switch (r.GetSyntax())
+            {
+                case MethodDeclarationSyntax d: return (d.Body, d.ExpressionBody?.Expression);
+                case LocalFunctionStatementSyntax lf: return (lf.Body, lf.ExpressionBody?.Expression);
+            }
+        return (null, null);
     }
 
     // The body a callee analysis reads plus its parameter declarations: a method,

@@ -66,6 +66,11 @@ class CppHeaderGenerator
     // into a static holder method (the block itself emits nothing).
     private ParameterSyntax? _extensionReceiver;
 
+    /// <summary>The owned-return oracle (MiddleEnd.OwnsReturn) - the header's
+    /// inline expression renders consult the same inference the .cpp bodies do
+    /// (docs/memory.md Tier 1 slice 5).</summary>
+    public Func<IMethodSymbol, bool>? OwnsReturnOracle { get; init; }
+
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
     private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
@@ -515,7 +520,8 @@ class CppHeaderGenerator
         WriteXmlDocComment(method);
         if (method.ExpressionBody != null)
         {
-            var g = new CppCodeGenerator(_typeMapper, _model, lineDirectives: false);
+            var g = new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
+                { OwnsReturnOracle = OwnsReturnOracle };
             var expr = g.RenderExpression(method.ExpressionBody.Expression, receiver: receiver);
             WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
         }
@@ -1192,6 +1198,7 @@ class CppHeaderGenerator
                 $"only expression-bodied conversion operators are supported at {conv.GetLocation().GetLineSpan()}");
         var target = MapType(conv.Type);
         var body = new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives)
+            { OwnsReturnOracle = OwnsReturnOracle }
             .RenderExpression(expr, param, "(*this)");
         var constexprKw = MemberMarkers.IsConstexpr(conv, _model) ? "constexpr " : "";
         var explicitKw = conv.ImplicitOrExplicitKeyword.IsKind(SyntaxKind.ExplicitKeyword) ? "explicit " : "";
@@ -1338,7 +1345,8 @@ class CppHeaderGenerator
     // assignments, property calls, [CppName]).
     private CppCodeGenerator? _expr;
     private string TranslateExpression(ExpressionSyntax expr)
-        => (_expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)).RenderExpression(expr);
+        => (_expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
+                { OwnsReturnOracle = OwnsReturnOracle }).RenderExpression(expr);
 
     private void WriteXmlDocComment(MemberDeclarationSyntax member)
     {

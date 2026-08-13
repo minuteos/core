@@ -352,9 +352,9 @@ public partial class TranspilerDriver
             // The [Owned] producer and field contracts hold program-wide before
             // any body builds - a consumer's placed release (and the recursive
             // teardown it emits) relies on them (docs/memory.md).
-            OwnedContract.ValidateProducers(model, trees[i].GetCompilationUnitRoot());
-            OwnedContract.ValidateOwnedFields(model, trees[i].GetCompilationUnitRoot(), middleEnd.Escapes);
-            OwnedContract.ValidateOwnedParams(model, trees[i].GetCompilationUnitRoot());
+            OwnedContract.ValidateProducers(model, trees[i].GetCompilationUnitRoot(), middleEnd.OwnsReturn);
+            OwnedContract.ValidateOwnedFields(model, trees[i].GetCompilationUnitRoot(), middleEnd.Escapes, middleEnd.OwnsReturn);
+            OwnedContract.ValidateOwnedParams(model, trees[i].GetCompilationUnitRoot(), middleEnd.OwnsReturn);
             middleEnd.BuildAll(trees[i].GetCompilationUnitRoot());
             backEnd.AttachBodies(i, model);
         }

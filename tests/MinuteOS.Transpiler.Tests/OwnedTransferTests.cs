@@ -75,15 +75,97 @@ public class OwnedTransferTests
     }
 
     [Fact]
-    public void NonOwnedMethod_ReturningNew_StillFailsLoud()
+    public void UnpinnedProducer_IsInferred_NoAttributeNeeded()
     {
-        // Without [Owned] the return is an untracked escape - Tier 1 does not cover
-        // it, so it must still fail loud (unchanged behavior).
+        // Slice 5: every return is a fresh exact-type `new`, so the method IS a
+        // producer - inferred, no [Owned] pin - and its consumer places the
+        // release like any other receipt.
+        var cpp = Cpp("""
+            public class Node { public int V = 0; }
+            public class W {
+                static Node? Make() { return new Node(); }
+                static int F() { Node? n = Make(); return n.V; } }
+            """);
+        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+    }
+
+    [Fact]
+    public void InferredProducer_ChainsThroughUnpinnedForwarder()
+    {
+        var cpp = Cpp("""
+            public class Node { public int V = 0; }
+            public class W {
+                static Node? Make() { return new Node(); }
+                static Node? Wrap() { return Make(); }
+                static int F() { Node? n = Wrap(); return n.V; } }
+            """);
+        Assert.Contains("return Make();", cpp);
+        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+    }
+
+    [Fact]
+    public void InferredProducer_FeedsOwnedParamAndOwnedField()
+    {
+        // The inferred producer is a first-class owned source everywhere the
+        // pinned one is: [Owned]-param arguments and ctor field assignments.
+        var cpp = Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public static class H {
+                public static void Push([Owned] Node? n) { n.V = 1; }
+                public static Node? Make() { return new Node(); } }
+            public class Msg {
+                [Owned] public Node? payload;
+                public Msg() { payload = H.Make(); } }
+            public class W {
+                [Owned] static Msg? MakeMsg() { return new Msg(); }
+                static void F() { H.Push(H.Make()); } }
+            """);
+        Assert.Contains("payload = H::Make()", cpp);
+        Assert.Contains("H::Push(__t0)", cpp);
+    }
+
+    [Fact]
+    public void UnpinnedRecursion_IsNotInferred_FailsLoud()
+    {
+        // A cycle is pessimistically not a producer - recursion keeps the
+        // explicit pin, so inference never guesses ownership into a loop.
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             public class Node { public int V = 0; }
-            public class W { static Node? Make() { return new Node(); } }
+            public class W { static Node? Make(int n) { if (n == 0) return new Node(); return Make(n - 1); } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void PinnedRecursion_Works()
+    {
+        // The pin breaks the cycle: the recursive return forwards an [Owned]
+        // call of the same type, satisfying the producer contract.
+        var cpp = Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public class W {
+                [Owned] static Node? Make(int n) { if (n == 0) return new Node(); return Make(n - 1); }
+                static int F() { Node? p = Make(3); return p.V; } }
+            """);
+        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("MemPoolGet<Node>()->Free(p);", cpp);
+    }
+
+    [Fact]
+    public void BorrowReturner_IsNotAProducer_CallStaysPlain()
+    {
+        // `return null` disqualifies inference; the method stays a plain
+        // borrow-shaped call - no receipt, no release.
+        var cpp = Cpp("""
+            public class Node { public int V = 0; }
+            public class W {
+                static Node? Find() { return null; }
+                static int F() { Node? n = Find(); return n == null ? 0 : 1; } }
+            """);
+        Assert.DoesNotContain("MemPoolGet", cpp);
     }
 
     [Fact]
@@ -699,6 +781,27 @@ public class OwnedTransferTests
                 static void F() { Msg? m = MakeMsg(); H.Push(m.payload); } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
+    }
+
+    [Fact]
+    public void OwnedParam_HandoffStatementCarryingAwait_FailsLoud()
+    {
+        // An await anywhere in the handoff statement routes it through the
+        // decomposed lowering, which never drops the owner - the caller would
+        // free what the callee already freed. Not a sanctioned handoff.
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public static class H {
+                public static void Push([Owned] Node? n, int x) { n.V = x; }
+                [Owned] public static Node? Make() { return new Node(); } }
+            public class W {
+                static async Task<int> X() { return 1; }
+                public async Task M() { Node? q = H.Make(); H.Push(q, await W.X()); } }
+            """));
+        Assert.Contains("carries no ownership", ex.Message);
     }
 
     [Fact]

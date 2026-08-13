@@ -47,7 +47,8 @@ sealed partial class CppEmitter
 
     private CppImplementationGenerator ImplGen(int i, SemanticModel model)
         => _implGens[i] ??= new CppImplementationGenerator(_options, _typeMapper, model)
-            { SourceHeaders = _sourceHeaders, ThrowAnalysis = _throwAnalysis, MiddleEnd = MiddleEnd };
+            { SourceHeaders = _sourceHeaders, ThrowAnalysis = _throwAnalysis, MiddleEnd = MiddleEnd,
+              OwnsReturnOracle = MiddleEnd.OwnsReturn };
 
     /// <summary>Registers a file's model and tree so its emitter can read the
     /// middle end's built bodies back (through Get) at emission time.</summary>
@@ -84,6 +85,7 @@ sealed partial class CppEmitter
             BuiltBodyRenderer = RenderBuiltBody,
             // frame friendship follows the callee's IR-derived realization
             ShapeOf = MiddleEnd.ShapeOf,
+            OwnsReturnOracle = MiddleEnd.OwnsReturn,
         };
         result.OutputFiles.Add(new OutputFile
         {
