@@ -442,6 +442,14 @@ leak. **Start by making every shared lifetime a Tier-1 failure (error)** and
 measure how far the OS gets with none; build Tier 2 only when a real case pays
 for it.
 
+**A measured alternative exists**: `docs/gc.md` — a precise, non-moving
+mark-sweep collector for exactly this residue (424 bytes of code, 76 of RAM,
+prototype in `docs/gc/`). It reclaims cycles refcounts cannot, costs nothing
+per assignment site, and leans on the same closed-world facts the tiers do
+(frame maps, no frame-resident interior pointers, awaitable allocation as
+the safepoint). If Tier 2 is ever built, the choice between refcounts and
+the collector is made there, on a real case.
+
 ## Everything else — a transpile error, loudly and legibly
 
 The "error on unsolvable" stance is what makes this tractable, and it inherits
