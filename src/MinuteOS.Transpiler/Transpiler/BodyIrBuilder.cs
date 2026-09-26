@@ -125,7 +125,23 @@ sealed class BodyIrBuilder
         // the framing decision follows it (a frameless body frames nothing).
         var shape = _ir.DeriveRealization(_forwardAsync);
         if (shape == AsyncShape.Framed)
+        {
             _frameLocals = _ir.ComputeFrameLocals();
+            // A frame slot is plain storage - it cannot hold a re-seatable C++
+            // reference, so a by-ref local that crosses a suspension would
+            // silently demote to a value copy (writes through it after the
+            // resume mutate the copy, not the referent). Roslyn accepts the
+            // shape since C# 13 ref-in-async, so the lowering rejects it here;
+            // a ref local confined to one state keeps reference semantics.
+            foreach (var sym in _frameLocals)
+                if (sym is ILocalSymbol { IsRef: true } rl)
+                    throw new TranspileException(
+                        $"by-ref local `{rl.Name}` at "
+                        + $"{rl.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax().GetLocation().GetLineSpan()} "
+                        + "crosses a suspension - a frame slot stores a value, not a reference, so writes through "
+                        + "it after the resume would be lost; keep the ref within one segment or use the referent "
+                        + "directly (docs/tac-ir.md)");
+        }
         return Finish(method, shape);
     }
 
