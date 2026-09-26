@@ -96,6 +96,14 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
    declaration cannot split in place and cannot be braced. (A declaration
    inside a *nested* block is not in the jump scope — the block's braces
    already stop the jump — so it splits normally.)
+5. **By-ref locals never cross a suspension** — a frame slot is plain
+   storage, not a re-seatable C++ reference, so framing a `ref` local would
+   silently demote it to a value copy (writes through it after the resume
+   mutate the copy, not the referent). Roslyn accepts the shape since C# 13
+   ref-in-async, so the lowering rejects it itself at the framing decision;
+   a `ref` local confined to one state segment keeps full reference
+   semantics (it prints as a plain `T&` local of that state function, the
+   same emission as a sync body).
 
 ## Roadmap
 

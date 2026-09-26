@@ -4240,6 +4240,54 @@ public class TranspilerTests
         Assert.DoesNotContain("{ Pure(", cpp);
     }
 
+    [Fact]
+    public void Transpile_RefLocalAcrossSuspension_FailsLoud()
+    {
+        // A frame slot stores a value, not a re-seatable C++ reference: a by-ref
+        // local that crosses a suspension would silently demote to a copy, and
+        // writes through it after the resume would be lost. Roslyn accepts the
+        // shape (C# 13 ref-in-async), so the lowering must reject it itself.
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public class W {
+                static int _v;
+                static async Task<int> X() { return 1; }
+                public static async Task<int> M() { ref int r = ref _v; await X(); return r; }
+            }
+            """, "W.cs"));
+        Assert.Contains("crosses a suspension", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_RefLocalWithinOneState_StillEmitsReference()
+    {
+        // A by-ref local that never crosses a suspension stays a plain local of
+        // one state function and keeps real reference semantics, like sync.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public class W {
+                static int _v;
+                static async Task<int> X() { return 1; }
+                public static async Task<int> M() { ref int r = ref _v; r = 5; await X(); return _v; }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int& r = W::_v;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_RefLocalInSyncBody_EmitsReference()
+    {
+        var result = _transpiler.Transpile("""
+            public class W {
+                static int _v;
+                static int F() { ref int r = ref _v; r = 5; return _v; }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("int& r = _v;", cpp);
+    }
+
     // ===== whole-program can-throw analysis: exception-check elision =====
 
     [Fact]
