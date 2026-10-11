@@ -38,8 +38,8 @@ For reference (the C++ semantics this replaces): `unique_ptr` = one owner,
 zero overhead, transfer by explicit move; `shared_ptr` = refcount, control
 block + count traffic (atomic by default), **cycles leak silently**;
 `weak_ptr` exists to break such cycles. Stock `shared_ptr` is unsuitable for
-MCUs; a non-atomic refcount is cheap in a cooperative single-threaded kernel
-if ever needed.
+MCUs; and even a non-atomic refcount pays code at every assignment site and
+still leaks cycles - which is why Tier 2 is a collector, not a count.
 
 ## The type axis this rides
 
@@ -100,7 +100,7 @@ parameter / return / field, one of:
 - **`borrows`** — the callee/field observes for no longer than the call
   (parameters) or than the owner (fields); the caller keeps ownership and the
   borrow must provably die first.
-- **`shared`** — Tier 2 only; refcounted.
+- **`shared`** — Tier 2 only; a `[Collected]` type, reclaimed by tracing.
 
 Summaries are **inferred** by default (whole-program, bottom-up over the call
 graph, fixed-point on recursion) and **pinnable** by the attribute vocabulary
@@ -432,23 +432,53 @@ is spec-first — the correctness is in the placement, not the allocation.
    at the declaration, never inferred in from a distance. The pins double as
    the package-boundary assertions the tier promised.
 
-## Tier 2 — refcount fallback (possibly never)
+## Tier 2 — the collector (decided; built only when a real case pays)
 
-Genuinely shared lifetimes — no single dominating owner — get a **non-atomic**
-refcount pointer (cheap in a cooperative single-threaded kernel), with
-**static cycle detection over the type graph**: a potential ownership cycle is
-an error demanding a `[Borrowed]` (weak) edge to break it, never a silent
-leak. **Start by making every shared lifetime a Tier-1 failure (error)** and
-measure how far the OS gets with none; build Tier 2 only when a real case pays
-for it.
+**Decision: Tier 2 is the precise collector of `docs/gc.md`, not refcounts.**
+Genuinely shared lifetimes — no single dominating owner, the shapes Tier 1
+fails loud on — get a `[Collected]` type: allocated in a dedicated arena and
+reclaimed by a precise, non-moving, stop-the-world mark-sweep that walks the
+parked tasks' frame chains and a statics table. The study measured it at 424
+bytes of code and 76 of RAM, with a 4-byte header per collected object and
+one added `_DrLink` word per frame.
 
-**A measured alternative exists**: `docs/gc.md` — a precise, non-moving
-mark-sweep collector for exactly this residue (424 bytes of code, 76 of RAM,
-prototype in `docs/gc/`). It reclaims cycles refcounts cannot, costs nothing
-per assignment site, and leans on the same closed-world facts the tiers do
-(frame maps, no frame-resident interior pointers, awaitable allocation as
-the safepoint). If Tier 2 is ever built, the choice between refcounts and
-the collector is made there, on a real case.
+Why the collector beats refcounts on this kernel's own terms:
+- **Fixed cost, not per-site cost.** Refcounts emit inc/dec at every
+  assignment and parameter boundary — code size at each site, in a 668-byte
+  kernel. The collector is one block of code, zero per-assignment overhead.
+- **Cycles.** Refcounts cannot reclaim a cycle; the refcount plan needed a
+  static acyclicity analysis *and* `[Borrowed]` weak edges to avoid leaks.
+  The collector reclaims unreachable cycles outright (`test_host.cpp`
+  check 4), so the type-graph cycle check and the weak-edge vocabulary are
+  unnecessary for Tier 2 (they remain in Tier 1, where the recursive
+  teardown genuinely needs acyclicity).
+- **Roots are already known.** No machine stack to scan at scheduler scope,
+  frame layouts statically derived, TCB lists already walked — the costly
+  parts of a conventional collector do not exist here.
+
+What stays true: **shared lifetimes remain a loud Tier-1 error** until a type
+opts in with `[Collected]`. The static tiers are the default; the collector
+is a deliberate purchase per type, never ambient forgiveness, so the
+fail-loud surface is untouched.
+
+The wiring, when a real case demands it (each a shippable slice, same
+discipline as Tier 1; the integration contract is in `gc.md`):
+1. **Runtime + arena.** `gc.cpp` into the kernel component next to `MemPool`;
+   arena region in the linker scripts; `GC_CLASSES` sized by the largest
+   collected type; mark recursion bounded (small mark stack).
+2. **`[Collected]` + the four fences** (`OwnedContract`-shaped, program-wide
+   pre-build): no `object` conversion, no spans over collected storage, no
+   native/`[CppType]`/`Ptr` surfaces, and the closed domain — collected
+   pointers only in frames, statics and collected objects.
+3. **Emitted tables.** Per-type ref-offset tables, per-frame maps with the
+   `_DrLink` map word stored at `_drEnter`, the statics root table — all
+   extensions of `ComputeFrameSlots`/the type walk the middle end already does.
+4. **Awaitable allocation.** `new` of a `[Collected]` type lowers to an
+   await-capable alloc: bump when space allows, suspend-collect-retry on
+   exhaustion — the suspension is the safepoint, and framing completes the
+   root set by construction. (A sync body therefore cannot allocate a
+   collected type; the diagnostic says so.)
+5. **TCB walk.** The root enumeration over the kernel's task lists.
 
 ## Everything else — a transpile error, loudly and legibly
 
@@ -475,8 +505,8 @@ dialect attribute table (`dialect.md`); style matches the existing markers.
 | attribute | meaning |
 |---|---|
 | `[Owned]` | on a pointer parameter, return, or field: asserts this location **takes ownership** (summary `owns`). Rejected if inference proves an alias outlives it. |
-| `[Borrowed]` | asserts this location **only borrows** (summary `borrows`; on a field participating in a Tier-2 type-graph cycle, the **weak edge** that breaks it). Rejected if the value provably escapes through it. |
-| `[Shared]` | Tier 2 only: asserts a refcounted shared lifetime. An error while Tier 2 is unbuilt — the explicit spelling of "I need sharing here." |
+| `[Borrowed]` | asserts this location **only borrows** (summary `borrows`). Rejected if the value provably escapes through it. (Its earlier second role — the weak edge breaking a Tier-2 refcount cycle — is gone with the refcount plan; the collector reclaims cycles.) |
+| `[Collected]` | Tier 2: on a class, opts the type into the collector (`docs/gc.md`) — its instances live in the collected arena and may be freely shared; the four domain fences apply. An error while Tier 2 is unwired — the explicit spelling of "I need sharing here." |
 
 Pins are optional everywhere inference already succeeds; they earn their keep
 at signatures the analysis can't localize and as executable documentation of
@@ -517,7 +547,7 @@ packed/hardware structs, small PODs), and `?` demoted to meaning only
 nullability. That is C#'s own reference model, delivered without a GC: escape
 analysis keeps a non-escaping object on the stack/frame (Tier 0, zero heap), a
 single-owner escaping object in a typed pool with a placed release (Tier 1), and
-only a genuinely shared object refcounted (Tier 2). Seen this way the tiers are
+only a genuinely shared object collected (Tier 2, `[Collected]`). Seen this way the tiers are
 not a bolt-on for `T?`; they are what makes a reference-default language
 tractable on an MCU.
 
@@ -551,8 +581,9 @@ removes for `T?` today is the same friction it removes for every reference then.
    default can flip from value to reference and `[ByVal]` becomes the opt-out.
    A migration in its own right (every current value class earns a `[ByVal]`),
    sequenced *after* Tier 1 proves robust, never before.
-4. **Tier 2** — only if measurement demands it. Until then, shared lifetimes
-   are a loud Tier-1 error.
+4. **Tier 2 — the collector** (`docs/gc.md`; decided, measured, unwired) —
+   built when a real shared-lifetime case pays for it, in the five slices
+   listed under Tier 2. Until then, shared lifetimes are a loud Tier-1 error.
 
 Platform contracts (`components.md`, deferred) and the v2 stdlib collection
 design intersect Tiers 1–2 (the blessed intrusive types) and are co-designed
