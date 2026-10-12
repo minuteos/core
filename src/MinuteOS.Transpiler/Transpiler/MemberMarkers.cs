@@ -51,6 +51,20 @@ static class MemberMarkers
         => p != null && p.GetAttributes().Any(a =>
                a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
 
+    /// <summary>Whether a class is [Collected] - its instances live in the
+    /// collector's arena (docs/gc.md, memory.md Tier 2).</summary>
+    public static bool IsCollected(ITypeSymbol? t)
+        => t is INamedTypeSymbol n && n.GetAttributes().Any(a =>
+               a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.CollectedAttribute");
+
+    /// <summary>A pointer to a [Collected] class. The annotation is not
+    /// consulted: on an expression it reflects nullable FLOW state (a `C?` the
+    /// compiler knows is non-null reads as `C`), and a collected type never
+    /// exists by value anyway - every declaration position is fenced - so any
+    /// collected-typed storage or expression is the pointer.</summary>
+    public static bool IsCollectedPointer(ITypeSymbol? t)
+        => t is { IsReferenceType: true } && IsCollected(t);
+
     /// <summary>Whether a field is [Owned] - the object it points to belongs to
     /// the containing instance and is freed in its teardown (docs/memory.md
     /// Tier 1 slice 3).</summary>

@@ -475,19 +475,30 @@ discipline as Tier 1; the integration contract is in `gc.md`):
    handling (a pending request in the result word, dispatched at the loop
    head at scheduler scope — after a run or after a spawn's first run).
    Mark recursion stays an open item (`gc.md`).
-2. **`[Collected]` + the four fences** (`OwnedContract`-shaped, program-wide
-   pre-build): no `object` conversion, no spans over collected storage, no
-   native/`[CppType]`/`Ptr` surfaces, and the closed domain — collected
-   pointers only in frames, statics and collected objects.
+2. **`[Collected]` + the four fences (shipped).** `OwnedContract`-shaped,
+   program-wide pre-build, ahead of the `[Owned]` contracts: no `object` or
+   native-pointer conversion, no spans/arrays/type arguments over collected
+   pointers (a `Task<C?>` result in flight is an untyped scalar the root
+   walk cannot see), no native/`[CppType]`/`Ptr`/address-of surfaces, and
+   the closed domain — a non-static class on a collected base chain whose
+   pointer fields are collected, its pointers only in framed locals and
+   parameters (never a worker's), statics and collected objects, never by
+   value or in an `[Owned]` location. Births fail loud until slice 4.
+   The dispatch found one more root while the fences were drawn: the block
+   it delivers through `TCB.res` to a task that has not yet resumed — now
+   tagged `Allocated` and rooted explicitly (`test_host.cpp` check 8).
 3. **Emitted tables.** Per-type ref-offset tables, per-frame maps with the
-   `_DrLink` map word stored at `_drEnter`, the statics root table — all
-   extensions of `ComputeFrameSlots`/the type walk the middle end already does.
+   `_DrLink` map word stored at `_drEnter`, the statics root table, the
+   strong `_gcDispatch` — all extensions of `ComputeFrameSlots`/the type
+   walk the middle end already does.
 4. **Awaitable allocation.** `new` of a `[Collected]` type lowers to an
    await-capable alloc: bump when space allows, suspend-collect-retry on
    exhaustion — the suspension is the safepoint, and framing completes the
    root set by construction. (A sync body therefore cannot allocate a
    collected type; the diagnostic says so.)
-5. **TCB walk.** The root enumeration over the kernel's task lists.
+5. **Boot-sample proof.** A kernel test task in `samples/boot` that
+   allocates past the arena, forces a collection under QEMU and checks the
+   survivors — the collector's `RESULT:PASS`.
 
 ## Everything else — a transpile error, loudly and legibly
 

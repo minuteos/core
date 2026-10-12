@@ -45,15 +45,28 @@ So base-pointer-only marking holds today, preserved by four declaration-site
 fences (all `OwnedContract`-shaped validation, the same aliasing hygiene
 Tier 1 already enforces for `[Owned]`):
 
-1. no `[Collected]` value converted to `object`;
-2. no spans/arrays over `[Collected]` storage;
-3. no `[Collected]` types through native/`[CppType]`/`Ptr` surfaces;
-4. **the collected domain is closed**: collected pointers live only in
-   frames, statics and collected objects. In particular an `[Owned]` or
-   Tier-0 object may not hold a collected pointer — pool objects are not
-   traced, so a reference through one would be invisible to marking; and a
-   collected object may not hold `[Owned]` pointers — nothing would place
-   their release.
+1. no `[Collected]` pointer converted to `object` or a native pointer
+   (reference equality's `object?` operand conversion is not a store and is
+   exempt);
+2. no spans/arrays over `[Collected]` storage, and no `C?` as a **type
+   argument** at all — a `Span<C?>`, a user generic, and in particular a
+   `Task<C?>`: an async result in flight sits in `TCB.res` as an untyped
+   scalar, which the root walk cannot interpret (the one in-flight collected
+   value the walk *does* root is the block the dispatch itself delivers,
+   tagged `AsyncResult::Allocated` precisely so the walk can tell it apart);
+3. no `[Collected]` types through native/`[CppType]`/`Ptr` surfaces, and no
+   address taken inside a collected object (an interior pointer);
+4. **the collected domain is closed**: a collected class is a non-static
+   class whose base chain is collected and whose pointer fields point only at
+   collected objects; collected pointers live only in frames (a local or
+   parameter of a framed body — never a `[Worker]`'s, whose state lives on
+   its own machine stack), statics and collected objects. In particular an
+   `[Owned]` or Tier-0 object may not hold a collected pointer — pool objects
+   are not traced, so a reference through one would be invisible to marking;
+   and a collected object may not hold `[Owned]` pointers, nor may a
+   collected pointer sit in any `[Owned]` location — nothing would place a
+   release, and a collected object has no owner. A collected type never
+   travels by value: a copy would be an untraced object.
 
 ## Shape
 
@@ -134,6 +147,24 @@ collect.
 - `targets/qemu-lm3s6965/link.ld` — a 2 KB arena under the reserved stack,
   the pool heap ending where it starts.
 
+## The `[Collected]` surface (slice 2 — shipped)
+
+- `[Collected]` (`AttributeUsage(Class)`) in the injected attribute set;
+  `MemberMarkers.IsCollected`/`IsCollectedPointer` are the single predicate.
+- `OwnedContract.ValidateCollected` runs program-wide before the `[Owned]`
+  contracts (an `[Owned]` pin on a collected type is a domain error before
+  it is an ownership one) and before any body builds: the declaration
+  fences at each type declaration, the position fences at every name of a
+  collected type (by value / type argument / array / untraced field or
+  property / `[Owned]` location / worker local or parameter), the conversion
+  fence at every expression, the `Ptr`/`[CppType]`/address-of fences at
+  their sites. Every diagnostic names the fence it enforces.
+- A `new` of a collected type fails loud ("awaitable collector alloc, not
+  yet supported") until slice 4 lowers it.
+- `tests/MinuteOS.Transpiler.Tests/CollectedTests.cs` pins each fence by its
+  message, plus the well-formed shape (collected class, static root, framed
+  local and parameter, collected-to-collected field).
+
 ## Measured: 424 bytes of code, 76 bytes of RAM
 
 `arm-none-eabi-g++ -mcpu=cortex-m3 -mthumb -O3 -Os -fno-exceptions
@@ -173,9 +204,8 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
   suspend" must be a documented dialect fact — which the awaitable-alloc
   surface makes syntactically visible (`await`).
 - The tables, frame maps and the strong hook are emitted by slice 3; the
-  `[Collected]` surface and fences are slice 2; the `new`-lowering to the
-  awaitable allocation is slice 4; a boot-sample task exercising all of it
-  is slice 5 (`memory.md`, Tier 2).
+  `new`-lowering to the awaitable allocation is slice 4; a boot-sample task
+  exercising all of it is slice 5 (`memory.md`, Tier 2).
 - The fail-loud philosophy stands: `[Collected]` is an opt-in purchase per
   type. The static tiers remain the default; an unsolvable lifetime stays a
   compile error unless the type explicitly buys the collector.
