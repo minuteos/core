@@ -1069,8 +1069,25 @@ class CppImplementationGenerator : CppCodeGenerator
             : P("{ __async_res_t __r { ", new ExprPart(a.Callee, PartMode.AwaitCallee), "(",
                 new ExprPart(a.Inv, PartMode.CallArgs), ") };"),
         AwaitCheckPart c => ExpandAwaitCheck(c),
+        // The collected allocation (docs/gc.md): an async_once-shaped call on the
+        // type index, and the block it yields placement-constructed in place.
+        GcAllocPart g => P($"{{ __async_res_t __r {{ GcAllocOnce(/* {g.Type.Name} */ {g.Index}) }};"),
+        GcNewPart n => ExpandGcNew(n),
         _ => throw new InvalidOperationException(),
     };
+
+    private List<object> ExpandGcNew(GcNewPart n)
+    {
+        var parts = P("new ((void*)", new ResPart(n.V), $") {_typeMapper.MapType(n.Type)}(");
+        var args = n.Creation.ArgumentList?.Arguments;
+        for (int i = 0; args != null && i < args.Value.Count; i++)
+        {
+            if (i > 0) parts.Add(", ");
+            parts.Add(new ExprPart(args.Value[i].Expression, PartMode.Plain));
+        }
+        parts.Add(")");
+        return parts;
+    }
 
     // An exception check whose propagate carries owed Tier-1 releases braces
     // them in: the propagate is a body exit, so the owners free before the
@@ -1945,7 +1962,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // awaits is emitted as real C++, where the plain forms are correct.
     protected override void GenerateBreak(BreakStatementSyntax stmt)
     {
-        if (_inAsync && BodyIrBuilder.BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        if (_inAsync && BodyIrBuilder.BindsToLoweredLoop(stmt, _model) && _loops.Count > 0)
             WriteLine($"{{ {Trans(_loops.Peek().brk)} }}");   // edge: DeferStatement's pre-scan
         else
             base.GenerateBreak(stmt);
@@ -1953,7 +1970,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     protected override void GenerateContinue(ContinueStatementSyntax stmt)
     {
-        if (_inAsync && BodyIrBuilder.BindsToLoweredLoop(stmt) && _loops.Count > 0)
+        if (_inAsync && BodyIrBuilder.BindsToLoweredLoop(stmt, _model) && _loops.Count > 0)
             WriteLine($"{{ {Trans(_loops.Peek().cont)} }}");   // edge: DeferStatement's pre-scan
         else
             base.GenerateContinue(stmt);

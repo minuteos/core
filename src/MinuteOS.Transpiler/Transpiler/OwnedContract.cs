@@ -504,9 +504,8 @@ static class OwnedContract
                     break;
                 case BaseObjectCreationExpressionSyntax oc
                     when MemberMarkers.IsCollected(model.GetTypeInfo(oc).Type):
-                    throw new TranspileException(
-                        $"`new {model.GetTypeInfo(oc).Type!.Name}` at {oc.GetLocation().GetLineSpan()} - a [Collected] "
-                        + "allocation lowers to the awaitable collector alloc, not yet supported (docs/gc.md)");
+                    ValidateCollectedBirth(oc, model.GetTypeInfo(oc).Type!, model);
+                    break;
                 case InvocationExpressionSyntax inv
                     when model.GetSymbolInfo(inv).Symbol is IMethodSymbol pm
                         && pm.ContainingType?.ToDisplayString() == "MinuteOS.Ptr"
@@ -643,6 +642,35 @@ static class OwnedContract
             default:
                 return;   // casts, default(), local function returns, lambda params: register values
         }
+    }
+
+    // A collected allocation may suspend (the collector's safepoint), so its
+    // only home is the body of an async method that is not a [Worker]: there
+    // the frame lowering turns it into the awaitable alloc, and the framing
+    // analysis parks every collected pointer live across it. Anywhere else -
+    // a sync body, a worker's own stack, a lambda or local function, a field
+    // initializer - has no frame for the root walk to see (docs/gc.md).
+    static void ValidateCollectedBirth(BaseObjectCreationExpressionSyntax oc, ITypeSymbol t, SemanticModel model)
+    {
+        var at = $"`new {t.Name}` at {oc.GetLocation().GetLineSpan()}";
+        foreach (var anc in oc.Ancestors())
+            switch (anc)
+            {
+                case AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax:
+                    throw new TranspileException($"{at} inside a lambda or local function - a collected allocation may "
+                        + "suspend, which only the enclosing async method's own body can (docs/gc.md)");
+                case MethodDeclarationSyntax md:
+                    if (!md.Modifiers.Any(SyntaxKind.AsyncKeyword))
+                        throw new TranspileException($"{at} in sync `{md.Identifier}` - a collected allocation may suspend "
+                            + "(the collector's safepoint); only an async method may allocate a [Collected] type (docs/gc.md)");
+                    if (MemberMarkers.IsWorker(md, model))
+                        throw new TranspileException($"{at} in [Worker] `{md.Identifier}` - a worker's state lives on its own "
+                            + "stack, which the root walk does not scan; allocate from a framed task (docs/gc.md)");
+                    return;
+                case MemberDeclarationSyntax:
+                    throw new TranspileException($"{at} outside a method body - a collected allocation may suspend; only an "
+                        + "async method may allocate a [Collected] type (docs/gc.md)");
+            }
     }
 
     // `&x.f` / `&x.f.g`: whether the address is taken inside a collected object.

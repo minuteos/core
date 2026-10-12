@@ -112,6 +112,38 @@ sealed class MiddleEnd
     // site. The forward-chain descent shares one chain set (the cycle break);
     // only this top-level answer - a property of the callee's forward graph -
     // is cached, so an in-progress cycle-break false is never memoized.
+    private List<INamedTypeSymbol>? _collected;
+
+    /// <summary>Every [Collected] class in the program in type-index order
+    /// (qualified name, ordinal): the index a header word carries, the
+    /// allocation lowering names, and the emitted table lists - one source
+    /// (docs/gc.md).</summary>
+    public IReadOnlyList<INamedTypeSymbol> CollectedTypes
+    {
+        get
+        {
+            if (_collected != null) return _collected;
+            var types = new List<INamedTypeSymbol>();
+            foreach (var tree in _compilation.SyntaxTrees)
+            {
+                var model = Model(tree);
+                foreach (var td in tree.GetCompilationUnitRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
+                    if (model.GetDeclaredSymbol(td) is INamedTypeSymbol t && MemberMarkers.IsCollected(t)
+                        && !types.Contains(t, SymbolEqualityComparer.Default))
+                        types.Add(t);
+            }
+            return _collected = types.OrderBy(t => t.ToDisplayString(), StringComparer.Ordinal).ToList();
+        }
+    }
+
+    public int CollectedTypeIndex(INamedTypeSymbol t)
+    {
+        var types = CollectedTypes;
+        for (int i = 0; i < types.Count; i++)
+            if (SymbolEqualityComparer.Default.Equals(types[i], t)) return i;
+        throw new InvalidOperationException($"{t} is not a [Collected] type");
+    }
+
     public bool SuspendsFrameless(IMethodSymbol? m)
     {
         if (m == null) return false;

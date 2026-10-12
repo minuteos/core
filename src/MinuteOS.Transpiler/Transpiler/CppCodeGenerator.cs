@@ -484,6 +484,8 @@ class CppCodeGenerator
             ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
             // A register view built from scratch (reg = new() { F = v, ... }): the
             // listed fields compose into one value, unlisted fields are zero.
+            ImplicitObjectCreationExpressionSyntax ioc when MemberMarkers.IsCollected(_model.GetTypeInfo(ioc).Type)
+                => throw CollectedNewUnlowered(ioc),
             ImplicitObjectCreationExpressionSyntax ioc
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(ioc).Type) is string pfx
                 => ComposeRegisterInit(ioc.Initializer, pfx).Values is { Length: > 0 } v ? v : "0",
@@ -1124,8 +1126,20 @@ class CppCodeGenerator
             && _typeMapper.Map.Functions.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out var fn)
             ? fn : null;
 
+    // A [Collected] allocation may suspend (the collector's safepoint, docs/gc.md),
+    // so only the frame lowering may realize it - as the awaitable alloc plus a
+    // placement-construct (GcAllocPart/GcNewPart). Reaching the plain translator
+    // means the creation sits where that lowering never looks.
+    protected TranspileException CollectedNewUnlowered(BaseObjectCreationExpressionSyntax creation)
+        => new($"`new {_model.GetTypeInfo(creation).Type!.Name}` at {creation.GetLocation().GetLineSpan()} - a [Collected] "
+            + "allocation may suspend, so it is lowered only inside an async method's own body (not a [Worker], a lambda, "
+            + "a local function, a field initializer or a sync method), in a statement the frame lowering splits "
+            + "(docs/gc.md)");
+
     protected string TranslateObjectCreation(ObjectCreationExpressionSyntax creation)
     {
+        if (MemberMarkers.IsCollected(_model.GetTypeInfo(creation).Type))
+            throw CollectedNewUnlowered(creation);
         // An explicit register-view creation composes like the target-typed form.
         if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
             return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";

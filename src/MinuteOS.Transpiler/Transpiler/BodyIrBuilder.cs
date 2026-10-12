@@ -309,8 +309,8 @@ sealed class BodyIrBuilder
         foreach (var j in stmt.DescendantNodesAndSelf().OfType<StatementSyntax>())
         {
             if (_loops.Count == 0) break;
-            if (j is BreakStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().brk);
-            else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j)) edges.Add(_loops.Peek().cont);
+            if (j is BreakStatementSyntax && BindsToLoweredLoop(j, _model)) edges.Add(_loops.Peek().brk);
+            else if (j is ContinueStatementSyntax && BindsToLoweredLoop(j, _model)) edges.Add(_loops.Peek().cont);
         }
         // Inside a dissolved (block) loop, a contained break/continue renders
         // plain but transfers control across blocks - over-approximated edges
@@ -433,6 +433,9 @@ sealed class BodyIrBuilder
             else if (p is PreVal pv) refs.AddRange(PartsRefs(pv.Operand));
             else if (p is BinVal bv) { refs.AddRange(PartsRefs(bv.L)); refs.AddRange(PartsRefs(bv.R)); }
             else if (p is CastVal cv) refs.AddRange(PartsRefs(cv.Operand));
+            // the placement-construct reads its constructor arguments (docs/gc.md)
+            else if (p is GcNewPart gn && gn.Creation.ArgumentList is { } gl)
+                foreach (var a in gl.Arguments) refs.AddRange(WalkRefs(a.Expression));
             else if (p is CallVal cl)
             {
                 refs.AddRange(WalkRefs(cl.Callee));
@@ -510,7 +513,7 @@ sealed class BodyIrBuilder
         // state. A worker runs linearly on its own stack, so its awaits are
         // inline expressions (TranslateAwait), never state cuts - the whole
         // body takes the await-free path.
-        if (_worker || !StatementContainsAwait(stmt))
+        if (_worker || !StatementContainsAwait(stmt, _model))
         {
             // Straight-line statements are typed/parts instructions (docs/
             // tac-ir.md M3): a statement-position return closes the state as
@@ -1468,7 +1471,53 @@ sealed class BodyIrBuilder
     private void EmitAwait(StatementSyntax stmt)
     {
         var shape = GetAwaitShape(stmt)!.Value;
-        EmitAwaitInvocation((InvocationExpressionSyntax)shape.aw.Expression, shape.kind, shape.lhs, shape.declLocal, storeOp: shape.op);
+        if (shape.op is BaseObjectCreationExpressionSyntax oc)
+            EmitCollectedNew(oc, shape.kind, shape.lhs, shape.declLocal, storeOp: shape.storeOp);
+        else
+            EmitAwaitInvocation((InvocationExpressionSyntax)shape.op, shape.kind, shape.lhs, shape.declLocal, storeOp: shape.storeOp);
+    }
+    // A [Collected] allocation (docs/gc.md): an async_once-shaped await of the
+    // awaitable alloc - the block arrives inline in __r when the arena has
+    // room, else the task parks on a Collect result, the scheduler collects
+    // and retries, and the block arrives in __in - consumed by a placement
+    // construct on either path. The suspension is the collector's safepoint:
+    // the framing analysis parks every collected pointer live across it.
+    private void EmitCollectedNew(BaseObjectCreationExpressionSyntax oc, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string? storeTemp = null, string storeOp = "=")
+    {
+        var type = (INamedTypeSymbol)_model.GetTypeInfo(oc).Type!;
+        var at = $"`new {type.Name}` at {oc.GetLocation().GetLineSpan()}";
+        // (where the allocation may sit - not a worker, a lambda, a sync body -
+        // is ValidateCollectedBirth's, program-wide before any body builds)
+        if (oc.Initializer != null)
+            throw new TranspileException($"Object initializer at {oc.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
+        var args = oc.ArgumentList?.Arguments ?? default;
+        if (args.Any(a => ExprContainsAwait(a.Expression)))
+            throw new TranspileException($"{at} has an awaited constructor argument - hoist it to a local first");
+        if (args.Any(a => !a.RefKindKeyword.IsKind(SyntaxKind.None)))
+            throw new TranspileException($"{at} passes a ref/out constructor argument - the placement construct takes values only");
+        if (kind is AwaitKind.Return or AwaitKind.Branch)
+            throw new TranspileException($"{at} in a return or condition - a collected allocation is stored or discarded (docs/gc.md)");
+
+        int resume = NewState(), cont = NewState();
+        _ir.ResumeStates.Add(resume);
+        // The constructor arguments render on whichever path constructs (one of
+        // the two runs), so their refs belong to both states; so does the target.
+        RecordRefs(oc, _curState); RecordRefs(oc, resume);
+        if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
+        if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
+        (List<object> Target, string Op)? store = null;
+        if (kind == AwaitKind.Assign)
+            store = storeTemp != null ? (P(new SlotPart(storeTemp, true)), storeOp)
+                : declLocal != null ? (P(new SlotPart(Slot(declLocal), true)), storeOp)
+                : (P(new ExprPart(lhs!, PartMode.Plain)), storeOp);
+
+        EmitParts(P(new GcAllocPart(_middleEnd.CollectedTypeIndex(type), type)), src: oc);
+        EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendRegister, resume)), new[] { resume });
+        EmitAwaitResult(ResVal.Inline, kind, store, null, cont, brace: true, construct: (type, oc));
+
+        SwitchTo(resume);
+        EmitAwaitResult(ResVal.Resume, kind, store, null, cont, brace: false, construct: (type, oc));
+        SwitchTo(cont);
     }
     private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeTemp = null, string storeOp = "=")
     {
@@ -1533,15 +1582,23 @@ sealed class BodyIrBuilder
     // value, branch on it, or store it and continue. `brace` closes the __r
     // block on the inline path (after a terminator: both terminator paths
     // return, so the trailing brace just closes the scope).
-    private void EmitAwaitResult(ResVal value, AwaitKind kind, (List<object> Target, string Op)? store, (int T, int F)? branch, int cont, bool brace)
+    private void EmitAwaitResult(ResVal value, AwaitKind kind, (List<object> Target, string Op)? store, (int T, int F)? branch, int cont, bool brace,
+        (INamedTypeSymbol Type, BaseObjectCreationExpressionSyntax Creation)? construct = null)
     {
         // A `return await` completion is a body exit; the result word is already
         // out of the owner, so owed releases land right before the close.
         if (kind == AwaitKind.Return) { EmitOwnedReleases(src: null); CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) EmitParts(P(new BraceClose())); return; }
         if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) EmitParts(P(new BraceClose())); return; }
+        // a collected allocation's value is the placement-constructed block
+        object result = construct is { } c ? new GcNewPart(value, c.Type, c.Creation) : new ResPart(value);
         if (store is { } st)
-            EmitParts(P(new AssignLine(st.Target, st.Op, P(new ResPart(value)), CloseBrace: brace)));
-        else if (brace) EmitParts(P(new BraceClose()));
+            EmitParts(P(new AssignLine(st.Target, st.Op, P(result), CloseBrace: brace)));
+        else
+        {
+            // a discarded allocation still constructs (the constructor may have effects)
+            if (construct != null) EmitParts(P(new StmtLine(P(result))));
+            if (brace) EmitParts(P(new BraceClose()));
+        }
         Goto(cont);
     }
     // The awaited call line: callee and arguments stay deferred syntax, rendered by
@@ -1627,12 +1684,24 @@ sealed class BodyIrBuilder
     {
         var name = $"__x{_exprTempN++}";
         if (_exprTempDecls.Count < _exprTempN)
-            _exprTempDecls.Add((name, _model.GetTypeInfo(e).Type));
+        {
+            var type = _model.GetTypeInfo(e).Type;
+            // A collected value is always the pointer (T?): the expression's
+            // annotation is nullable flow state (a non-null `C?` reads as `C`)
+            // and an allocation's type is the object - the slot maps as T*.
+            if (MemberMarkers.IsCollected(type)) type = type!.WithNullableAnnotation(NullableAnnotation.Annotated);
+            _exprTempDecls.Add((name, type));
+        }
         return name;
     }
-    private static bool ExprContainsAwait(ExpressionSyntax e)
-        => e is AwaitExpressionSyntax
-        || e.DescendantNodes(DescendInto).OfType<AwaitExpressionSyntax>().Any();
+    // A suspension point of the lowering: an await, or a [Collected] allocation
+    // (docs/gc.md) - the awaitable alloc parks the task when the arena is full.
+    private bool ExprContainsAwait(ExpressionSyntax e) => ContainsSuspension(e, _model);
+    internal static bool IsCollectedNew(SyntaxNode n, SemanticModel model)
+        => n is BaseObjectCreationExpressionSyntax oc && MemberMarkers.IsCollected(model.GetTypeInfo(oc).Type);
+    private static bool ContainsSuspension(SyntaxNode n, SemanticModel model)
+        => n is AwaitExpressionSyntax || IsCollectedNew(n, model)
+        || n.DescendantNodes(DescendInto).Any(d => d is AwaitExpressionSyntax || IsCollectedNew(d, model));
     // Emit `tmp = rhs;` for a synthesized frame temp as a deferred line: the temp
     // write and the rhs refs are carried structurally.
     private void AssignLive(string tmp, List<object> rhs)
@@ -1672,6 +1741,14 @@ sealed class BodyIrBuilder
                 // so there is no frame scratch word to park a "final" await in.)
                 var tmp = NewExprTemp(e);
                 EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeTemp: tmp);
+                return P(new SlotPart(tmp, false));
+            }
+
+            case BaseObjectCreationExpressionSyntax oc when IsCollectedNew(oc, _model):
+            {
+                // the same temp shape: a collected pointer slot the frame map lists
+                var tmp = NewExprTemp(e);
+                EmitCollectedNew(oc, AwaitKind.Assign, lhs: null, declLocal: null, storeTemp: tmp);
                 return P(new SlotPart(tmp, false));
             }
 
@@ -1849,14 +1926,22 @@ sealed class BodyIrBuilder
         EmitAwaitInvocation(inv, AwaitKind.Branch, lhs: null, declLocal: null, branch: (trueState, falseState));
         return true;
     }
-    private (AwaitExpressionSyntax aw, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string op)? GetAwaitShape(StatementSyntax stmt)
+    // The single-suspension operand of a statement shape: the awaited call, or
+    // a [Collected] allocation (lowered as an await of the alloc, docs/gc.md).
+    private ExpressionSyntax? SuspendingOperand(ExpressionSyntax? e) => e switch
+    {
+        AwaitExpressionSyntax { Expression: InvocationExpressionSyntax inv } => inv,
+        BaseObjectCreationExpressionSyntax oc when IsCollectedNew(oc, _model) => oc,
+        _ => null,
+    };
+    private (ExpressionSyntax op, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string storeOp)? GetAwaitShape(StatementSyntax stmt)
     {
         switch (stmt)
         {
-            case ExpressionStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Discard, null, null, "=");
+            case ExpressionStatementSyntax es when SuspendingOperand(es.Expression) is { } op:
+                return (op, AwaitKind.Discard, null, null, "=");
 
-            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Right: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw } asg }:
+            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg } when SuspendingOperand(asg.Right) is { } op:
                 // An awaited value can't be stored into a target that itself awaits;
                 // let the general decomposition path handle (and reject) it.
                 if (ExprContainsAwait(asg.Left)) return null;
@@ -1866,14 +1951,14 @@ sealed class BodyIrBuilder
                 if (_model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     throw new TranspileException(
                         $"assigning an awaited value to a property is not supported at {stmt.GetLocation().GetLineSpan()} - store to a local first");
-                return (aw, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);
+                return (op, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);
 
-            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } ld when vars[0].Initializer?.Value is AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw:
+            case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } ld when SuspendingOperand(vars[0].Initializer?.Value) is { } op:
                 MemberMarkers.RejectUsingDeclaration(ld);
-                return (aw, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol, "=");
+                return (op, AwaitKind.Assign, null, _model.GetDeclaredSymbol(vars[0]) as ILocalSymbol, "=");
 
             case ReturnStatementSyntax { Expression: AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } aw }:
-                return (aw, AwaitKind.Return, null, null, "=");
+                return (aw.Expression, AwaitKind.Return, null, null, "=");
 
             default:
                 return null;
@@ -1901,12 +1986,12 @@ sealed class BodyIrBuilder
     // not to the enclosing async method - the walk must stop at those boundaries.
     private static bool DescendInto(SyntaxNode n)
         => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
-    internal static bool StatementContainsAwait(StatementSyntax stmt)
-        => stmt.DescendantNodes(DescendInto).OfType<AwaitExpressionSyntax>().Any();
+    internal static bool StatementContainsAwait(StatementSyntax stmt, SemanticModel model)
+        => stmt.DescendantNodes(DescendInto).Any(d => d is AwaitExpressionSyntax || IsCollectedNew(d, model));
 
     // The nearest enclosing loop/switch decides what break/continue bind to;
-    // state-lowered means that construct contains awaits.
-    internal static bool BindsToLoweredLoop(StatementSyntax stmt)
+    // state-lowered means that construct contains a suspension.
+    internal static bool BindsToLoweredLoop(StatementSyntax stmt, SemanticModel model)
     {
         foreach (var anc in stmt.Ancestors())
         {
@@ -1915,7 +2000,7 @@ sealed class BodyIrBuilder
                 case SwitchStatementSyntax sw when stmt is BreakStatementSyntax:
                     return false;   // binds to the switch (never lowered)
                 case ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax:
-                    return BodyIrBuilder.StatementContainsAwait((StatementSyntax)anc);
+                    return BodyIrBuilder.StatementContainsAwait((StatementSyntax)anc, model);
                 case MethodDeclarationSyntax:
                     return false;
             }

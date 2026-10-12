@@ -11,23 +11,6 @@ namespace MinuteOS.Transpiler;
 // nothing, and the kernel's weak hook keeps every byte of it out of the image.
 sealed partial class CppEmitter
 {
-    /// <summary>Every [Collected] class in the compilation in type-index order
-    /// (qualified name, ordinal): the index a header word carries and the
-    /// awaitable allocation names (slice 4) is this position.</summary>
-    internal static List<INamedTypeSymbol> CollectedTypes(CSharpCompilation compilation, List<SyntaxTree> trees)
-    {
-        var types = new List<INamedTypeSymbol>();
-        foreach (var tree in trees)
-        {
-            var model = compilation.GetSemanticModel(tree);
-            foreach (var td in tree.GetCompilationUnitRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
-                if (model.GetDeclaredSymbol(td) is INamedTypeSymbol t && MemberMarkers.IsCollected(t)
-                    && !types.Contains(t, SymbolEqualityComparer.Default))
-                    types.Add(t);
-        }
-        return types.OrderBy(t => t.ToDisplayString(), StringComparer.Ordinal).ToList();
-    }
-
     // The collected-pointer fields of a collected class, base first: the type
     // table traces the whole object, inherited part included.
     private static IEnumerable<IFieldSymbol> CollectedFields(INamedTypeSymbol t)
@@ -43,7 +26,9 @@ sealed partial class CppEmitter
         CSharpCompilation compilation, List<SyntaxTree> trees, IReadOnlyList<SourceFile> files,
         Dictionary<string, string> sourceHeaders, string prefix)
     {
-        var types = CollectedTypes(compilation, trees);
+        // The middle end's list is the type-index order the allocation lowering
+        // names (GcAllocPart) - one source for both.
+        var types = MiddleEnd.CollectedTypes;
         if (types.Count == 0) return null;
 
         // The static roots: every static collected-pointer field, wherever it
