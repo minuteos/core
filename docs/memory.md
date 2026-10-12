@@ -10,7 +10,8 @@ below for what ships and what is still owed), and **Tier 1 is implemented
 end-to-end** (slices 1–5: return-transfer with the placed release, sync and
 async; field ownership with the recursive teardown; parameter transfer with
 the lexical handoff; owned-return inference — see the slice list for scope
-and per-slice debts); Tier 2 remains design. Companion to `abi-review.md`
+and per-slice debts); Tier 2 — the collector — is being wired slice by slice
+(see its list). Companion to `abi-review.md`
 (whose transpiler-managed frame pools, item 2 DONE, this composes with).
 
 ## The question
@@ -463,9 +464,17 @@ fail-loud surface is untouched.
 
 The wiring, when a real case demands it (each a shippable slice, same
 discipline as Tier 1; the integration contract is in `gc.md`):
-1. **Runtime + arena.** `gc.cpp` into the kernel component next to `MemPool`;
-   arena region in the linker scripts; `GC_CLASSES` sized by the largest
-   collected type; mark recursion bounded (small mark stack).
+1. **Runtime + arena (shipped).** The collector is `minuteos/gc.h` in the
+   kernel floor — pure, host-tested verbatim by `docs/gc/test_host.cpp`;
+   `async.h` holds the glue (`GcAllocOnce`, `_gcDispatchImpl`), `abi.h` the
+   `Collect` result and the `_DrLink` map word, the qemu target a 2 KB arena.
+   `Kernel.Run` dispatches a `Collect` result through a **weak** hook
+   (`minuteos/gc_hook.h`) that only a program with collected types defines
+   (its generated `__gc.g.cpp`, slice 3): any other image instantiates no
+   collector code at all — the kernel pays 84 bytes for the `Collect`
+   handling (a pending request in the result word, dispatched at the loop
+   head at scheduler scope — after a run or after a spawn's first run).
+   Mark recursion stays an open item (`gc.md`).
 2. **`[Collected]` + the four fences** (`OwnedContract`-shaped, program-wide
    pre-build): no `object` conversion, no spans over collected storage, no
    native/`[CppType]`/`Ptr` surfaces, and the closed domain — collected

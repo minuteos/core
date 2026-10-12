@@ -1,14 +1,16 @@
 /*
- * test_host.cpp - host-run correctness check for the gc.cpp study.
- * Fabricates the tables the transpiler would emit and exercises the cases
- * that motivated the design (docs/gc.md): shared lifetimes, cycles (the
- * shape refcounts cannot reclaim), frame-chain roots, recycling, and
- * collection triggered by exhaustion.
+ * test_host.cpp - host-run correctness check for the kernel's collector
+ * (components/kernel/native/minuteos/gc.h, docs/gc.md). Fabricates the tables
+ * the transpiler emits and the orchestration the scheduler glue performs
+ * (minuteos/async.h _gcDispatch), and exercises the cases that motivated the
+ * design: shared lifetimes, cycles (the shape refcounts cannot reclaim),
+ * frame-chain roots walked to a sentinel, recycling, and exhaustion.
  *
- *   g++ -std=gnu++17 -O2 -fno-exceptions -fno-rtti gc.cpp test_host.cpp && ./a.out
+ *   g++ -std=gnu++17 -O2 -fno-exceptions -fno-rtti -I components/kernel/native \
+ *       docs/gc/test_host.cpp && ./a.out
  */
 
-#include "gc.h"
+#include <minuteos/gc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,25 +34,42 @@ static Node* s_root;
 void** const _gcStatics[] = { (void**)&s_root };
 const unsigned _gcStaticCount = 1;
 
-// One fake suspended task: a two-frame chain, the leaf holding one
-// collected slot, the parent holding another.
+// One fake parked task: a two-frame chain whose root links to the TCB
+// sentinel, exactly as a spawn root's retf does. The leaf and the parent each
+// hold one collected slot; a worker-style block (no map) sits between them to
+// prove the walk passes through it.
 struct FakeFrame { GcFrameLink link; void* slot; int other; };
 static const uint16_t frameRefs[] = { offsetof(FakeFrame, slot) };
 static const GcFrameMap frameMap = { 1, frameRefs };
 static FakeFrame leaf, parent;
-static GcFrameLink* taskLeaves[] = { &leaf.link };
-GcFrameLink* const* _gcTaskFrames = taskLeaves;
-unsigned _gcTaskCount = 1;
+static GcFrameLink worker;
+static char fakeTcb;
 
-static Node* NewNode(int v) { Node* n = (Node*)GcAlloc(0); n->v = v; return n; }
+// What _gcDispatch does at scheduler scope.
+static void Collect()
+{
+    GcMarkStatics();
+    GcMarkChain(&leaf, &fakeTcb);
+    GcSweep();
+}
+
+static Node* NewNode(int v)
+{
+    Node* n = (Node*)GcTryAlloc(0);
+    if (!n) { Collect(); n = (Node*)GcTryAlloc(0); }   // the suspend-collect-retry
+    CHECK(n != nullptr);
+    n->v = v;
+    return n;
+}
 
 static char arena[2048];
 
 int main()
 {
     GcInit(arena, sizeof arena);
-    leaf.link = { &parent.link, &frameMap };
-    parent.link = { nullptr, &frameMap };
+    leaf.link = { nullptr, &worker, false, &frameMap };
+    worker = { nullptr, &parent, true, nullptr };
+    parent.link = { nullptr, &fakeTcb, false, &frameMap };
 
     // 1. Live list through a static root survives; garbage does not.
     s_root = NewNode(1);
@@ -58,7 +77,7 @@ int main()
     s_root->next->next = NewNode(3);
     NewNode(90); NewNode(91);                       // garbage
     size_t used = GcArenaUsed();
-    GcCollect();
+    Collect();
     CHECK(GcLiveCount() == 3);
     CHECK(s_root->v == 1 && s_root->next->v == 2 && s_root->next->next->v == 3);
 
@@ -67,37 +86,35 @@ int main()
     CHECK(GcArenaUsed() == used);
 
     // 3. A diamond (shared object) marks once and survives once.
-    Pair* p = (Pair*)GcAlloc(1);
+    Pair* p = (Pair*)GcTryAlloc(1);
     leaf.slot = p;                                  // frame-rooted
     Node* shared = NewNode(7);
     p->a = shared; p->b = shared;
-    GcCollect();
+    Collect();
     CHECK(p->a == p->b && p->a->v == 7);
 
-    // 4. An unreachable CYCLE is reclaimed - the case refcounts cannot handle
-    //    and the reason memory.md demands static acyclicity from Tier 1.
+    // 4. An unreachable CYCLE is reclaimed - the case refcounts cannot handle.
     unsigned before = GcLiveCount();
     Node* c1 = NewNode(10); Node* c2 = NewNode(11);
     c1->next = c2; c2->next = c1;                   // reachable from nothing
-    GcCollect();
+    Collect();
     CHECK(GcLiveCount() == before);
 
-    // 5. A parent-frame slot is a root too (the chain walk).
+    // 5. A parent-frame slot is a root too, reached through the worker block.
     parent.slot = NewNode(20);
-    GcCollect();
+    Collect();
     CHECK(((Node*)parent.slot)->v == 20);
 
-    // 6. Exhaustion collects from inside GcAlloc: allocating garbage far past
-    //    the arena size must neither hang nor grow past the arena.
+    // 6. Exhaustion: the retry discipline neither hangs nor grows the arena.
     for (int i = 0; i < 4000; i++) NewNode(i);
     CHECK(GcArenaUsed() <= sizeof arena);
     CHECK(s_root->next->next->v == 3 && ((Node*)parent.slot)->v == 20);
 
-    // 7. Ref slots come back null from GcAlloc (never trace garbage).
-    Node* fresh = (Node*)GcAlloc(0);
+    // 7. Ref slots come back null from an allocation (never trace garbage).
+    Node* fresh = (Node*)GcTryAlloc(0);
     CHECK(fresh->next == nullptr);
 
-    printf("gc study: all checks pass; arena high water %zu of %zu bytes\n",
+    printf("gc: all checks pass; arena high water %zu of %zu bytes\n",
         GcArenaUsed(), sizeof arena);
     return 0;
 }

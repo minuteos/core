@@ -1,0 +1,212 @@
+/*
+ * minuteos/gc.h
+ *
+ * The precise collector for [Collected] types (docs/gc.md; docs/memory.md
+ * Tier 2): a non-moving, stop-the-world mark-sweep over its own arena, for the
+ * shared lifetimes the static tiers reject. Frames and Tier-0/1 objects stay
+ * manually managed - their lifetimes are already proven; this covers only the
+ * residue, and only for types that opt in.
+ *
+ * PURE: no kernel or ABI dependency, so docs/gc/test_host.cpp runs it on the
+ * host verbatim. The kernel glue (minuteos/async.h) binds the arena to the
+ * linker region, decides WHEN to collect (only at scheduler scope - every task
+ * is parked in its frames, so there is no machine stack to scan), and walks the
+ * TCB queues; this header provides the pieces: typed marking from base
+ * pointers, a frame-chain walk, the sweep, and an allocation that never
+ * collects on its own.
+ *
+ * Header word, one per block, immediately before the payload:
+ *   live:  (typeIndex << 2)          | mark?GC_MARK
+ *   free:  (block stride bytes << 2) | GC_FREE
+ * Stride includes the header and rounds to GC_GRAN, so the arena walks
+ * linearly from either form. Freelists hold BLOCK bases, the next link in the
+ * first payload word (dead payloads are done being data).
+ */
+
+#pragma once
+
+#include <stdint.h>
+#include <stddef.h>
+
+typedef uintptr_t gcword_t;
+
+#define GC_NOINLINE     __attribute__((noinline))
+#define GC_GRAN         8u
+// The largest recyclable class, in GC_GRAN units of block stride. The emitted
+// tables (__gc.g.h) size it to the largest [Collected] type, so no block is
+// ever unlisted; the default covers 8..128-byte blocks.
+#ifndef GC_CLASSES
+#define GC_CLASSES      16u
+#endif
+#define GC_MARK         ((gcword_t)1)
+#define GC_FREE         ((gcword_t)2)
+
+//! Per-type trace info (transpiler-emitted, indexed by the header's type
+//! index): payload size and the byte offsets, relative to the payload, of the
+//! fields that may hold collected pointers.
+struct GcType
+{
+    uint16_t size;
+    uint16_t nrefs;
+    const uint16_t* refs;
+};
+
+//! A frame's collected-pointer slots (transpiler-emitted per frame type;
+//! offsets relative to the frame base). Frames are roots, never collected.
+struct GcFrameMap
+{
+    uint16_t nrefs;
+    const uint16_t* refs;
+};
+
+//! The link record at the head of every frame and worker block - layout-
+//! identical to the ABI's _DrLink (abi.h asserts it). ret/retf are the
+//! scheduler's linkage (the parent activation's resume), map is the
+//! collector's addition: null means no collected slots (a worker block, or a
+//! frame type without any).
+struct GcFrameLink
+{
+    void* ret;
+    void* retf;
+    bool suspended;
+    const GcFrameMap* map;
+};
+
+// The transpiler-emitted tables (__gc.g.cpp). Weak, so a program without
+// [Collected] types links the floor without them - nothing then ever reaches
+// an allocation, and the statics walk sees an empty table.
+extern const GcType _gcTypes[] __attribute__((weak));
+extern void** const _gcStatics[] __attribute__((weak));
+extern const unsigned _gcStaticCount __attribute__((weak));
+
+inline char* _gcBase;
+inline char* _gcBrk;
+inline char* _gcEnd;
+inline void* _gcFree[GC_CLASSES];
+
+//! Binds the arena (the glue passes the linker region; the host test a buffer).
+inline void GcInit(void* base, size_t size)
+{
+    _gcBase = _gcBrk = (char*)base;
+    _gcEnd = (char*)base + size;
+    for (unsigned c = 0; c < GC_CLASSES; c++) _gcFree[c] = 0;
+}
+
+inline size_t _gcStride(size_t payload)
+    { return (payload + sizeof(gcword_t) + (GC_GRAN - 1)) & ~(size_t)(GC_GRAN - 1); }
+
+// A collected-object pointer is always a BASE pointer (the lowering audit,
+// docs/gc.md), so membership is one range check - frames, pools, statics,
+// stack and MMIO all fall outside the arena.
+inline bool _gcInArena(const void* p)
+    { return (const char*)p > _gcBase && (const char*)p < _gcBrk; }
+
+// Depth-first over the typed edges. Recursion depth is the object-graph
+// depth on the scheduler's otherwise-empty stack (docs/gc.md, open items).
+inline GC_NOINLINE void _gcMark(void* p)
+{
+    if (!_gcInArena(p))
+        return;
+    gcword_t* h = (gcword_t*)p - 1;
+    if (*h & (GC_MARK | GC_FREE))
+        return;
+    *h |= GC_MARK;
+    const GcType& t = _gcTypes[*h >> 2];
+    for (unsigned i = 0; i < t.nrefs; i++)
+        _gcMark(*(void**)((char*)p + t.refs[i]));
+}
+
+//! Marks from the static root slots.
+inline void GcMarkStatics()
+{
+    if (!&_gcStaticCount) return;
+    for (unsigned i = 0; i < _gcStaticCount; i++)
+        _gcMark(*_gcStatics[i]);
+}
+
+//! Marks from a parked task's frame chain: the leaf activation the task will
+//! resume, then each parent through the linkage, up to the sentinel the root
+//! frame links to (the scheduler passes the TCB itself - the spawn root's
+//! retf). A block with no map (a worker, a frame with no collected slots)
+//! contributes nothing but keeps the chain going.
+inline void GcMarkChain(const void* leaf, const void* sentinel)
+{
+    for (auto* f = (const GcFrameLink*)leaf; f && f != sentinel; f = (const GcFrameLink*)f->retf)
+        if (f->map)
+            for (unsigned r = 0; r < f->map->nrefs; r++)
+                _gcMark(*(void**)((const char*)f + f->map->refs[r]));
+}
+
+//! The sweep: freelists rebuild from scratch (a surviving stale entry would
+//! double-list a block), dead and already-free blocks rejoin their class,
+//! live ones unmark for the next cycle. Never coalesces - the MemPool
+//! discipline: a class's blocks recycle within the class.
+inline GC_NOINLINE void GcSweep()
+{
+    for (unsigned c = 0; c < GC_CLASSES; c++) _gcFree[c] = 0;
+    for (char* b = _gcBase; b < _gcBrk; )
+    {
+        gcword_t h = *(gcword_t*)b;
+        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(_gcTypes[h >> 2].size);
+        if ((h & (GC_FREE | GC_MARK)) == GC_MARK)
+            *(gcword_t*)b = h & ~GC_MARK;
+        else
+        {
+            *(gcword_t*)b = ((gcword_t)n << 2) | GC_FREE;
+            unsigned cls = (unsigned)(n / GC_GRAN);
+            if (cls < GC_CLASSES)
+            {
+                *(void**)(b + sizeof(gcword_t)) = _gcFree[cls];
+                _gcFree[cls] = b;
+            }
+        }
+        b += n;
+    }
+}
+
+//! Allocates a collected object of the given type from a recycled block or the
+//! arena bump, or returns null when both are exhausted. It NEVER collects:
+//! a collection may only run where every collected pointer is framed or
+//! static, which is scheduler scope - the glue makes exhausted allocation
+//! suspend (docs/gc.md, the safepoint contract). Ref slots come back null: the
+//! dialect zero-inits nothing, but a collection between the allocation and
+//! the constructor's stores must never trace garbage.
+inline GC_NOINLINE void* GcTryAlloc(unsigned typeIdx)
+{
+    const GcType& t = _gcTypes[typeIdx];
+    size_t n = _gcStride(t.size);
+    unsigned cls = (unsigned)(n / GC_GRAN);
+    char* b;
+    if (cls < GC_CLASSES && _gcFree[cls])
+    {
+        b = (char*)_gcFree[cls];
+        _gcFree[cls] = *(void**)(b + sizeof(gcword_t));
+    }
+    else if ((size_t)(_gcEnd - _gcBrk) >= n)
+    {
+        b = _gcBrk;
+        _gcBrk += n;
+    }
+    else
+        return 0;
+    *(gcword_t*)b = (gcword_t)typeIdx << 2;
+    void* obj = b + sizeof(gcword_t);
+    for (unsigned i = 0; i < t.nrefs; i++)
+        *(void**)((char*)obj + t.refs[i]) = 0;
+    return obj;
+}
+
+// Introspection for the host test.
+inline size_t GcArenaUsed() { return (size_t)(_gcBrk - _gcBase); }
+inline unsigned GcLiveCount()
+{
+    unsigned live = 0;
+    for (char* b = _gcBase; b < _gcBrk; )
+    {
+        gcword_t h = *(gcword_t*)b;
+        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(_gcTypes[h >> 2].size);
+        if (!(h & GC_FREE)) live++;
+        b += n;
+    }
+    return live;
+}

@@ -22,5 +22,7 @@ extern char __data_load;
 extern char __data_load_end;
 extern char __heap_start;
 extern char __heap_end;
+extern char __gc_start;
+extern char __gc_end;
 extern char __ram_start;
 extern char __ram_end;

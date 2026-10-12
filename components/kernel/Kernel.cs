@@ -29,6 +29,7 @@ public enum AsyncResult : int
     Delay = 2,      // park until the deadline
     Wait = 0x10, _WaitEnd = 0x17,
     Continue = 0x18,
+    Collect = 0x19,  // a [Collected] allocation found the arena full: collect at scheduler scope, retry
 }
 
 //! One kernel task: a resume {fn, arg} pair + the incoming result + queue link
@@ -59,6 +60,9 @@ public static unsafe class Kernel
     [CppName("_ASYNC_RES_VALUE")] static nint ResValue(AsyncRes r) => 0;
     [CppName("_ASYNC_RES")] static AsyncRes Res(nint value, AsyncResult type) => default;
     [CppName("MemPoolGet<TCB>")] static MemPool? TaskPool() => null;
+    // the collector's scheduler-scope collection + retry: a weak hook a program
+    // with [Collected] types links strongly (minuteos/gc_hook.h, docs/gc.md)
+    [CppName("_gcCollect"), Include("minuteos/gc_hook.h")] static AsyncRes GcCollect(TCB? active, TCB? parked, nint typeIdx) => default;
 
     const uint TimeoutAbsoluteBit = 0x80000000;
 
@@ -130,7 +134,13 @@ public static unsafe class Kernel
         if (type <= AsyncResult.Complete)
             TaskPool().Free(Ptr.Of(t));    // completed (or threw) inline
         else
+        {
+            // a Collect from the first run stays pending in res: the spawner's
+            // own registers may hold collected pointers, so the collection waits
+            // for the scheduler loop (docs/gc.md); the task parks due-now
+            if (type == AsyncResult.Collect) t.res = res;
             ParkFor(t, type, ResValue(res), Platform.Mono());
+        }
         return t;
     }
 
@@ -200,8 +210,10 @@ public static unsafe class Kernel
             else if (task.until != 0 && (int)(task.until - t) <= 0)
             {
                 // due: delay elapsed, or wait timed out (the deadline stays,
-                // so a following relative timeout chains without drift)
-                task.res = Res(0, AsyncResult.Complete);   // wait result -> false
+                // so a following relative timeout chains without drift); a
+                // pending collection request (a spawn's first run) is kept
+                if (ResType(task.res) != AsyncResult.Collect)
+                    task.res = Res(0, AsyncResult.Complete);   // wait result -> false
             }
             else
             {
@@ -244,6 +256,11 @@ public static unsafe class Kernel
             while (task != null)
             {
                 current = task;
+                // a pending collection request: dispatched here, at scheduler
+                // scope - every task parked in its frames - and the block it
+                // yields is what the task resumes with (docs/gc.md)
+                if (ResType(task.res) == AsyncResult.Collect)
+                    task.res = GcCollect(active, parked, ResValue(task.res));
                 AsyncRes res = task.fn(task.arg, task.res);
                 // direct-resume trampoline: Continue re-invokes the repointed fn,
                 // delivering the completion result _ResumeWith parked in res
@@ -260,6 +277,19 @@ public static unsafe class Kernel
                         : (int)raw;
                     if (maxSleep > sleep) maxSleep = sleep;
                     task.until = 0;
+                    prev = task;
+                    task = task.next;
+                    continue;
+                }
+
+                if (type == AsyncResult.Collect)
+                {
+                    // a [Collected] allocation found the arena full: the task
+                    // stays active with the request pending in res - the next
+                    // pass collects for it at its head and resumes it with the
+                    // block (docs/gc.md). Runnable, so the pass must not sleep.
+                    task.res = res;
+                    maxSleep = 0;
                     prev = task;
                     task = task.next;
                     continue;
