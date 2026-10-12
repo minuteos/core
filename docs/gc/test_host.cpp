@@ -114,6 +114,16 @@ int main()
     Node* fresh = (Node*)GcTryAlloc(0);
     CHECK(fresh->next == nullptr);
 
+    // 8. A block in flight in a task's pending result (delivered by an earlier
+    //    dispatch, the task not yet resumed) is a root the glue marks
+    //    explicitly - it lives in no frame and no static.
+    Node* pending = NewNode(30);
+    GcMarkStatics(); GcMarkChain(&leaf, &fakeTcb); GcMarkRoot(pending); GcSweep();
+    CHECK(pending->v == 30 && GcLiveCount() >= 1);
+    unsigned withPending = GcLiveCount();
+    Collect();                                      // not marked this time: reclaimed
+    CHECK(GcLiveCount() == withPending - 1);
+
     printf("gc: all checks pass; arena high water %zu of %zu bytes\n",
         GcArenaUsed(), sizeof arena);
     return 0;
