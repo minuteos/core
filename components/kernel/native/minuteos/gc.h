@@ -32,9 +32,10 @@ typedef uintptr_t gcword_t;
 
 #define GC_NOINLINE     __attribute__((noinline))
 #define GC_GRAN         8u
-// The largest recyclable class, in GC_GRAN units of block stride. The emitted
-// tables (__gc.g.h) size it to the largest [Collected] type, so no block is
-// ever unlisted; the default covers 8..128-byte blocks.
+// The number of recyclable classes, in GC_GRAN units of block stride: strides
+// 8..(GC_CLASSES - 1) * GC_GRAN bytes, i.e. payloads up to 116. The emitted
+// tables (__gc.g.cpp) static_assert every [Collected] type fits, so no block is
+// ever unlisted.
 #ifndef GC_CLASSES
 #define GC_CLASSES      16u
 #endif
@@ -72,12 +73,18 @@ struct GcFrameLink
     const GcFrameMap* map;
 };
 
-// The transpiler-emitted tables (__gc.g.cpp). Weak, so a program without
-// [Collected] types links the floor without them - nothing then ever reaches
-// an allocation, and the statics walk sees an empty table.
-extern const GcType _gcTypes[] __attribute__((weak));
-extern void** const _gcStatics[] __attribute__((weak));
-extern const unsigned _gcStaticCount __attribute__((weak));
+// The transpiler-emitted tables (__gc.g.cpp), as static members so the
+// definitions' initializers may name private fields and statics - every class
+// they describe befriends this struct. Weak, so a program without [Collected]
+// types links the floor without them - nothing then ever reaches an
+// allocation, and the statics walk sees an empty table.
+struct GcTables
+{
+    static const GcType types[] __attribute__((weak));          //!< by header-word type index
+    static const uint16_t refs[] __attribute__((weak));         //!< every type's ref offsets, flat (types[].refs points in)
+    static void* const statics[] __attribute__((weak));         //!< the address of each static collected-pointer slot
+    static const unsigned staticCount __attribute__((weak));
+};
 
 inline char* _gcBase;
 inline char* _gcBrk;
@@ -111,7 +118,7 @@ inline GC_NOINLINE void _gcMark(void* p)
     if (*h & (GC_MARK | GC_FREE))
         return;
     *h |= GC_MARK;
-    const GcType& t = _gcTypes[*h >> 2];
+    const GcType& t = GcTables::types[*h >> 2];
     for (unsigned i = 0; i < t.nrefs; i++)
         _gcMark(*(void**)((char*)p + t.refs[i]));
 }
@@ -119,9 +126,9 @@ inline GC_NOINLINE void _gcMark(void* p)
 //! Marks from the static root slots.
 inline void GcMarkStatics()
 {
-    if (!&_gcStaticCount) return;
-    for (unsigned i = 0; i < _gcStaticCount; i++)
-        _gcMark(*_gcStatics[i]);
+    if (!&GcTables::staticCount) return;
+    for (unsigned i = 0; i < GcTables::staticCount; i++)
+        _gcMark(*(void**)GcTables::statics[i]);
 }
 
 //! Marks one root value the glue holds outside any frame - a block in flight
@@ -154,7 +161,7 @@ inline GC_NOINLINE void GcSweep()
     for (char* b = _gcBase; b < _gcBrk; )
     {
         gcword_t h = *(gcword_t*)b;
-        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(_gcTypes[h >> 2].size);
+        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(GcTables::types[h >> 2].size);
         if ((h & (GC_FREE | GC_MARK)) == GC_MARK)
             *(gcword_t*)b = h & ~GC_MARK;
         else
@@ -180,7 +187,7 @@ inline GC_NOINLINE void GcSweep()
 //! the constructor's stores must never trace garbage.
 inline GC_NOINLINE void* GcTryAlloc(unsigned typeIdx)
 {
-    const GcType& t = _gcTypes[typeIdx];
+    const GcType& t = GcTables::types[typeIdx];
     size_t n = _gcStride(t.size);
     unsigned cls = (unsigned)(n / GC_GRAN);
     char* b;
@@ -211,7 +218,7 @@ inline unsigned GcLiveCount()
     for (char* b = _gcBase; b < _gcBrk; )
     {
         gcword_t h = *(gcword_t*)b;
-        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(_gcTypes[h >> 2].size);
+        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(GcTables::types[h >> 2].size);
         if (!(h & GC_FREE)) live++;
         b += n;
     }

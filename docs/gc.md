@@ -78,7 +78,7 @@ Tier 1 already enforces for `[Owned]`):
   stride + free bit when free — the arena sweeps linearly from either form.
   Reclaimed blocks join per-size-class freelists, rebuilt from scratch each
   sweep, never coalescing (the `MemPool` discipline). `GC_CLASSES` is fixed
-  (blocks of 8..128 bytes); a `[Collected]` type that would exceed it is
+  (strides of 8..120 bytes: payloads up to 116); a `[Collected]` type that would exceed it is
   rejected at validation rather than sized around — large collected objects
   are a case that must pay for itself first.
 - **Alloc nulls the ref slots** — the dialect zero-inits nothing, but a
@@ -104,12 +104,17 @@ collect.
 
 ## What the transpiler emits (the integration contract)
 
-- `_gcTypes[]` — per-`[Collected]`-type payload size + ref-field offsets
-  (6 bytes + 2/ref, flash).
+- `GcTables::types[]` — per-`[Collected]`-type payload size + ref-field
+  offsets (6 bytes + 2/ref, flash; the offsets of every type lie in one
+  flat `GcTables::refs[]` each entry points into). The tables are static
+  members of `GcTables` because C# fields default to private: every class
+  they describe emits `friend struct GcTables;`, and a definition's
+  initializer has its class's access. (A local extension would not do —
+  friendship is not inherited.)
 - Per-frame-type `GcFrameMap`s + **one added word in `_DrLink`** (the map,
   stored by `_drEnter`, where the frame type is statically known) — this is
   how a headerless pool frame identifies itself to the root walk.
-- `_gcStatics[]` — addresses of static collected-pointer slots.
+- `GcTables::statics[]` — addresses of static collected-pointer slots.
 - The strong `_gcDispatch` (a three-line forward to `_gcDispatchImpl`) —
   the link-time fact that the program has collected types; see below.
 - The four fences, validated program-wide pre-build like `OwnedContract`.
@@ -127,7 +132,7 @@ collect.
 - `minuteos/async.h` — the glue: `GcAllocOnce` (the awaitable allocation as
   an async_once: the block, or a `Collect` result carrying the type index)
   and `_gcDispatchImpl` (statics + both queues' chains, sweep, retry).
-  `_drEnter` seeds the map word (null until slice 3 passes the table);
+  `_drEnter` seeds the map word (the frame type's map, or null);
   `_wkEnter` seeds null — a worker's state lives on its own stack and is
   never a root.
 - `minuteos/gc_hook.h` + `Kernel.Run` — the size gate. `Kernel::Run`
@@ -164,6 +169,29 @@ collect.
 - `tests/MinuteOS.Transpiler.Tests/CollectedTests.cs` pins each fence by its
   message, plus the well-formed shape (collected class, static root, framed
   local and parameter, collected-to-collected field).
+
+## The emitted tables (slice 3 — shipped)
+
+- `__gc.g.cpp` (`CppEmitter.GenerateGcUnit`, beside `__init.g.cpp` and
+  `__vectors.g.cpp`): the type table in **type-index order = ordinal order
+  of the qualified name** (`CollectedTypes` is the one source of that
+  order; the allocation lowering names the same index), a derived type's
+  entry tracing its inherited fields too; a `static_assert` per type that
+  it fits the largest size class; the static root table over every static
+  collected-pointer field in the program; the strong `_gcDispatch`.
+  Nothing is emitted for a program without collected types.
+- Frame maps (`CppImplementationGenerator.WriteStates`): a framed body
+  whose frame holds a collected-pointer slot (a slot's members share one
+  C++ type, so a slot is collected for all of them — the coloring is
+  untouched) gets `__frame_X_gcrefs[]`/`__frame_X_gcmap` beside its frame
+  struct and passes the map to `_drEnter`; one without passes nothing.
+- **Entry nulling.** A pool frame starts as garbage and the root walk reads
+  every mapped slot regardless of liveness, so each collected slot no
+  parameter seeds is nulled at entry. A slot that goes dead keeps its last
+  pointer until overwritten — a retention, never a misread: a freed block's
+  header says free, a recycled one is simply kept alive one cycle longer.
+- Auto-properties of collected pointer type are fenced (their backing field
+  is storage the tables cannot name); a field is the same thing, traceable.
 
 ## Measured: 424 bytes of code, 76 bytes of RAM
 
@@ -203,9 +231,8 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
   Bounded by live-set size (microseconds here), but "allocation may
   suspend" must be a documented dialect fact — which the awaitable-alloc
   surface makes syntactically visible (`await`).
-- The tables, frame maps and the strong hook are emitted by slice 3; the
-  `new`-lowering to the awaitable allocation is slice 4; a boot-sample task
-  exercising all of it is slice 5 (`memory.md`, Tier 2).
+- The `new`-lowering to the awaitable allocation is slice 4; a boot-sample
+  task exercising all of it is slice 5 (`memory.md`, Tier 2).
 - The fail-loud philosophy stands: `[Collected]` is an opt-in purchase per
   type. The static tiers remain the default; an unsolvable lifetime stays a
   compile error unless the type explicitly buys the collector.

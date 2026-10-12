@@ -614,6 +614,12 @@ static class OwnedContract
                     throw new TranspileException(
                         $"instance property of `{ct.Name}?` {at} in non-collected `{p.ContainingType.Name}` - "
                         + "its storage is not traced (docs/gc.md fence 4)");
+                // An auto-property's private backing field is storage the tables
+                // cannot name; a field is the same thing, traceable.
+                if (pd.AccessorList?.Accessors.Any(a => a.Body == null && a.ExpressionBody == null) == true)
+                    throw new TranspileException(
+                        $"auto-property of `{ct.Name}?` {at} - its backing field is untraced storage; declare a field "
+                        + "(docs/gc.md fence 4)");
                 return;
             case ParameterSyntax ps:
                 if (model.GetDeclaredSymbol(ps) is IParameterSymbol pp && MemberMarkers.IsOwnedParam(pp))

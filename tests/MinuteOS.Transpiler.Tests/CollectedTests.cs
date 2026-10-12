@@ -64,6 +64,7 @@ public class CollectedTests
     [InlineData("static void F(Node? n) { object o = n; }", "fence 1")]                         // object erasure
     [InlineData("static unsafe void F(Node? n) { void* p = MinuteOS.Ptr.Of(n); }", "fence 3")] // Ptr surface
     [InlineData("static unsafe void F(Node? n) { fixed (int* p = &n.V) { } }", "fence 3")]     // address-of
+    [InlineData("static Node? Head { get; set; }", "auto-property")]                            // unnameable backing field
     [InlineData("static void F([Owned] Node? n) { }", "no owner")]                              // owned param
     [InlineData("[Owned] static Node? F(Node? n) { return n; }", "no owner")]                   // owned return
     public void Use_Fences_FailLoud(string member, string message)
@@ -72,6 +73,88 @@ public class CollectedTests
             public class W { {{member}} }
             """));
         Assert.Contains(message, ex.Message);
+    }
+
+    private const string AsyncScaffold = """
+        using System.Threading.Tasks;
+        using MinuteOS;
+        using MinuteOS.Attributes;
+        [Collected] public class Node { public Node? next; public int V = 0; }
+        """;
+
+    [Fact]
+    public void FrameMap_ListsCollectedSlots_AndEntryNullsUnseeded()
+    {
+        // A collected pointer live across a suspension is framed; the frame map
+        // lists its slot, _drEnter gets the map, and a slot no parameter seeds
+        // is nulled before the first state runs (a pool frame starts as garbage).
+        var cpp = Cpp(AsyncScaffold + """
+            public class W {
+                static Node? head;
+                static async Task<int> M(Node? p) { Node? n = head; await Async.DelayTicks(1); return n.V + p.V; } }
+            """);
+        Assert.Contains("static const uint16_t __frame_W_M_gcrefs[] = { offsetof(__frame_W_M, p), offsetof(__frame_W_M, n) };", cpp);
+        Assert.Contains("static const GcFrameMap __frame_W_M_gcmap = { 2, __frame_W_M_gcrefs };", cpp);
+        Assert.Contains("_drEnter(MemPoolGet<__frame_W_M>(), __ret, __retf, &__frame_W_M_gcmap);", cpp);
+        Assert.Contains("__f->p = p;", cpp);
+        Assert.Contains("__f->n = nullptr;", cpp);
+        Assert.DoesNotContain("__f->p = nullptr;", cpp);
+    }
+
+    [Fact]
+    public void FrameMap_AbsentWithoutCollectedSlots()
+    {
+        var cpp = Cpp(AsyncScaffold + """
+            public class W {
+                static async Task<int> M() { int n = 1; await Async.DelayTicks(1); return n; } }
+            """);
+        Assert.Contains("_drEnter(MemPoolGet<__frame_W_M>(), __ret, __retf);", cpp);
+        Assert.DoesNotContain("gcmap", cpp);
+    }
+
+    [Fact]
+    public void GcUnit_EmitsTypeTable_StaticRoots_AndStrongHook()
+    {
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("Node.cs", """
+                using MinuteOS.Attributes;
+                [Collected] public class Node { public Node? next; public int V = 0; }
+                [Collected] public class Both : Node { public int W = 0; public Node? other; }
+                [Collected] public class Leaf { public int X = 0; }
+                """),
+            new SourceFile("App.cs", """
+                public class App { static Node? head; static Both? last; static int Count() { return 0; } }
+                """),
+        });
+        var gc = results[^1].OutputFiles.Single(f => f.RelativePath.EndsWith("__gc.g.cpp")).Content;
+        Assert.Contains("#include <Node.h>", gc);
+        Assert.Contains("#include <App.h>", gc);
+        // type index = ordinal order of the qualified name; a derived type's
+        // table traces the inherited fields too, through one flat offsets array
+        Assert.Contains("const uint16_t GcTables::refs[] = { offsetof(Both, next), offsetof(Both, other), offsetof(Node, next) };", gc);
+        Assert.Contains("{ sizeof(Both), 2, GcTables::refs + 0 },   // 0: Both", gc);
+        Assert.Contains("{ sizeof(Leaf), 0, nullptr },   // 1: Leaf", gc);
+        Assert.Contains("{ sizeof(Node), 1, GcTables::refs + 2 },   // 2: Node", gc);
+        Assert.Contains("static_assert(sizeof(Both) <= (GC_CLASSES - 1) * GC_GRAN - sizeof(gcword_t)", gc);
+        Assert.Contains("&App::head,", gc);
+        Assert.Contains("&App::last,", gc);
+        Assert.Contains("const unsigned GcTables::staticCount = 2;", gc);
+        Assert.Contains("async_res_t _gcDispatch(TCB* active, TCB* parked, intptr_t typeIdx)", gc);
+        Assert.Contains("return _gcDispatchImpl(active, parked, typeIdx);", gc);
+        // the tables' initializers name private slots: every described class befriends them
+        var headers = results.SelectMany(r => r.OutputFiles).Where(f => f.RelativePath.EndsWith(".h")).ToDictionary(f => Path.GetFileName(f.RelativePath), f => f.Content);
+        Assert.Contains("friend struct GcTables;", headers["Node.h"]);
+        Assert.Contains("friend struct GcTables;", headers["App.h"]);
+        var plain = _transpiler.Transpile("public class P { static int n; }", "P.cs").OutputFiles.First(f => f.RelativePath.EndsWith("P.h")).Content;
+        Assert.DoesNotContain("GcTables", plain);
+    }
+
+    [Fact]
+    public void GcUnit_AbsentWithoutCollectedTypes()
+    {
+        var results = _transpiler.Transpile("public class W { static int F() { return 1; } }", "W.cs");
+        Assert.DoesNotContain(results.OutputFiles, f => f.RelativePath.EndsWith("__gc.g.cpp"));
     }
 
     [Fact]
