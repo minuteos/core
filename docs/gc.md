@@ -1,10 +1,10 @@
 # A precise collector for the ownership residue — design study
 
-**Status: measured prototype, not wired.** This is the Tier-2 *alternative*
-contemplated in `memory.md` ("refcount fallback (possibly never)"): instead
+**Status: the Tier 2 decision (`memory.md`), wiring in progress.** Instead
 of non-atomic refcounts for the lifetimes Tier 1 fails loud on, a precise,
 non-moving, stop-the-world mark-sweep collector covering exactly that
-residue. Sources and tests in `docs/gc/`; the numbers below are real.
+residue. The runtime lives in the kernel floor (slice 1, below); the host
+test in `docs/gc/` runs that same header; the numbers below are real.
 
 ## Why this kernel makes GC unusually cheap
 
@@ -64,8 +64,10 @@ Tier 1 already enforces for `[Owned]`):
 - **One header word per object**: type index + mark bit when live, block
   stride + free bit when free — the arena sweeps linearly from either form.
   Reclaimed blocks join per-size-class freelists, rebuilt from scratch each
-  sweep, never coalescing (the `MemPool` discipline). `GC_CLASSES` is a
-  transpiler-emitted constant sized by the largest `[Collected]` type.
+  sweep, never coalescing (the `MemPool` discipline). `GC_CLASSES` is fixed
+  (blocks of 8..128 bytes); a `[Collected]` type that would exceed it is
+  rejected at validation rather than sized around — large collected objects
+  are a case that must pay for itself first.
 - **Alloc nulls the ref slots** — the dialect zero-inits nothing, but a
   collection between allocation and the constructor's stores must never
   trace garbage (the GC-land analog of the `[Owned]` definite-assignment
@@ -95,13 +97,48 @@ collect.
   stored by `_drEnter`, where the frame type is statically known) — this is
   how a headerless pool frame identifies itself to the root walk.
 - `_gcStatics[]` — addresses of static collected-pointer slots.
-- `GC_CLASSES`, arena bounds (linker region).
+- The strong `_gcDispatch` (a three-line forward to `_gcDispatchImpl`) —
+  the link-time fact that the program has collected types; see below.
 - The four fences, validated program-wide pre-build like `OwnedContract`.
+
+## Where it lives (slice 1 — shipped)
+
+- `components/kernel/native/minuteos/gc.h` — the collector, **pure**: no
+  kernel or ABI dependency, so `docs/gc/test_host.cpp` runs the kernel's
+  header verbatim on the host. Marking from typed base pointers, the
+  frame-chain walk (`GcMarkChain(leaf, sentinel)` through the
+  `_DrLink`-mirroring `GcFrameLink`, stopping at the TCB the spawn root links
+  to), the sweep, and `GcTryAlloc`, which never collects on its own.
+- `minuteos/abi.h` — `AsyncResult::Collect`, the `map` word in `_DrLink`
+  (asserted layout-identical to `GcFrameLink`), the arena's linker symbols.
+- `minuteos/async.h` — the glue: `GcAllocOnce` (the awaitable allocation as
+  an async_once: the block, or a `Collect` result carrying the type index)
+  and `_gcDispatchImpl` (statics + both queues' chains, sweep, retry).
+  `_drEnter` seeds the map word (null until slice 3 passes the table);
+  `_wkEnter` seeds null — a worker's state lives on its own stack and is
+  never a root.
+- `minuteos/gc_hook.h` + `Kernel.Run` — the size gate. `Kernel::Run`
+  cannot include `async.h` (that header includes the kernel), so the hook it
+  calls on a `Collect` result is declared TCB-opaque and **weak** there; the
+  generated `__gc.g.cpp` of a program with collected types defines it
+  strongly (slice 3), any other program leaves it undefined and the dispatch
+  finds a null address. Nothing of the collector is instantiated in such an
+  image: the whole slice costs the kernel **84 bytes** — the `Collect`
+  handling in `Run` (a requester stays active with the request pending in
+  its result word, so the pass does not sleep; the next pass dispatches it
+  at the loop head, at scheduler scope, and resumes the task with the
+  block), the wake scan keeping a pending request, and the spawn case (a
+  first run that returns `Collect` parks due-now with the request kept —
+  never collected inside the spawner, whose registers may hold collected
+  pointers) — and the boot image is otherwise byte-identical.
+- `targets/qemu-lm3s6965/link.ld` — a 2 KB arena under the reserved stack,
+  the pool heap ending where it starts.
 
 ## Measured: 424 bytes of code, 76 bytes of RAM
 
 `arm-none-eabi-g++ -mcpu=cortex-m3 -mthumb -O3 -Os -fno-exceptions
--fno-rtti` over `gc.cpp` (the `size-compare.sh` flags):
+-fno-rtti` over the collector (the `size-compare.sh` flags; measured on the
+study's out-of-line build, the same code now inline in `gc.h`):
 
     200  GcCollect   (root walk + inlined sweep)
     120  GcAlloc     (freelist pop / bump / collect-retry, ref-slot nulling)
@@ -135,7 +172,10 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
   Bounded by live-set size (microseconds here), but "allocation may
   suspend" must be a documented dialect fact — which the awaitable-alloc
   surface makes syntactically visible (`await`).
-- Statics enumeration and TCB-list walk are modeled, not wired.
+- The tables, frame maps and the strong hook are emitted by slice 3; the
+  `[Collected]` surface and fences are slice 2; the `new`-lowering to the
+  awaitable allocation is slice 4; a boot-sample task exercising all of it
+  is slice 5 (`memory.md`, Tier 2).
 - The fail-loud philosophy stands: `[Collected]` is an opt-in purchase per
   type. The static tiers remain the default; an unsolvable lifetime stays a
   compile error unless the type explicitly buys the collector.

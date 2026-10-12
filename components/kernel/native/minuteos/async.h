@@ -20,13 +20,16 @@
 
 // --- frame lifecycle ----------------------------------------------------------
 
-//! Shared public-entry prologue: allocate the frame and seed its linkage.
-inline NO_INLINE void* _drEnter(MemPool* pool, _drState ret, void* retf)
+//! Shared public-entry prologue: allocate the frame and seed its linkage. The
+//! map is the frame type's collected-slot table (docs/gc.md) - the emitter
+//! passes it where the type has one, null otherwise.
+inline NO_INLINE void* _drEnter(MemPool* pool, _drState ret, void* retf, const GcFrameMap* map = nullptr)
 {
     auto* f = (_DrLink*)pool->Alloc();
     f->ret = ret;
     f->retf = retf;
     f->suspended = false;
+    f->map = map;
     return f;
 }
 
@@ -118,6 +121,42 @@ template<typename TSig> ALWAYS_INLINE async_res_t WaitSignal(TSig& signal, Timeo
 
 template<typename TSig> ALWAYS_INLINE async_res_t WaitSignalOff(TSig& signal, Timeout timeout = {})
     { return _drPrepareWaitSignal(AsyncResult::WaitInvertedSignal, (uintptr_t*)&signal, Timeout::__raw_value(timeout)); }
+
+// --- the collector glue (docs/gc.md) ---------------------------------------------
+// Collection runs ONLY at scheduler scope: every task is parked in its frames,
+// so the root set is exactly the queues' frame chains plus the statics - no
+// machine stack to scan. A program with [Collected] types emits __gc.g.cpp:
+// the tables, and the strong _gcDispatch (minuteos/gc_hook.h) forwarding to
+// _gcDispatchImpl below. Nothing here is instantiated otherwise.
+
+//! The awaitable allocation (an async_once): the block when the arena has
+//! room, else a Collect result carrying the type index - the task suspends,
+//! the scheduler collects and retries on its behalf, and the block arrives as
+//! the resumed state's `in`. The suspension is the safepoint: the framing
+//! analysis places every collected local live across it in the frame.
+inline NO_INLINE async_res_t GcAllocOnce(unsigned typeIdx)
+{
+    if (!_gcEnd)
+        GcInit(&__gc_start, (size_t)(&__gc_end - &__gc_start));
+    if (void* p = GcTryAlloc(typeIdx))
+        return _ASYNC_RES((intptr_t)p, AsyncResult::Complete);
+    return _ASYNC_RES((intptr_t)typeIdx, AsyncResult::Collect);
+}
+
+//! The scheduler-scope collection a Collect result requests. The requester is
+//! back on the active queue, so both queues' chains are the complete live
+//! set; each chain is walked from the task's leaf up to the TCB itself (the
+//! spawn root's linkage target).
+inline NO_INLINE async_res_t _gcDispatchImpl(TCB* active, TCB* parked, intptr_t typeIdx)
+{
+    GcMarkStatics();
+    for (TCB* t = active; t; t = t->next) GcMarkChain(t->arg, t);
+    for (TCB* t = parked; t; t = t->next) GcMarkChain(t->arg, t);
+    GcSweep();
+    if (void* p = GcTryAlloc((unsigned)typeIdx))
+        return _ASYNC_RES((intptr_t)p, AsyncResult::Complete);
+    for (;;) { }    // arena exhausted after a full collection - hang loudly (placeholder diagnostics)
+}
 
 // --- task spawn -----------------------------------------------------------------
 // Binds the (typed) method call synchronously on the caller's stack; the C#

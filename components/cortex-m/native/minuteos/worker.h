@@ -120,6 +120,7 @@ inline NO_INLINE void* _wkEnter(MemPool* pool, _drState ret, void* retf, async_r
     w->__dr.ret = ret;
     w->__dr.retf = retf;
     w->__dr.suspended = true;
+    w->__dr.map = nullptr;      // a worker's state lives on its own stack - never a collector root (docs/gc.md)
     w->pool = pool;
     auto* stk = (_WkStack*)MemPoolGet<_WkStack>()->Alloc();
     w->stack = stk;

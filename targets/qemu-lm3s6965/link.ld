@@ -18,9 +18,14 @@ SECTIONS
   __data_load = LOADADDR(.data);
   .data : { __data_start = .; *(.data*); __data_end = .; } > RAM AT> FLASH
   .bss  : { __bss_start = .; *(.bss*) *(COMMON); __bss_end = .; } > RAM
-  /* pool heap: everything between .bss and the reserved stack at the top of RAM */
+  /* pool heap: everything between .bss and the collected arena; the arena
+     (docs/gc.md, [Collected] types only) sits under the reserved stack at the
+     top of RAM - its own region, so one range check tells collected objects
+     from pools, frames and statics */
   __heap_start = ALIGN(8);
   __stack_end = ORIGIN(RAM) + LENGTH(RAM);
-  __heap_end = __stack_end - 4K;
+  __gc_end = __stack_end - 4K;
+  __gc_start = __gc_end - 2K;
+  __heap_end = __gc_start;
   ASSERT(__heap_start <= __heap_end, "RAM overflow: no room for the heap")
 }

@@ -26,6 +26,10 @@
 #define ALWAYS_INLINE   __attribute__((always_inline, artificial)) inline
 #define NO_INLINE       __attribute__((noinline))
 
+// The collector's data shapes (GcFrameLink mirrors _DrLink below; the tables
+// are transpiler-emitted) - pure, so it precedes everything ABI.
+#include <minuteos/gc.h>
+
 
 typedef uint32_t mono_t;
 typedef int32_t mono_signed_t;
@@ -59,6 +63,8 @@ enum struct AsyncResult : intptr_t
     _WaitEnd = 0x17,
 
     Continue = 0x18,    //!< re-call the (repointed) task fn immediately (direct-resume trampoline)
+    Collect = 0x19,     //!< a [Collected] allocation found the arena full (value = type index):
+                        //!< collect at scheduler scope, retry, resume with the block (docs/gc.md)
 };
 
 // the emission spells exception types as ::kernel::ExceptionType
@@ -116,7 +122,16 @@ struct _DrLink
     _drState ret;
     void* retf;
     bool suspended;
+    // The collector's root map for this activation (docs/gc.md): stored by
+    // _drEnter from the transpiler's per-frame table, null for a frame type
+    // with no collected slots and for worker blocks. The only word here the
+    // kernel glue reads - through the layout-identical GcFrameLink.
+    const GcFrameMap* map;
 };
+static_assert(sizeof(_DrLink) == sizeof(GcFrameLink)
+    && offsetof(_DrLink, retf) == offsetof(GcFrameLink, retf)
+    && offsetof(_DrLink, map) == offsetof(GcFrameLink, map),
+    "GcFrameLink must mirror _DrLink - the collector walks frame chains through it");
 
 //! Timeout value semantics (1.x kernel/Timeout.h subset): 0 = infinite,
 //! <= MONO_SIGNED_MAX = relative ticks, else absolute | top bit.
@@ -152,8 +167,11 @@ public:
 static_assert(MEMPOOL_GRANULARITY >= 8 && (MEMPOOL_GRANULARITY & (MEMPOOL_GRANULARITY - 1)) == 0,
     "MEMPOOL_GRANULARITY must be a power of two >= 8");
 
-// heap bounds come from the target's linker script (see targets/*/link.ld)
+// heap bounds come from the target's linker script (see targets/*/link.ld);
+// the collected arena (docs/gc.md) is its own region there, so one range
+// check separates collected objects from pools, frames, statics and stack
 extern char __heap_start, __heap_end;
+extern char __gc_start, __gc_end;
 //! Shared heap watermark: pools grow on demand by carving from the heap and
 //! never shrink - freed blocks stay on their size class's freelist.
 inline char* _poolBrk = &__heap_start;
