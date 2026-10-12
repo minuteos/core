@@ -408,6 +408,18 @@ class CppHeaderGenerator
             _indent--;
         }
 
+        // The collector's tables (docs/gc.md) name a collected class's fields and
+        // any class's static collected-pointer slots in their initializers - C#
+        // fields default to private, so such a class befriends the table struct.
+        if (memberSets.Any(s => s.model.GetDeclaredSymbol(s.decl) is INamedTypeSymbol gt
+                && (MemberMarkers.IsCollected(gt)
+                    || gt.GetMembers().OfType<IFieldSymbol>().Any(f => f.IsStatic && MemberMarkers.IsCollectedPointer(f.Type)))))
+        {
+            _indent++;
+            WriteLine("friend struct GcTables;");
+            _indent--;
+        }
+
         // Auto-properties need a private backing field, declared here (not inline with
         // the accessors, which may be public). A [CppName] stub property emits no
         // accessors, so a backing field would be a dead layout-changing member.

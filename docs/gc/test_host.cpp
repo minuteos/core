@@ -24,15 +24,15 @@ struct Node { Node* next; int v; };
 struct Pair { Node* a; Node* b; int t; };
 static const uint16_t nodeRefs[] = { offsetof(Node, next) };
 static const uint16_t pairRefs[] = { offsetof(Pair, a), offsetof(Pair, b) };
-const GcType _gcTypes[] = {
+const GcType GcTables::types[] = {
     { sizeof(Node), 1, nodeRefs },
     { sizeof(Pair), 2, pairRefs },
 };
 
 // One static root slot.
 static Node* s_root;
-void** const _gcStatics[] = { (void**)&s_root };
-const unsigned _gcStaticCount = 1;
+void* const GcTables::statics[] = { &s_root };
+const unsigned GcTables::staticCount = 1;
 
 // One fake parked task: a two-frame chain whose root links to the TCB
 // sentinel, exactly as a spawn root's retf does. The leaf and the parent each

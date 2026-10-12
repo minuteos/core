@@ -635,6 +635,23 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine("};");
         _sb.AppendLine();
 
+        // The frame map (docs/gc.md): the root walk reads the frame's collected
+        // slots through the _DrLink map word, so a frame type with any gets a
+        // flash table of their offsets; one without passes null and costs
+        // nothing. offsetof is conditionally-supported on a frame holding a
+        // non-standard-layout value (a by-value class with a base) - the
+        // layout is still plain, so the warning is silenced, not worked around.
+        var gcMap = _gcSlots.Count > 0 ? $"&{frameType}_gcmap" : null;
+        if (gcMap != null)
+        {
+            WriteLine("#pragma GCC diagnostic push");
+            WriteLine("#pragma GCC diagnostic ignored \"-Winvalid-offsetof\"");
+            WriteLine($"static const uint16_t {frameType}_gcrefs[] = {{ {string.Join(", ", _gcSlots.Select(s => $"offsetof({frameType}, {s})"))} }};");
+            WriteLine("#pragma GCC diagnostic pop");
+            WriteLine($"static const GcFrameMap {frameType}_gcmap = {{ {_gcSlots.Count}, {frameType}_gcrefs }};");
+            _sb.AppendLine();
+        }
+
         // Only group roots become state functions; member blocks print inline
         // through the chain (PrintChain re-folds the structured shapes).
         for (int i = 0; i < states.Count; i++)
@@ -666,8 +683,9 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine($"async_res_t {className}::{name}({entrySig})");
         WriteLine("{");
         _indent++;
-        WriteLine($"auto* __f = ({frameType}*)_drEnter(MemPoolGet<{frameType}>(), __ret, __retf);");
+        WriteLine($"auto* __f = ({frameType}*)_drEnter(MemPoolGet<{frameType}>(), __ret, __retf{(gcMap != null ? ", " + gcMap : "")});");
         if (!isStatic) WriteLine("__f->__self = this;");
+        var seeded = new HashSet<string>();
         foreach (var p in method.ParameterList.Parameters)
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
             {
@@ -675,7 +693,14 @@ class CppImplementationGenerator : CppCodeGenerator
                     WriteLine($"va_copy(__f->{Slot(ps)}, {ps.Name});");
                 else
                     WriteLine($"__f->{Slot(ps)} = {ps.Name};");
+                seeded.Add(Slot(ps));
             }
+        // A pool frame starts as garbage, and the root walk reads every mapped
+        // slot regardless of liveness: a collected slot no parameter seeds is
+        // nulled at entry so a collection before its first store traces nothing.
+        foreach (var s in _gcSlots)
+            if (!seeded.Contains(s))
+                WriteLine($"__f->{s} = nullptr;");
         WriteLine($"return {frameType}::s0(__f, {{}});");
         _indent--;
         WriteLine("}");
@@ -877,7 +902,17 @@ class CppImplementationGenerator : CppCodeGenerator
         _frameSlot = new(SymbolEqualityComparer.Default);
         _tempSlot.Clear();
         _slotByRaw.Clear();
+        _gcSlots.Clear();
         if (vars.Count == 0) return new();
+
+        // A slot's members share one C++ type, so a collected pointer slot is
+        // collected for every member: the frame map (docs/gc.md) lists it once.
+        var gcNames = vars.Where(v => MemberMarkers.IsCollectedPointer(v.sym switch
+            {
+                IParameterSymbol ps => ps.Type,
+                ILocalSymbol ls => ls.Type,
+                _ => _exprTempDecls.First(t => t.Name == v.name).Type,
+            })).Select(v => v.name).ToHashSet();
 
         var names = vars.Select(v => v.name).ToHashSet();
 
@@ -924,6 +959,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 else _tempSlot[mem] = field;
             }
             decls.Add($"{type} {field}");
+            if (gcNames.Contains(members[0])) _gcSlots.Add(field);
         }
         // An owned `new` whose pointer is framed needs its backing in the frame too
         // (docs/memory.md): a dedicated field, reclaimed with the frame on
@@ -1667,6 +1703,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // standard transition strings.
     private readonly List<(string Name, ITypeSymbol? Type)> _exprTempDecls = new();
     private readonly Dictionary<string, string> _tempSlot = new();   // colored by ComputeFrameSlots
+    private readonly List<string> _gcSlots = new();   // the frame's collected-pointer slots (docs/gc.md), by ComputeFrameSlots
 
 
 

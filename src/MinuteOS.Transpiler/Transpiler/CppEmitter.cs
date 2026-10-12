@@ -110,12 +110,15 @@ sealed partial class CppEmitter
     }
 
     /// <summary>The whole-program units: [Init] -> minuteos_init(), [Handler]
-    /// -> the flash vector table. Emitted only when something registers.</summary>
+    /// -> the flash vector table, [Collected] -> the collector's tables and
+    /// hook. Emitted only when something registers.</summary>
     public IEnumerable<TranspileResult> EmitWholeProgramUnits(CSharpCompilation compilation, List<SyntaxTree> trees)
     {
         if (GenerateInitUnit(compilation, trees, _files, _sourceHeaders, _prefix) is TranspileResult init)
             yield return init;
         if (GenerateVectorUnit(compilation, trees, _files, _sourceHeaders, _prefix) is TranspileResult vectors)
             yield return vectors;
+        if (GenerateGcUnit(compilation, trees, _files, _sourceHeaders, _prefix) is TranspileResult gc)
+            yield return gc;
     }
 }

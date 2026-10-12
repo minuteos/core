@@ -487,10 +487,13 @@ discipline as Tier 1; the integration contract is in `gc.md`):
    The dispatch found one more root while the fences were drawn: the block
    it delivers through `TCB.res` to a task that has not yet resumed — now
    tagged `Allocated` and rooted explicitly (`test_host.cpp` check 8).
-3. **Emitted tables.** Per-type ref-offset tables, per-frame maps with the
-   `_DrLink` map word stored at `_drEnter`, the statics root table, the
-   strong `_gcDispatch` — all extensions of `ComputeFrameSlots`/the type
-   walk the middle end already does.
+3. **Emitted tables (shipped).** `__gc.g.cpp` — the per-type ref-offset
+   table in qualified-name order, the statics root table and the strong
+   `_gcDispatch`, as `GcTables` members every described class befriends
+   (C# fields default to private) — and per-frame maps off the slot
+   coloring, passed to `_drEnter`, with the unseeded collected slots nulled
+   at entry (a pool frame starts as garbage). Emitted only for a program
+   with collected types; the boot image is byte-identical without.
 4. **Awaitable allocation.** `new` of a `[Collected]` type lowers to an
    await-capable alloc: bump when space allows, suspend-collect-retry on
    exhaustion — the suspension is the safepoint, and framing completes the
