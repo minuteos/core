@@ -457,4 +457,194 @@ static class OwnedContract
                 return null;
         return es;
     }
+
+    /// <summary>The [Collected] contract (docs/gc.md fences; memory.md Tier 2
+    /// slice 2). Precise marking needs every collected pointer to be a base
+    /// pointer that the root walk can see - in a frame slot, a static, or a
+    /// field of another collected object - so the collected domain is closed
+    /// at the declarations: a collected class is a non-static class whose base
+    /// chain is collected, whose pointer fields point only at collected objects,
+    /// and which never travels by value, as a type argument, an array element,
+    /// an `object`, a native/`Ptr` surface, an address, an `[Owned]` location,
+    /// a worker's local, or an async result. Allocation lowers to the awaitable
+    /// alloc (slice 4) - until then every `new` of a collected type fails loud.</summary>
+    /// <summary>Whether any tree declares a [Collected] class - syntactic, so a
+    /// program without one skips the semantic walk of ValidateCollected
+    /// entirely (the fences cannot fire without a collected type).</summary>
+    public static bool HasCollectedTypes(Compilation compilation)
+        => compilation.SyntaxTrees.Any(t => t.GetRoot().DescendantNodes().OfType<AttributeSyntax>()
+            .Any(a => a.Name.ToString() is "Collected" or "CollectedAttribute"
+                or "MinuteOS.Attributes.Collected" or "MinuteOS.Attributes.CollectedAttribute"));
+
+    public static void ValidateCollected(SemanticModel model, SyntaxNode root)
+    {
+        foreach (var node in root.DescendantNodes())
+        {
+            // Fence 1 applies to every expression, a bare identifier included
+            // (an IdentifierNameSyntax is also a TypeSyntax, so the switch below
+            // would claim it first).
+            if (node is ExpressionSyntax e
+                // Reference equality converts both operands to `object?` without storing anything.
+                && e.Parent is not (BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression }
+                    or IsPatternExpressionSyntax)
+                && model.GetTypeInfo(e) is { Type: { } et, ConvertedType: { } cvt }
+                && MemberMarkers.IsCollectedPointer(et)
+                && (cvt.SpecialType == SpecialType.System_Object || cvt.TypeKind == TypeKind.Pointer))
+                throw new TranspileException(
+                    $"`{e}` at {e.GetLocation().GetLineSpan()} converts a [Collected] pointer to `{cvt.ToDisplayString()}` "
+                    + "- an erased pointer the root walk cannot see (docs/gc.md fence 1)");
+            switch (node)
+            {
+                case TypeDeclarationSyntax td when model.GetDeclaredSymbol(td) is INamedTypeSymbol t:
+                    ValidateCollectedDecl(td, t);
+                    break;
+                case SimpleNameSyntax tn when tn.Parent is not MemberAccessExpressionSyntax { Name: var mn } || mn != tn:
+                    if (model.GetSymbolInfo(tn).Symbol is INamedTypeSymbol ct && MemberMarkers.IsCollected(ct))
+                        ValidateCollectedTypePosition(tn, ct, model);
+                    break;
+                case BaseObjectCreationExpressionSyntax oc
+                    when MemberMarkers.IsCollected(model.GetTypeInfo(oc).Type):
+                    throw new TranspileException(
+                        $"`new {model.GetTypeInfo(oc).Type!.Name}` at {oc.GetLocation().GetLineSpan()} - a [Collected] "
+                        + "allocation lowers to the awaitable collector alloc, not yet supported (docs/gc.md)");
+                case InvocationExpressionSyntax inv
+                    when model.GetSymbolInfo(inv).Symbol is IMethodSymbol pm
+                        && pm.ContainingType?.ToDisplayString() == "MinuteOS.Ptr"
+                        && pm.TypeArguments.Any(MemberMarkers.IsCollected):
+                    throw new TranspileException(
+                        $"`{inv.Expression}` at {inv.GetLocation().GetLineSpan()} on a [Collected] type - the Ptr "
+                        + "surface erases or derives addresses the root walk cannot see (docs/gc.md fence 3)");
+                case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.AddressOfExpression } addr
+                    when ReceiverIsCollected(addr.Operand, model):
+                    throw new TranspileException(
+                        $"address-of at {addr.GetLocation().GetLineSpan()} into a [Collected] object - an interior "
+                        + "pointer the root walk cannot see (docs/gc.md fence 3)");
+                case ArgumentSyntax arg
+                    when MemberMarkers.IsCollectedPointer(model.GetTypeInfo(arg.Expression).Type)
+                        && arg.Parent is BaseArgumentListSyntax al
+                        && model.GetSymbolInfo(al.Parent!).Symbol is IMethodSymbol am
+                        && TacEscape.ParamIndex(arg, al, am) is int ai && ai >= 0 && ai < am.Parameters.Length
+                        && am.Parameters[ai].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax aps
+                        && MemberMarkers.CppTypeOf(aps, model.Compilation.GetSemanticModel(aps.SyntaxTree)) != null:
+                    throw new TranspileException(
+                        $"argument at {arg.GetLocation().GetLineSpan()} passes a [Collected] pointer to a [CppType]-pinned "
+                        + "parameter - a native surface the root walk cannot see (docs/gc.md fence 3)");
+            }
+        }
+    }
+
+    static void ValidateCollectedDecl(TypeDeclarationSyntax td, INamedTypeSymbol t)
+    {
+        var at = $"at {td.Identifier.GetLocation().GetLineSpan()}";
+        if (!MemberMarkers.IsCollected(t))
+        {
+            if (t.BaseType is { } b && MemberMarkers.IsCollected(b))
+                throw new TranspileException(
+                    $"`{t.Name}` {at} derives from [Collected] `{b.Name}` without being [Collected] itself - "
+                    + "the collected domain is closed (docs/gc.md fence 4)");
+            return;
+        }
+        if (td is not ClassDeclarationSyntax || t.IsStatic)
+            throw new TranspileException(
+                $"[Collected] on `{t.Name}` {at} - only a non-static class can be collected (docs/gc.md)");
+        if (t.BaseType is { SpecialType: not SpecialType.System_Object } cb && !MemberMarkers.IsCollected(cb))
+            throw new TranspileException(
+                $"[Collected] `{t.Name}` {at} derives from non-collected `{cb.Name}` - the base chain of a "
+                + "collected class must be collected (docs/gc.md fence 4)");
+        foreach (var f in t.GetMembers().OfType<IFieldSymbol>())
+        {
+            if (MemberMarkers.IsOwnedField(f))
+                throw new TranspileException(
+                    $"[Owned] field `{f.Name}` in [Collected] `{t.Name}` {at} - nothing would place its release "
+                    + "(docs/gc.md fence 4)");
+            if (!f.IsStatic && f.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+                && !MemberMarkers.IsCollected(f.Type))
+                throw new TranspileException(
+                    $"field `{f.Name}` of [Collected] `{t.Name}` {at} points at non-collected `{f.Type.Name}` - a "
+                    + "collected object may only reference collected objects; a pool/stack object could be freed "
+                    + "under it (docs/gc.md fence 4)");
+        }
+    }
+
+    // A collected class named at a type position: legal only as `C?` in a
+    // frame-or-root slot (a local or parameter outside a worker, a static, a
+    // field of a collected class), a cast/typeof/default, a base, or the
+    // operand of `new` (the birth, checked separately). Everything else -
+    // by value, a type argument, an array element, an [Owned] location, a
+    // worker local, an async result - is storage the root walk cannot see.
+    static void ValidateCollectedTypePosition(SimpleNameSyntax tn, INamedTypeSymbol ct, SemanticModel model)
+    {
+        var at = $"at {tn.GetLocation().GetLineSpan()}";
+        switch (tn.Parent)
+        {
+            case ObjectCreationExpressionSyntax or SimpleBaseTypeSyntax or TypeOfExpressionSyntax
+                or AttributeSyntax or AttributeArgumentSyntax or MemberAccessExpressionSyntax
+                or QualifiedNameSyntax or TypeConstraintSyntax:
+                return;
+            case NullableTypeSyntax nt:
+                break;
+            default:
+                throw new TranspileException(
+                    $"`{ct.Name}` used by value {at} - a [Collected] type lives behind a pointer (T?) in the "
+                    + "collected arena; a value copy would be an untraced object (docs/gc.md)");
+        }
+        var nts = (NullableTypeSyntax)tn.Parent;
+        switch (nts.Parent)
+        {
+            case TypeArgumentListSyntax:
+                throw new TranspileException(
+                    $"`{ct.Name}?` as a type argument {at} - a generic container (Span, Task, a user generic) is "
+                    + "storage the root walk cannot see; an async result in flight is not a root (docs/gc.md fence 2)");
+            case ArrayTypeSyntax:
+                throw new TranspileException(
+                    $"array of `{ct.Name}?` {at} - untraced storage (docs/gc.md fence 2)");
+            case VariableDeclarationSyntax { Parent: FieldDeclarationSyntax fd }:
+                var f = model.GetDeclaredSymbol(fd.Declaration.Variables[0]) as IFieldSymbol;
+                if (f != null && !f.IsStatic && !MemberMarkers.IsCollected(f.ContainingType))
+                    throw new TranspileException(
+                        $"instance field of `{ct.Name}?` {at} in non-collected `{f.ContainingType.Name}` - only a "
+                        + "frame, a static or a collected object may hold a collected pointer; a pool/stack object "
+                        + "is not traced (docs/gc.md fence 4)");
+                if (f != null && MemberMarkers.IsOwnedField(f))
+                    throw new TranspileException($"[Owned] field of `{ct.Name}?` {at} - a collected object has no owner (docs/gc.md)");
+                return;
+            case PropertyDeclarationSyntax pd:
+                if (model.GetDeclaredSymbol(pd) is IPropertySymbol p && !p.IsStatic
+                    && !MemberMarkers.IsCollected(p.ContainingType))
+                    throw new TranspileException(
+                        $"instance property of `{ct.Name}?` {at} in non-collected `{p.ContainingType.Name}` - "
+                        + "its storage is not traced (docs/gc.md fence 4)");
+                return;
+            case ParameterSyntax ps:
+                if (model.GetDeclaredSymbol(ps) is IParameterSymbol pp && MemberMarkers.IsOwnedParam(pp))
+                    throw new TranspileException($"[Owned] parameter of `{ct.Name}?` {at} - a collected object has no owner (docs/gc.md)");
+                if (ps.Parent?.Parent is MethodDeclarationSyntax pm && MemberMarkers.IsWorker(pm, model))
+                    throw new TranspileException(
+                        $"parameter of `{ct.Name}?` {at} on a [Worker] - a worker's state lives on its own stack, "
+                        + "which the root walk does not scan (docs/gc.md)");
+                return;
+            case VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax } vd:
+                if (vd.Ancestors().OfType<MethodDeclarationSyntax>().FirstOrDefault() is { } lm
+                    && MemberMarkers.IsWorker(lm, model))
+                    throw new TranspileException(
+                        $"local of `{ct.Name}?` {at} in a [Worker] - a worker's state lives on its own stack, "
+                        + "which the root walk does not scan (docs/gc.md)");
+                return;
+            case MethodDeclarationSyntax md:
+                if (model.GetDeclaredSymbol(md) is IMethodSymbol rm && MemberMarkers.IsOwnedReturn(rm))
+                    throw new TranspileException($"[Owned] return of `{ct.Name}?` {at} - a collected object has no owner (docs/gc.md)");
+                return;
+            default:
+                return;   // casts, default(), local function returns, lambda params: register values
+        }
+    }
+
+    // `&x.f` / `&x.f.g`: whether the address is taken inside a collected object.
+    static bool ReceiverIsCollected(ExpressionSyntax operand, SemanticModel model)
+    {
+        for (var e = operand; e is MemberAccessExpressionSyntax ma; e = ma.Expression)
+            if (MemberMarkers.IsCollectedPointer(model.GetTypeInfo(ma.Expression).Type))
+                return true;
+        return false;
+    }
 }

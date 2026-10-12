@@ -79,6 +79,11 @@ public partial class TranspilerDriver
             [System.AttributeUsage(System.AttributeTargets.Method | System.AttributeTargets.ReturnValue
                 | System.AttributeTargets.Parameter | System.AttributeTargets.Field)]
             internal sealed class OwnedAttribute : System.Attribute { }
+            // Tier 2 (docs/gc.md): the class opts into the collector - its instances
+            // live in the collected arena, may be freely shared, and are reclaimed by
+            // tracing; the domain-closing fences apply (OwnedContract.ValidateCollected).
+            [System.AttributeUsage(System.AttributeTargets.Class)]
+            internal sealed class CollectedAttribute : System.Attribute { }
             // Pins the emitted C++ type of a parameter (async methods cannot take
             // pointer parameters in C#; they travel as nint, emitted as the pointer).
             [System.AttributeUsage(System.AttributeTargets.Parameter)]
@@ -346,9 +351,16 @@ public partial class TranspilerDriver
         // Swapping the target means swapping this construction.
         var backEnd = new CppEmitter(_options, files, throwAnalysis) { MiddleEnd = middleEnd };
 
+        bool collected = OwnedContract.HasCollectedTypes(compilation);
         for (int i = 0; i < files.Count; i++)
         {
             var model = compilation.GetSemanticModel(trees[i]);
+            // The [Collected] fences (docs/gc.md) go first: the collected domain
+            // closes at the declarations, so the root walk's base-pointer premise
+            // holds - and an [Owned] pin on a collected type is a domain error
+            // before it is an ownership one. A program without collected types
+            // has nothing to fence and skips the walk.
+            if (collected) OwnedContract.ValidateCollected(model, trees[i].GetCompilationUnitRoot());
             // The [Owned] producer and field contracts hold program-wide before
             // any body builds - a consumer's placed release (and the recursive
             // teardown it emits) relies on them (docs/memory.md).
