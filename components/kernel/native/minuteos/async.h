@@ -146,15 +146,23 @@ inline NO_INLINE async_res_t GcAllocOnce(unsigned typeIdx)
 //! The scheduler-scope collection a Collect result requests. The requester is
 //! back on the active queue, so both queues' chains are the complete live
 //! set; each chain is walked from the task's leaf up to the TCB itself (the
-//! spawn root's linkage target).
+//! spawn root's linkage target). A block delivered by an earlier dispatch may
+//! still be in flight in a task's res (the task has not run since) - tagged
+//! Allocated, it is a root too; every other res value is a scalar the walk
+//! must not interpret. The block this call returns is delivered the same way.
 inline NO_INLINE async_res_t _gcDispatchImpl(TCB* active, TCB* parked, intptr_t typeIdx)
 {
     GcMarkStatics();
-    for (TCB* t = active; t; t = t->next) GcMarkChain(t->arg, t);
-    for (TCB* t = parked; t; t = t->next) GcMarkChain(t->arg, t);
+    for (TCB* t = active; t; t = t->next)
+    {
+        GcMarkChain(t->arg, t);
+        if (_ASYNC_RES_TYPE(t->res) == AsyncResult::Allocated) GcMarkRoot((void*)_ASYNC_RES_VALUE(t->res));
+    }
+    for (TCB* t = parked; t; t = t->next)
+        GcMarkChain(t->arg, t);
     GcSweep();
     if (void* p = GcTryAlloc((unsigned)typeIdx))
-        return _ASYNC_RES((intptr_t)p, AsyncResult::Complete);
+        return _ASYNC_RES((intptr_t)p, AsyncResult::Allocated);
     for (;;) { }    // arena exhausted after a full collection - hang loudly (placeholder diagnostics)
 }
 

@@ -65,6 +65,8 @@ enum struct AsyncResult : intptr_t
     Continue = 0x18,    //!< re-call the (repointed) task fn immediately (direct-resume trampoline)
     Collect = 0x19,     //!< a [Collected] allocation found the arena full (value = type index):
                         //!< collect at scheduler scope, retry, resume with the block (docs/gc.md)
+    Allocated = 0x1A,   //!< the retried block, delivered through TCB.res: tagged so the root walk
+                        //!< marks a block in flight between the collection and the task's resume
 };
 
 // the emission spells exception types as ::kernel::ExceptionType

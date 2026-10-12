@@ -124,6 +124,13 @@ inline void GcMarkStatics()
         _gcMark(*_gcStatics[i]);
 }
 
+//! Marks one root value the glue holds outside any frame - a block in flight
+//! in a task's pending result. Non-arena values are ignored, but the caller
+//! must know the value IS a base pointer (the glue checks the result tag):
+//! an arbitrary scalar that happened to fall in the arena range would be
+//! read as a header.
+inline void GcMarkRoot(void* p) { _gcMark(p); }
+
 //! Marks from a parked task's frame chain: the leaf activation the task will
 //! resume, then each parent through the linkage, up to the sentinel the root
 //! frame links to (the scheduler passes the TCB itself - the spawn root's

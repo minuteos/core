@@ -30,6 +30,7 @@ public enum AsyncResult : int
     Wait = 0x10, _WaitEnd = 0x17,
     Continue = 0x18,
     Collect = 0x19,  // a [Collected] allocation found the arena full: collect at scheduler scope, retry
+    Allocated = 0x1A, // the retried block in flight through res, tagged so the root walk marks it
 }
 
 //! One kernel task: a resume {fn, arg} pair + the incoming result + queue link
