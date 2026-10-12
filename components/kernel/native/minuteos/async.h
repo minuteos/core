@@ -150,8 +150,12 @@ inline NO_INLINE async_res_t GcAllocOnce(unsigned typeIdx)
 //! still be in flight in a task's res (the task has not run since) - tagged
 //! Allocated, it is a root too; every other res value is a scalar the walk
 //! must not interpret. The block this call returns is delivered the same way.
+inline unsigned _gcCollections;    //!< collections so far (diagnostics; a test's proof that one ran)
+inline unsigned _gcCollectionCount() { return _gcCollections; }
+
 inline NO_INLINE async_res_t _gcDispatchImpl(TCB* active, TCB* parked, intptr_t typeIdx)
 {
+    _gcCollections++;
     GcMarkStatics();
     for (TCB* t = active; t; t = t->next)
     {

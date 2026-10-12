@@ -1,8 +1,8 @@
 // Kernel proof: real C# async methods scheduled by the C#-authored kernel.
 // Covers the spawn path, tickless delays measured in mono time, mask-wait
-// ping-pong between tasks, and an ISR-driven wake (a task waiting on a word
-// the SysTick wrap handler advances). Each check sets a verdict bit; Main
-// requires all of them plus all three completions.
+// ping-pong between tasks, an ISR-driven wake (a task waiting on a word
+// the SysTick wrap handler advances), and the collector under churn. Each
+// check sets a verdict bit; Main requires all of them plus every completion.
 using System.Threading.Tasks;
 using System.Runtime.CompilerServices;
 using MinuteOS;
@@ -129,6 +129,56 @@ public class KernelTest
         doneCount += 1;
     }
 
+    //! The collector (docs/gc.md): one list reachable only through a static
+    //! root, one only through this task's frame, then a child that churns
+    //! dropped cycles through the 2 KB arena (128 blocks of this node) while
+    //! this frame sits in its chain. The churn completes only if collections
+    //! run and reclaim cycles - an exhausted arena after a full collection
+    //! hangs loudly - and both lists must come back intact.
+    public static GcNode? keep;
+    [CppName("_gcCollectionCount"), Include("minuteos/async.h")] static uint GcCollections() => 0;
+
+    async Task Churn(uint rounds)
+    {
+        for (uint i = 0; i < rounds; i++)
+        {
+            GcNode? a = new GcNode(i);
+            GcNode? b = new GcNode(i);
+            a.next = b;
+            b.next = a;   // a dropped cycle: refcounts would leak it
+        }
+    }
+
+    public async Task TaskGc()
+    {
+        GcNode? head = null;
+        for (uint i = 1; i <= 3; i++) { GcNode? n = new GcNode(i); n.next = head; head = n; }
+        keep = head;
+        head = null;
+        for (uint i = 10; i <= 30; i += 10) { GcNode? n = new GcNode(i); n.next = head; head = n; }
+        GcNode? mine = head;
+        await Churn(200);
+        uint a = 0;
+        for (GcNode? c = keep; c != null; c = c.next) a += c.v;
+        uint b = 0;
+        for (GcNode? c = mine; c != null; c = c.next) b += c.v;
+        if (a == 6 && b == 60 && GcCollections() >= 3) verdict |= 256;
+        KernelTask.Run(this, Spawned);
+        doneCount += 1;
+    }
+
+    //! A spawn whose synchronous first run hits a full arena: the loop allocates
+    //! until a collection happens, so the first run necessarily ends on a Collect
+    //! result returned through the spawn path, not the scheduler's run loop. The
+    //! request must survive the park and be dispatched at scheduler scope.
+    public async Task Spawned()
+    {
+        uint before = GcCollections();
+        while (GcCollections() == before) new GcNode(0);
+        if (GcCollections() == before + 1) verdict |= 512;
+        doneCount += 1;
+    }
+
     //! Drives TaskLoop's while-gate three times, then goes quiet.
     public async Task Feeder()
     {
@@ -151,7 +201,17 @@ public class KernelTest
         KernelTask.Run(p, p.Feeder);
         KernelTask.Run(p, p.TaskExpr);
         KernelTask.Run(p, p.TaskWorker);
+        KernelTask.Run(p, p.TaskGc);
         Kernel.Run();
-        return verdict == 0xFF && doneCount == 7;
+        return verdict == 0x3FF && doneCount == 9;
     }
+}
+
+//! The collected node the kernel test churns (docs/gc.md).
+[Collected]
+public class GcNode
+{
+    public GcNode? next;
+    public uint v;
+    public GcNode(uint v) { this.v = v; }
 }

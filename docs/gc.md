@@ -226,23 +226,59 @@ collect.
   table is in, so the header word a block carries is the one the table
   describes.
 
-## Measured: 424 bytes of code, 76 bytes of RAM
+## The boot-sample proof (slice 5 — shipped)
 
-`arm-none-eabi-g++ -mcpu=cortex-m3 -mthumb -O3 -Os -fno-exceptions
--fno-rtti` over the collector (the `size-compare.sh` flags; measured on the
-study's out-of-line build, the same code now inline in `gc.h`):
+`samples/boot/KernelTest.TaskGc` (verdict bit 256) runs under QEMU on both
+toolchains alongside the six other kernel test tasks — a `[Worker]` among
+them, so the chain walk crosses a map-less worker block:
 
-    200  GcCollect   (root walk + inlined sweep)
-    120  GcAlloc     (freelist pop / bump / collect-retry, ref-slot nulling)
-     76  Mark        (typed depth-first)
-     28  GcInit
-    ---
-    424  collector core          (+68 of test-only introspection)
+- a three-node list reachable only through the static root `keep`, and a
+  second only through the task's own frame (`mine`);
+- an awaited child, `Churn(200)`, that allocates two nodes per round, links
+  them into a cycle and drops them — 400 blocks of a 16-byte stride through
+  a 2 KB arena of 128, while the parent frame (holding `mine`) is a link in
+  the chain the root walk follows;
+- the churn completes **only if** collections run and reclaim the cycles —
+  an arena still exhausted after a full collection hangs loudly in
+  `_gcDispatchImpl`, which QEMU reports as a timeout, not a pass;
+- the verdict requires both lists to sum correctly afterwards and
+  `_gcCollectionCount()` (a diagnostics counter in the glue, bound through
+  `[CppName]`) to report at least three collections;
+- `Spawned` (verdict bit 512), spawned from `TaskGc`, allocates until a
+  collection happens, so its synchronous first run necessarily ends on a
+  `Collect` result returned through the **spawn path** rather than the run
+  loop — the request must survive the due-now park and be dispatched at
+  scheduler scope, never inside the spawner's state function (whose
+  registers may hold collected pointers).
 
-RAM: 64 B freelist heads + 12 B arena bounds = 76 B static; 4 B header per
-collected object; 4 B map word per frame; per-type flash as above. For
-scale: the whole C# kernel is 668 B of text — the collector is ~64% of a
-kernel, or ~5 memcpys.
+## Measured: 576 bytes of code, 80 bytes of RAM (linked, in the boot image)
+
+The study's out-of-line build measured 424 B; wired in (slice 5, the boot
+sample with `TaskGc`, `-O3 -Os`), the collector as linked is:
+
+    clang   gcc
+      116   112  GcSweep
+      108   112  GcTryAlloc        (freelist pop / bump, ref-slot nulling)
+       84    84  _gcMark           (typed depth-first)
+       80   128  _gcDispatchImpl   (root walk; gcc inlines GcMarkStatics)
+       52    76  GcAllocOnce       (the awaitable alloc; gcc inlines GcInit)
+       52     -  GcInit
+       48    48  GcMarkChain
+       32     -  GcMarkStatics
+        4     8  _gcDispatch       (the strong hook)
+      ---   ---
+      576   568  collector + glue
+
+The difference from the study is the glue the study did not have: the
+awaitable-alloc entry, the lazy arena bind, the scheduler-scope dispatch
+with the in-flight-result root. Tables for the sample: 18 B (one type, one
+static root); frame maps: 12 B per framed body with collected slots.
+
+RAM: 64 B freelist heads + 12 B arena bounds + 4 B collection counter =
+80 B static; 4 B header per collected object; 4 B map word per frame. For
+scale: the whole C# kernel is 752 B of text — the collector is ~77% of a
+kernel, or ~5 memcpys — and an image without collected types links none of
+it (the weak hook; `size-compare.sh` shows the kernel unchanged).
 
 Against the refcount alternative it replaces: RC emits code at *every*
 assignment site, needs the acyclicity analysis anyway (or a cycle
