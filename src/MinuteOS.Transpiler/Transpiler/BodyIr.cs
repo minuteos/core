@@ -117,6 +117,14 @@ readonly record struct WaitPart(string Result, string? Factory, ExpressionSyntax
 /// set (a transpiled or forwarding callee), as a plain call for a direct
 /// async_once.</summary>
 readonly record struct AwaitCallPart(ExpressionSyntax Callee, InvocationExpressionSyntax Inv, int? Resume);
+/// <summary>The opening line of a collected allocation (docs/gc.md): declares
+/// __r and calls the awaitable alloc with the type's index - an async_once
+/// shape, so the AwaitCheckPart/ResPart machinery applies unchanged.</summary>
+readonly record struct GcAllocPart(int Index, INamedTypeSymbol Type);
+/// <summary>The consumed result of a collected allocation: the block (inline
+/// or resumed) placement-constructed as the type with the creation's
+/// arguments - a `T*` the receiving slot stores.</summary>
+readonly record struct GcNewPart(ResVal V, INamedTypeSymbol Type, BaseObjectCreationExpressionSyntax Creation);
 /// <summary>A framed await-machinery check line (exception propagation or the
 /// suspend handoff; Resume is meaningful for SuspendRegister only).</summary>
 enum AwaitCheck

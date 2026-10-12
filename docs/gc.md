@@ -193,6 +193,39 @@ collect.
 - Auto-properties of collected pointer type are fenced (their backing field
   is storage the tables cannot name); a field is the same thing, traceable.
 
+## The awaitable allocation (slice 4 — shipped)
+
+- **The surface is plain `new C(args)`** inside an async method's own body.
+  The lowering treats it as a suspension point exactly like an `await`
+  (`BodyIrBuilder.IsCollectedNew` joins `AwaitExpressionSyntax` in every
+  "does this contain a suspension" question: statement lowering, expression
+  decomposition, loop/break binding), so the framing analysis parks every
+  collected pointer live across it — the root set completes by construction,
+  as the safepoint contract requires. The dialect fact that follows:
+  **allocating a collected type may suspend the task**; it is why the
+  allocation is legal only where a suspension is (below).
+- **Emission** (`GcAllocPart` + `GcNewPart`, the async_once shape): the
+  state opens `{ __async_res_t __r { GcAllocOnce(/* C */ idx) };`, the
+  standard suspend check parks on a `Collect` result registering the resume
+  state, and the consumer is `target = new ((void*)block) C(args)` with the
+  block from `__r.u.value` inline or `_ASYNC_RES_VALUE(__in)` on resume —
+  the placement-construct runs on whichever path delivers, once. A
+  discarded `new C()` still constructs. The constructor arguments render on
+  the constructing path, so their refs belong to both states. A temp for an
+  argument-position `new` is a `C?` slot (the expression's type is `C`; the
+  temp is annotated so it maps to the pointer and the frame map lists it).
+- **Where it is legal** (validated at the declaration, `ValidateCollectedBirth`,
+  and backstopped in the plain translator): the body of an `async` method
+  that is not a `[Worker]`, outside any lambda or local function, not in a
+  field initializer or a sync method or constructor. Rejected forms, each
+  by name: an awaited constructor argument (hoist it), a `ref`/`out`
+  argument, an object initializer, a `new C()` as an argument of an awaited
+  call (the existing "awaited argument to an awaited call" rule — hoist it),
+  a `new C()` in a return or a condition.
+- The type index is `MiddleEnd.CollectedTypes` — the same list the emitted
+  table is in, so the header word a block carries is the one the table
+  describes.
+
 ## Measured: 424 bytes of code, 76 bytes of RAM
 
 `arm-none-eabi-g++ -mcpu=cortex-m3 -mthumb -O3 -Os -fno-exceptions
@@ -231,8 +264,8 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
   Bounded by live-set size (microseconds here), but "allocation may
   suspend" must be a documented dialect fact — which the awaitable-alloc
   surface makes syntactically visible (`await`).
-- The `new`-lowering to the awaitable allocation is slice 4; a boot-sample
-  task exercising all of it is slice 5 (`memory.md`, Tier 2).
+- A boot-sample task exercising all of it under QEMU is slice 5
+  (`memory.md`, Tier 2).
 - The fail-loud philosophy stands: `[Collected]` is an opt-in purchase per
   type. The static tiers remain the default; an unsolvable lifetime stays a
   compile error unless the type explicitly buys the collector.

@@ -494,11 +494,14 @@ discipline as Tier 1; the integration contract is in `gc.md`):
    coloring, passed to `_drEnter`, with the unseeded collected slots nulled
    at entry (a pool frame starts as garbage). Emitted only for a program
    with collected types; the boot image is byte-identical without.
-4. **Awaitable allocation.** `new` of a `[Collected]` type lowers to an
-   await-capable alloc: bump when space allows, suspend-collect-retry on
-   exhaustion — the suspension is the safepoint, and framing completes the
-   root set by construction. (A sync body therefore cannot allocate a
-   collected type; the diagnostic says so.)
+4. **Awaitable allocation (shipped).** A plain `new C(args)` in an async
+   method's body is a suspension point of the lowering: it emits the
+   async_once-shaped await of `GcAllocOnce(idx)` and placement-constructs
+   the block on the inline or the resumed path — bump when space allows,
+   park on `Collect` and retry on exhaustion. The suspension is the
+   safepoint, and framing completes the root set by construction. A sync
+   body, a worker, a lambda or a field initializer cannot allocate a
+   collected type; the diagnostic says so at the `new`.
 5. **Boot-sample proof.** A kernel test task in `samples/boot` that
    allocates past the arena, forces a collection under QEMU and checks the
    survivors — the collector's `RESULT:PASS`.
