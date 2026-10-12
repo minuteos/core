@@ -10,8 +10,10 @@ below for what ships and what is still owed), and **Tier 1 is implemented
 end-to-end** (slices 1–5: return-transfer with the placed release, sync and
 async; field ownership with the recursive teardown; parameter transfer with
 the lexical handoff; owned-return inference — see the slice list for scope
-and per-slice debts); Tier 2 — the collector — is being wired slice by slice
-(see its list). Companion to `abi-review.md`
+and per-slice debts); **Tier 2 — the collector — is wired end-to-end**
+(slices 1–5: runtime and arena, `[Collected]` and its fences, the emitted
+tables and frame maps, the awaitable allocation, and the boot-sample proof
+under QEMU; see its list and `gc.md` for the open items). Companion to `abi-review.md`
 (whose transpiler-managed frame pools, item 2 DONE, this composes with).
 
 ## The question
@@ -502,9 +504,16 @@ discipline as Tier 1; the integration contract is in `gc.md`):
    safepoint, and framing completes the root set by construction. A sync
    body, a worker, a lambda or a field initializer cannot allocate a
    collected type; the diagnostic says so at the `new`.
-5. **Boot-sample proof.** A kernel test task in `samples/boot` that
-   allocates past the arena, forces a collection under QEMU and checks the
-   survivors — the collector's `RESULT:PASS`.
+5. **Boot-sample proof (shipped).** `KernelTest.TaskGc` holds one list
+   through a static root and one through its own frame, then awaits a
+   child that churns 200 dropped two-node cycles through the 2 KB arena
+   (128 blocks of that node) while the parent frame sits in the chain and
+   six other tasks (a worker among them) run alongside. The churn completes
+   only if collections run and reclaim the cycles — exhaustion after a full
+   collection hangs loudly — and the verdict requires both lists intact and
+   at least three collections; a task it spawns hits the full arena on its
+   synchronous first run, proving the spawn path's `Collect`. `RESULT:PASS`
+   on gcc and clang.
 
 ## Everything else — a transpile error, loudly and legibly
 
