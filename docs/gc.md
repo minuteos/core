@@ -251,34 +251,63 @@ them, so the chain walk crosses a map-less worker block:
   scheduler scope, never inside the spawner's state function (whose
   registers may hold collected pointers).
 
-## Measured: 576 bytes of code, 80 bytes of RAM (linked, in the boot image)
+## Hardening (shipped)
 
-The study's out-of-line build measured 424 B; wired in (slice 5, the boot
-sample with `TaskGc`, `-O3 -Os`), the collector as linked is:
+**Marking is iterative over a fixed stack.** The first cut marked
+recursively, so a collection was as deep on the scheduler stack as the
+longest list — unbounded by anything but the arena. `_gcScan` now walks
+from a marked object over a `GC_MARK_STACK`-entry array in its own frame
+(16 words by default, no static RAM): an object is marked when discovered
+and scanned when popped, so a list needs one entry and depth grows only
+with fan-out. When the stack is full a discovered object stays
+marked-but-unscanned and sets `_gcOverflow`; `_gcMarkDrain` — run by
+`GcSweep` before it sweeps, so a caller cannot sweep a half-done mark —
+rescans the arena for marked objects until a pass overflows nothing. Each
+extra pass is caused by a newly marked object, so it terminates; the worst
+case is quadratic in the arena, reached only by graphs wider than the
+stack. Pointer reversal would need no stack at all, but it borrows object
+fields while marking; this design writes header bits only, so an interrupt
+reading the graph mid-collection sees it intact. `test_host.cpp` checks 9
+and 10 (a long list; a binary tree) pass at any stack depth —
+`-DGC_MARK_STACK=1` forces the drain, and removing the drain fails
+check 10.
+
+## Measured: 774 bytes of code, 81 bytes of RAM (linked, in the boot image)
+
+The study's out-of-line build measured 424 B; wired in (the boot sample
+with `TaskGc`, `-O3 -Os`), the collector as linked is:
 
     clang   gcc
-      116   112  GcSweep
+      112   116  _gcScan           (the mark stack walk)
+      108    96  GcSweep
       108   112  GcTryAlloc        (freelist pop / bump, ref-slot nulling)
-       84    84  _gcMark           (typed depth-first)
        80   128  _gcDispatchImpl   (root walk; gcc inlines GcMarkStatics)
+       76    72  _gcMarkDrain      (overflow rescan)
+       52    48  _gcVisit          (range + header test, mark)
        52    76  GcAllocOnce       (the awaitable alloc; gcc inlines GcInit)
        52     -  GcInit
        48    48  GcMarkChain
        32     -  GcMarkStatics
+       28    32  _gcBlockStride
+       22    18  _gcMark
         4     8  _gcDispatch       (the strong hook)
       ---   ---
-      576   568  collector + glue
+      774   754  collector + glue
 
-The difference from the study is the glue the study did not have: the
+Bounded marking is 290 B of that (scan, drain, visit, mark, most of the
+stride helper) against the recursive mark's 84 — about 200 B for a stack
+use that no object graph can grow. The rest of the difference from the
+study is the glue the study did not have: the
 awaitable-alloc entry, the lazy arena bind, the scheduler-scope dispatch
 with the in-flight-result root. Tables for the sample: 18 B (one type, one
 static root); frame maps: 12 B per framed body with collected slots.
 
-RAM: 64 B freelist heads + 12 B arena bounds + 4 B collection counter =
-80 B static; 4 B header per collected object; 4 B map word per frame. For
-scale: the whole C# kernel is 752 B of text — the collector is ~77% of a
-kernel, or ~5 memcpys — and an image without collected types links none of
-it (the weak hook; `size-compare.sh` shows the kernel unchanged).
+RAM: 64 B freelist heads + 12 B arena bounds + 4 B collection counter +
+1 B overflow flag = 81 B static; 4 B header per collected object; 4 B map
+word per frame; the mark stack is 64 B of the collecting stack frame. For
+scale: the whole C# kernel is 752 B of text — the collector is about one
+more kernel — and an image without collected types links none of it (the
+weak hook; `size-compare.sh` shows the kernel unchanged).
 
 Against the refcount alternative it replaces: RC emits code at *every*
 assignment site, needs the acyclicity analysis anyway (or a cycle
@@ -293,9 +322,18 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
 
 ## Open items (deliberate, before any wiring)
 
-- **Mark recursion depth** = object-graph depth on the scheduler stack.
-  Production wants a bounded mark stack or pointer-reversal; both fit in
-  ~100 extra bytes.
+- **Interrupts that move collected pointers.** A collection runs with
+  interrupts enabled, and a handler that *writes* a collected pointer (into
+  a static or a collected object's field) while the marker is between the
+  two slots can hide a live object from it — the classic lost-object race
+  of concurrent marking. Nothing fences this yet. Reads are harmless
+  (marking writes header bits only), and a handler cannot allocate. The
+  two sound answers are masking interrupts for the mark phase (latency
+  proportional to the live set) or a whole-program rule that code
+  reachable from a `[Handler]` never stores a collected pointer (the
+  ISR-reachability rule `memory.md` already records for Tier 1, with the
+  runtime-registered delegate handlers as its hard part). Until one lands:
+  **do not store collected pointers from interrupt handlers.**
 - **WCET**: an awaited alloc can now take a collection's worth of time.
   Bounded by live-set size (microseconds here), but "allocation may
   suspend" must be a documented dialect fact — which the awaitable-alloc

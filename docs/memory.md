@@ -476,7 +476,8 @@ discipline as Tier 1; the integration contract is in `gc.md`):
    collector code at all — the kernel pays 84 bytes for the `Collect`
    handling (a pending request in the result word, dispatched at the loop
    head at scheduler scope — after a run or after a spawn's first run).
-   Mark recursion stays an open item (`gc.md`).
+   Marking is iterative over a fixed stack, so no object graph can grow
+   the collection's stack use (`gc.md`, hardening).
 2. **`[Collected]` + the four fences (shipped).** `OwnedContract`-shaped,
    program-wide pre-build, ahead of the `[Owned]` contracts: no `object` or
    native-pointer conversion, no spans/arrays/type arguments over collected

@@ -4,10 +4,14 @@
  * the transpiler emits and the orchestration the scheduler glue performs
  * (minuteos/async.h _gcDispatch), and exercises the cases that motivated the
  * design: shared lifetimes, cycles (the shape refcounts cannot reclaim),
- * frame-chain roots walked to a sentinel, recycling, and exhaustion.
+ * frame-chain roots walked to a sentinel, recycling, exhaustion, and marking
+ * that stays correct when the graph outgrows the mark stack.
  *
  *   g++ -std=gnu++17 -O2 -fno-exceptions -fno-rtti -I components/kernel/native \
  *       docs/gc/test_host.cpp && ./a.out
+ *
+ * Run it a second time with -DGC_MARK_STACK=1: the default stack never
+ * overflows on these graphs, so only the shrunk build exercises the drain.
  */
 
 #include <minuteos/gc.h>
@@ -124,7 +128,42 @@ int main()
     Collect();                                      // not marked this time: reclaimed
     CHECK(GcLiveCount() == withPending - 1);
 
-    printf("gc: all checks pass; arena high water %zu of %zu bytes\n",
-        GcArenaUsed(), sizeof arena);
+    // 9. A long list: marking is iterative, so its depth costs no stack - and
+    //    with the mark stack shrunk to one entry (-DGC_MARK_STACK=1) it still
+    //    marks whole.
+    //    (A fresh arena: the classes above are exhausted, and the counts below
+    //    are sized to fit a 64-bit host's larger blocks too.)
+    s_root = nullptr; leaf.slot = nullptr; parent.slot = nullptr;
+    GcInit(arena, sizeof arena);
+    for (int i = 0; i < 40; i++) { Node* n = NewNode(i); n->next = s_root; s_root = n; }
+    Collect();
+    CHECK(GcLiveCount() == 40);
+    int sum = 0;
+    for (Node* n = s_root; n; n = n->next) sum += n->v;
+    CHECK(sum == 780);
+
+    // 10. Fan-out past the mark stack: a binary tree of Pairs (15 inner, 16
+    //     leaf Nodes) pushes two children per pop, so a shallow stack
+    //     overflows - the dropped objects stay marked and the drain rescans
+    //     the arena until every one is scanned. Nothing live may be swept,
+    //     and dropping the root reclaims all of it.
+    s_root = nullptr;
+    GcInit(arena, sizeof arena);
+    void* tree[31];
+    for (int i = 0; i < 15; i++) { tree[i] = GcTryAlloc(1); CHECK(tree[i]); ((Pair*)tree[i])->t = i; }
+    for (int i = 15; i < 31; i++) tree[i] = NewNode(1000 + i);
+    for (int i = 0; i < 15; i++) { ((Pair*)tree[i])->a = (Node*)tree[2 * i + 1]; ((Pair*)tree[i])->b = (Node*)tree[2 * i + 2]; }
+    leaf.slot = tree[0];
+    Collect();
+    CHECK(GcLiveCount() == 31);
+    for (int i = 15; i < 31; i++) CHECK(((Node*)tree[i])->v == 1000 + i);
+    Collect();                                      // marks cleared by the sweep: a second cycle agrees
+    CHECK(GcLiveCount() == 31);
+    leaf.slot = nullptr;
+    Collect();
+    CHECK(GcLiveCount() == 0);
+
+    printf("gc: all checks pass (mark stack %u); arena high water %zu of %zu bytes\n",
+        (unsigned)GC_MARK_STACK, GcArenaUsed(), sizeof arena);
     return 0;
 }
