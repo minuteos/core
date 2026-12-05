@@ -435,7 +435,7 @@ is spec-first — the correctness is in the placement, not the allocation.
    at the declaration, never inferred in from a distance. The pins double as
    the package-boundary assertions the tier promised.
 
-## Tier 2 — the collector (decided; built only when a real case pays)
+## Tier 2 — the collector (shipped)
 
 **Decision: Tier 2 is the precise collector of `docs/gc.md`, not refcounts.**
 Genuinely shared lifetimes — no single dominating owner, the shapes Tier 1
@@ -466,8 +466,8 @@ opts in with `[Collected]`. The static tiers are the default; the collector
 is a deliberate purchase per type, never ambient forgiveness, so the
 fail-loud surface is untouched.
 
-The wiring, when a real case demands it (each a shippable slice, same
-discipline as Tier 1; the integration contract is in `gc.md`):
+The wiring, as shipped (each a slice of its own, same discipline as Tier 1;
+the integration contract is in `gc.md`):
 1. **Runtime + arena (shipped).** The collector is `minuteos/gc.h` in the
    kernel floor — pure, host-tested verbatim by `docs/gc/test_host.cpp`;
    `async.h` holds the glue (`GcAllocOnce`, `_gcDispatchImpl`), `abi.h` the
@@ -545,7 +545,7 @@ dialect attribute table (`dialect.md`); style matches the existing markers.
 |---|---|
 | `[Owned]` | on a pointer parameter, return, or field: asserts this location **takes ownership** (summary `owns`). Rejected if inference proves an alias outlives it. |
 | `[Borrowed]` | asserts this location **only borrows** (summary `borrows`). Rejected if the value provably escapes through it. (Its earlier second role — the weak edge breaking a Tier-2 refcount cycle — is gone with the refcount plan; the collector reclaims cycles.) |
-| `[Collected]` | Tier 2: on a class, opts the type into the collector (`docs/gc.md`) — its instances live in the collected arena and may be freely shared; the four domain fences apply. An error while Tier 2 is unwired — the explicit spelling of "I need sharing here." |
+| `[Collected]` | Tier 2: on a class, opts the type into the collector (`docs/gc.md`) — its instances live in the collected arena and may be freely shared; the four domain fences apply. The explicit spelling of "I need sharing here." |
 
 Pins are optional everywhere inference already succeeds; they earn their keep
 at signatures the analysis can't localize and as executable documentation of
@@ -613,16 +613,18 @@ removes for `T?` today is the same friction it removes for every reference then.
    under Tier 0 above.
 2. **Tier 1** — the substantial compiler project: ownership summaries + alias
    graph + placed releases (including the `DrThrow` unwind sites) over the
-   existing size-class pools. Spec (this file) precedes code; co-design with
-   the transpiler and stdlib-collection work.
+   existing size-class pools. *Shipped* in the five slices listed under
+   Tier 1, each with its recorded debts; the blessed collection types are
+   still to be co-designed with the stdlib work.
 3. **byref-default + `[ByVal]`** — the payoff of Tier 1 (see "The larger arc"):
    once escaping objects have a sound pool + placed-release path, the class
    default can flip from value to reference and `[ByVal]` becomes the opt-out.
    A migration in its own right (every current value class earns a `[ByVal]`),
    sequenced *after* Tier 1 proves robust, never before.
-4. **Tier 2 — the collector** (`docs/gc.md`; decided, measured, unwired) —
-   built when a real shared-lifetime case pays for it, in the five slices
-   listed under Tier 2. Until then, shared lifetimes are a loud Tier-1 error.
+4. **Tier 2 — the collector** (`docs/gc.md`). *Shipped* ahead of the flip,
+   in the five slices listed under Tier 2 plus the hardening pass (bounded
+   marking, exhaustion as an exception). A shared lifetime is still a loud
+   Tier-1 error unless its type buys the collector with `[Collected]`.
 
 Platform contracts (`components.md`, deferred) and the v2 stdlib collection
 design intersect Tiers 1–2 (the blessed intrusive types) and are co-designed
