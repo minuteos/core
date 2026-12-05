@@ -145,6 +145,32 @@ public class CollectedTests
     }
 
     [Fact]
+    public void New_ResumePath_PropagatesExhaustion()
+    {
+        // When a full collection leaves no room the dispatch resumes the task
+        // with the kernel's GcExhausted exception instead of a block: the
+        // allocation's resume state propagates it (the inline path cannot
+        // throw), an allocating method therefore "can throw" - its awaiters
+        // check, a throw-free callee's do not - and an owner live at the
+        // allocation is released before the frame unwinds.
+        var cpp = Cpp(AsyncScaffold + """
+            public class Box { public int B = 0; }
+            public class W {
+                static Box? MakeBox() { return new Box(); }
+                static async Task<int> Make() { Node? n = new Node(); await Async.DelayTicks(1); return n.V; }
+                static async Task<int> Quiet() { await Async.DelayTicks(1); return 1; }
+                static async Task<int> M() { int a = await Make(); int b = await Quiet(); return a + b; }
+                static async Task<int> Owner() { Box? b = MakeBox(); Node? n = new Node(); n.V = b.B; await Async.DelayTicks(1); return n.V + b.B; } }
+            """);
+        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in)) return _drPropagate(MemPoolGet<__frame_W_Make>(), __base, __in);", cpp);
+        // M: one inline and one resume check, both for the await of Make
+        Assert.Contains("if (__r.u.IsException()) return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p);", cpp);
+        Assert.Equal(1, cpp.Split("return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p);").Length - 1);
+        Assert.Equal(1, cpp.Split("return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __in);").Length - 1);
+        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in)) { MemPoolGet<Box>()->Free(f.b); return _drPropagate(MemPoolGet<__frame_W_Owner>(), __base, __in); }", cpp);
+    }
+
+    [Fact]
     public void New_StoreShapes_AndDiscard()
     {
         // A static target, a field through a framed pointer, a discarded

@@ -442,8 +442,10 @@ Genuinely shared lifetimes — no single dominating owner, the shapes Tier 1
 fails loud on — get a `[Collected]` type: allocated in a dedicated arena and
 reclaimed by a precise, non-moving, stop-the-world mark-sweep that walks the
 parked tasks' frame chains and a statics table. The study measured it at 424
-bytes of code and 76 of RAM, with a 4-byte header per collected object and
-one added `_DrLink` word per frame.
+bytes of code and 76 of RAM; as linked in the boot image, with its scheduler
+glue and bounded marking, it is 786 bytes of code and 81 of RAM (`gc.md`),
+with a 4-byte header per collected object and one added `_DrLink` word per
+frame.
 
 Why the collector beats refcounts on this kernel's own terms:
 - **Fixed cost, not per-site cost.** Refcounts emit inc/dec at every
@@ -510,11 +512,12 @@ discipline as Tier 1; the integration contract is in `gc.md`):
    child that churns 200 dropped two-node cycles through the 2 KB arena
    (128 blocks of that node) while the parent frame sits in the chain and
    six other tasks (a worker among them) run alongside. The churn completes
-   only if collections run and reclaim the cycles — exhaustion after a full
-   collection hangs loudly — and the verdict requires both lists intact and
-   at least three collections; a task it spawns hits the full arena on its
-   synchronous first run, proving the spawn path's `Collect`. `RESULT:PASS`
-   on gcc and clang.
+   only if collections run and reclaim the cycles, and the verdict requires
+   both lists intact and at least three collections; a task it spawns hits
+   the full arena on its synchronous first run, proving the spawn path's
+   `Collect`; and a task that keeps everything it allocates fills the arena
+   with live objects and is ended by the kernel's `GcExhausted` exception
+   while the rest run on. `RESULT:PASS` on gcc and clang.
 
 ## Everything else — a transpile error, loudly and legibly
 

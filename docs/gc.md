@@ -239,8 +239,8 @@ them, so the chain walk crosses a map-less worker block:
   a 2 KB arena of 128, while the parent frame (holding `mine`) is a link in
   the chain the root walk follows;
 - the churn completes **only if** collections run and reclaim the cycles —
-  an arena still exhausted after a full collection hangs loudly in
-  `_gcDispatchImpl`, which QEMU reports as a timeout, not a pass;
+  an arena still exhausted after a full collection ends the task with
+  `GcExhausted`, and the completion count falls short;
 - the verdict requires both lists to sum correctly afterwards and
   `_gcCollectionCount()` (a diagnostics counter in the glue, bound through
   `[CppName]`) to report at least three collections;
@@ -249,7 +249,16 @@ them, so the chain walk crosses a map-less worker block:
   `Collect` result returned through the **spawn path** rather than the run
   loop — the request must survive the due-now park and be dispatched at
   scheduler scope, never inside the spawner's state function (whose
-  registers may hold collected pointers).
+  registers may hold collected pointers);
+- `Hog` (verdict bit 1024), spawned from `Spawned`, keeps every node it
+  allocates, so the arena fills with **live** objects and a full collection
+  cannot make room: the kernel resumes the allocation with `GcExhausted`,
+  which unwinds `HogInner`'s frame and — through the await — `Hog`'s, and
+  ends the task. `Spawned` then requires the count to have stopped short of
+  the arena's 128 blocks, the line after `Hog`'s await never to have run,
+  and its own next allocation to succeed (the list died with `Hog`'s
+  frames). It is also the first boot-level exercise of exception
+  propagation through `_drPropagate`.
 
 ## Hardening (shipped)
 
@@ -272,7 +281,18 @@ and 10 (a long list; a binary tree) pass at any stack depth —
 `-DGC_MARK_STACK=1` forces the drain, and removing the drain fails
 check 10.
 
-## Measured: 774 bytes of code, 81 bytes of RAM (linked, in the boot image)
+**Exhaustion is the requesting task's exception, not a kernel hang.** When
+a full collection leaves no room, `_gcDispatchImpl` returns
+`AsyncResult::GcExhausted` (the kernel's own exception; value = type
+index) instead of a block. The allocation's resume state checks for it
+like any awaited call's (`AwaitCheck.ExcResume`, releasing owed Tier-1
+owners first), so it propagates through the task's awaits and ends the
+task, dropping what its frames rooted; every other task runs on. The
+price is per site: a method that allocates a collected type "can throw"
+(`ThrowAnalyzer`), so its awaiters carry the exception checks. The inline
+path cannot throw — the alloc returns a block or a `Collect` request.
+
+## Measured: 786 bytes of code, 81 bytes of RAM (linked, in the boot image)
 
 The study's out-of-line build measured 424 B; wired in (the boot sample
 with `TaskGc`, `-O3 -Os`), the collector as linked is:
@@ -281,7 +301,7 @@ with `TaskGc`, `-O3 -Os`), the collector as linked is:
       112   116  _gcScan           (the mark stack walk)
       108    96  GcSweep
       108   112  GcTryAlloc        (freelist pop / bump, ref-slot nulling)
-       80   128  _gcDispatchImpl   (root walk; gcc inlines GcMarkStatics)
+       92   132  _gcDispatchImpl   (root walk; gcc inlines GcMarkStatics)
        76    72  _gcMarkDrain      (overflow rescan)
        52    48  _gcVisit          (range + header test, mark)
        52    76  GcAllocOnce       (the awaitable alloc; gcc inlines GcInit)
@@ -292,7 +312,7 @@ with `TaskGc`, `-O3 -Os`), the collector as linked is:
        22    18  _gcMark
         4     8  _gcDispatch       (the strong hook)
       ---   ---
-      774   754  collector + glue
+      786   758  collector + glue
 
 Bounded marking is 290 B of that (scan, drain, visit, mark, most of the
 stride helper) against the recursive mark's 84 — about 200 B for a stack
@@ -334,6 +354,10 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
   ISR-reachability rule `memory.md` already records for Tier 1, with the
   runtime-registered delegate handlers as its hard part). Until one lands:
   **do not store collected pointers from interrupt handlers.**
+- **An unhandled exception is silent.** `GcExhausted` ends its task like
+  any kernel exception, and v2 has no log for a task that dies that way
+  (1.x logged it); a program that must notice has to observe the missing
+  completion.
 - **WCET**: an awaited alloc can now take a collection's worth of time.
   Bounded by live-set size (microseconds here), but "allocation may
   suspend" must be a documented dialect fact — which the awaitable-alloc

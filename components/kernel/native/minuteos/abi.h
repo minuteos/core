@@ -67,6 +67,12 @@ enum struct AsyncResult : intptr_t
                         //!< collect at scheduler scope, retry, resume with the block (docs/gc.md)
     Allocated = 0x1A,   //!< the retried block, delivered through TCB.res: tagged so the root walk
                         //!< marks a block in flight between the collection and the task's resume
+
+    //! The kernel's own exception (every negative type is one): a [Collected]
+    //! allocation the arena cannot satisfy even after a full collection
+    //! (value = type index). Delivered to the requesting task's allocation
+    //! site, it propagates through its awaits like any thrown exception.
+    GcExhausted = -1,
 };
 
 // the emission spells exception types as ::kernel::ExceptionType

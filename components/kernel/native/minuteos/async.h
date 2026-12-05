@@ -143,16 +143,17 @@ inline NO_INLINE async_res_t GcAllocOnce(unsigned typeIdx)
     return _ASYNC_RES((intptr_t)typeIdx, AsyncResult::Collect);
 }
 
+inline unsigned _gcCollections;    //!< collections so far (diagnostics; a test's proof that one ran)
+inline unsigned _gcCollectionCount() { return _gcCollections; }
+
 //! The scheduler-scope collection a Collect result requests. The requester is
 //! back on the active queue, so both queues' chains are the complete live
 //! set; each chain is walked from the task's leaf up to the TCB itself (the
 //! spawn root's linkage target). A block delivered by an earlier dispatch may
 //! still be in flight in a task's res (the task has not run since) - tagged
 //! Allocated, it is a root too; every other res value is a scalar the walk
-//! must not interpret. The block this call returns is delivered the same way.
-inline unsigned _gcCollections;    //!< collections so far (diagnostics; a test's proof that one ran)
-inline unsigned _gcCollectionCount() { return _gcCollections; }
-
+//! must not interpret. The block this call returns is delivered the same way -
+//! or, when even a full collection leaves no room, the GcExhausted exception.
 inline NO_INLINE async_res_t _gcDispatchImpl(TCB* active, TCB* parked, intptr_t typeIdx)
 {
     _gcCollections++;
@@ -167,7 +168,11 @@ inline NO_INLINE async_res_t _gcDispatchImpl(TCB* active, TCB* parked, intptr_t 
     GcSweep();
     if (void* p = GcTryAlloc((unsigned)typeIdx))
         return _ASYNC_RES((intptr_t)p, AsyncResult::Allocated);
-    for (;;) { }    // arena exhausted after a full collection - hang loudly (placeholder diagnostics)
+    // Still exhausted after a full collection: the live set does not leave
+    // room. That is the requesting task's failure, not the kernel's - it
+    // resumes with the exception, which unwinds its frames (dropping what
+    // they rooted) while every other task runs on.
+    return _ASYNC_RES(typeIdx, AsyncResult::GcExhausted);
 }
 
 // --- task spawn -----------------------------------------------------------------
