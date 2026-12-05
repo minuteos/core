@@ -340,7 +340,7 @@ and frame-chain roots survive; garbage reclaims; blocks recycle without
 arena growth; shared (diamond) objects mark once; **unreachable cycles
 collect**; exhaustion collects and stays bounded; fresh ref slots are null.
 
-## Open items (deliberate, before any wiring)
+## Open items
 
 - **Interrupts that move collected pointers.** A collection runs with
   interrupts enabled, and a handler that *writes* a collected pointer (into
@@ -362,8 +362,6 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
   Bounded by live-set size (microseconds here), but "allocation may
   suspend" must be a documented dialect fact — which the awaitable-alloc
   surface makes syntactically visible (`await`).
-- A boot-sample task exercising all of it under QEMU is slice 5
-  (`memory.md`, Tier 2).
 - The fail-loud philosophy stands: `[Collected]` is an opt-in purchase per
   type. The static tiers remain the default; an unsolvable lifetime stays a
   compile error unless the type explicitly buys the collector.
