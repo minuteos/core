@@ -133,8 +133,9 @@ public class KernelTest
     //! root, one only through this task's frame, then a child that churns
     //! dropped cycles through the 2 KB arena (128 blocks of this node) while
     //! this frame sits in its chain. The churn completes only if collections
-    //! run and reclaim cycles - an exhausted arena after a full collection
-    //! hangs loudly - and both lists must come back intact.
+    //! run and reclaim cycles - an arena still exhausted after a full
+    //! collection ends the task with GcExhausted, and the completion count
+    //! falls short - and both lists must come back intact.
     public static GcNode? keep;
     [CppName("_gcCollectionCount"), Include("minuteos/async.h")] static uint GcCollections() => 0;
 
@@ -176,7 +177,34 @@ public class KernelTest
         uint before = GcCollections();
         while (GcCollections() == before) new GcNode(0);
         if (GcCollections() == before + 1) verdict |= 512;
+
+        // Exhaustion: by the time the delay elapses Hog has filled the arena
+        // with live nodes and been ended by GcExhausted. The count stopped
+        // short of the arena's 128 blocks (three stay rooted in `keep`), the
+        // line after Hog's await never ran, and - the list having died with
+        // Hog's frames - the arena serves this task again.
+        KernelTask.Run(this, Hog);
+        await Async.DelayTicks(20000);
+        GcNode? again = new GcNode(7);
+        if (hogged > 100 && hogged < 128 && hogDone == 0 && again.v == 7) verdict |= 1024;
         doneCount += 1;
+    }
+
+    //! Keeps every node it allocates, so the arena fills with LIVE objects and
+    //! a full collection cannot make room: the kernel resumes the allocation
+    //! with the GcExhausted exception, which unwinds this frame and - through
+    //! the await - Hog's, and ends the task. No other task is disturbed.
+    static uint hogged, hogDone;
+    async Task HogInner()
+    {
+        GcNode? all = null;
+        for (; ; ) { GcNode? n = new GcNode(hogged); n.next = all; all = n; hogged += 1; }
+    }
+
+    public async Task Hog()
+    {
+        await HogInner();
+        hogDone = 1;   // unreachable: the exception propagates through the await
     }
 
     //! Drives TaskLoop's while-gate three times, then goes quiet.
@@ -203,7 +231,7 @@ public class KernelTest
         KernelTask.Run(p, p.TaskWorker);
         KernelTask.Run(p, p.TaskGc);
         Kernel.Run();
-        return verdict == 0x3FF && doneCount == 9;
+        return verdict == 0x7FF && doneCount == 9;   // Hog never completes: GcExhausted ends it
     }
 }
 

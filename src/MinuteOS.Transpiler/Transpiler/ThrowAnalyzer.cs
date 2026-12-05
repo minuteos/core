@@ -9,7 +9,8 @@ namespace MinuteOS.Transpiler;
 /// and only async methods can throw (the sync generator rejects `throw`), so
 /// "can this awaited call ever deliver an exception result" is a transitive
 /// closure over the await/forward graph, seeded by methods containing a
-/// `throw` statement. The emitter elides the exception-propagation checks at
+/// `throw` statement or a [Collected] allocation (which the kernel fails with
+/// an exception when the arena is exhausted). The emitter elides the exception-propagation checks at
 /// await sites whose callee cannot throw.
 ///
 /// Soundness over precision: anything the analysis cannot pin down - an
@@ -48,7 +49,10 @@ sealed class ThrowAnalyzer
                 var nodes = decl.DescendantNodes(
                     n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).ToList();
 
-                if (nodes.OfType<ThrowStatementSyntax>().Any())
+                // a [Collected] allocation delivers the kernel's GcExhausted
+                // exception when a full collection leaves no room (docs/gc.md)
+                if (nodes.OfType<ThrowStatementSyntax>().Any()
+                    || nodes.Any(n => BodyIrBuilder.IsCollectedNew(n, model)))
                     direct.Add(sym);
 
                 var callees = new List<IMethodSymbol>();
