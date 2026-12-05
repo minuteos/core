@@ -12,8 +12,8 @@
  * linker region, decides WHEN to collect (only at scheduler scope - every task
  * is parked in its frames, so there is no machine stack to scan), and walks the
  * TCB queues; this header provides the pieces: typed marking from base
- * pointers, a frame-chain walk, the sweep, and an allocation that never
- * collects on its own.
+ * pointers (iterative, over a fixed stack), a frame-chain walk, the sweep, and
+ * an allocation that never collects on its own.
  *
  * Header word, one per block, immediately before the payload:
  *   live:  (typeIndex << 2)          | mark?GC_MARK
@@ -38,6 +38,12 @@ typedef uintptr_t gcword_t;
 // ever unlisted.
 #ifndef GC_CLASSES
 #define GC_CLASSES      16u
+#endif
+// The mark stack's depth, in entries; it lives in the marking function's own
+// frame (one word each), never in static RAM. Deeper graphs than it holds are
+// still marked correctly, by rescanning (_gcMarkDrain).
+#ifndef GC_MARK_STACK
+#define GC_MARK_STACK   16u
 #endif
 #define GC_MARK         ((gcword_t)1)
 #define GC_FREE         ((gcword_t)2)
@@ -108,19 +114,76 @@ inline size_t _gcStride(size_t payload)
 inline bool _gcInArena(const void* p)
     { return (const char*)p > _gcBase && (const char*)p < _gcBrk; }
 
-// Depth-first over the typed edges. Recursion depth is the object-graph
-// depth on the scheduler's otherwise-empty stack (docs/gc.md, open items).
-inline GC_NOINLINE void _gcMark(void* p)
+// A block's stride, from either header form.
+inline size_t _gcBlockStride(gcword_t h)
+    { return (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(GcTables::types[h >> 2].size); }
+
+// Marking is iterative over a fixed stack, so a collection's stack use is a
+// constant whatever the object graph - a recursive mark is as deep as the
+// longest list, on the scheduler's stack. An object is marked when DISCOVERED
+// and scanned when popped; when the stack is full a discovered object stays
+// marked-but-unscanned and this flag makes _gcMarkDrain find it again.
+// Marking only ever writes header bits: object fields are never borrowed (no
+// pointer reversal), so an interrupt reading the graph mid-collection sees it
+// intact (docs/gc.md).
+inline bool _gcOverflow;
+
+// Marks p when it is a live, unmarked object; true when it then needs scanning.
+inline bool _gcVisit(void* p)
 {
     if (!_gcInArena(p))
-        return;
+        return false;
     gcword_t* h = (gcword_t*)p - 1;
     if (*h & (GC_MARK | GC_FREE))
-        return;
+        return false;
     *h |= GC_MARK;
-    const GcType& t = GcTables::types[*h >> 2];
-    for (unsigned i = 0; i < t.nrefs; i++)
-        _gcMark(*(void**)((char*)p + t.refs[i]));
+    return true;
+}
+
+// Scans a marked object and everything reachable from it. A list needs one
+// stack entry (pop the node, push its successor); depth grows with fan-out.
+inline GC_NOINLINE void _gcScan(void* p)
+{
+    void* stack[GC_MARK_STACK];
+    unsigned sp = 0;
+    for (;;)
+    {
+        const GcType& t = GcTables::types[*((gcword_t*)p - 1) >> 2];
+        for (unsigned i = 0; i < t.nrefs; i++)
+        {
+            void* c = *(void**)((char*)p + t.refs[i]);
+            if (_gcVisit(c))
+            {
+                if (sp < GC_MARK_STACK) stack[sp++] = c;
+                else _gcOverflow = true;
+            }
+        }
+        if (!sp)
+            return;
+        p = stack[--sp];
+    }
+}
+
+inline void _gcMark(void* p) { if (_gcVisit(p)) _gcScan(p); }
+
+// Completes the marking once the roots are in: while an overflow left marked
+// objects unscanned, walk the arena and rescan every marked one (rescanning a
+// finished object finds nothing new). Overflow is only ever set by a NEWLY
+// marked object, so each extra pass makes progress and the loop terminates;
+// without an overflow it costs one flag test.
+inline GC_NOINLINE void _gcMarkDrain()
+{
+    while (_gcOverflow)
+    {
+        _gcOverflow = false;
+        for (char* b = _gcBase; b < _gcBrk; )
+        {
+            gcword_t h = *(gcword_t*)b;
+            if ((h & (GC_FREE | GC_MARK)) == GC_MARK)
+                _gcScan(b + sizeof(gcword_t));
+            b += _gcBlockStride(h);
+        }
+    }
 }
 
 //! Marks from the static root slots.
@@ -151,17 +214,20 @@ inline void GcMarkChain(const void* leaf, const void* sentinel)
                 _gcMark(*(void**)((const char*)f + f->map->refs[r]));
 }
 
-//! The sweep: freelists rebuild from scratch (a surviving stale entry would
+//! The sweep - after completing the marking (_gcMarkDrain: the callers mark
+//! their roots and call this, so an overflowed mark can never be swept
+//! half-done): freelists rebuild from scratch (a surviving stale entry would
 //! double-list a block), dead and already-free blocks rejoin their class,
 //! live ones unmark for the next cycle. Never coalesces - the MemPool
 //! discipline: a class's blocks recycle within the class.
 inline GC_NOINLINE void GcSweep()
 {
+    _gcMarkDrain();
     for (unsigned c = 0; c < GC_CLASSES; c++) _gcFree[c] = 0;
     for (char* b = _gcBase; b < _gcBrk; )
     {
         gcword_t h = *(gcword_t*)b;
-        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(GcTables::types[h >> 2].size);
+        size_t n = _gcBlockStride(h);
         if ((h & (GC_FREE | GC_MARK)) == GC_MARK)
             *(gcword_t*)b = h & ~GC_MARK;
         else
@@ -218,9 +284,8 @@ inline unsigned GcLiveCount()
     for (char* b = _gcBase; b < _gcBrk; )
     {
         gcword_t h = *(gcword_t*)b;
-        size_t n = (h & GC_FREE) ? (size_t)(h >> 2) : _gcStride(GcTables::types[h >> 2].size);
         if (!(h & GC_FREE)) live++;
-        b += n;
+        b += _gcBlockStride(h);
     }
     return live;
 }
