@@ -435,6 +435,17 @@ is spec-first — the correctness is in the placement, not the allocation.
    at the declaration, never inferred in from a distance. The pins double as
    the package-boundary assertions the tier promised.
 
+**Debt: the Tier 1 emission has not been compiled.** The boot sample uses
+neither Tier 0 nor Tier 1, and the tests pin emitted text, so nothing had
+put a pool allocation through a C++ compiler until the `byref.md` study
+did. Three defects, each a compile error rather than a miscompile: a
+translation unit that pool-allocates without an async method never includes
+the allocator's header; a consumer's release of a container reads its owned
+fields from outside the class, which fails for a private field (the C#
+default); and a one-line producer emitted in the header fails when its
+class is declared later in the file. Fixing them and running both tiers
+under QEMU is step 0 of the `byref.md` sequence.
+
 ## Tier 2 — the collector (shipped)
 
 **Decision: Tier 2 is the precise collector of `docs/gc.md`, not refcounts.**
@@ -602,6 +613,14 @@ errors — the default must stay value until Tier 1 lands and proves robust, and
 by-reference default *cheap* rather than allocation-heavy; the friction it
 removes for `T?` today is the same friction it removes for every reference then.
 
+The design pass is `byref.md` (a proposal, not yet a contract). It measured
+the tiers against everyday reference-style code before designing anything:
+10 of 21 ordinary idioms compile, a pool-owned member costs half again the
+code and three times the RAM of an embedded one, and the flip itself is not
+a migration (the corpus already names classes as `T?`). Its sequence puts
+the missing mechanisms first - inline members, stored borrows, everyday
+borrow flow - and the default change last.
+
 ## Sequencing
 
 1. **Tier 0 + read-before-write** — escape analysis + non-escaping
@@ -620,7 +639,8 @@ removes for `T?` today is the same friction it removes for every reference then.
    existing size-class pools. *Shipped* in the five slices listed under
    Tier 1, each with its recorded debts; the blessed collection types are
    still to be co-designed with the stdlib work.
-3. **byref-default + `[ByVal]`** — the payoff of Tier 1 (see "The larger arc"):
+3. **byref-default + `[ByVal]`** — the payoff of Tier 1 (see "The larger arc";
+   the design study is `byref.md`):
    once escaping objects have a sound pool + placed-release path, the class
    default can flip from value to reference and `[ByVal]` becomes the opt-out.
    A migration in its own right (every current value class earns a `[ByVal]`),
