@@ -352,6 +352,10 @@ public partial class TranspilerDriver
         var backEnd = new CppEmitter(_options, files, throwAnalysis) { MiddleEnd = middleEnd };
 
         bool collected = OwnedContract.HasCollectedTypes(compilation);
+        // The collector's interrupt fence: collections run with interrupts
+        // enabled, so no code reachable from a [Handler] may move a collected
+        // pointer (docs/gc.md).
+        if (collected) InterruptContract.Validate(compilation);
         for (int i = 0; i < files.Count; i++)
         {
             var model = compilation.GetSemanticModel(trees[i]);

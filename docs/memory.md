@@ -569,7 +569,11 @@ an owner's contract.
   (`dialect.md`: whole-program vector registration) must be **static or
   pool-resident** — never a frame slot that unwinds under them. An extra rule
   keyed on reachability from `[Handler]` entry points, cheap in the
-  whole-program graph, large safety payoff.
+  whole-program graph, large safety payoff. The collector's half of it is
+  shipped: handler-reachable code may read collected objects but never
+  store their pointers or allocate them (`gc.md`, the interrupt fence -
+  collections run with interrupts enabled, by decision). The reachability
+  walk it built (`InterruptContract`) is the one the Tier 0/1 rule needs.
 - **Error drift.** Whole-program inference means an edit in one file can
   surface an error in another. Mitigated by the ownership summaries (report at
   the signature/field, per-summary) and the attribute pins — the two together
@@ -623,7 +627,7 @@ removes for `T?` today is the same friction it removes for every reference then.
    sequenced *after* Tier 1 proves robust, never before.
 4. **Tier 2 — the collector** (`docs/gc.md`). *Shipped* ahead of the flip,
    in the five slices listed under Tier 2 plus the hardening pass (bounded
-   marking, exhaustion as an exception). A shared lifetime is still a loud
+   marking, exhaustion as an exception, the interrupt fence). A shared lifetime is still a loud
    Tier-1 error unless its type buys the collector with `[Collected]`.
 
 Platform contracts (`components.md`, deferred) and the v2 stdlib collection
