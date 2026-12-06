@@ -34,7 +34,8 @@ returns to meaning only nullability. This is C#'s own reference model delivered
 without a GC. It is **not yet in effect**: value stays the default until static
 ownership (`memory.md`) can keep by-reference deterministic and heap-free, at
 which point `[ByVal]` joins the attribute table. Rationale and sequencing live
-in `memory.md` ("The larger arc").
+in `memory.md` ("The larger arc"); the design study, with what the flip still
+needs before it can happen, is `byref.md`.
 
 ## Attributes
 

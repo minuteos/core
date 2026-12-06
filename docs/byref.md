@@ -1,0 +1,368 @@
+# By-reference classes — design study
+
+**Status: a proposal for review. Nothing here is implemented.** It is the
+design pass `memory.md` ("The larger arc", sequencing step 3) and
+`dialect.md` ("Value vs reference") call for before the class default flips
+from value to reference. It ends with the decisions it needs.
+
+## The question
+
+Today a C# `class` is a C++ value class, and `?` carries two things at once:
+nullability *and* the value/pointer choice (`T` a value, `T?` a pointer). The
+intended end state is C#'s own model: a class is a **reference** unless
+marked `[ByVal]`, and `?` means only "may be null". The tiers exist to make
+that affordable without a GC: a non-escaping object in place (Tier 0), a
+single-owner one in a typed pool with a placed release (Tier 1), a shared one
+collected (Tier 2), anything else a loud error.
+
+The plan gated the flip on Tier 1 "proving robust". So the real question is
+narrower than "what does the flip look like": **can the tiers, as shipped,
+carry ordinary reference-style code - and if not, exactly what is missing?**
+That was measured before anything was designed.
+
+## Measured
+
+### 1. How minuteOS code uses objects (the 1.x library)
+
+The dialect's own corpus is about a thousand lines, so the evidence for how
+real code is shaped is the 1.x C++ library (`minuteos/lib`, 124 files,
+11,608 lines):
+
+- **Heap allocation is rare and is all infrastructure.** Every allocation
+  site in the library belongs to one of eight kinds of object: tasks, async
+  frames, workers, the worker switch context, event handlers, pipe segments,
+  referenced pipe segments, linked-list nodes. Each is an intrusive node
+  owned by the container that links it.
+- **Everything else is composed by value** (`DuplexPipe { PipeReader reader;
+  PipeWriter writer; }`) or is a static singleton (`Scheduler::s_main`,
+  `PipeAllocator::s_default`).
+- **Stored references are non-owning and point at long-lived objects**: a
+  `Pipe` holds a `PipeAllocator&`, a `PipeReader` a `Pipe*`. Outside the
+  intrusive links, no stored pointer owns what it points at.
+- **Small value types are copied freely**: `Timeout`, `PipePosition`, `Span`,
+  `Buffer`, `Version32`, the vectors, the iterators.
+
+So a reference default serves this code only if a composed member costs what
+it costs by value, a static object is just static storage, and a stored
+non-owning reference to something long-lived is legal. Pool allocation is
+the exception, not the mechanism.
+
+### 2. How the C# corpus names classes
+
+A throwaway pass over every program the test suite compiles (367 programs)
+and over the boot tree classified each user class by how it is used:
+
+| | tests | boot tree |
+|---|---|---|
+| class declarations | 629 | 7 |
+| type never named (holders of static methods) | 383 | 0 |
+| named only as `T?` (pointer) | 154 | 2 (`TCB`, `SysTickRegs`) |
+| `[Collected]` | 54 | 1 (`GcNode`) |
+| native stubs (`[CppName]`) | 12 | 3 (`Span`, `ReadOnlySpan`, `MemPool`) |
+| value-natured: copied, returned by value, or with operators | 17 | 0 |
+| stored by value, never copied | 9 | 1 (`KernelTest`) |
+
+The corpus already writes `T?` almost everywhere it names a class: 26 of 629
+test classes, and one in the boot tree, are ever used by value. The flip is
+therefore **not a migration problem**. What it changes is the language new
+code is written in.
+
+### 3. The livability probe: 10 of 21 everyday idioms compile
+
+`docs/byref/idioms.py` runs 22 ordinary object idioms through the transpiler,
+written in today's pointer spelling so they exercise the tiers as shipped.
+One of them (a local object stored into a static) must be refused. Of the
+other 21, **10 pass**:
+
+| idiom | today | what it needs |
+|---|---|---|
+| local object, used and dropped | pass | |
+| passed to a function that only reads it | pass | |
+| call on a temporary (`new Engine().Rpm()`) | pass | |
+| object created inside a loop body / an `if` | pass | |
+| factory result used and dropped | pass | |
+| composition with the `[Owned]` pin | pass | (pool-allocates each member, see 4) |
+| method passing `this` to a helper | pass | |
+| object alive across an `await` | pass | |
+| non-nullable local (`Engine e = new Engine()`) | pass | (as a value today) |
+| alias in a second local (`Engine? g = e;`) | **fail** | borrow locals |
+| temporary as an argument (`Use(new Engine())`) | **fail** | temporaries |
+| local reassigned to a second object | **fail** | per-site storage |
+| conditional choice between two `new`s | **fail** | per-site storage |
+| virtual call on a local object | **fail** | override closure in the escape summary |
+| factory result inside an `if` | **fail** | block-scoped owners |
+| composition: field built in the constructor | **fail** | inline members |
+| composition: field initializer | **fail** | inline members |
+| static singleton (`static Bus? bus = new Bus()`) | **fail** | static storage |
+| collaborator injected through the constructor | **fail** | stored borrows |
+| getter exposing a member object | **fail** | borrowed returns |
+
+Half of everyday object code is rejected. Flipping the default today would
+turn that half into errors on the first line of any new program.
+
+### 4. What a composed member costs when it is pool-owned
+
+`Car` holding an `Engine` and a `Gear`, produced by a factory and used once,
+compiled for Cortex-M3 at `-O3 -Os`:
+
+| members are | code | RAM |
+|---|---|---|
+| embedded in `Car` (today's by-value fields) | 104 B | 16 B (one pool block) |
+| pool-owned (`[Owned]`, the only composition the tiers accept) | 162 B | 48 B (three pool blocks) |
+
+A 4-byte member costs a 16-byte pool block plus a 4-byte pointer, about 29
+bytes of code to allocate and construct it, and a release at every exit of
+every consumer. On a default that makes every composed object a reference,
+that is the price of each `new` in a constructor unless members embed.
+
+### 5. The Tier 1 emission has never been compiled
+
+Building that example was the first time Tier 1 output met a C++ compiler:
+the boot sample uses neither Tier 0 nor Tier 1, and the tests pin emitted
+text. Three defects, all on `main`:
+
+1. **No allocator declaration.** A translation unit that pool-allocates but
+   has no async method includes only its own header; `MemPoolGet` is
+   undeclared (the ABI header is added for async signatures only).
+2. **Private members in a consumer's release.** The release a consumer
+   emits for a container walks its owned fields from outside the class
+   (`Free(c->e)`); C# fields default to private, so it does not compile. It
+   is the defect `GcTables` hit in Tier 2, unfound here because nothing
+   compiled it.
+3. **Producer of a later-declared class.** A one-line producer is emitted
+   inline in the header; when its class is declared further down the file,
+   `new (...) Car()` names an incomplete type.
+
+None is deep. Together they say Tier 1 has not "proved robust" in the sense
+the plan meant, and that the flip's first step is to make it prove it.
+
+## The model: two object models, one attribute apart
+
+The corpus and the kernel suggest a cleaner cut than "value versus
+reference". There are two *object models*, and the choice is who is
+responsible for a lifetime.
+
+- **A reference class** (the default) is C#'s object: an identity, born by
+  `new`, never copied. Its storage and lifetime are the transpiler's proof -
+  Tier 0, 1, 2, or an error. No raw pointer to one exists: every value of
+  its type comes from a `new` (or is `null`), so the analysis is total.
+- **A `[ByVal]` class** is C++'s object, **exactly today's dialect**: `T` is
+  a value, `T?` is a raw pointer whose lifetime is the programmer's, and a
+  `new` bound to a `T?` engages the tiers as it does now. It is the model
+  for small values that are copied (`Timeout`, `Version32`), for hardware
+  (`SysTickRegs`), and for the kernel's manually managed intrusive nodes
+  (`TCB`) - the code that *is* the allocator cannot be written under one.
+  A C# `struct` is the same model without inheritance or a pointer form. A
+  native stub (`[CppName]` on a class) is a C++ type by definition and needs
+  no mark.
+
+| | reference class `C` | `[ByVal]` class `V` |
+|---|---|---|
+| `T` | `C*`, never null | `V`, a value |
+| `T?` | `C*`, may be null | `V*`, a raw pointer |
+| `new T(...)` | an object; the tiers place it | a value (or, bound to `T?`, as today) |
+| `a = b` | rebinds: `a` now borrows what `b` names | copies |
+| argument | a borrow | a copy (`T`) or a pointer (`T?`) |
+| `a == b` | identity | the type's `operator==` |
+| copy | never: the emitted class deletes its copy operations | freely |
+
+Because `[ByVal]` is today's contract verbatim, marking a class `[ByVal]`
+changes nothing about it, and the migration (below) is that marking. A
+hierarchy has one model: a class and its base agree.
+
+`?` on a reference class changes no storage - both spellings are a pointer -
+so it is free to mean only nullability. Enforcing it (C#'s nullable
+warnings as errors for reference classes) is a natural follow-up and is not
+part of this design.
+
+## Where a reference object lives
+
+Every `new C(...)` of a reference class gets its storage from where it is
+born. Rows 1, 4 and 5 are shipped; rows 2 and 3 are the new mechanism.
+
+| born as | storage | lifetime | cost over a value |
+|---|---|---|---|
+| a local that does not escape | the stack or async frame (Tier 0) | the scope / activation | none |
+| a `readonly` field, by `new` in its initializer or constructor | **inline in the containing object** | the container's | none |
+| a `static readonly` field | **static storage** | the program's (*immortal*) | none |
+| a producer's return, an `[Owned]` field or parameter | a typed pool (Tier 1) | until its placed release | a block and a pointer |
+| an instance of a `[Collected]` class | the collected arena (Tier 2) | while reachable | a header word |
+| anything else | - | - | a transpile error |
+
+## The three mechanisms that do not exist yet
+
+### A. Inline members
+
+A field of reference type that is `readonly`, and assigned a `new` of one
+concrete type - in its initializer, or exactly once at the top level of
+every constructor (the definite-assignment contract `[Owned]` fields
+already enforce) - is **inline**: its object is embedded in the container
+and constructed in place where the assignment stands. No pool block, no
+pointer slot, no release; reading the field yields the embedded object's
+address, a constant offset from `this`. The layout is the by-value layout,
+and so is the cost: the 104 bytes of measurement 4, not the 162.
+
+- `readonly` is the declaration-level signal. `memory.md` requires a field's
+  ownership to be visible at its declaration, never inferred from a
+  distance; C#'s own keyword says "this member is this object's, for its
+  whole life" without a new attribute.
+- The embedded storage takes the *created* type (`readonly Shape s = new
+  Circle()` embeds a `Circle`), as Tier 0 backings already do.
+- A `static readonly` field is the same thing in static storage - and its
+  object is **immortal**, which mechanism B builds on.
+- A container's teardown descends into an inline member only when that
+  member (transitively) holds pool-owned fields.
+- A non-`readonly` field of reference type is either `[Owned]` (pool-owned,
+  as shipped) or a **borrow field** (B).
+
+### B. Stored borrows: the immortal rule
+
+Storing a reference in a field makes it outlive the call that stored it,
+which is sound only if the referent outlives the holder. Proving that in
+general needs lifetime regions. The proposal is the one case that needs no
+regions and that measurement 1 says covers the code:
+
+> **A reference may be stored into a borrow field or a static only if it is
+> immortal.** Immortal objects are the `static readonly` ones and everything
+> inline inside them, transitively.
+
+It is whole-program and inferred the way escape summaries are. A parameter a
+method stores (or passes on to a parameter that is stored) is *retained*,
+and every call site must pass an immortal argument: a `static readonly`
+object, an inline member reached from one, or the caller's own retained
+parameter. `this` is retained the same way when a method stores it. The
+diagnostic lands at the call site and names the store that retains.
+
+One exception pays for a common shape and needs no regions either - the
+**scoped holder**: a non-escaping local object may hold a borrow of anything
+that outlives its own scope (a parameter, an earlier local, a field of
+`this`). A reader or iterator over a local buffer is this.
+
+What the rule refuses, on purpose: a frame- or pool-resident object stored
+in a long-lived field. That is a shared lifetime, a loud error today and
+still one - unless the type buys the collector. The rule also gives the
+`memory.md` interrupt rule its definition: handler-reachable data is
+immortal data.
+
+### C. Everyday borrow flow
+
+These are the recorded Tier 0/1 debts that a reference default promotes
+from rare to every other line. Each is a row of measurement 3:
+
+- **Borrow locals.** A local initialized from a borrowable expression is a
+  second name for the same object: escape is checked through every name,
+  and the object's own lifetime does not change.
+- **Temporaries.** A `new` in argument position, for a parameter that
+  borrows, materializes in the enclosing statement's scope.
+- **Per-site storage.** Reassigning a non-escaping local, or choosing
+  between two `new`s, gives each site its own storage; the local is the
+  pointer that selects one. (No destructors run in this dialect, so an
+  abandoned object costs nothing.)
+- **Block-scoped owners.** An owner received in a nested block releases at
+  that block's exits; today it must be top-level in the body.
+- **Virtual calls.** A call's escape summary is the join over every
+  override in the program - the fan-out `InterruptContract` already
+  computes - instead of "escapes".
+- **Borrowed returns.** An accessor that returns an inline or owned member
+  returns a borrow tied to its receiver: the caller's result is another
+  name for part of the receiver.
+
+## What a reference class may not do
+
+- **No raw addresses.** `Ptr.*`, `Unsafe.*`, `&` and `[CppType]` surfaces
+  are fenced as they are for `[Collected]` types: a pointer the analysis did
+  not see born would make it partial. Passing a reference object to a
+  native function retains it conservatively, so it must be immortal.
+- **No copies.** The emitted class deletes its copy constructor and
+  assignment, so a lowering mistake fails in the C++ compiler rather than
+  duplicating an owner.
+- **No mixed hierarchy.** A reference class cannot derive from a `[ByVal]`
+  one or the reverse.
+- **Values hold only borrows.** A `[ByVal]` class or struct may have a
+  reference-typed field only as a borrow field under rule B; an inline or
+  owned member inside a copyable value would duplicate ownership on copy.
+
+## Migration
+
+- **Boot tree.** `TCB` and `SysTickRegs` become `[ByVal]` (pointer-only,
+  manually managed, hardware). The three native stubs need nothing.
+  `GcNode` is a reference class already in every respect that matters.
+  `KernelTest` becomes the first dogfooded reference class: its by-value
+  static instance turns into a `static readonly` inline one, and the
+  `Ptr.Cast(Unsafe.AsPointer(ref inst))` that manufactures a pointer to it
+  disappears.
+- **Tests.** Every existing non-collected class gains `[ByVal]`,
+  mechanically; since that is today's contract verbatim, every pinned
+  expectation stays byte-identical. Reference-class behavior gets its own
+  tests rather than inheriting 400 that were written for the other model.
+- **No silent change.** A class is never flipped implicitly. Flipping one
+  (removing `[ByVal]`) is a reviewed edit, because assignment and argument
+  passing change meaning with it.
+
+## Sequence
+
+The flip is the last slice, not the first. Mechanisms A to C are expressible
+in today's `T?` spelling, ship value on their own, and are measured by the
+probe; the default changes only when the code it would accept is already
+accepted.
+
+0. **Make Tiers 0 and 1 run.** Fix the three defects of measurement 5: the
+   allocator declaration; the release as a member of the class it releases
+   (which fixes access and turns a consumer's per-exit list of frees into
+   one call); the producer of a later-declared class. Add a boot-sample
+   task that exercises a Tier 0 backing, a producer, an owned field, a
+   parameter transfer and the unwind release, and put a Tier 1 program in
+   the host-syntax gate. *Exit: `RESULT:PASS` with Tiers 0 and 1 in the
+   loop.*
+1. **Inline members and static storage** (A). *Exit: the composition of
+   measurement 4 compiles to the by-value size; the two composition idioms
+   and the static singleton pass.*
+2. **Borrow flow** (C). *Exit: the probe's remaining tier idioms pass.*
+3. **Stored borrows** (B), the immortal rule first, the scoped holder
+   second. *Exit: `idioms.py` reports 22 of 22.*
+4. **The flip.** `[ByVal]` joins the attribute table; the type mapper and
+   every annotation-keyed decision (54 sites in 10 files) ask the class's
+   model instead of its `?`; raw-address fences for reference classes;
+   existing classes marked. *Exit: every existing test byte-identical; the
+   probe rewritten without `?` still 22 of 22.*
+5. **Dogfood.** `KernelTest` as a reference class, then one 1.x module
+   ported in reference style (the pipe: singletons, composed members,
+   handles holding a stored borrow, pool-owned segments) as the acceptance
+   test of the whole arc. `dialect.md` takes the new contract.
+
+## Decisions this needs
+
+1. **The two-model framing.** `[ByVal]` means today's dialect entire,
+   including raw `T?` pointers, and is where kernel and hardware types
+   live; reference classes get no raw pointers at all. *Recommended.* The
+   alternative - `[ByVal]` as "value type" only, with a third spelling for
+   manually managed pointers - is one more concept for the same code.
+2. **`readonly` as the inline signal.** *Recommended* over a new attribute:
+   it is C#'s own word for the property, and a non-`readonly` member stays
+   explicit (`[Owned]`) or a borrow. The cost: `readonly` gains a storage
+   meaning it does not have in C#.
+3. **The immortal rule as the only stored-borrow rule** (plus the scoped
+   holder). *Recommended for a first version.* It refuses a real class of
+   program - a pool- or frame-resident object referenced from a long-lived
+   field - and the answer there is `[Collected]` or a redesign. Regions
+   would accept more and are a much larger analysis; nothing measured
+   demands them yet, but measurement 1 is library code, not applications.
+4. **Mechanisms first, default last.** *Recommended*, including slice 0
+   before anything else.
+5. **`new` to a raw `T?` on `[ByVal]` classes stays.** *Recommended*: it is
+   what the 154 pointer-only test classes exercise, and what a kernel type
+   that wants a placed release will use.
+
+## What this does not solve
+
+- **Collections.** A list of reference objects needs a container whose
+  ownership the analysis understands (`memory.md`, intrusive collections);
+  arrays of references stay unsupported. The pipe port will want one.
+- **Interfaces and delegates.** A reference stored in a closure or behind
+  an interface is a stored borrow like any other; nothing here designs the
+  dispatch.
+- **Null safety.** `C` versus `C?` becomes meaningful and enforceable, and
+  is left unenforced.
+- **Applications.** Every measurement is of library, kernel or test code.
+  Whether the immortal rule is enough for application code is the largest
+  unknown, and slice 5 is the first evidence.
