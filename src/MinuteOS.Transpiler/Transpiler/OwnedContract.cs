@@ -508,11 +508,13 @@ static class OwnedContract
                     break;
                 case InvocationExpressionSyntax inv
                     when model.GetSymbolInfo(inv).Symbol is IMethodSymbol pm
-                        && pm.ContainingType?.ToDisplayString() == "MinuteOS.Ptr"
+                        && pm.ContainingType?.ToDisplayString() is "MinuteOS.Ptr" or "System.Runtime.CompilerServices.Unsafe"
                         && pm.TypeArguments.Any(MemberMarkers.IsCollected):
+                    // (Unsafe too: `Unsafe.AsPointer(ref n.next)` is the address of a
+                    // collected slot, and a store through it is one no fence sees)
                     throw new TranspileException(
-                        $"`{inv.Expression}` at {inv.GetLocation().GetLineSpan()} on a [Collected] type - the Ptr "
-                        + "surface erases or derives addresses the root walk cannot see (docs/gc.md fence 3)");
+                        $"`{inv.Expression}` at {inv.GetLocation().GetLineSpan()} on a [Collected] type - the Ptr and "
+                        + "Unsafe surfaces erase or derive addresses the root walk cannot see (docs/gc.md fence 3)");
                 case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.AddressOfExpression } addr
                     when ReceiverIsCollected(addr.Operand, model):
                     throw new TranspileException(

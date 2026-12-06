@@ -54,8 +54,9 @@ Tier 1 already enforces for `[Owned]`):
    scalar, which the root walk cannot interpret (the one in-flight collected
    value the walk *does* root is the block the dispatch itself delivers,
    tagged `AsyncResult::Allocated` precisely so the walk can tell it apart);
-3. no `[Collected]` types through native/`[CppType]`/`Ptr` surfaces, and no
-   address taken inside a collected object (an interior pointer);
+3. no `[Collected]` types through native/`[CppType]`/`Ptr`/`Unsafe`
+   surfaces, and no address taken inside a collected object or of a
+   collected slot (an interior pointer, or a store no fence would see);
 4. **the collected domain is closed**: a collected class is a non-static
    class whose base chain is collected and whose pointer fields point only at
    collected objects; collected pointers live only in frames (a local or
@@ -292,6 +293,53 @@ price is per site: a method that allocates a collected type "can throw"
 (`ThrowAnalyzer`), so its awaiters carry the exception checks. The inline
 path cannot throw — the alloc returns a block or a `Collect` request.
 
+## The interrupt fence (shipped)
+
+**Decision: a collection never masks interrupts.** The minuteOS concept is
+that an interrupt does the least work that hands off to a task; masking
+interrupts for a mark phase whose length follows the live set would trade
+that away for something far less robust. So the marker runs with interrupts
+enabled, and must be sound against whatever a handler can do in the middle
+of it.
+
+What a handler could do wrong is narrow. Marking writes header bits only
+(the reason it uses a stack and not pointer reversal), so a handler
+*reading* collected objects sees the graph intact and changes nothing the
+marker depends on. A handler that *stores* a collected pointer is the
+hazard: copy a pointer out of a slot the marker has not reached into one it
+has already passed, clear the first, and a live object is never marked -
+the sweep frees it under its new owner. And a handler cannot be allowed to
+allocate: the freelists are not interrupt-safe, and the allocation may
+suspend.
+
+`InterruptContract.Validate` makes that a whole-program, fail-loud rule,
+run before any body builds in every program with collected types:
+
+- **Roots**: every `[Handler(slot)]` method except slot 1 - reset is thread
+  mode, the program's own entry, and everything is reachable from it.
+- **The walk**: statically bound calls (methods, accessors, operators,
+  user conversions, constructors with their type's instance initializers
+  and the base constructor), a method group anywhere in the body (so
+  `KernelTask.Run(obj, M)`, which binds the call synchronously, reaches
+  `M`), and for a virtual call every override in the program. Lambdas and
+  local functions count as part of the body that holds them. A native
+  (`[CppName]`) callee is a leaf: native code is the trust boundary, and
+  fence 3 keeps collected types off it.
+- **Rejected in that code**: an assignment whose target is a
+  collected-pointer slot - a static, a collected object's field, a `ref`
+  or `out` parameter; a by-value local or parameter is a register, not a
+  slot - including a store of `null` (one rule, no flow analysis); a `new`
+  of a collected type; and any call the walk cannot follow - a delegate, a
+  function pointer, interface dispatch. Soundness over precision, as in
+  the throw analysis: an unfollowable call in interrupt context stops the
+  proof, so it is an error rather than an assumption.
+- **Diagnostics** name the store and the path that puts it in interrupt
+  context: ``[Handler] `W.Tick` -> `W.Push` -> `W.Link` ``.
+
+The way to do such work is the way minuteOS does all interrupt work: the
+handler sets a word, a task waits on it and stores the pointer there.
+`tests/MinuteOS.Transpiler.Tests/InterruptFenceTests.cs` pins the rule.
+
 ## Measured: 786 bytes of code, 81 bytes of RAM (linked, in the boot image)
 
 The study's out-of-line build measured 424 B; wired in (the boot sample
@@ -342,18 +390,11 @@ collect**; exhaustion collects and stays bounded; fresh ref slots are null.
 
 ## Open items
 
-- **Interrupts that move collected pointers.** A collection runs with
-  interrupts enabled, and a handler that *writes* a collected pointer (into
-  a static or a collected object's field) while the marker is between the
-  two slots can hide a live object from it — the classic lost-object race
-  of concurrent marking. Nothing fences this yet. Reads are harmless
-  (marking writes header bits only), and a handler cannot allocate. The
-  two sound answers are masking interrupts for the mark phase (latency
-  proportional to the live set) or a whole-program rule that code
-  reachable from a `[Handler]` never stores a collected pointer (the
-  ISR-reachability rule `memory.md` already records for Tier 1, with the
-  runtime-registered delegate handlers as its hard part). Until one lands:
-  **do not store collected pointers from interrupt handlers.**
+- **Runtime-registered interrupt handlers.** The interrupt fence (above)
+  roots its walk at the static `[Handler]` methods, which is every handler
+  v2 has today. When delegate-style runtime registration lands
+  (`design.md`), every method that can be registered must join the roots -
+  or the fence is silently incomplete.
 - **An unhandled exception is silent.** `GcExhausted` ends its task like
   any kernel exception, and v2 has no log for a task that dies that way
   (1.x logged it); a program that must notice has to observe the missing
