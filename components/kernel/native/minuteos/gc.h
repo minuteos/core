@@ -29,6 +29,13 @@
 #include <stddef.h>
 
 typedef uintptr_t gcword_t;
+// How the collector reads and writes a pointer slot it does not know the
+// static type of - a field, a frame slot, a static root, the freelist link in
+// a dead payload. may_alias, because those words are also accessed as the
+// typed fields they are: through a plain void** the compiler may assume the
+// two cannot overlap and reorder across them once the code meets in one
+// function (the pool's freelist link was miscompiled exactly so, abi.h).
+typedef void* __attribute__((may_alias)) gcslot_t;
 
 #define GC_NOINLINE     __attribute__((noinline))
 #define GC_GRAN         8u
@@ -151,7 +158,7 @@ inline GC_NOINLINE void _gcScan(void* p)
         const GcType& t = GcTables::types[*((gcword_t*)p - 1) >> 2];
         for (unsigned i = 0; i < t.nrefs; i++)
         {
-            void* c = *(void**)((char*)p + t.refs[i]);
+            void* c = *(gcslot_t*)((char*)p + t.refs[i]);
             if (_gcVisit(c))
             {
                 if (sp < GC_MARK_STACK) stack[sp++] = c;
@@ -191,7 +198,7 @@ inline void GcMarkStatics()
 {
     if (!&GcTables::staticCount) return;
     for (unsigned i = 0; i < GcTables::staticCount; i++)
-        _gcMark(*(void**)GcTables::statics[i]);
+        _gcMark(*(gcslot_t*)GcTables::statics[i]);
 }
 
 //! Marks one root value the glue holds outside any frame - a block in flight
@@ -211,7 +218,7 @@ inline void GcMarkChain(const void* leaf, const void* sentinel)
     for (auto* f = (const GcFrameLink*)leaf; f && f != sentinel; f = (const GcFrameLink*)f->retf)
         if (f->map)
             for (unsigned r = 0; r < f->map->nrefs; r++)
-                _gcMark(*(void**)((const char*)f + f->map->refs[r]));
+                _gcMark(*(gcslot_t*)((const char*)f + f->map->refs[r]));
 }
 
 //! The sweep - after completing the marking (_gcMarkDrain: the callers mark
@@ -236,7 +243,7 @@ inline GC_NOINLINE void GcSweep()
             unsigned cls = (unsigned)(n / GC_GRAN);
             if (cls < GC_CLASSES)
             {
-                *(void**)(b + sizeof(gcword_t)) = _gcFree[cls];
+                *(gcslot_t*)(b + sizeof(gcword_t)) = _gcFree[cls];
                 _gcFree[cls] = b;
             }
         }
@@ -260,7 +267,7 @@ inline GC_NOINLINE void* GcTryAlloc(unsigned typeIdx)
     if (cls < GC_CLASSES && _gcFree[cls])
     {
         b = (char*)_gcFree[cls];
-        _gcFree[cls] = *(void**)(b + sizeof(gcword_t));
+        _gcFree[cls] = *(gcslot_t*)(b + sizeof(gcword_t));
     }
     else if ((size_t)(_gcEnd - _gcBrk) >= n)
     {
@@ -272,7 +279,7 @@ inline GC_NOINLINE void* GcTryAlloc(unsigned typeIdx)
     *(gcword_t*)b = (gcword_t)typeIdx << 2;
     void* obj = b + sizeof(gcword_t);
     for (unsigned i = 0; i < t.nrefs; i++)
-        *(void**)((char*)obj + t.refs[i]) = 0;
+        *(gcslot_t*)((char*)obj + t.refs[i]) = 0;
     return obj;
 }
 

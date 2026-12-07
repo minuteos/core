@@ -340,7 +340,7 @@ The way to do such work is the way minuteOS does all interrupt work: the
 handler sets a word, a task waits on it and stores the pointer there.
 `tests/MinuteOS.Transpiler.Tests/InterruptFenceTests.cs` pins the rule.
 
-## Measured: 786 bytes of code, 81 bytes of RAM (linked, in the boot image)
+## Measured: 790 bytes of code, 81 bytes of RAM (linked, in the boot image)
 
 The study's out-of-line build measured 424 B; wired in (the boot sample
 with `TaskGc`, `-O3 -Os`), the collector as linked is:
@@ -348,7 +348,7 @@ with `TaskGc`, `-O3 -Os`), the collector as linked is:
     clang   gcc
       112   116  _gcScan           (the mark stack walk)
       108    96  GcSweep
-      108   112  GcTryAlloc        (freelist pop / bump, ref-slot nulling)
+      112   112  GcTryAlloc        (freelist pop / bump, ref-slot nulling)
        92   132  _gcDispatchImpl   (root walk; gcc inlines GcMarkStatics)
        76    72  _gcMarkDrain      (overflow rescan)
        52    48  _gcVisit          (range + header test, mark)
@@ -360,7 +360,7 @@ with `TaskGc`, `-O3 -Os`), the collector as linked is:
        22    18  _gcMark
         4     8  _gcDispatch       (the strong hook)
       ---   ---
-      786   758  collector + glue
+      790   758  collector + glue
 
 Bounded marking is 290 B of that (scan, drain, visit, mark, most of the
 stride helper) against the recursive mark's 84 — about 200 B for a stack
@@ -387,6 +387,16 @@ Correctness (host, `test_host.cpp`, all green): live lists through static
 and frame-chain roots survive; garbage reclaims; blocks recycle without
 arena growth; shared (diamond) objects mark once; **unreachable cycles
 collect**; exhaustion collects and stays bounded; fresh ref slots are null.
+
+**Erased slots are `may_alias`.** The collector reads and writes pointer
+slots it does not know the static type of - object fields, frame slots,
+static roots, the freelist link in a dead payload - through `gcslot_t`, a
+`may_alias` pointer type. Those same words are accessed elsewhere as the
+typed fields they are; through a plain `void**` the compiler may assume
+the two never overlap and reorder across them once the code meets in one
+function. The pool allocator's freelist link was miscompiled by clang in
+exactly that way (`memory.md`, Tier 1 executed), which is why the collector
+does not rely on its functions staying out of line.
 
 ## Open items
 

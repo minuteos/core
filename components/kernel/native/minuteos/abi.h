@@ -194,12 +194,20 @@ public:
 
     void* Alloc()
     {
-        if (void* p = freeList) { freeList = *(void**)p; return p; }
+        if (void* p = freeList) { freeList = *(_link_t*)p; return p; }
         return AllocNew();
     }
-    void Free(void* p) { *(void**)p = freeList; freeList = p; }
+    void Free(void* p) { *(_link_t*)p = freeList; freeList = p; }
 
 private:
+    // The freelist link overlays the first word of whatever object the block
+    // held, so it is read and written through a may_alias type. Through a
+    // plain void** the compiler may assume the link store cannot touch a
+    // field of the freed object and, once Free is inlined next to a pending
+    // read of that field, order the read after it - clang does exactly that
+    // (`a->v + b->v` followed by the release of a and b read the link as b->v).
+    typedef void* __attribute__((may_alias)) _link_t;
+
     NO_INLINE void* AllocNew()
     {
         char* p = _poolBrk;
