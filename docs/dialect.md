@@ -16,7 +16,11 @@ drove every rule, and `ports/README.md` for validation workflow).
 - `unsafe` pointers = native pointers; `nint`/`nuint` = `intptr_t`/`size_t`;
   C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`.
 - **Fields are uninitialized unless explicitly initialized** (C++ semantics;
-  C#'s zero-init does not apply - port initializers literally).
+  C#'s zero-init does not apply - port initializers literally). A class with
+  a **static instance** may have neither field initializers nor a
+  constructor that does work: the image runs no static constructors, so a
+  static that needs one is a link error - initialize it from an `[Init]`
+  method.
 - `async Task<T>` = the direct-resume ABI `async_res_t M(_drState __ret, void* __retf, args)` — the caller passes its resume state and frame as the call linkage;
   bare-Task forwarders are frameless; `throw new <[Exception] T>(value)` is
   the transpiled `async_throw`, propagating through awaits.
