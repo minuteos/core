@@ -440,16 +440,47 @@ is spec-first — the correctness is in the placement, not the allocation.
    at the declaration, never inferred in from a distance. The pins double as
    the package-boundary assertions the tier promised.
 
-**Debt: the Tier 1 emission has not been compiled.** The boot sample uses
-neither Tier 0 nor Tier 1, and the tests pin emitted text, so nothing had
-put a pool allocation through a C++ compiler until the `byref.md` study
-did. Three defects, each a compile error rather than a miscompile: a
-translation unit that pool-allocates without an async method never includes
-the allocator's header; a consumer's release of a container reads its owned
-fields from outside the class, which fails for a private field (the C#
-default); and a one-line producer emitted in the header fails when its
-class is declared later in the file. Fixing them and running both tiers
-under QEMU is step 0 of the `byref.md` sequence.
+**Executed (`byref.md` step 0).** Until that step the boot sample used
+neither Tier 0 nor Tier 1 and the tests pinned emitted text, so nothing had
+put a pool allocation through a C++ compiler, let alone run one.
+`KernelTest.TaskTiers` now does, under QEMU on both toolchains: a stack
+backing, a producer and its placed release, a container releasing private
+members, an owner handed to a callee, and the frame-resident forms of the
+backing and the owner across an inline completion and a real suspension.
+The values prove the objects; the proof that every release ran is the pool
+watermark, which 70 rounds may not move. Compiling and running found seven
+defects, all fixed:
+
+- *Compile errors.* A unit that pool-allocates without an async method
+  never included the allocator's header (now included wherever pool code
+  lands); a consumer's release read private owned fields from outside the
+  class (the class now releases its own); a one-line producer emitted in
+  the header named a class declared further down as an incomplete type
+  (such bodies are now defined after every type in the header).
+- *A leak.* A one-line method with an `[Owned]` parameter was emitted
+  through the header's inline shortcut, which renders the bare return
+  expression and dropped the release the callee owes - every call leaked
+  its argument. The watermark caught it: 16 bytes per round.
+- *A clang miscompile.* The pool wrote its freelist link through a plain
+  `void**`. Inlined next to a pending read of the freed object's field,
+  clang ordered the read after the link store, since the two "cannot
+  alias": `a->v + b->v` followed by the release of `a` and `b` returned
+  the link as `b->v`. The link is now a `may_alias` access (and so are the
+  collector's erased slots, `gc.md`).
+- *A frame-slot clobber.* The liveness walk did not record the constructor
+  arguments of a Tier 0 backing as reads, so a variable whose last use was
+  one looked dead and a later variable could be colored into its slot
+  before the `new` read it. Found by CHECK_REFS the moment the boot tree
+  contained the shape.
+- *A silent non-initialization.* A field initializer on a class with a
+  static instance makes the static's initializer dynamic, and this image
+  runs no static constructors: the object stayed zeroed without a word.
+  The linker script now counts `.init_array` and fails the link on one.
+
+Debt: the release on an exception path is still not executed - the v2
+floor defines no user exception type to throw (`DECLARE_EXCEPTION` is
+emitted but not defined), so only the kernel's `GcExhausted` propagates
+today, and no owner is live across it in the sample.
 
 ## Tier 2 — the collector (shipped)
 
