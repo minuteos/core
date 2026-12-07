@@ -454,7 +454,7 @@ fails loud on — get a `[Collected]` type: allocated in a dedicated arena and
 reclaimed by a precise, non-moving, stop-the-world mark-sweep that walks the
 parked tasks' frame chains and a statics table. The study measured it at 424
 bytes of code and 76 of RAM; as linked in the boot image, with its scheduler
-glue and bounded marking, it is 786 bytes of code and 81 of RAM (`gc.md`),
+glue and bounded marking, it is 790 bytes of code and 81 of RAM (`gc.md`),
 with a 4-byte header per collected object and one added `_DrLink` word per
 frame.
 
