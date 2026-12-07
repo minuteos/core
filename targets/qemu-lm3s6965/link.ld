@@ -15,6 +15,13 @@ MEMORY
 SECTIONS
 {
   .text : { KEEP(*(.isr_vector)) *(.text*) *(.rodata*) } > FLASH
+  /* The image runs no static constructors: nothing walks .init_array, every
+     static is .data/.bss (docs/design.md). A dynamic initializer would be
+     dropped without a word and its object left zeroed, so one is a link
+     error - kept here only to be counted. */
+  .init_array : { __init_array_start = .; KEEP(*(.init_array*)) KEEP(*(.ctors*)) __init_array_end = .; } > FLASH
+  ASSERT(__init_array_start == __init_array_end,
+    "a static object needs a dynamic initializer, which this image never runs - give it a constant initializer (no field initializer or constructor on a class with a static instance) or initialize it from an [Init] method")
   __data_load = LOADADDR(.data);
   .data : { __data_start = .; *(.data*); __data_end = .; } > RAM AT> FLASH
   .bss  : { __bss_start = .; *(.bss*) *(COMMON); __bss_end = .; } > RAM

@@ -188,7 +188,11 @@ originally needed `.init_array` (which 1.x's reset handler walks and ours
 deliberately doesn't) — the pools are constexpr-constructed inline variables
 and the heap watermark is an address constant, so the image has **zero dynamic
 initializers**. Everything is `.data`/`.bss`; there is no CRT init to run or
-miss.
+miss. The property is enforced, not assumed: the linker script keeps
+`.init_array` only to count it and fails the link when it is not empty. (It
+was assumed first - a field initializer on a class with a static instance
+turns that static's initializer dynamic, and the object silently stayed
+zeroed.)
 
 ### Size vs 1.x (`eng/size-compare.sh`)
 
