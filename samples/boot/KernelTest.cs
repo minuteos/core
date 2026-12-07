@@ -1,8 +1,9 @@
 // Kernel proof: real C# async methods scheduled by the C#-authored kernel.
 // Covers the spawn path, tickless delays measured in mono time, mask-wait
 // ping-pong between tasks, an ISR-driven wake (a task waiting on a word
-// the SysTick wrap handler advances), and the collector under churn. Each
-// check sets a verdict bit; Main requires all of them plus every completion.
+// the SysTick wrap handler advances), the ownership tiers, and the collector
+// under churn. Each check sets a verdict bit; Main requires all of them plus
+// every completion.
 using System.Threading.Tasks;
 using System.Runtime.CompilerServices;
 using MinuteOS;
@@ -207,6 +208,58 @@ public class KernelTest
         hogDone = 1;   // unreachable: the exception propagates through the await
     }
 
+    //! Tiers 0 and 1 (docs/memory.md), executed: a stack backing, a producer
+    //! with its placed release, a container that releases its own members, and
+    //! an owner handed to a callee - then the same in an async body, where the
+    //! backing and the owner live in the frame. The values prove the objects
+    //! are real; the proof that every release RAN is the pool watermark: the
+    //! pools only ever grow, so a round that leaked a single block would move
+    //! it. The rounds never suspend (the async one awaits a wait that is
+    //! already satisfied), so no other task allocates in between.
+    [CppName("(uintptr_t)_poolBrk"), Include("minuteos/abi.h")] static nuint PoolMark => 0;
+    uint tierGate;
+
+    static uint TierRound(uint i)
+    {
+        Part? local = new Part(i);              // Tier 0: lives on this stack
+        Part? made = Parts.Make(i + 1);         // Tier 1: pool block, freed at every exit
+        Pair? pair = Parts.MakePair(i);         // its members free through Pair's own release
+        uint sunk = Parts.Sink(new Part(i + 2));   // the callee owns - and frees - the argument
+        return local.v + made.v + pair.Sum() + sunk;   // 5i + 4
+    }
+
+    async Task<uint> TierRoundAsync(uint i)
+    {
+        Part? local = new Part(i);              // Tier 0: a frame-resident backing
+        Part? made = Parts.Make(i + 1);         // Tier 1: freed when the frame completes
+        await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
+        return local.v + made.v;                // 2i + 1
+    }
+
+    public async Task TaskTiers()
+    {
+        tierGate = 1;   // open (set here: a field initializer on a static object is a dynamic initializer)
+        uint warm = TierRound(0) + await TierRoundAsync(0);   // first use carves the blocks
+        nuint mark = PoolMark;
+        uint sum = 0;
+        for (uint i = 0; i < 50; i++) sum += TierRound(i);
+        for (uint i = 0; i < 20; i++) sum += await TierRoundAsync(i);
+        bool steady = mark == PoolMark;
+        // once more across a real suspension: the frame, its backing and its
+        // owner survive the park and the resume
+        tierGate = 0;
+        KernelTask.Run(this, OpenTierGate);
+        uint parked = await TierRoundAsync(7);
+        if (warm == 5 && sum == 6325 + 400 && steady && parked == 15) verdict |= 2048;
+        doneCount += 1;
+    }
+
+    async Task OpenTierGate()
+    {
+        await Async.DelayTicks(2000);
+        tierGate = 1;
+    }
+
     //! Drives TaskLoop's while-gate three times, then goes quiet.
     public async Task Feeder()
     {
@@ -230,9 +283,34 @@ public class KernelTest
         KernelTask.Run(p, p.TaskExpr);
         KernelTask.Run(p, p.TaskWorker);
         KernelTask.Run(p, p.TaskGc);
+        KernelTask.Run(p, p.TaskTiers);
         Kernel.Run();
-        return verdict == 0x7FF && doneCount == 9;   // Hog never completes: GcExhausted ends it
+        return verdict == 0xFFF && doneCount == 10;   // Hog never completes: GcExhausted ends it
     }
+}
+
+//! The owned objects the kernel test's tier rounds allocate (docs/memory.md).
+public class Part
+{
+    public uint v;
+    public Part(uint v) { this.v = v; }
+}
+
+//! A container that owns two parts: its fields are private, so only its own
+//! release can free them.
+public class Pair
+{
+    [Owned] Part? a;
+    [Owned] Part? b;
+    public Pair(uint x) { a = new Part(x); b = new Part(x + 1); }
+    public uint Sum() { return a.v + b.v; }
+}
+
+public static class Parts
+{
+    public static Part? Make(uint v) { return new Part(v); }
+    public static Pair? MakePair(uint x) { return new Pair(x); }
+    public static uint Sink([Owned] Part? p) { return p.v; }
 }
 
 //! The collected node the kernel test churns (docs/gc.md).

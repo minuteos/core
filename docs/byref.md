@@ -1,9 +1,10 @@
 # By-reference classes — design study
 
-**Status: a proposal for review. Nothing here is implemented.** It is the
-design pass `memory.md` ("The larger arc", sequencing step 3) and
-`dialect.md` ("Value vs reference") call for before the class default flips
-from value to reference. It ends with the decisions it needs.
+**Status: accepted.** The five decisions at the end are taken, all as
+recommended, and the sequence is under way: **step 0 is shipped**, steps 1
+to 5 are not started. It is the design pass `memory.md` ("The larger arc",
+sequencing step 3) and `dialect.md` ("Value vs reference") called for
+before the class default flips from value to reference.
 
 ## The question
 
@@ -306,17 +307,31 @@ in today's `T?` spelling, ship value on their own, and are measured by the
 probe; the default changes only when the code it would accept is already
 accepted.
 
-0. **Make Tiers 0 and 1 run.** Fix the three defects of measurement 5: the
-   allocator declaration; the release as a member of the class it releases
-   (which fixes access and turns a consumer's per-exit list of frees into
-   one call); the producer of a later-declared class. Add a boot-sample
-   task that exercises a Tier 0 backing, a producer, an owned field, a
-   parameter transfer and the unwind release, and put a Tier 1 program in
-   the host-syntax gate. *Exit: `RESULT:PASS` with Tiers 0 and 1 in the
-   loop.*
+0. **Make Tiers 0 and 1 run (shipped).** The three defects of measurement
+   5 are fixed: the allocator's header is included wherever pool code
+   lands; a class releases its own members (`__drop`/`__release`, which
+   fixes access and turns a consumer's per-exit list of frees into one
+   call); a one-line body that pool-allocates is defined after every type
+   in the header. `KernelTest.TaskTiers` runs a Tier 0 backing, a producer,
+   a container with private owned members and a parameter transfer, sync
+   and framed, and the boot tree - which the host-syntax gate compiles -
+   now holds that code. `RESULT:PASS` on gcc and clang.
+
+   Running it found four more defects that no pinned text could: a dropped
+   release (a leak on every call), a clang miscompile in the pool's
+   freelist link, a frame-slot clobber from a missed liveness read, and a
+   static object silently left zeroed (`memory.md`, "Executed"). The exit
+   criterion was the right one. Not executed, and recorded as a debt
+   there: the release on an exception path, for want of a user exception
+   type in the floor.
 1. **Inline members and static storage** (A). *Exit: the composition of
    measurement 4 compiles to the by-value size; the two composition idioms
-   and the static singleton pass.*
+   and the static singleton pass.* Step 0 fixed a constraint for the
+   static half: the image runs no static constructors and the link now
+   fails on a dynamic initializer, so a `static readonly` object whose
+   class has field initializers or a working constructor cannot simply be
+   a C++ static with an initializer. Its storage is raw and its
+   construction is a generated call in the `[Init]` sequence.
 2. **Borrow flow** (C). *Exit: the probe's remaining tier idioms pass.*
 3. **Stored borrows** (B), the immortal rule first, the scoped holder
    second. *Exit: `idioms.py` reports 22 of 22.*
@@ -330,7 +345,9 @@ accepted.
    handles holding a stored borrow, pool-owned segments) as the acceptance
    test of the whole arc. `dialect.md` takes the new contract.
 
-## Decisions this needs
+## Decisions (taken)
+
+All five were accepted as recommended.
 
 1. **The two-model framing.** `[ByVal]` means today's dialect entire,
    including raw `T?` pointers, and is where kernel and hardware types
