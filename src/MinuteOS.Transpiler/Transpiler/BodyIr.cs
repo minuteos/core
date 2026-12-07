@@ -71,14 +71,15 @@ readonly record struct AddrOfPart(string Name);
 /// &lt;init&gt;;` as a plain local, or `f.name = &lt;init&gt;;` (a store into the frame
 /// slot) when frame-resident (docs/memory.md).</summary>
 readonly record struct OwnedBackingLine(string Name, TypeSyntax Type, List<object> Init);
-/// <summary>A Tier-1 owner's placed release: `MemPoolGet&lt;T&gt;()->Free(&lt;owner&gt;&lt;Path&gt;);`
-/// at an exit of the owning body (docs/memory.md). The owner renders by symbol -
-/// its frame slot when the framing decision placed it in the frame, its raw name
-/// otherwise - so the same release lands in sync and async bodies. Path is the
-/// [Owned]-field chain off the owner ("" for the owner itself, "->f" for a
-/// field, deepest first in the emitted order); Type names the freed pool and is
-/// the un-annotated element type of what the path reaches.</summary>
-readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw, string Path);
+/// <summary>A Tier-1 owner's placed release at an exit of the owning body
+/// (docs/memory.md): `MemPoolGet&lt;T&gt;()->Free(&lt;owner&gt;);`, or
+/// `T::__release(&lt;owner&gt;);` when T carries [Owned] fields - the class
+/// releases its own members (its fields are its to name; a consumer cannot
+/// reach a private one). The owner renders by symbol - its frame slot when the
+/// framing decision placed it in the frame, its raw name otherwise - so the
+/// same release lands in sync and async bodies. Type is the un-annotated
+/// element type: it names the pool, or the class whose release runs.</summary>
+readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw);
 /// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
 /// decomposition's safety parens.</summary>
 readonly record struct WrapVal(List<object> Inner);

@@ -193,6 +193,11 @@ class CppHeaderGenerator
         }
         FlushDeferredInline();
         TrackCrossFileIncludes(root);
+        // Pool code - an inline producer, a class's own release - needs the
+        // allocator's declaration. The emitted text is the precise witness: the
+        // bodies render through other generators, which share no flag with this one.
+        if (_body.ToString().Contains("MemPoolGet<"))
+            _includes.Add(_options.AsyncAbiInclude);
 
         // Write header
         _header.AppendLine("/*");
@@ -419,6 +424,8 @@ class CppHeaderGenerator
             WriteLine("friend struct GcTables;");
             _indent--;
         }
+
+        EmitOwnedRelease(memberSets[0].model.GetDeclaredSymbol(memberSets[0].decl) as INamedTypeSymbol, qualifiedName);
 
         // Auto-properties need a private backing field, declared here (not inline with
         // the accessors, which may be public). A [CppName] stub property emits no
@@ -1026,7 +1033,13 @@ class CppHeaderGenerator
 
             // [DeferInline]: declare in-class, define below every type (a later sibling
             // it dereferences is complete only there). Always always-inline.
-            if (MemberMarkers.IsDeferInline(method, _model))
+            // A one-line body that pool-allocates (a Tier-1 producer, a sink
+            // call) constructs a complete type, so it defers the same way: the
+            // class it allocates may be declared further down this header.
+            if (MemberMarkers.IsDeferInline(method, _model)
+                || (!isGeneric && !_inGenericType && !HasModifier(method, SyntaxKind.AbstractKeyword)
+                    && (method.ExpressionBody != null || MemberMarkers.IsInlinableBody(method, _model))
+                    && ExprGen.PoolAllocates(method)))
             {
                 WriteLine($"{prefix}{ret} {method.Identifier.Text}({parms}){suffix};");
                 var body = method.ExpressionBody != null
@@ -1103,6 +1116,39 @@ class CppHeaderGenerator
     // Out-of-class inline definitions emitted once every class in the namespace is
     // complete (packed unpack wrappers need sizeof of later-defined types).
     private readonly List<string> _deferredInline = new();
+
+    // The Tier-1 teardown of a type carrying [Owned] fields (docs/memory.md):
+    // its members are its own to name - C# fields default to private, and a
+    // consumer in another class could not reach them - so the class carries
+    // the release and a consumer's exit is one call. __drop frees the members
+    // (its own, then the base chain's through the base's __drop); __release
+    // drops and returns the object's own block. Pools are per exact type, which
+    // the receipt type pin guarantees a consumer holds. __drop is defined after
+    // every type in the header: a member's type may be declared further down,
+    // and both its pool and its own __release need it complete.
+    private void EmitOwnedRelease(INamedTypeSymbol? type, string qualifiedName)
+    {
+        if (type == null || !MemberMarkers.CarriesOwnedFields(type)) return;
+        var name = SimpleName(qualifiedName);
+        WriteLine("public:");
+        _indent++;
+        WriteLine($"static void __drop({name}* p);");
+        WriteLine($"static void __release({name}* p) {{ __drop(p); MemPoolGet<{name}>()->Free(p); }}");
+        _indent--;
+
+        var frees = new List<string>();
+        foreach (var f in type.GetMembers().OfType<IFieldSymbol>().Where(MemberMarkers.IsOwnedField))
+        {
+            var elem = f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+            var mapped = _typeMapper.MapType(elem);
+            frees.Add(MemberMarkers.CarriesOwnedFields(elem)
+                ? $"{mapped}::__release(p->{f.Name});"
+                : $"MemPoolGet<{mapped}>()->Free(p->{f.Name});");
+        }
+        if (MemberMarkers.CarriesOwnedFields(type.BaseType))
+            frees.Add($"{_typeMapper.MapType(type.BaseType!)}::__drop(p);");
+        _deferredInline.Add($"inline void {qualifiedName}::__drop({name}* p) {{ {string.Join(" ", frees)} }}");
+    }
 
     private void FlushDeferredInline()
     {
@@ -1356,9 +1402,10 @@ class CppHeaderGenerator
     // to carry its own mini switch, which repeatedly drifted behind (sizeof,
     // assignments, property calls, [CppName]).
     private CppCodeGenerator? _expr;
-    private string TranslateExpression(ExpressionSyntax expr)
-        => (_expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
-                { OwnsReturnOracle = OwnsReturnOracle }).RenderExpression(expr);
+    private CppCodeGenerator ExprGen
+        => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false) { OwnsReturnOracle = OwnsReturnOracle };
+
+    private string TranslateExpression(ExpressionSyntax expr) => ExprGen.RenderExpression(expr);
 
     private void WriteXmlDocComment(MemberDeclarationSyntax member)
     {

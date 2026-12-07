@@ -157,7 +157,9 @@ class CppImplementationGenerator : CppCodeGenerator
         _sb.AppendLine($"#include <{headerPath ?? baseName + ".h"}>");
         foreach (var inc in _extraIncludes.Where(i => i != headerPath))
             _sb.AppendLine($"#include <{inc}>");
-        if (methods.Any(m => AsyncClassifier.IsAsync(m.Method, _model)))
+        int poolIncludeAt = _sb.Length;
+        bool asyncRuntime = methods.Any(m => AsyncClassifier.IsAsync(m.Method, _model));
+        if (asyncRuntime)
         {
             _sb.AppendLine($"#include <{_options.AsyncRuntimeInclude}>");
             if (methods.Any(m => MemberMarkers.IsWorker(m.Method, _model)))
@@ -244,6 +246,11 @@ class CppImplementationGenerator : CppCodeGenerator
             if (wrapped) { _sb.AppendLine("}"); _sb.AppendLine(); }
         }
 
+        // Pool code needs the allocator's declaration, which the async runtime
+        // header brings and nothing else does; the emitted text is the precise
+        // witness of whether this unit names the pool.
+        if (!asyncRuntime && _sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt).Contains("MemPoolGet<"))
+            _sb.Insert(poolIncludeAt, $"#include <{_options.AsyncAbiInclude}>\n");
         return _sb.ToString();
     }
 
@@ -1043,10 +1050,12 @@ class CppImplementationGenerator : CppCodeGenerator
             : P($"{MapType(o.Type)} {o.Name} = ", o.Init, ";"),
         // The owner reads through its frame slot when framed (it crossed a
         // suspension), else by its raw name - a SlotPart carries the CHECK_REFS
-        // role either way; Path walks the [Owned]-field chain being freed
-        // (docs/memory.md).
-        OwnedFreeLine fr => P($"MemPoolGet<{_typeMapper.MapType(fr.Type)}>()->Free(",
-            _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, $"{fr.Path});"),
+        // role either way. A type carrying [Owned] fields releases through its
+        // own class (docs/memory.md).
+        OwnedFreeLine fr => P(MemberMarkers.CarriesOwnedFields(fr.Type)
+                ? $"{_typeMapper.MapType(fr.Type)}::__release("
+                : $"MemPoolGet<{_typeMapper.MapType(fr.Type)}>()->Free(",
+            _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         WrapVal wv => P("(", wv.Inner, ")"),
         PreVal pv => P(pv.Op, "(", pv.Operand, ")"),

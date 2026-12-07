@@ -1232,6 +1232,13 @@ class CppCodeGenerator
         && _model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
         && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);
 
+    /// <summary>Whether a body pool-allocates a Tier-1 owner (docs/memory.md):
+    /// it then names the pool and constructs a COMPLETE type, which a body
+    /// emitted inside a class that precedes that type's definition cannot.</summary>
+    public bool PoolAllocates(SyntaxNode body)
+        => body.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().Any(c =>
+            TargetIsPointer(c) && (IsOwnedReturnContext(c) || IsOwnedFieldCtorAssign(c) || IsOwnedParamArg(c)));
+
     // An argument bound to an [Owned] parameter - ownership hands over at the
     // call, so a fresh `new` pool-allocates here and a producer-call receipt is
     // sanctioned (docs/memory.md slice 4); OwnedContract has already enforced

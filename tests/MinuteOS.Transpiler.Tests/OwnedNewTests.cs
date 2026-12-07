@@ -354,4 +354,32 @@ public class OwnedNewTests
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
+
+    [Fact]
+    public void FrameBacking_ConstructorArgument_KeepsItsSlotAlive()
+    {
+        // The backing's initializer reads its constructor arguments. The
+        // liveness walk used to miss that read (found by CHECK_REFS over the
+        // boot sample): `k` then looked dead after its definition, and a
+        // same-typed variable written before the `new` could be colored into
+        // its slot and clobber it.
+        var cpp = Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            public class Part { public int V; public Part(int v) { V = v; } }
+            public class W {
+                public async Task<int> M(int a) {
+                    int k = a + 1;
+                    await Async.DelayTicks(1);
+                    int j = a + 2;
+                    Part? p = new Part(k);
+                    await Async.DelayTicks(1);
+                    return p.V + j; } }
+            """);
+        Assert.Contains("f.__own_p = Part(f.k);", cpp);
+        Assert.Contains("int k;", cpp);
+        Assert.Contains("int j;", cpp);
+        Assert.DoesNotContain("_k_j", cpp);
+        Assert.DoesNotContain("_j_k", cpp);
+    }
 }
