@@ -83,6 +83,11 @@ static class MemberMarkers
             if (IsOwnedField(f)) yield return f;
     }
 
+    /// <summary>Whether releasing a value of this type must release members
+    /// first - the type (or its base chain) has [Owned] fields, so its class
+    /// carries the __drop/__release pair the header emits.</summary>
+    public static bool CarriesOwnedFields(ITypeSymbol? type) => OwnedFields(type).Any();
+
     /// <summary>The flat C symbol an [ExternC] callee resolves to, or null.</summary>
     public static string? ExternCName(ISymbol? symbol)
         => symbol != null && symbol.GetAttributes().Any(a =>
@@ -119,10 +124,15 @@ static class MemberMarkers
     /// a C++ method defined in the class body, rather than one-per-.cpp. Restricted
     /// to value returns - a void expression-statement body is left out-of-line, since
     /// it may reference runtime helpers (e.g. _drTaskRun) not visible in the header.
-    /// Excludes packed-return methods, which need their impl/wrapper split.</summary>
+    /// Excludes packed-return methods, which need their impl/wrapper split, and
+    /// methods with an [Owned] parameter: their exit owes that parameter's
+    /// release, which only the built body carries - the header's shortcut
+    /// renders the bare return expression and would drop it, leaking the
+    /// argument on every call.</summary>
     public static bool IsInlinableBody(MethodDeclarationSyntax method, SemanticModel model)
         => method.Body is { Statements: [ReturnStatementSyntax { Expression: not null }] }
-        && PackedWords(model.GetTypeInfo(method.ReturnType).Type) is null;
+        && PackedWords(model.GetTypeInfo(method.ReturnType).Type) is null
+        && !method.ParameterList.Parameters.Any(p => model.GetDeclaredSymbol(p) is IParameterSymbol ps && IsOwnedParam(ps));
 
     /// <summary>[Exception]: a kernel exception type (DECLARE/DEFINE_EXCEPTION).</summary>
     public static bool IsException(MemberDeclarationSyntax member, SemanticModel model)

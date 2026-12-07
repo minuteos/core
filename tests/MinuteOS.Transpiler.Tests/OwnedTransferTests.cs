@@ -464,16 +464,88 @@ public class OwnedTransferTests
     [Fact]
     public void OwnedField_ConsumerRelease_FreesFieldThenContainer()
     {
-        // The container's teardown frees the field's pool block before its own -
-        // after the container Free, c->payload is unreachable.
+        // The class releases its own members (its fields are private to a
+        // consumer): the consumer's exit is ONE call, __release drops the
+        // members and then returns the container's block - after which
+        // p->payload would be unreachable.
         var cpp = Cpp(MsgScaffold + """
             public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static int F() { Msg? m = MakeMsg(); return m.T; } }
             """);
-        int ffield = cpp.IndexOf("MemPoolGet<Node>()->Free(m->payload);");
-        int fself = cpp.IndexOf("MemPoolGet<Msg>()->Free(m);");
-        Assert.True(0 <= ffield && ffield < fself, cpp);
+        Assert.Contains("static void __drop(Msg* p);", cpp);
+        Assert.Contains("static void __release(Msg* p) { __drop(p); MemPoolGet<Msg>()->Free(p); }", cpp);
+        Assert.Contains("inline void Msg::__drop(Msg* p) { MemPoolGet<Node>()->Free(p->payload); }", cpp);
+        Assert.Contains("Msg::__release(m);", cpp);
+        // the consumer names no member and no pool of the container's
+        Assert.DoesNotContain("Free(m->payload)", cpp);
+        Assert.DoesNotContain("MemPoolGet<Msg>()->Free(m);", cpp);
+    }
+
+    [Fact]
+    public void PoolCode_BringsTheAllocatorHeader()
+    {
+        // A unit that pool-allocates without any async method used to include
+        // only its own header - MemPoolGet undeclared. The header gets the ABI
+        // include when pool code lands in it, the .cpp when only it has some.
+        var files = _transpiler.Transpile(MakeNode + """
+            public class W {
+                static Node? Make() { return new Node(); }
+                static int F() { Node? n = Make(); n.V = 2; return n.V; } }
+            """, "W.cs").OutputFiles;
+        var header = files.Single(f => f.RelativePath.EndsWith(".h")).Content;
+        var impl = files.Single(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("#include <kernel/async.h>", header);      // the producer is in the header
+        Assert.Contains("MemPoolGet<Node>()->Free(n);", impl);
+
+        var implOnly = _transpiler.Transpile(MakeNode + """
+            public class W {
+                static Node? Make() { Node? n = Other(); return new Node(); }
+                static Node? Other() { return null; }
+                static int F() { return 1; } }
+            """, "W.cs").OutputFiles;
+        Assert.DoesNotContain("MemPoolGet", implOnly.Single(f => f.RelativePath.EndsWith(".h")).Content);
+        Assert.Contains("#include <kernel/async.h>", implOnly.Single(f => f.RelativePath.EndsWith(".cpp")).Content);
+
+        // no pool code, no include
+        var plain = _transpiler.Transpile("public class P { static int F() { return 1; } }", "P.cs").OutputFiles;
+        Assert.DoesNotContain(plain, f => f.Content.Contains("kernel/async.h"));
+    }
+
+    [Fact]
+    public void OneLineCallee_WithOwnedParameter_StillReleasesIt()
+    {
+        // `return p.V;` is the header's inline shortcut, which renders the bare
+        // expression - and would drop the release the callee owes, leaking the
+        // argument on every call (found by running it: the boot sample's pool
+        // watermark moved). Such a body goes out of line, built from the IR.
+        var files = _transpiler.Transpile(MakeNode + """
+            public static class H { public static int Sink([Owned] Node? p) { return p.V; } }
+            """, "W.cs").OutputFiles;
+        var header = files.Single(f => f.RelativePath.EndsWith(".h")).Content;
+        var impl = files.Single(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("static int Sink(Node* p);", header);
+        Assert.DoesNotContain("return p->V", header);
+        Assert.Contains("int __ret = p->V;", impl);
+        int free = impl.IndexOf("MemPoolGet<Node>()->Free(p);");
+        Assert.True(free > impl.IndexOf("int __ret = p->V;") && free < impl.IndexOf("return __ret;"), impl);
+    }
+
+    [Fact]
+    public void OneLineProducer_IsDefinedAfterEveryType()
+    {
+        // `new (pool) Node()` needs Node complete; a one-line producer emitted
+        // inside a class that PRECEDES Node would name an incomplete type. It is
+        // declared in its class and defined below every type in the header.
+        var header = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public static class Nodes { public static Node? Make() { return new Node(); } }
+            public class Node { public int V = 0; }
+            """, "W.cs").OutputFiles.Single(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("    static Node* Make();", header);
+        int def = header.IndexOf("Node* Nodes::Make()");
+        Assert.True(def > header.IndexOf("class Node\n"), header);
+        Assert.Contains("return new (MemPoolGet<Node>()->Alloc()) Node();", header[def..]);
     }
 
     [Fact]
@@ -488,10 +560,11 @@ public class OwnedTransferTests
                 [Owned] static Box? MakeBox() { return new Box(); }
                 static void F() { Box? b = MakeBox(); b.inner.T = 2; } }
             """);
-        int deep = cpp.IndexOf("MemPoolGet<Node>()->Free(b->inner->payload);");
-        int mid = cpp.IndexOf("MemPoolGet<Msg>()->Free(b->inner);");
-        int self = cpp.IndexOf("MemPoolGet<Box>()->Free(b);");
-        Assert.True(0 <= deep && deep < mid && mid < self, cpp);
+        // each level releases its own: Box drops `inner` through Msg's release,
+        // which drops `payload` before returning Msg's block
+        Assert.Contains("inline void Box::__drop(Box* p) { Msg::__release(p->inner); }", cpp);
+        Assert.Contains("inline void Msg::__drop(Msg* p) { MemPoolGet<Node>()->Free(p->payload); }", cpp);
+        Assert.Contains("Box::__release(b);", cpp);
     }
 
     [Fact]
@@ -513,25 +586,25 @@ public class OwnedTransferTests
                 public async Task<int> M() { Msg? m = MakeMsg(); int v = await W.Risky(2); return m.T + v; } }
             """);
         Assert.Contains(
-            "if (__r.u.IsException()) { MemPoolGet<Node>()->Free(f.m->payload); MemPoolGet<Msg>()->Free(f.m); "
+            "if (__r.u.IsException()) { Msg::__release(f.m); "
             + "return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
     }
 
     [Fact]
     public void OwnedField_InheritedFromBase_FreedByDerivedOwner()
     {
-        // A derived owner tears down the whole object: the base chain's owned
-        // fields free too, base-first, before the object itself.
+        // A derived owner tears down the whole object: its own owned fields,
+        // then the base chain's through the base's __drop (the base's fields
+        // are private to the derived class too), then the object's own block.
         var cpp = Cpp(MsgScaffold + """
             public class Big : Msg { [Owned] public Node? extra; public Big() { extra = new Node(); } }
             public class W {
                 [Owned] static Big? MakeBig() { return new Big(); }
                 static void F() { Big? b = MakeBig(); b.T = 1; } }
             """);
-        int basef = cpp.IndexOf("MemPoolGet<Node>()->Free(b->payload);");
-        int ownf = cpp.IndexOf("MemPoolGet<Node>()->Free(b->extra);");
-        int self = cpp.IndexOf("MemPoolGet<Big>()->Free(b);");
-        Assert.True(0 <= basef && basef < ownf && ownf < self, cpp);
+        Assert.Contains("inline void Big::__drop(Big* p) { MemPoolGet<Node>()->Free(p->extra); Msg::__drop(p); }", cpp);
+        Assert.Contains("static void __release(Big* p) { __drop(p); MemPoolGet<Big>()->Free(p); }", cpp);
+        Assert.Contains("Big::__release(b);", cpp);
     }
 
     [Fact]

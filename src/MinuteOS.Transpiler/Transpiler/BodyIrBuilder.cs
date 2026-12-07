@@ -423,6 +423,9 @@ sealed class BodyIrBuilder
                 refs.AddRange(PartsRefs(di.Init));
             }
             else if (p is StackAllocLine sa) refs.AddRange(WalkRefs(sa.Size.Node));
+            // a Tier-0 backing's initializer reads its constructor arguments
+            // (the backing itself is a dedicated slot, not a colored one)
+            else if (p is OwnedBackingLine ob) refs.AddRange(PartsRefs(ob.Init));
             // a placed release reads the owner (the framing/liveness must keep it
             // to the exit); an exception check's embedded releases read under the
             // propagate conditional
@@ -844,26 +847,12 @@ sealed class BodyIrBuilder
             P(new ExprPart(inv, PartMode.Root)))), src: ld);
         _ownedConsumers.Add((recv, OwnedFrees(elem!, recv, Slot(recv))));
     }
-    // An owner's complete release: its [Owned]-field chains (deepest first -
-    // a field's own owned fields free before it does), then the owner itself.
-    // Flattened once at receipt; OwnedContract has already proven the
-    // owns-graph acyclic and every field definitely assigned.
+    // An owner's complete release is one line: the pool free, or - for a type
+    // carrying [Owned] fields - its class's __release, which frees the members
+    // first (the header emits it; OwnedContract has already proven the
+    // owns-graph acyclic and every field definitely assigned).
     private List<OwnedFreeLine> OwnedFrees(ITypeSymbol type, ISymbol sym, string raw)
-    {
-        var lines = new List<OwnedFreeLine>();
-        void AddChains(ITypeSymbol t, string path)
-        {
-            foreach (var f in MemberMarkers.OwnedFields(t))
-            {
-                var elem = f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
-                AddChains(elem, $"{path}->{f.Name}");
-                lines.Add(new OwnedFreeLine(elem, sym, raw, $"{path}->{f.Name}"));
-            }
-        }
-        AddChains(type, "");
-        lines.Add(new OwnedFreeLine(type, sym, raw, ""));
-        return lines;
-    }
+        => new() { new OwnedFreeLine(type, sym, raw) };
     // The owners this body must release ([Owned] parameters from entry, then
     // Tier-1 receipt locals in declaration order); every one is top-level, so
     // every exit after its birth ends its lifetime - unless a sanctioned

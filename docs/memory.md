@@ -344,10 +344,15 @@ is spec-first — the correctness is in the placement, not the allocation.
    ride, and a forwarder's returned task outlives the body.
 3. **Field ownership (shipped).** `[Owned]` instance field `T? f` on a class:
    the pointed-to object belongs to the containing instance, and the
-   container's teardown frees it — the release a consumer places for the
-   container expands to the flattened owns-tree, deepest chain first
-   (`Free(c->f->g); Free(c->f); Free(c);`, base-chain fields included), on
-   every exit slice 1b/2 already covers. The teardown made this contract
+   container's teardown frees it — a type carrying owned fields emits its
+   own release, and the release a consumer places for the container is one
+   call to it (`C::__release(c)`), on every exit slice 1b/2 already covers.
+   `__drop` frees the members (each through its own type's `__release` when
+   that type carries owned fields, then the base chain's through the base's
+   `__drop`) and `__release` drops and returns the object's block. The
+   members are the class's to name: C# fields default to private, and the
+   first cut's flattened list in the consumer (`Free(c->f->g); Free(c->f);
+   Free(c);`) did not compile for one. The teardown made this contract
    load-bearing (`OwnedContract.ValidateOwnedFields`, program-wide pre-build;
    everything outside it fails loud):
    - **Definite assignment.** The dialect zero-inits nothing and `Free` takes
