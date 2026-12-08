@@ -261,6 +261,14 @@ them, so the chain walk crosses a map-less worker block:
   frames). It is also the first boot-level exercise of exception
   propagation through `_drPropagate`.
 
+**Debt — the due-now park anchors the next delay.** The spawn path parks a
+`Collect` (or `Sleep`) first run with `until = now`. The wake scan keeps
+that as the chain anchor, so the task's next relative delay counts from the
+park, not from when it is requested. The run loop sets no anchor for the
+same results. `Spawned` therefore waits with `DelayUntil`: with
+`DelayTicks`, `Hog`'s synchronous fill used up the window, and the check
+failed on a slower CPU.
+
 ## Hardening (shipped)
 
 **Marking is iterative over a fixed stack.** The first cut marked
