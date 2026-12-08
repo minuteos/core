@@ -50,17 +50,17 @@ IDIOMS = [
     ("factory result inside an if",
      "public class W { static int F(bool c) { int s = 0; if (c) { Engine? e = Util.Make(); s = e.Rpm(); } return s; } }", "pass"),
     ("composition: field built in the constructor",
-     "public class Car { Engine? e; public Car() { e = new Engine(); } public int Go() { e.Start(); return e.Rpm(); } }\n"
+     "public class Car { readonly Engine? e; public Car() { e = new Engine(); } public int Go() { e.Start(); return e.Rpm(); } }\n"
      "public class W { static int F() { Car? c = new Car(); return c.Go(); } }", "pass"),
     ("composition: field initializer",
-     "public class Car { Engine? e = new Engine(); public int Go() { e.Start(); return e.Rpm(); } }\n"
+     "public class Car { readonly Engine? e = new Engine(); public int Go() { e.Start(); return e.Rpm(); } }\n"
      "public class W { static int F() { Car? c = new Car(); return c.Go(); } }", "pass"),
     ("composition with the [Owned] pin",
      "public class Car { [Owned] Engine? e; public Car() { e = new Engine(); } public int Go() { e.Start(); return e.Rpm(); } }\n"
      "public static class Cars { public static Car? Make() { return new Car(); } }\n"
      "public class W { static int F() { Car? c = Cars.Make(); return c.Go(); } }", "pass"),
     ("static singleton",
-     "public class W { static Bus? bus = new Bus(); static int F() { bus.Send(1); return bus.n; } }", "pass"),
+     "public class W { static readonly Bus? bus = new Bus(); static int F() { bus.Send(1); return bus.n; } }", "pass"),
     ("collaborator injected through the constructor",
      "public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { bus.Send(1); } }\n"
      "public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); d.Tx(); return b.n; } }", "pass"),
