@@ -185,7 +185,7 @@ public class KernelTest
         // line after Hog's await never ran, and - the list having died with
         // Hog's frames - the arena serves this task again.
         KernelTask.Run(this, Hog);
-        await Async.DelayTicks(20000);
+        await Async.DelayUntil(Platform.Mono() + 20000);   // DelayTicks would chain off the due-now park (docs/gc.md)
         GcNode? again = new GcNode(7);
         if (hogged > 100 && hogged < 128 && hogDone == 0 && again.v == 7) verdict |= 1024;
         doneCount += 1;
@@ -260,13 +260,15 @@ public class KernelTest
         tierGate = 1;
     }
 
-    //! Drives TaskLoop's while-gate three times, then goes quiet.
+    //! Drives TaskLoop's while-gate three times, then goes quiet. Each move
+    //! waits for the loop to count it: two moves before it runs wake it once.
     public async Task Feeder()
     {
         for (uint i = 0; i < 3; i++)
         {
             await Async.DelayTicks(30000);
             loopGate += 1;
+            await Async.WaitMask(ref loopRounds, ~0u, i + 1, Timeout.Ticks(200000));
         }
         doneCount += 1;
     }
