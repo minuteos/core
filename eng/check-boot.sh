@@ -46,9 +46,10 @@ EOF
   img="$prj/out/qemu/boot.elf"
   "$objdump" -h "$img" | grep -E "isr_vector|\.data|\.bss" || true
 
+  # -icount: emulated time follows instructions, not host time (docs/design.md "Verification")
   local r
   r=$(timeout 60 qemu-system-arm -machine lm3s6965evb -monitor null -serial null -nographic \
-        -semihosting -kernel "$img" 2>&1 | tr -d '\r')
+        -icount shift=6,sleep=off -semihosting -kernel "$img" 2>&1 | tr -d '\r')
   case "$r" in
     *RESULT:PASS*) echo "OK   $label image boots: vector table -> reset handler -> .data/.bss init -> kernel run";;
     *) echo "FAIL $label boot: '$r'" >&2; exit 1;;
