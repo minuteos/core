@@ -216,6 +216,9 @@ public class KernelTest
     //! pools only ever grow, so a round that leaked a single block would move
     //! it. The rounds never suspend (the async one awaits a wait that is
     //! already satisfied), so no other task allocates in between.
+    //! Inline members (docs/byref.md) ride the same rounds: a stack object and
+    //! a pool object with embedded parts, the pool one's drop descending into
+    //! an embedded container, and a static object constructed by minuteos_init.
     [CppName("(uintptr_t)_poolBrk"), Include("minuteos/abi.h")] static nuint PoolMark => 0;
     uint tierGate;
 
@@ -225,7 +228,9 @@ public class KernelTest
         Part? made = Parts.Make(i + 1);         // Tier 1: pool block, freed at every exit
         Pair? pair = Parts.MakePair(i);         // its members free through Pair's own release
         uint sunk = Parts.Sink(new Part(i + 2));   // the callee owns - and frees - the argument
-        return local.v + made.v + pair.Sum() + sunk;   // 5i + 4
+        Twin? twin = new Twin(i);               // Tier 0 with embedded parts: one stack object
+        Rig? rig = Parts.MakeRig(i);            // one pool block; its release reaches the embedded Pair's parts
+        return local.v + made.v + pair.Sum() + sunk + twin.Sum() + rig.Sum();   // 9i + 9
     }
 
     async Task<uint> TierRoundAsync(uint i)
@@ -250,7 +255,9 @@ public class KernelTest
         tierGate = 0;
         KernelTask.Run(this, OpenTierGate);
         uint parked = await TierRoundAsync(7);
-        if (warm == 5 && sum == 6325 + 400 && steady && parked == 15) verdict |= 2048;
+        // the static object holds its constructor's 100 only if minuteos_init built it
+        bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
+        if (warm == 10 && sum == 11475 + 400 && steady && parked == 15 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -306,11 +313,44 @@ public class Pair
     public uint Sum() { return a.v + b.v; }
 }
 
+//! Two embedded parts (docs/byref.md): one built by the constructor from its
+//! argument, one by its initializer. No pool block, no pointer, no release.
+public class Twin
+{
+    readonly Part? a;
+    readonly Part? b = new Part(1);
+    public Twin(uint x) { a = new Part(x); }
+    public uint Sum() { return a.v + b.v; }
+}
+
+//! An embedded container that owns pool blocks: the rig's release must reach
+//! them through the embedded Pair.
+public class Rig
+{
+    readonly Part? first;
+    readonly Pair? fixedPair = new Pair(1);
+    readonly Pair? pair;
+    public Rig(uint x) { first = new Part(x); pair = new Pair(x); }
+    public uint Sum() { return first.v + fixedPair.Sum() + pair.Sum(); }
+}
+
+//! A class whose constructor and field initializer both do work: as a static
+//! it cannot be a C++ static with an initializer (the image runs none).
+public class Tally
+{
+    uint n = 50;
+    public Tally(uint by) { n += by; }
+    public uint Next() { n += 1; return n; }
+}
+
 public static class Parts
 {
+    static readonly Tally? tally = new Tally(50);
     public static Part? Make(uint v) { return new Part(v); }
     public static Pair? MakePair(uint x) { return new Pair(x); }
+    public static Rig? MakeRig(uint x) { return new Rig(x); }
     public static uint Sink([Owned] Part? p) { return p.v; }
+    public static uint Tick() { return tally.Next(); }
 }
 
 //! The collected node the kernel test churns (docs/gc.md).

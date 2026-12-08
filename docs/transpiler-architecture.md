@@ -328,7 +328,8 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 | `TacDump.cs` | `DUMP_IR=1`: dumps each analyzed body IR at the middle-end boundary, from the IR and source text alone — deliberately unable to spell C++ |
 | `CppTypeMapper.cs` / `TypeMap.cs` | C# type → C++ type mapping |
 | `MemberMarkers.cs` | reads the dialect attributes (`[Worker]`, `[Packed]`, `[Operator]`, placement, …) |
-| `WholeProgramUnits.cs` | `[Init]` → `minuteos_init()`, `[Handler]` → the flash vector table |
+| `InlineMembers.cs` | which `readonly` fields are inline members (`byref.md`): their births and created type |
+| `WholeProgramUnits.cs` | static inline members' `__cctor` calls and `[Init]` → `minuteos_init()`, `[Handler]` → the flash vector table |
 | `ReferenceGen/*` | generates C# reference assemblies from native C++ headers (the reverse direction) |
 
 ## Invariants

@@ -715,6 +715,23 @@ public class OwnedTransferTests
         Assert.Contains("cycle", ex.Message);
     }
 
+    [Fact]
+    public void OwnedField_ReturnBeforeItsAssignment_FailsLoud()
+    {
+        // the teardown frees unconditionally: a path that leaves the
+        // constructor early would free garbage
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using MinuteOS.Attributes;
+            public class Node { public int V = 0; }
+            public class Box
+            {
+                [Owned] Node? n;
+                public Box(bool c) { if (c) return; n = new Node(); }
+            }
+            """));
+        Assert.Contains("leaves the constructor before [Owned] field `n`", ex.Message);
+    }
+
     // ---- slice 4: parameter transfer - the callee assumes the release ----
 
     private const string SinkScaffold = """

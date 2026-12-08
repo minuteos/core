@@ -72,21 +72,19 @@ static class MemberMarkers
         => f != null && f.GetAttributes().Any(a =>
                a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
 
-    /// <summary>The [Owned] fields a value of this type carries - its own and the
-    /// base chain's (a derived owner tears the whole object down). Declaration
-    /// order, base-first.</summary>
-    public static IEnumerable<IFieldSymbol> OwnedFields(ITypeSymbol? type)
-    {
-        if (type == null) yield break;
-        foreach (var f in OwnedFields(type.BaseType)) yield return f;
-        foreach (var f in type.GetMembers().OfType<IFieldSymbol>())
-            if (IsOwnedField(f)) yield return f;
-    }
-
     /// <summary>Whether releasing a value of this type must release members
-    /// first - the type (or its base chain) has [Owned] fields, so its class
-    /// carries the __drop/__release pair the header emits.</summary>
-    public static bool CarriesOwnedFields(ITypeSymbol? type) => OwnedFields(type).Any();
+    /// first - the type (or its base chain) has [Owned] fields, or embeds an
+    /// inline member whose type does (docs/byref.md), so its class carries the
+    /// __drop/__release pair the header emits.</summary>
+    public static bool NeedsDrop(ITypeSymbol? type)
+        => type != null
+        && (NeedsDrop(type.BaseType)
+            || type.GetMembers().OfType<IFieldSymbol>().Any(f => IsOwnedField(f) || InlineNeedsDrop(f)));
+
+    /// <summary>An embedded member the container's teardown descends into. A
+    /// static one is immortal and never torn down.</summary>
+    public static bool InlineNeedsDrop(IFieldSymbol f)
+        => !f.IsStatic && NeedsDrop(InlineMembers.CreatedType(f));
 
     /// <summary>The flat C symbol an [ExternC] callee resolves to, or null.</summary>
     public static string? ExternCName(ISymbol? symbol)

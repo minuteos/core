@@ -61,7 +61,8 @@ sealed partial class CppEmitter
 
     // Collects every [Init] static method in the compilation into one generated
     // translation unit defining minuteos_init(): direct calls in deterministic
-    // order (ascending [Init(order)], then type/method name). This is the
+    // order (the __cctor of each class with static inline members by type name,
+    // then ascending [Init(order)], then type/method name). This is the
     // transpiler-freedom replacement for minuteOS 1.x's linker-section function
     // registries - the whole program is visible here, so no runtime table is needed.
     private TranspileResult? GenerateInitUnit(
@@ -70,26 +71,39 @@ sealed partial class CppEmitter
     {
         var inits = CollectMarkedMethods(compilation, trees, files, sourceHeaders, "Init")
             .Select(h => (Order: h.Arg ?? 0, h.Qualified, h.Header)).ToList();
-        if (inits.Count == 0) return null;
+        // Static inline members are constructed ahead of every [Init], which may use them.
+        var cctors = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < files.Count; i++)
+        {
+            var model = compilation.GetSemanticModel(trees[i]);
+            foreach (var decl in trees[i].GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
+                if (model.GetDeclaredSymbol(decl) is INamedTypeSymbol type && InlineMembers.HasStatics(type))
+                    cctors.Add(Qualified(type), sourceHeaders[files[i].RelativePath]);
+        }
+        if (inits.Count == 0 && cctors.Count == 0) return null;
 
         var ordered = inits.OrderBy(i => i.Order).ThenBy(i => i.Qualified, StringComparer.Ordinal).ToList();
 
         var header = new CodeWriter();
         Banner(header, "__init.g.h");
         header.Blank().Line("#pragma once").Blank()
-            .Line("//! Runs every [Init] method in the program, in declared order.")
+            .Line("//! Constructs the static inline objects, then runs every [Init] method in declared order.")
             .Line("extern \"C\" void minuteos_init();");
 
         var body = new CodeWriter();
         Banner(body, "__init.g.cpp");
         body.Blank();
         body.Line($"#include <{Path.Combine(prefix, "__init.g.h").Replace('\\', '/')}>");
-        foreach (var inc in ordered.Select(i => i.Header).Distinct().OrderBy(h => h))
+        foreach (var inc in ordered.Select(i => i.Header).Concat(cctors.Values).Distinct().OrderBy(h => h))
             body.Line($"#include <{inc}>");
         body.Blank();
         using (body.Block("extern \"C\" void minuteos_init()"))
+        {
+            foreach (var type in cctors.Keys)
+                body.Line($"{type}::__cctor();");
             foreach (var (order, qualified, _) in ordered)
                 body.Line($"{qualified}();   // [Init({order})]");
+        }
 
         var result = new TranspileResult();
         result.OutputFiles.Add(new OutputFile

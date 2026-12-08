@@ -425,7 +425,16 @@ class CppHeaderGenerator
             _indent--;
         }
 
-        EmitOwnedRelease(memberSets[0].model.GetDeclaredSymbol(memberSets[0].decl) as INamedTypeSymbol, qualifiedName);
+        var typeSymbol = memberSets[0].model.GetDeclaredSymbol(memberSets[0].decl) as INamedTypeSymbol;
+        EmitOwnedRelease(typeSymbol, qualifiedName);
+        // public: the generated minuteos_init() calls it
+        if (typeSymbol != null && InlineMembers.HasStatics(typeSymbol))
+        {
+            WriteLine("public:");
+            _indent++;
+            WriteLine("static void __cctor();");
+            _indent--;
+        }
 
         // Auto-properties need a private backing field, declared here (not inline with
         // the accessors, which may be public). A [CppName] stub property emits no
@@ -862,6 +871,21 @@ class CppHeaderGenerator
                 ? $" = {TranslateExpression(variable.Initializer.Value)}"
                 : "";
 
+            var symbol = _model.GetDeclaredSymbol(variable) as IFieldSymbol;
+            if (InlineMembers.CreatedType(symbol) is { } created)
+            {
+                var obj = _typeMapper.MapType(created);
+                TrackInclude(obj);
+                var name = variable.Identifier.Text;
+                if (InlineMembers.IsRaw(symbol)) _includes.Add("new");   // placement new
+                // Raw storage is bytes: nothing constructs it implicitly, and a static's (sized in
+                // the .cpp) may be declared while its type is incomplete - a class's own instance.
+                WriteLine(!InlineMembers.IsRaw(symbol) ? $"{obj} {name}{init};"
+                    : isStatic ? $"static char {name}[];"
+                    : $"alignas({obj}) char {name}[sizeof({obj})];");
+                continue;
+            }
+
             var decl = CppCodeGenerator.Declare(type, variable.Identifier.Text) + suffix;
             if (isConstexpr)
                 WriteLine($"static constexpr {decl}{init};");
@@ -1121,14 +1145,15 @@ class CppHeaderGenerator
     // its members are its own to name - C# fields default to private, and a
     // consumer in another class could not reach them - so the class carries
     // the release and a consumer's exit is one call. __drop frees the members
-    // (its own, then the base chain's through the base's __drop); __release
+    // (its own, then the base chain's through the base's __drop), descending
+    // into an inline member whose type needs a drop of its own; __release
     // drops and returns the object's own block. Pools are per exact type, which
     // the receipt type pin guarantees a consumer holds. __drop is defined after
     // every type in the header: a member's type may be declared further down,
     // and both its pool and its own __release need it complete.
     private void EmitOwnedRelease(INamedTypeSymbol? type, string qualifiedName)
     {
-        if (type == null || !MemberMarkers.CarriesOwnedFields(type)) return;
+        if (type == null || !MemberMarkers.NeedsDrop(type)) return;
         var name = SimpleName(qualifiedName);
         WriteLine("public:");
         _indent++;
@@ -1137,15 +1162,21 @@ class CppHeaderGenerator
         _indent--;
 
         var frees = new List<string>();
-        foreach (var f in type.GetMembers().OfType<IFieldSymbol>().Where(MemberMarkers.IsOwnedField))
+        foreach (var f in type.GetMembers().OfType<IFieldSymbol>())
         {
+            if (MemberMarkers.InlineNeedsDrop(f))
+            {
+                var obj = _typeMapper.MapType(InlineMembers.CreatedType(f)!);
+                frees.Add($"{obj}::__drop({(InlineMembers.IsRaw(f) ? $"({obj}*)" : "&")}p->{f.Name});");
+            }
+            if (!MemberMarkers.IsOwnedField(f)) continue;
             var elem = f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
             var mapped = _typeMapper.MapType(elem);
-            frees.Add(MemberMarkers.CarriesOwnedFields(elem)
+            frees.Add(MemberMarkers.NeedsDrop(elem)
                 ? $"{mapped}::__release(p->{f.Name});"
                 : $"MemPoolGet<{mapped}>()->Free(p->{f.Name});");
         }
-        if (MemberMarkers.CarriesOwnedFields(type.BaseType))
+        if (MemberMarkers.NeedsDrop(type.BaseType))
             frees.Add($"{_typeMapper.MapType(type.BaseType!)}::__drop(p);");
         _deferredInline.Add($"inline void {qualifiedName}::__drop({name}* p) {{ {string.Join(" ", frees)} }}");
     }

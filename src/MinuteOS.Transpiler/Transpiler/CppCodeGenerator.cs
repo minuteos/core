@@ -479,7 +479,7 @@ class CppCodeGenerator
                 => TranslateExpression(post.Operand),
             PostfixUnaryExpressionSyntax post => $"{RejectRegisterFieldMutation(post.Operand, post.OperatorToken)}{TranslateExpression(post.Operand)}{post.OperatorToken.Text}",
             ParenthesizedExpressionSyntax paren => $"({TranslateExpression(paren.Expression)})",
-            MemberAccessExpressionSyntax access => TranslateMemberAccess(access),
+            MemberAccessExpressionSyntax access => InlineRead(access, TranslateMemberAccess(access)),
             InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
             ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
             // A register view built from scratch (reg = new() { F = v, ... }): the
@@ -492,6 +492,8 @@ class CppCodeGenerator
             ImplicitObjectCreationExpressionSyntax { Initializer: not null } ioc
                 => throw new TranspileException(
                     $"Object initializer at {ioc.GetLocation().GetLineSpan()} is not supported - assign the members after construction"),
+            ImplicitObjectCreationExpressionSyntax ioc when InlineMembers.IsBirth(ioc, _model)
+                => InlineValue(ioc),
             // A `new()` used as a pointer (T?) is an owned heap allocation; the
             // materialized local shape renders its backing value here (excluded), so
             // any other pointer target escapes and needs Tier 1 (docs/memory.md).
@@ -516,7 +518,7 @@ class CppCodeGenerator
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(w.Expression).Type) is string pfx
                 => TranslateRegisterWith(w, pfx),
             CastExpressionSyntax cast => $"({MapType(cast.Type)}){TranslateExpression(cast.Expression)}",
-            IdentifierNameSyntax id => TranslateIdentifier(id),
+            IdentifierNameSyntax id => InlineRead(id, TranslateIdentifier(id)),
             // Standalone `this` is the object (*this) - except where the declared
             // target is a nullable class type, i.e. a pointer per the T? = T*
             // contract. `this.x` never reaches here (handled in TranslateMemberAccess).
@@ -773,6 +775,14 @@ class CppCodeGenerator
         // splits: a register RMW is volatile and must stay a single folded MODMASK.
         var split = _stmtSplit && !assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken);
         _stmtSplit = false;
+
+        // Constructed where the statement stands, not in the member-init list: the arguments may read earlier writes.
+        if (assign.Right is BaseObjectCreationExpressionSyntax born && InlineMembers.IsBirth(born, _model))
+        {
+            var storage = assign.Left is MemberAccessExpressionSyntax ma
+                ? TranslateMemberAccess(ma) : TranslateIdentifier((IdentifierNameSyntax)assign.Left);
+            return $"new ({storage}) {InlineValue(born)}";
+        }
 
         // Register-field write (X.R.F = v): one MODMASK over the field's Pos/Msk.
         // Compound ops are rejected - they would hide a second volatile read; the
@@ -1143,6 +1153,8 @@ class CppCodeGenerator
         // An explicit register-view creation composes like the target-typed form.
         if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
             return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
+        if (InlineMembers.IsBirth(creation, _model))
+            return InlineValue(creation);
         // A `new` used as a pointer (T?) is an owned heap allocation. The
         // materialized local shape (`T? x = new T()`) renders its backing value
         // here and is handled by EmitOwnedNew; a `new` flowing into any other
@@ -1174,6 +1186,32 @@ class CppCodeGenerator
         var type = MapType(creation.Type);
         var args = creation.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
         return $"{type}({string.Join(", ", args)})";
+    }
+
+    // A read of an inline member (docs/byref.md) is the embedded object's address, as the field's declared type.
+    private string InlineRead(ExpressionSyntax e, string lvalue)
+    {
+        if (_model.GetSymbolInfo(e).Symbol is not IFieldSymbol f || InlineMembers.CreatedType(f) is not { } created)
+            return lvalue;
+        // `&Base::e` alone would be a pointer to member
+        if (e is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } && _asyncSelf == null)
+            lvalue = "this->" + lvalue;
+        var address = InlineMembers.IsRaw(f) ? $"({_typeMapper.MapType(created)}*){lvalue}" : $"&{lvalue}";
+        // C# bound the members that follow against the declared type, not the created one
+        return SymbolEqualityComparer.Default.Equals(created, f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
+            ? $"({address})"
+            : $"static_cast<{_typeMapper.MapType(f.Type)}>({address})";
+    }
+
+    /// <summary>The value an inline member's `new` constructs in place:
+    /// `T(args)` of the created type.</summary>
+    protected string InlineValue(BaseObjectCreationExpressionSyntax born)
+    {
+        if (born.Initializer != null)
+            throw new TranspileException(
+                $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
+        var args = born.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
+        return $"{_typeMapper.MapType(_model.GetTypeInfo(born).Type!)}({string.Join(", ", args)})";
     }
 
     // A pool-allocated owner (docs/memory.md Tier 1): raw memory from the type's

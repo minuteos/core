@@ -1,8 +1,8 @@
 # By-reference classes — design study
 
 **Status: accepted.** The five decisions at the end are taken, all as
-recommended, and the sequence is under way: **step 0 is shipped**, steps 1
-to 5 are not started. It is the design pass `memory.md` ("The larger arc",
+recommended, and the sequence is under way: **steps 0 and 1 are shipped**,
+steps 2 to 5 are not started. It is the design pass `memory.md` ("The larger arc",
 sequencing step 3) and `dialect.md` ("Value vs reference") called for
 before the class default flips from value to reference.
 
@@ -179,7 +179,8 @@ part of this design.
 ## Where a reference object lives
 
 Every `new C(...)` of a reference class gets its storage from where it is
-born. Rows 1, 4 and 5 are shipped; rows 2 and 3 are the new mechanism.
+born. All five rows are shipped, in today's `T?` spelling: rows 1, 4 and 5
+by the tiers, rows 2 and 3 by step 1.
 
 | born as | storage | lifetime | cost over a value |
 |---|---|---|---|
@@ -215,6 +216,76 @@ and so is the cost: the 104 bytes of measurement 4, not the 162.
   member (transitively) holds pool-owned fields.
 - A non-`readonly` field of reference type is either `[Owned]` (pool-owned,
   as shipped) or a **borrow field** (B).
+
+**Shipped (step 1, `InlineMembers.cs`).** In today's spelling the field is
+`readonly T? f`, and it is claimed by its births: an initializer that is a
+`new`, or a top-level `f = new ...` statement in a constructor. A `readonly`
+pointer field that is never given a `new` is untouched (it is B's borrow
+field in waiting), and a non-`readonly` one fails loud as before.
+
+- *Emission.* An initializer-born member is a plain member of the created
+  type with that initializer (`Engine e = Engine(7);`), read as `(&e)`. A
+  constructor-born one is raw storage - bytes
+  (`alignas(Engine) char e[sizeof(Engine)];`), which nothing constructs
+  implicitly - placement-constructed by the statement that assigns it
+  (`new (e) Engine(r);`): in the body, not the member-init list, so its
+  arguments may read what earlier statements wrote, and its class needs no
+  default constructor. It reads as `((Engine*)e)`. Either read is cast to
+  the declared type when the created one differs: C# bound the members
+  that follow against the declared type, and a derived class that hides
+  one must not capture the access.
+- *Statics* are the same raw storage, sized out of line: the class declares
+  `static char bus[];` and its `.cpp` defines
+  `alignas(Bus) char W::bus[sizeof(Bus)];`, so it needs no initializer and
+  the type need not be complete where the member is declared - a class can
+  hold the static instance of itself, the singleton of measurement 1. The
+  class carries a public `__cctor()` that
+  placement-constructs its static inline members in declaration order, and
+  the generated `minuteos_init()` calls every class's `__cctor` - in
+  qualified-name order - ahead of every `[Init]` method. A program with a
+  static inline member therefore has an init unit even without an `[Init]`.
+  The object is immortal: its address may be returned or stored freely.
+- *Contract* (`OwnedContract.ValidateInlineMembers`, program-wide before
+  anything else): constructed exactly once on every construction path - the
+  initializer alone, or one top-level assignment in every constructor, never
+  both, no `: this(...)` delegation, no use before the assignment completes -
+  always as the same created type, with no `return` ahead of the assignment
+  (a hole the `[Owned]` field contract had too, closed for both); a class
+  container only; no embedding cycle; and, for an instance member, a
+  created type declared before its container when both are in one file
+  (the header follows source order, and embedding needs the type
+  complete). An instance member obeys the `[Owned]` field's use rules, since its
+  object dies with the container too: member access and caged arguments
+  borrow, any other use fails loud.
+- *Teardown.* "Carries owned fields" became "needs a drop"
+  (`MemberMarkers.NeedsDrop`): a type with `[Owned]` fields, or with an
+  inline member whose type needs one. Such a container's `__drop` calls the
+  member type's `__drop` on the embedded object (never `__release` - it has
+  no block), and every rule keyed on the old predicate follows: no by-value
+  travel, and births only as a producer return, an owned-field assignment or
+  an inline member. A member that holds no pool blocks is not visited.
+
+Debts, each failing loud or recorded here:
+- *Virtual calls.* The storage takes the created type, so a virtual call on
+  the member could bind to that type's override; the escape summary does not
+  know it yet, and the call is an escape (C, virtual calls).
+- *Borrows of a member.* An accessor returning a member, or a local naming
+  one, is an escape until C's borrowed returns and borrow locals.
+- *Static construction order* is by class name, then declaration. A static
+  whose constructor reads another class's static object sees it constructed
+  only if that class sorts first; nothing orders by dependency, and nothing
+  warns.
+- *Static inline members in generic types* are rejected: their storage is
+  defined out of line.
+- *Partial classes* are rejected as containers: the constructors and the
+  `__cctor` are read from one declaration.
+- *Copies.* Classes are still values, so a container that needs no drop can
+  be copied by value, embedded objects and all - a constructor-built member
+  byte for byte, its vtable pointer included. The transpiler itself emits
+  one such copy, a Tier 0 backing stored into its frame slot. The flip
+  closes the rest (a reference class deletes its copy operations).
+- A null comparison of an inline member is constant, and is emitted as
+  written.
 
 ### B. Stored borrows: the immortal rule
 
@@ -324,14 +395,48 @@ accepted.
    criterion was the right one. Not executed, and recorded as a debt
    there: the release on an exception path, for want of a user exception
    type in the floor.
-1. **Inline members and static storage** (A). *Exit: the composition of
-   measurement 4 compiles to the by-value size; the two composition idioms
-   and the static singleton pass.* Step 0 fixed a constraint for the
-   static half: the image runs no static constructors and the link now
-   fails on a dynamic initializer, so a `static readonly` object whose
-   class has field initializers or a working constructor cannot simply be
-   a C++ static with an initializer. Its storage is raw and its
-   construction is a generated call in the `[Init]` sequence.
+1. **Inline members and static storage** (A, shipped). *Exit: the
+   composition of measurement 4 compiles to the by-value size; the two
+   composition idioms and the static singleton pass.* Step 0 fixed a
+   constraint for the static half: the image runs no static constructors
+   and the link now fails on a dynamic initializer, so a `static readonly`
+   object whose class has field initializers or a working constructor
+   cannot simply be a C++ static with an initializer. Its storage is raw
+   and its construction is a generated call in the `[Init]` sequence.
+
+   Met. The measurement 4 example, members as `readonly` fields: 104 bytes
+   with initializers, the by-value figure, against 162 pool-owned. With the
+   members built in a constructor it is 112, and so is the by-value form
+   given the same constructor - the 8 bytes are the out-of-line `Car::Car()`
+   any statement-bodied constructor emits; the factory and the consumer are
+   byte-identical in all three. The probe reports 14 of 22. Its three
+   idioms are now spelled `readonly`, which is decision 2 and not a
+   weakening: without it the fields are borrow fields or errors.
+   `KernelTest.TaskTiers` executes the mechanism under QEMU on both
+   toolchains: a stack object and a pool object with embedded parts built
+   by constructor and by initializer, a pool object whose release must
+   reach the blocks of an embedded container (the watermark moves if it
+   does not), and a static object whose class has a field initializer and
+   a working constructor, correct only if `minuteos_init` built it.
+   Removing the `__cctor` call or the drop descent each fails the boot.
+
+   The lesson of step 0 held in a different form. The boot sample passed
+   first time, and review then found nine defects by compiling shapes the
+   sample does not contain: a unit with no pool code lacked `<new>`; the
+   first static storage (a typed union in the class) could not hold a
+   class's instance of itself; the first constructor-built storage (an
+   anonymous union) deleted its container's assignment when the member
+   had a vtable, which a frame slot needs; a created type that hides a
+   member of the declared one captured the read; `base.f` rendered as a
+   pointer to member; a partial class's `__cctor` was called through the
+   wrong header; a static member in a struct and an embedded type
+   declared after its container compiled to C++ errors instead of
+   failing loud; and a `return` ahead of the construction left the
+   storage raw. Each is fixed or rejected, and pinned. The sample earned
+   its place on the way: reworking the storage broke the drop descent in a
+   form a pinned string still accepted, and the boot build refused it. One sample
+   is not coverage: what the mechanism accepts has to be compiled shape by
+   shape.
 2. **Borrow flow** (C). *Exit: the probe's remaining tier idioms pass.*
 3. **Stored borrows** (B), the immortal rule first, the scoped holder
    second. *Exit: `idioms.py` reports 22 of 22.*

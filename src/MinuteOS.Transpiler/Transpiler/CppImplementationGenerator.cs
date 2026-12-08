@@ -212,6 +212,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
             // static data member definitions (the header only declares them);
             // [Section]/[Used]/[Weak] placement lands here, on the definition.
+            var cctors = new List<(string Class, string Construct)>();
             foreach (var (_, className, field) in fields.Where(f => f.Ns == nsName))
             {
                 // an initialized array field is a C-style table: T Class::x[] = {...}
@@ -228,9 +229,29 @@ class CppImplementationGenerator : CppCodeGenerator
                 var placement = _options.Backend.Placement(pp.Used, pp.Weak, pp.Section);
                 foreach (var v in field.Declaration.Variables)
                 {
+                    // a static inline member: raw storage, constructed by __cctor below
+                    if (InlineMembers.CreatedType(_model.GetDeclaredSymbol(v) as IFieldSymbol) is { } created)
+                    {
+                        var obj = _typeMapper.MapType(created);
+                        _sb.AppendLine($"{placement}alignas({obj}) char {className}::{v.Identifier.Text}[sizeof({obj})];");
+                        cctors.Add((className, $"new ({v.Identifier.Text}) "
+                            + $"{InlineValue((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)};"));
+                        continue;
+                    }
                     var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
                     _sb.AppendLine($"{placement}{ftype} {className}::{v.Identifier.Text}{suffix}{init};");
                 }
+                _sb.AppendLine();
+            }
+
+            // The image runs no static constructors: minuteos_init() calls this instead.
+            foreach (var cls in cctors.GroupBy(c => c.Class))
+            {
+                _sb.AppendLine($"void {cls.Key}::__cctor()");
+                _sb.AppendLine("{");
+                foreach (var (_, construct) in cls)
+                    _sb.AppendLine($"    {construct}");
+                _sb.AppendLine("}");
                 _sb.AppendLine();
             }
 
@@ -1052,7 +1073,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // suspension), else by its raw name - a SlotPart carries the CHECK_REFS
         // role either way. A type carrying [Owned] fields releases through its
         // own class (docs/memory.md).
-        OwnedFreeLine fr => P(MemberMarkers.CarriesOwnedFields(fr.Type)
+        OwnedFreeLine fr => P(MemberMarkers.NeedsDrop(fr.Type)
                 ? $"{_typeMapper.MapType(fr.Type)}::__release("
                 : $"MemPoolGet<{_typeMapper.MapType(fr.Type)}>()->Free(",
             _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),

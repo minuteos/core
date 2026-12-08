@@ -358,9 +358,9 @@ is spec-first — the correctness is in the placement, not the allocation.
    - **Definite assignment.** The dialect zero-inits nothing and `Free` takes
      neither garbage nor null, so every constructor assigns each own `[Owned]`
      field exactly once, as a top-level statement (`f = ...`/`this.f = ...` —
-     lexical dominance, no conditional assignment, no `: this(...)`
-     delegation, no use of the field before the assignment completes, RHS
-     included), from a fresh `new` of the exact field type (pool-allocated and
+     lexical dominance, no conditional assignment, no `return` ahead of it,
+     no `: this(...)` delegation, no use of the field before the assignment
+     completes, RHS included), from a fresh `new` of the exact field type (pool-allocated and
      placement-constructed like a producer return) or an `[Owned]` producer
      call of the exact type. A type with owned fields and no constructor is
      rejected. Teardown then frees unconditionally — no guard, no null.
@@ -380,7 +380,16 @@ is spec-first — the correctness is in the placement, not the allocation.
    - **Acyclic owns-graph.** The emitted teardown flattens the ownership tree,
      so a cycle (checked over type symbols, whole-program) fails loud until
      Tier 2's `[Borrowed]` edge exists to break it.
-   Debts: static `[Owned]` fields (the static container bottom-out), owned
+   - **Inline members count** (`byref.md`, mechanism A). A `readonly` field
+     constructed in place holds its object for the container's life exactly
+     as an owned field does, without the block: the use rules above govern
+     it, and "carries owned fields" is now "needs a drop" - a type with
+     `[Owned]` fields or with an inline member whose type needs one. The
+     container's `__drop` descends into such a member with the member
+     type's `__drop`; an inline member is a third legal birth of a type
+     that needs a teardown.
+   Debts: static `[Owned]` fields (a static inline member is the shipped
+   static bottom-out: immortal, never torn down), owned
    arrays/collections, partial classes assumed single-declaration.
 4. **Parameter transfer (shipped).** `[Owned]` parameter: the callee assumes
    the argument's release obligation.
@@ -655,7 +664,8 @@ the tiers against everyday reference-style code before designing anything:
 code and three times the RAM of an embedded one, and the flip itself is not
 a migration (the corpus already names classes as `T?`). Its sequence puts
 the missing mechanisms first - inline members, stored borrows, everyday
-borrow flow - and the default change last.
+borrow flow - and the default change last. Inline members and static
+storage are shipped (its step 1); 14 of 22 idioms compile.
 
 ## Sequencing
 
