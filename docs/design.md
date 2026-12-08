@@ -108,6 +108,9 @@ touch flash at runtime and want the RAM back).
    value (the ELF loads `.data` at its *flash* address, so the value only
    appears in RAM if the C#-authored copy ran) and `.bss` reads zero, then both
    are mutated to prove they're RAM-backed. Prints `RESULT:PASS`.
+   QEMU runs with `-icount shift=6,sleep=off`: emulated time advances with
+   executed instructions (64 ns each, against the 80 ns SysTick clock), never
+   with host time, so the kernel test's windows are budgets in instructions.
 2. **Renode** (`RENODE=<Renode.dll>`): the same image boots on the modelled
    Cortex-M and the script reads the test variables straight out of modelled
    RAM (`0xDEADBEF0` at the `.data` base, `2` in `.bss`) — no semihosting in
