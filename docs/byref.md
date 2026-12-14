@@ -333,7 +333,19 @@ from rare to every other line. Each is a row of measurement 3:
   existing local (`g = e;`), rebinding a borrow local, a by-value
   declaration, and a `for`-initializer.
 - **Temporaries.** A `new` in argument position, for a parameter that
-  borrows, materializes in the enclosing statement's scope.
+  borrows, materializes in the enclosing statement's scope. *Shipped.* A
+  `new` passed to a parameter the callee's summary keeps caged is a C++
+  temporary whose address is taken for the call
+  (`Use(_temporary(Engine()))`, the helper in `minuteos/abi.h`): it lives
+  to the end of the full-expression, which is all a borrowing callee
+  needs, so it takes no declaration, no frame slot and no hoisting, and it
+  is built as the created type. An `[Owned]` parameter still gets a pool
+  block. Refused, as before: a callee that keeps the argument; an
+  awaitable callee (async, or returning a task), whose activation can
+  outlive the call; and any statement that awaits, where the splitter may
+  hold an argument across the suspension - a temporary there would need
+  frame storage, a debt. A constructor argument is never a temporary: a constructor that
+  stores its parameter is mechanism B.
 - **Per-site storage.** Reassigning a non-escaping local, or choosing
   between two `new`s, gives each site its own storage; the local is the
   pointer that selects one. (No destructors run in this dialect, so an

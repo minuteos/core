@@ -70,6 +70,7 @@ class CppHeaderGenerator
     /// inline expression renders consult the same inference the .cpp bodies do
     /// (docs/memory.md Tier 1 slice 5).</summary>
     public Func<IMethodSymbol, bool>? OwnsReturnOracle { get; init; }
+    public Func<IMethodSymbol, int, bool>? EscapesOracle { get; init; }
 
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
@@ -196,7 +197,7 @@ class CppHeaderGenerator
         // Pool code - an inline producer, a class's own release - needs the
         // allocator's declaration. The emitted text is the precise witness: the
         // bodies render through other generators, which share no flag with this one.
-        if (_body.ToString().Contains("MemPoolGet<"))
+        if (_body.ToString() is var text && (text.Contains("MemPoolGet<") || text.Contains("_temporary(")))
             _includes.Add(_options.AsyncAbiInclude);
 
         // Write header
@@ -549,7 +550,7 @@ class CppHeaderGenerator
         if (method.ExpressionBody != null)
         {
             var g = new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
-                { OwnsReturnOracle = OwnsReturnOracle };
+                { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle };
             var expr = g.RenderExpression(method.ExpressionBody.Expression, receiver: receiver);
             WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
         }
@@ -1288,7 +1289,7 @@ class CppHeaderGenerator
                 $"only expression-bodied conversion operators are supported at {conv.GetLocation().GetLineSpan()}");
         var target = MapType(conv.Type);
         var body = new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives)
-            { OwnsReturnOracle = OwnsReturnOracle }
+            { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle }
             .RenderExpression(expr, param, "(*this)");
         var constexprKw = MemberMarkers.IsConstexpr(conv, _model) ? "constexpr " : "";
         var explicitKw = conv.ImplicitOrExplicitKeyword.IsKind(SyntaxKind.ExplicitKeyword) ? "explicit " : "";
@@ -1435,7 +1436,7 @@ class CppHeaderGenerator
     // assignments, property calls, [CppName]).
     private CppCodeGenerator? _expr;
     private CppCodeGenerator ExprGen
-        => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false) { OwnsReturnOracle = OwnsReturnOracle };
+        => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false) { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle };
 
     private string TranslateExpression(ExpressionSyntax expr) => ExprGen.RenderExpression(expr);
 

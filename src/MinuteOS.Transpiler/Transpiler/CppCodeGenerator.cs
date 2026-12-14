@@ -493,7 +493,7 @@ class CppCodeGenerator
                 => throw new TranspileException(
                     $"Object initializer at {ioc.GetLocation().GetLineSpan()} is not supported - assign the members after construction"),
             ImplicitObjectCreationExpressionSyntax ioc when InlineMembers.IsBirth(ioc, _model)
-                => InlineValue(ioc),
+                => ConstructedValue(ioc),
             // A `new()` used as a pointer (T?) is an owned heap allocation; the
             // materialized local shape renders its backing value here (excluded), so
             // any other pointer target escapes and needs Tier 1 (docs/memory.md).
@@ -503,6 +503,7 @@ class CppCodeGenerator
                     && TargetIsPointer(ioc)
                 => IsOwnedReturnContext(ioc) || IsOwnedFieldCtorAssign(ioc) || IsOwnedParamArg(ioc)
                     ? EmitOwnedPoolNew(_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!), ioc.ArgumentList, ioc)
+                    : IsBorrowedTemporary(ioc) ? $"_temporary({ConstructedValue(ioc)})"
                     : throw new TranspileException(
                         $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
                         + "carries no ownership - make every return of the enclosing method an owned source so it "
@@ -781,7 +782,7 @@ class CppCodeGenerator
         {
             var storage = assign.Left is MemberAccessExpressionSyntax ma
                 ? TranslateMemberAccess(ma) : TranslateIdentifier((IdentifierNameSyntax)assign.Left);
-            return $"new ({storage}) {InlineValue(born)}";
+            return $"new ({storage}) {ConstructedValue(born)}";
         }
 
         // Register-field write (X.R.F = v): one MODMASK over the field's Pos/Msk.
@@ -1154,7 +1155,7 @@ class CppCodeGenerator
         if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
             return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
         if (InlineMembers.IsBirth(creation, _model))
-            return InlineValue(creation);
+            return ConstructedValue(creation);
         // A `new` used as a pointer (T?) is an owned heap allocation. The
         // materialized local shape (`T? x = new T()`) renders its backing value
         // here and is handled by EmitOwnedNew; a `new` flowing into any other
@@ -1172,6 +1173,8 @@ class CppCodeGenerator
             // placement Tier 1 does not yet emit - fail loud.
             if (IsOwnedReturnContext(creation) || IsOwnedFieldCtorAssign(creation) || IsOwnedParamArg(creation))
                 return EmitOwnedPoolNew(MapType(creation.Type), creation.ArgumentList, creation);
+            if (IsBorrowedTemporary(creation))
+                return $"_temporary({ConstructedValue(creation)})";
             throw new TranspileException(
                 $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
                 + "target that carries no ownership - make every return of the enclosing method an owned source "
@@ -1203,9 +1206,10 @@ class CppCodeGenerator
             : $"static_cast<{_typeMapper.MapType(f.Type)}>({address})";
     }
 
-    /// <summary>The value an inline member's `new` constructs in place:
-    /// `T(args)` of the created type.</summary>
-    protected string InlineValue(BaseObjectCreationExpressionSyntax born)
+    /// <summary>The value a `new` constructs where it is not a heap
+    /// allocation - an inline member in place, a temporary: `T(args)` of the
+    /// created type.</summary>
+    protected string ConstructedValue(BaseObjectCreationExpressionSyntax born)
     {
         if (born.Initializer != null)
             throw new TranspileException(
@@ -1288,6 +1292,21 @@ class CppCodeGenerator
         && TacEscape.ParamIndex(arg, list, callee) is int idx
         && idx >= 0 && idx < callee.Parameters.Length
         && MemberMarkers.IsOwnedParam(callee.Parameters[idx]);
+
+    /// <summary>The escape summary (MiddleEnd.Escapes); a bare generator has
+    /// none and treats every callee as keeping what it is passed.</summary>
+    internal Func<IMethodSymbol, int, bool>? EscapesOracle { get; set; }
+
+    // A `new` passed to a parameter the callee only borrows is a temporary
+    // (docs/byref.md) - unless something can hold it past the call: an awaitable
+    // callee's activation, or the splitter in a statement that awaits.
+    private bool IsBorrowedTemporary(BaseObjectCreationExpressionSyntax creation)
+        => creation.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call }
+        && EscapesOracle is { } escapes && !TacEscape.PointerUseEscapes(creation, _model, escapes)
+        && _model.GetSymbolInfo(call).Symbol is IMethodSymbol { IsAsync: false } callee
+        && callee.ReturnType.ContainingNamespace?.ToDisplayString() != "System.Threading.Tasks"
+        && (creation.FirstAncestorOrSelf<StatementSyntax>() ?? (SyntaxNode?)creation.FirstAncestorOrSelf<ArrowExpressionClauseSyntax>())
+            ?.DescendantNodes().OfType<AwaitExpressionSyntax>().Any() != true;
 
     // Whether an expression is the return value of an enclosing [Owned] member -
     // the one context where an owned pointer flows out without a local release

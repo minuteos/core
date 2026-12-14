@@ -274,4 +274,82 @@ public class BorrowFlowTests
             """);
         Assert.Contains("Engine* g = (&e);", cpp);
     }
+
+    [Fact]
+    public void Temporary_PassedToABorrowingParameter_LivesForTheCall()
+    {
+        // no pool code in this unit: the helper alone must bring its header
+        // (the default ABI include) in
+        var cpp = Cpp("""
+            public class Engine { public int rpm = 0; }
+            public class W { static int Peek(Engine? e) { return e.rpm; } static int F() { return Peek(new Engine()); } }
+            """);
+        Assert.Contains("Peek(_temporary(Engine()))", cpp);
+        Assert.Contains("#include <kernel/async.h>", cpp);
+        Assert.DoesNotContain("MemPoolGet", cpp);
+    }
+
+    [Fact]
+    public void Temporary_InAStatementBody_RendersThroughTheImplementation()
+    {
+        // not a one-line body: this render is the .cpp generator's, with its own oracle
+        var cpp = Cpp(Engines + "public class W { static int F(int n) { int s = n; s += Util.Peek(new Engine()); return s; } }");
+        Assert.Contains("s += Util::Peek(_temporary(Engine()));", cpp);
+    }
+
+    [Fact]
+    public void Temporary_InAFieldInitializer_HasNoStatementToAwaitIn()
+    {
+        var cpp = Cpp(Engines + "public class W { int seen = Util.Peek(new Engine()); }");
+        Assert.Contains("int seen = Util::Peek(_temporary(Engine()));", cpp);
+    }
+
+    [Fact]
+    public void Temporary_TargetTyped_TakesTheParameterType()
+    {
+        var cpp = Cpp(Engines + "public class W { static int F() { return Util.Peek(new()); } }");
+        Assert.Contains("Util::Peek(_temporary(Engine()))", cpp);
+    }
+
+    [Fact]
+    public void Temporary_OfADerivedType_IsBuiltAsCreated()
+    {
+        var cpp = Cpp(Shapes + """
+            public class W { static int Area(Shape? s) { return s.Area(); } static int F() { return Area(new Circle()); } }
+            """);
+        Assert.Contains("Area(_temporary(Circle()))", cpp);
+    }
+
+    [Fact]
+    public void Temporary_ForAnOwnedParameter_IsStillAPoolBlock()
+    {
+        var cpp = Cpp(Engines + "public class W { static int F() { return Util.Sink(new Engine()); } }");
+        Assert.Contains("Util::Sink(new (MemPoolGet<Engine>()->Alloc()) Engine())", cpp);
+    }
+
+    [Theory]
+    [InlineData("static Engine? kept; static int Keep(Engine? e) { kept = e; return 0; }")]   // the callee keeps it
+    [InlineData("static async Task<int> Keep(Engine? e) { await Async.DelayTicks(1); return e.Rpm(); }")]   // its activation outlives the call
+    public void Temporary_TheCalleeMayOutlive_IsRejected(string keep)
+    {
+        var msg = Rejected(Engines + $$"""
+            public class W { {{keep}} static void F() { Keep(new Engine()); } }
+            """);
+        Assert.Contains("carries no ownership", msg);
+    }
+
+    [Fact]
+    public void Temporary_InAStatementThatAwaits_IsRejected()
+    {
+        // the splitter spills the earlier argument into the frame across the await
+        var msg = Rejected(Engines + """
+            public class W
+            {
+                static int Use(Engine? e, int x) { return e.Rpm() + x; }
+                static async Task<int> G() { await Async.DelayTicks(1); return 2; }
+                static async Task<int> F() { return Use(new Engine(), await G()); }
+            }
+            """);
+        Assert.Contains("carries no ownership", msg);
+    }
 }
