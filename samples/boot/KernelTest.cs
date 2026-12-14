@@ -274,6 +274,14 @@ public class KernelTest
         return g.Read() + first + same.v + seen + scoped + chosen + pick.Read();   // 7i + 6 (+1 when odd)
     }
 
+    //! Order and lifetime the analysis must keep (docs/memory.md, Tier 0).
+    static uint OrderRound(uint i)
+    {
+        Part? spare = Parts.Make(i + 18);
+        ref uint r = ref spare.v;               // a ref into an owner is one more name: read before the release
+        return r;                               // i + 18
+    }
+
     async Task<uint> PeekLater(Part? p)
     {
         await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
@@ -283,10 +291,10 @@ public class KernelTest
     public async Task TaskTiers()
     {
         tierGate = 1;   // open (set here: a field initializer on a static object is a dynamic initializer)
-        uint warm = TierRound(0) + FlowRound(0) + await TierRoundAsync(0);   // first use carves the blocks
+        uint warm = TierRound(0) + FlowRound(0) + OrderRound(0) + await TierRoundAsync(0);   // first use carves the blocks
         nuint mark = PoolMark;
         uint sum = 0, flow = 0;
-        for (uint i = 0; i < 50; i++) { sum += TierRound(i); flow += FlowRound(i); }
+        for (uint i = 0; i < 50; i++) { sum += TierRound(i); flow += FlowRound(i) + OrderRound(i); }
         for (uint i = 0; i < 20; i++) sum += await TierRoundAsync(i);
         bool steady = mark == PoolMark;
         // once more across a real suspension: the frame, its backing and its
@@ -296,7 +304,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 6 + 12 && sum == 11475 + 1190 && flow == 8900 && steady && parked == 47 && tallied) verdict |= 2048;
+        if (warm == 9 + 6 + 18 + 12 && sum == 11475 + 1190 && flow == 8900 + 2125 && steady && parked == 47 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 

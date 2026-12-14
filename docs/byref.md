@@ -326,8 +326,8 @@ from rare to every other line. Each is a row of measurement 3:
   (`TacEscape.PointerUseEscapes`); the source may be a local, a parameter,
   a held field or a borrowed return. Three places that reasoned about one
   name now reason about all of them (`TacEscape.Names`: the object's root
-  and every pointer local whose initializer mentions it or an earlier such
-  local, an over-approximation): an owner handed to an `[Owned]` parameter
+  and every pointer or `ref` local whose initializer mentions it or an
+  earlier such local, an over-approximation): an owner handed to an `[Owned]` parameter
   may not be used afterwards under any name; a `return` that reads an
   owner under any name is hoisted ahead of the release; and a Tier 0
   backing moves into the frame when any of its names is live across a
@@ -342,9 +342,9 @@ from rare to every other line. Each is a row of measurement 3:
   to the end of the full-expression, which is all a borrowing callee
   needs, so it takes no declaration, no frame slot and no hoisting, and it
   is built as the created type. An `[Owned]` parameter still gets a pool
-  block. Refused, as before: a callee that keeps the argument; a constructor
-  that may keep `this` (`memory.md`, Tier 0); an awaitable callee (async, or
-  returning a task), whose activation can
+  block. Refused, as before: a callee that keeps the argument, or hands out a
+  `ref` into it; a constructor that may keep `this` (`memory.md`, Tier 0); an
+  awaitable callee (async, or returning a task), whose activation can
   outlive the call; and any statement that awaits, where the splitter may
   hold an argument across the suspension - a temporary there would need
   frame storage, a debt. A constructor argument is never a temporary: a constructor that
