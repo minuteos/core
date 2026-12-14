@@ -241,13 +241,20 @@ public class KernelTest
         return local.v + made.v;                // 2i + 1
     }
 
+    //! Everyday borrow flow (docs/byref.md, mechanism C), in the same rounds.
+    static uint FlowRound(uint i)
+    {
+        Gauge? g = new Dial(i);                 // a virtual call borrows: no override keeps its receiver
+        return g.Read();                        // i + 2
+    }
+
     public async Task TaskTiers()
     {
         tierGate = 1;   // open (set here: a field initializer on a static object is a dynamic initializer)
-        uint warm = TierRound(0) + await TierRoundAsync(0);   // first use carves the blocks
+        uint warm = TierRound(0) + FlowRound(0) + await TierRoundAsync(0);   // first use carves the blocks
         nuint mark = PoolMark;
-        uint sum = 0;
-        for (uint i = 0; i < 50; i++) sum += TierRound(i);
+        uint sum = 0, flow = 0;
+        for (uint i = 0; i < 50; i++) { sum += TierRound(i); flow += FlowRound(i); }
         for (uint i = 0; i < 20; i++) sum += await TierRoundAsync(i);
         bool steady = mark == PoolMark;
         // once more across a real suspension: the frame, its backing and its
@@ -257,7 +264,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 10 && sum == 11475 + 400 && steady && parked == 15 && tallied) verdict |= 2048;
+        if (warm == 10 + 2 && sum == 11475 + 400 && flow == 1325 && steady && parked == 15 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -313,6 +320,20 @@ public class Pair
     [Owned] Part? b;
     public Pair(uint x) { a = new Part(x); b = new Part(x + 1); }
     public uint Sum() { return a.v + b.v; }
+}
+
+//! A virtual slot with two implementations, neither of which keeps `this`.
+public class Gauge
+{
+    public uint v;
+    public Gauge(uint v) { this.v = v; }
+    public virtual uint Read() { return v + 1; }
+}
+
+public class Dial : Gauge
+{
+    public Dial(uint v) : base(v) { }
+    public override uint Read() { return v + 2; }
 }
 
 //! Two embedded parts (docs/byref.md): one built by the constructor from its

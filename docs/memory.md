@@ -169,8 +169,9 @@ parameter): does the value passed there leave the callee's body? A field
 access is a borrow; a nested call recurses (the receiver or the target
 parameter); a value returned, stored, or captured escapes. It is inferred
 bottom-up over the call graph and cycle-broken as a least fixpoint, exactly
-like `SuspendsFrameless` — a native, virtual/dynamically-dispatched, or
-otherwise unanalyzable target escapes conservatively (the analysis never
+like `SuspendsFrameless` — a virtual call is the join over every
+implementation of its slot (`byref.md`, mechanism C), and a native,
+interface-dispatched or otherwise unanalyzable target escapes conservatively (the analysis never
 guesses across an opaque edge). An escaping site, and a `new` whose construction
 itself spans a suspension (an awaited constructor argument), fail loud with the
 source location.
@@ -181,8 +182,9 @@ source location.
   emission does not deref a `T?` into a `T` parameter - it emitted broken `f(n)`,
   now a **loud rejection** (`TranslateArguments`, `dialect.md`); supporting it
   (emit `f(*n)`) would enable the borrow and is an open design choice, so it
-  stays a conservative escape for now. A virtual/interface call stays
-  conservative until whole-program devirtualization enumerates its targets. An
+  stays a conservative escape for now. An interface call stays
+  conservative; a virtual one joins its slot's implementations and is not
+  narrowed to the created type. An
   indexer *read* now borrows (its getter is analyzed like any accessor); a
   *write* through a settable (ref-returning) indexer stays a conservative escape,
   since indexer-write emission on a pointer receiver is itself unbuilt. The

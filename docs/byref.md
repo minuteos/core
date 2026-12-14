@@ -266,9 +266,6 @@ field in waiting), and a non-`readonly` one fails loud as before.
   an inline member. A member that holds no pool blocks is not visited.
 
 Debts, each failing loud or recorded here:
-- *Virtual calls.* The storage takes the created type, so a virtual call on
-  the member could bind to that type's override; the escape summary does not
-  know it yet, and the call is an escape (C, virtual calls).
 - *Borrows of a member.* An accessor returning a member, or a local naming
   one, is an escape until C's borrowed returns and borrow locals.
 - *Static construction order* is by class name, then declaration. A static
@@ -334,7 +331,15 @@ from rare to every other line. Each is a row of measurement 3:
   that block's exits; today it must be top-level in the body.
 - **Virtual calls.** A call's escape summary is the join over every
   override in the program - the fan-out `InterruptContract` already
-  computes - instead of "escapes".
+  computes - instead of "escapes". *Shipped* (`MiddleEnd.Escapes`): the
+  summary of a virtual, abstract or overriding method is that of its whole
+  slot - the declaration at the top of the override chain and every
+  override of it, receiver and parameters alike - so one implementation
+  that keeps the value makes every call through the slot an escape, and an
+  abstract declaration contributes nothing. The join is over the slot, not
+  narrowed by the object's created type even where that is known (a local
+  just built, an inline member). Interface dispatch is not followed and
+  still escapes.
 - **Borrowed returns.** An accessor that returns an inline or owned member
   returns a borrow tied to its receiver: the caller's result is another
   name for part of the receiver.

@@ -97,11 +97,10 @@ public class OwnedNewTests
     [Theory]
     [InlineData("public Node Self() { return this; }", "n.Self();")]              // callee returns the receiver
     [InlineData("public static Node? S; public void K() { S = this; }", "n.K();")] // callee stashes the receiver
-    [InlineData("public virtual int Get() { return V; }", "n.Get();")]            // dynamic dispatch - target unknown
     public void MethodCall_ReceiverEscapes_FailsLoud(string member, string call)
     {
-        // A callee that lets `this` escape, or a call whose dynamic target is
-        // unknown, keeps the object off the stack (docs/memory.md).
+        // A callee that lets `this` escape keeps the object off the stack
+        // (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
             public class Node { public int V; {{member}} }
             public class W { static int F() { Node? n = new Node(); {{call}} return n.V; } }
