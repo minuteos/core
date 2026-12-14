@@ -769,8 +769,10 @@ sealed class BodyIrBuilder
 
         // The dialect leaves fields raw (docs/dialect.md), so reading one the
         // construction never set and the body never assigns is an uninitialized
-        // read - fail loud (docs/memory.md read-before-write rider).
-        if (TacInit.FirstUninitRead(owned, oc, _model) is { } uninit)
+        // read - fail loud (docs/memory.md read-before-write rider). The rider
+        // follows one name and would miss a write through a second.
+        var names = TacEscape.Names(owned, _model);
+        if (names.Count == 1 && TacInit.FirstUninitRead(owned, oc, _model) is { } uninit)
             throw new TranspileException(
                 $"field `{uninit.Field}` of `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} is read at "
                 + $"{uninit.Read.GetLocation().GetLineSpan().StartLinePosition} but never initialized - the dialect "
@@ -795,11 +797,11 @@ sealed class BodyIrBuilder
         // reads this and frames the matching backings. A worker/sync body never
         // frames, so the backing stays a plain local.
         if (!_syncBody && !_worker)
-            _ownedBackings.Add((owned, backing, backingType));
+            _ownedBackings.Add((names, backing, backingType));
     }
     // Owned `new` backings materialized in an async body; ComputeFrameSlots frames
     // each whose pointer the framing analysis placed in the frame.
-    private readonly List<(ISymbol Pointer, string Name, TypeSyntax Type)> _ownedBackings = new();
+    private readonly List<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> _ownedBackings = new();
 
     // Tier-1 receipt (docs/memory.md slices 1b/2): the local becomes the single
     // owner of the [Owned] callee's allocation, and this body owes its release
@@ -845,7 +847,7 @@ sealed class BodyIrBuilder
         _ownedReceipts.Add(inv);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(recv, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new ExprPart(inv, PartMode.Root)))), src: ld);
-        _ownedConsumers.Add((recv, OwnedFrees(elem!, recv, Slot(recv))));
+        _ownedConsumers.Add((recv, TacEscape.Names(recv, _model), OwnedFrees(elem!, recv, Slot(recv))));
     }
     // An owner's complete release is one line: the pool free, or - for a type
     // carrying [Owned] fields - its class's __release, which frees the members
@@ -858,7 +860,7 @@ sealed class BodyIrBuilder
     // every exit after its birth ends its lifetime - unless a sanctioned
     // transfer statement hands it off first. Each carries its flattened free
     // list (fields deepest-first, then itself).
-    private readonly List<(ISymbol Sym, List<OwnedFreeLine> Frees)> _ownedConsumers = new();
+    private readonly List<(ISymbol Sym, HashSet<ISymbol> Names, List<OwnedFreeLine> Frees)> _ownedConsumers = new();
     // Receipt invocations sanctioned by a placed release; the render's
     // CheckOwnedReceipt guard passes exactly these.
     private readonly List<SyntaxNode> _ownedReceipts = new();
@@ -893,7 +895,7 @@ sealed class BodyIrBuilder
                     + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - an escaping owner needs a "
                     + "later Tier-1 slice, not yet supported (docs/memory.md)");
             var elem = p.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
-            _ownedConsumers.Add((p, OwnedFrees(elem, p, Slot(p))));
+            _ownedConsumers.Add((p, TacEscape.Names(p, _model), OwnedFrees(elem, p, Slot(p))));
         }
     }
 
@@ -1007,9 +1009,10 @@ sealed class BodyIrBuilder
         if (_hoistOpen) { EmitParts(P(new BraceClose())); _hoistOpen = false; }
     }
 
+    // by any name: a borrow local reads the block the release is about to overwrite
     private bool ReferencesOwned(ExpressionSyntax e)
         => e.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(id =>
-            _ownedConsumers.Any(c => SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(id).Symbol, c.Sym)));
+            _model.GetSymbolInfo(id).Symbol is { } s && _ownedConsumers.Any(c => c.Names.Contains(s)));
 
     // The declared return type of the member a return exits: a method, an
     // accessor (the property's type), or a local function.

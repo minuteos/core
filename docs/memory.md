@@ -161,7 +161,8 @@ borrow if it is a field read/write on the receiver, a null guard, a **method
 call on the pointer whose callee keeps its receiver caged**, a **property or
 indexer access on the pointer** whose getter/setter keeps it caged (an accessor
 is a method call, analyzed like any other), or the pointer **passed to a
-parameter the callee keeps caged**; a return, an alias store, a cast, a capture,
+parameter the callee keeps caged**, or initializing a **borrow local** that
+itself only borrows (`byref.md`, mechanism C); a return, an alias store, a cast, a capture,
 or a ref/out/by-value argument is an escape — sound by over-approximation. The call
 cases consult a memoized, whole-program **escape summary**
 (`MiddleEnd.Escapes(method, position)`, position −1 the receiver, 0.. a
@@ -215,7 +216,9 @@ case (a field written on some paths but read before them) needs per-field
 definite-assignment over the state CFG - the recorded refs are slot-level, not
 field-level, so this is real dataflow, not the free rider the sketch imagined;
 it is a debt (a missed diagnostic, never a wrong one). Inherited fields, and
-fields read only through an accessor body, are likewise out of the subset.
+fields read only through an accessor body, are likewise out of the subset, and
+so is a local with a borrow name (`byref.md`, mechanism C): the check follows
+one name and would miss a write through the other.
 
 ## Tier 1 — unique ownership inference
 
@@ -369,8 +372,9 @@ is spec-first — the correctness is in the placement, not the allocation.
    - **Borrow-only everywhere else.** A write outside the constructor would
      leak the current value; a read classifies through the Tier-0 use rules
      (`TacEscape.PointerUseEscapes`) — member access and caged arguments
-     borrow, an alias/capture/ref would outlive the teardown and fails
-     loud (a borrow-local of an owned field is a recorded debt). The one
+     borrow, as does a borrow local (`byref.md`, mechanism C); a
+     stored alias, a capture or a ref would outlive the teardown and fails
+     loud. The one
      way out is a borrowed return: a non-virtual sync member may `return f;`
      its own receiver's field, and its callers then treat the result as a
      use of the receiver (`byref.md`, mechanism C).

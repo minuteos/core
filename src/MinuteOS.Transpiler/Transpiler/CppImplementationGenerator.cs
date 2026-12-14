@@ -23,7 +23,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // Materialized owned `new` backings (docs/memory.md): the per-body list from
     // the build, and the subset ComputeFrameSlots put in the frame (a frame-slot
     // store `f.name` vs a plain local `T name`, resolved when rendering the parts).
-    private IReadOnlyList<(ISymbol Pointer, string Name, TypeSyntax Type)> _ownedBackings = System.Array.Empty<(ISymbol, string, TypeSyntax)>();
+    private IReadOnlyList<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> _ownedBackings = System.Array.Empty<(IReadOnlySet<ISymbol>, string, TypeSyntax)>();
     private readonly HashSet<string> _framedOwned = new();
 
     // The frame field a framed variable lives in (a shared slot after coloring, or
@@ -994,8 +994,8 @@ class CppImplementationGenerator : CppCodeGenerator
         // completion and on the DrThrow unwind. It never shares a slot - its
         // lifetime is the whole activation, and it carries no liveness of its own
         // (every access rides the pointer).
-        foreach (var (pointer, name, elemType) in _ownedBackings)
-            if (_frameLocals.Contains(pointer))
+        foreach (var (pointers, name, elemType) in _ownedBackings)
+            if (pointers.Any(_frameLocals.Contains))
             {
                 _framedOwned.Add(name);
                 decls.Add($"{MapType(elemType)} {name}");

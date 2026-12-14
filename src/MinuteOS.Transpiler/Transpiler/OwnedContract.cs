@@ -611,11 +611,11 @@ static class OwnedContract
             _ => false,
         };
         if (!owner) return null;
-        // No use after the handoff - the owner is dead; a later borrow would
-        // read through a pointer the callee may already have freed.
+        // No use after the handoff, under any name - the owner is dead; a later
+        // borrow would read through a pointer the callee may already have freed.
+        var names = TacEscape.Names(sym!, model);
         foreach (var use in member.DescendantNodes().OfType<SimpleNameSyntax>())
-            if (use.SpanStart > es.Span.End
-                && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(use).Symbol, sym))
+            if (use.SpanStart > es.Span.End && model.GetSymbolInfo(use).Symbol is { } used && names.Contains(used))
                 return null;
         return es;
     }

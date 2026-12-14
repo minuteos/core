@@ -56,7 +56,6 @@ public class OwnedNewTests
 
     [Theory]
     [InlineData("static Node? F() { Node? n = new Node(); return n; }")]                        // returned
-    [InlineData("static void F() { Node? n = new Node(); Node? a = n; a.V = 1; }")]             // alias store
     public void PointerNew_Escaping_FailsLoud(string body)
     {
         // An escape needs the Tier-1 owner machinery; Tier 0 rejects it with the

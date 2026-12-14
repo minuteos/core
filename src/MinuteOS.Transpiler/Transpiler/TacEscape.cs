@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -31,10 +32,30 @@ static class TacEscape
     {
         if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } decl)
             return null;
-        var scope = decl.Ancestors().FirstOrDefault(a =>
+        return FirstTrackedEscape(local, Callable(decl), model, escapes);
+    }
+
+    static SyntaxNode Callable(SyntaxNode node)
+        => node.Ancestors().FirstOrDefault(a =>
             a is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or LocalFunctionStatementSyntax)
-            ?? decl.SyntaxTree.GetRoot();
-        return FirstTrackedEscape(local, scope, model, escapes);
+            ?? node.SyntaxTree.GetRoot();
+
+    static SyntaxNode? Callable(ISymbol variable)
+        => variable.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl ? Callable(decl) : null;
+
+    /// <summary>The root and every pointer local that may name its object or
+    /// part of it: an over-approximation of the borrow locals (docs/byref.md),
+    /// by an initializer that mentions the root or an earlier such local.</summary>
+    public static HashSet<ISymbol> Names(ISymbol root, SemanticModel model)
+    {
+        var names = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { root };
+        // document order is lexical order: an initializer can only mention what precedes it
+        foreach (var d in Callable(root)?.DescendantNodes().OfType<VariableDeclaratorSyntax>() ?? [])
+            if (d.Initializer != null && model.GetDeclaredSymbol(d) is ILocalSymbol { Type.IsReferenceType: true } local
+                && d.Initializer.Value.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                    .Any(id => model.GetSymbolInfo(id).Symbol is { } s && names.Contains(s)))
+                names.Add(local);
+        return names;
     }
 
     /// <summary>Whether the tracked parameter escapes the callee body - the
@@ -80,6 +101,14 @@ static class TacEscape
             BinaryExpressionSyntax b when NullGuard(b) => false,
             // a borrowed result nobody receives
             ExpressionStatementSyntax => false,
+            // `T? g = p;` borrows as long as no use of the new name escapes either
+            EqualsValueClauseSyntax
+            {
+                Parent: VariableDeclaratorSyntax
+                {
+                    Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax or { IsVar: true }, Parent: LocalDeclarationStatementSyntax }
+                } d
+            } => model.GetDeclaredSymbol(d) is not ILocalSymbol alias || FirstEscape(alias, model, escapes) != null,
             // A return, an alias store, a cast, a capture - every other shape escapes.
             _ => true,
         };
