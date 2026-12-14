@@ -32,9 +32,20 @@ public class InlineMemberTests
         var cpp = Cpp("""
             public class Car { readonly Engine? e = new Engine(7); public void Go() { e.Start(); } }
             """);
-        Assert.Contains("Engine e = Engine(7);", cpp);
+        Assert.Contains("mutable Engine e = Engine(7);", cpp);
         Assert.Contains("(&e)->Start();", cpp);
         Assert.DoesNotContain("Engine* e", cpp);
+    }
+
+    [Fact]
+    public void Getter_IsAConstMemberFunction_AndStillReadsThePointer()
+    {
+        // the field was declared a pointer: constness of the container does
+        // not reach the object, so the embedded storage is mutable
+        var cpp = Cpp("""
+            public class Car { readonly Engine? e = new Engine(7); public int Kick { get { e.Start(); return e.rpm; } } }
+            """);
+        Assert.Contains("mutable Engine e = Engine(7);", cpp);
     }
 
     [Fact]
@@ -63,7 +74,7 @@ public class InlineMemberTests
         var cpp = Cpp("""
             public class Sign { readonly Shape? s = new Circle(); public int A() { return s.id; } }
             """);
-        Assert.Contains("Circle s = Circle();", cpp);
+        Assert.Contains("mutable Circle s = Circle();", cpp);
         // C# bound `id` against Shape; a Circle that hides it must not capture the read
         Assert.Contains("return static_cast<Shape*>(&s)->id;", cpp);
     }
@@ -74,7 +85,7 @@ public class InlineMemberTests
         var cpp = Cpp("""
             public class Sign { readonly Shape? s = new(); public int A() { return s.id; } }
             """);
-        Assert.Contains("Shape s = Shape();", cpp);
+        Assert.Contains("mutable Shape s = Shape();", cpp);
     }
 
     [Fact]
@@ -276,7 +287,8 @@ public class InlineMemberTests
             public class Car
             {
                 readonly Engine? e = new Engine(1);
-                public Engine? Engine() { return e; }
+                static Engine? kept;
+                public void Keep() { kept = e; }
             }
             """);
         Assert.Contains("inline member `e` escapes", msg);

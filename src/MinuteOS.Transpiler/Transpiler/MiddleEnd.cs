@@ -312,7 +312,7 @@ sealed class MiddleEnd
     // or setter call, analyzed like any other method. An accessor with no source
     // body (an auto-property, a native stub) resolves to null and escapes
     // conservatively, the same opaque-edge rule as any unseen callee.
-    private static (SyntaxNode Body, IReadOnlyList<ParameterSyntax> Params)? CalleeBody(IMethodSymbol m)
+    internal static (SyntaxNode Body, IReadOnlyList<ParameterSyntax> Params)? CalleeBody(IMethodSymbol m)
     {
         foreach (var r in m.DeclaringSyntaxReferences)
             switch (r.GetSyntax())

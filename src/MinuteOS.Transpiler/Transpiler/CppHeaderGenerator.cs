@@ -880,7 +880,8 @@ class CppHeaderGenerator
                 if (InlineMembers.IsRaw(symbol)) _includes.Add("new");   // placement new
                 // Raw storage is bytes: nothing constructs it implicitly, and a static's (sized in
                 // the .cpp) may be declared while its type is incomplete - a class's own instance.
-                WriteLine(!InlineMembers.IsRaw(symbol) ? $"{obj} {name}{init};"
+                // mutable: a const member function (a C# getter) still reads it as the pointer it was declared as
+                WriteLine(!InlineMembers.IsRaw(symbol) ? $"mutable {obj} {name}{init};"
                     : isStatic ? $"static char {name}[];"
                     : $"alignas({obj}) char {name}[sizeof({obj})];");
                 continue;

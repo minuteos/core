@@ -266,8 +266,8 @@ field in waiting), and a non-`readonly` one fails loud as before.
   an inline member. A member that holds no pool blocks is not visited.
 
 Debts, each failing loud or recorded here:
-- *Borrows of a member.* An accessor returning a member, or a local naming
-  one, is an escape until C's borrowed returns and borrow locals.
+- *Borrows of a member.* A local naming a member is an escape until C's
+  borrow locals.
 - *Static construction order* is by class name, then declaration. A static
   whose constructor reads another class's static object sees it constructed
   only if that class sorts first; nothing orders by dependency, and nothing
@@ -342,7 +342,19 @@ from rare to every other line. Each is a row of measurement 3:
   still escapes.
 - **Borrowed returns.** An accessor that returns an inline or owned member
   returns a borrow tied to its receiver: the caller's result is another
-  name for part of the receiver.
+  name for part of the receiver. *Shipped.* A member may `return f;` a held
+  field of its own receiver (`OwnedContract.IsBorrowedReturn`); it is the
+  one way such a field leaves a member. At a call or property read whose
+  callee does so (`ReturnsHeldField`), the escape analysis classifies the
+  result's own use as a use of the receiver, recursively - so
+  `c.Engine.Rpm()` borrows, `return c.Engine` escapes `c`, and a method
+  that passes on part of its parameter makes that parameter escape for its
+  callers in turn. Not for a virtual, abstract or overriding member
+  (dispatch could run another body), an async one (the result outlives the
+  call) or a closure, and only for the receiver's own field, not another
+  instance's; those still fail loud. An embedded member is `mutable`: a C#
+  getter is a C++ const member function, and constness of the container
+  does not reach an object the source names through a pointer.
 
 ## What a reference class may not do
 

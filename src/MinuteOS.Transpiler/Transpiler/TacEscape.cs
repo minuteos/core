@@ -78,6 +78,8 @@ static class TacEscape
             ArgumentSyntax arg => ArgumentEscapes(arg, model, escapes),
             // `p == null` / `p != null`: a guard reads the pointer, never keeps it.
             BinaryExpressionSyntax b when NullGuard(b) => false,
+            // a borrowed result nobody receives
+            ExpressionStatementSyntax => false,
             // A return, an alias store, a cast, a capture - every other shape escapes.
             _ => true,
         };
@@ -96,9 +98,13 @@ static class TacEscape
             // unrelated to the backing - reading it is always a borrow.
             IFieldSymbol f when IsByValueObject(f.Type) => ByValueUseEscapes(node, model, escapes),
             IFieldSymbol => false,
+            // A callee that hands out a held field returns a borrow of its
+            // receiver: the result's own use is a use of the receiver.
             IMethodSymbol m when node.Parent is InvocationExpressionSyntax inv && inv.Expression == node
-                => escapes(m, -1),
-            IPropertySymbol prop => PropertyReceiverEscapes(prop, node, escapes),
+                => escapes(m, -1) || (OwnedContract.ReturnsHeldField(m) && PointerUseEscapes(inv, model, escapes)),
+            IPropertySymbol prop => PropertyReceiverEscapes(prop, node, escapes)
+                || (prop.GetMethod is { } getter && OwnedContract.ReturnsHeldField(getter)
+                    && AccessMode(node).Read && PointerUseEscapes(node, model, escapes)),
             _ => true,   // a method group captures the receiver; an event, the rest
         };
 
