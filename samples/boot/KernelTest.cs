@@ -245,7 +245,9 @@ public class KernelTest
     static uint FlowRound(uint i)
     {
         Gauge? g = new Dial(i);                 // a virtual call borrows: no override keeps its receiver
-        return g.Read();                        // i + 2
+        Rig? rig = Parts.MakeRig(i);
+        uint first = rig.First.v;               // an accessor hands out part of the rig: a borrow of the rig
+        return g.Read() + first;                // 2i + 2
     }
 
     public async Task TaskTiers()
@@ -264,7 +266,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 10 + 2 && sum == 11475 + 400 && flow == 1325 && steady && parked == 15 && tallied) verdict |= 2048;
+        if (warm == 10 + 2 && sum == 11475 + 400 && flow == 2550 && steady && parked == 15 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -354,6 +356,7 @@ public class Rig
     readonly Pair? fixedPair = new Pair(1);
     readonly Pair? pair;
     public Rig(uint x) { first = new Part(x); pair = new Pair(x); }
+    public Part? First => first;
     public uint Sum() { return first.v + fixedPair.Sum() + pair.Sum(); }
 }
 

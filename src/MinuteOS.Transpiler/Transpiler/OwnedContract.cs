@@ -142,6 +142,77 @@ static class OwnedContract
         => MemberMarkers.IsOwnedField(f) ? f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
             : f.IsStatic ? null : InlineMembers.CreatedType(f);
 
+    // The held field of the receiver an expression names (`f` / `this.f`), or null.
+    static IFieldSymbol? HeldFieldOfThis(ExpressionSyntax e, SemanticModel model)
+        => e is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }
+            && model.GetSymbolInfo(e).Symbol is IFieldSymbol { IsStatic: false } f && HeldType(f) != null ? f : null;
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IMethodSymbol, object> s_returnsHeld = new();
+
+    /// <summary>Whether a member hands out a held field of its receiver (`return f;`):
+    /// a caller then treats the result's use as a use of the receiver (docs/byref.md).</summary>
+    internal static bool ReturnsHeldField(IMethodSymbol m)
+        => (bool)s_returnsHeld.GetValue((IMethodSymbol)m.OriginalDefinition, static d =>
+        {
+            if (d.IsStatic || d.ContainingAssembly is not ISourceAssemblySymbol { Compilation: var compilation }
+                || MiddleEnd.CalleeBody(d) is not { } cb)
+                return false;
+            var model = compilation.GetSemanticModel(cb.Body.SyntaxTree);
+            var returned = cb.Body is ArrowExpressionClauseSyntax arrow
+                ? new[] { arrow.Expression }
+                : cb.Body.DescendantNodes().OfType<ReturnStatementSyntax>()
+                    .Where(r => OwnReturn(r, cb.Body)).Select(r => r.Expression);
+            return returned.Any(e => e != null && HeldFieldOfThis(e, model) != null);
+        });
+
+    // The by-value receiver whose held field a call or property read hands
+    // out, or null.
+    static ExpressionSyntax? BorrowOfValue(ExpressionSyntax e, SemanticModel model)
+    {
+        var access = e switch
+        {
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax called } => called,
+            MemberAccessExpressionSyntax read when read.Parent is not InvocationExpressionSyntax inv || inv.Expression != read => read,
+            _ => null,
+        };
+        if (access == null) return null;
+        var member = model.GetSymbolInfo(access).Symbol switch { IMethodSymbol m => m, IPropertySymbol p => p.GetMethod, _ => null };
+        if (member == null || !ReturnsHeldField(member)) return null;
+        bool byValue = access.Expression is BaseObjectCreationExpressionSyntax
+            || model.GetSymbolInfo(access.Expression).Symbol switch
+            {
+                // declared types decide: flow analysis strips the annotation from an expression's type
+                ILocalSymbol l => l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
+                    is VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: not NullableTypeSyntax and var t } } d
+                    // a `var` is a value when what initializes it is: a `new`, or a call returning one
+                    && (!t.IsVar || d.Initializer?.Value is BaseObjectCreationExpressionSyntax
+                        || (d.Initializer != null && model.GetSymbolInfo(d.Initializer.Value).Symbol
+                            is IMethodSymbol { ReturnType.NullableAnnotation: not NullableAnnotation.Annotated })),
+                IParameterSymbol { IsThis: false, RefKind: RefKind.None } p => p.Type.NullableAnnotation != NullableAnnotation.Annotated,
+                _ => false,
+            };
+        return byValue ? access.Expression : null;
+    }
+
+    // Not through dispatch, which could run another body, nor from an async member, whose result outlives the call.
+    static bool IsBorrowedReturn(ExpressionSyntax expr, SemanticModel model)
+    {
+        if (expr.Parent is not (ReturnStatementSyntax or ArrowExpressionClauseSyntax)
+            || HeldFieldOfThis(expr, model) == null)
+            return false;
+        foreach (var a in expr.Ancestors())
+            switch (a)
+            {
+                case AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax:
+                    return false;
+                case MethodDeclarationSyntax or AccessorDeclarationSyntax or BasePropertyDeclarationSyntax:
+                    var m = model.GetDeclaredSymbol(a) switch { IMethodSymbol s => s, IPropertySymbol p => p.GetMethod, _ => null };
+                    return m is { IsVirtual: false, IsOverride: false, IsAbstract: false, IsAsync: false }
+                        && m.ContainingType.TypeKind != TypeKind.Interface && !MemberMarkers.IsOwnedReturn(m);
+            }
+        return false;
+    }
+
     // A type that holds itself has no layout (an inline member would embed its
     // own container) and no teardown order (the emitted __drop recurses through
     // the held members). Tier 2's [Borrowed] edge is the designed break for an
@@ -311,6 +382,12 @@ static class OwnedContract
         {
             switch (node)
             {
+                // a by-value receiver's name is tracked by nobody, so its borrow is checked here
+                case ExpressionSyntax result when BorrowOfValue(result, model) is { } value
+                    && TacEscape.PointerUseEscapes(result, model, escapes):
+                    throw new TranspileException(
+                        $"`{result}` at {result.GetLocation().GetLineSpan()} hands out part of the by-value "
+                        + $"`{value}`, and its use lets that outlive the value (docs/byref.md)");
                 // A read of an owned field or an inline member yields a pointer
                 // to an object that dies with the container; any context that
                 // would let it outlive the container's teardown escapes.
@@ -331,7 +408,7 @@ static class OwnedContract
                         throw new TranspileException(
                             $"{Kind(fld)} `{fld.Name}` passed by ref/out at {expr.GetLocation().GetLineSpan()} - "
                             + "the callee could rebind the owner (docs/memory.md)");
-                    if (TacEscape.PointerUseEscapes(expr, model, escapes))
+                    if (!IsBorrowedReturn(expr, model) && TacEscape.PointerUseEscapes(expr, model, escapes))
                         throw new TranspileException(
                             $"{Kind(fld)} `{fld.Name}` escapes via its use at {expr.GetLocation().GetLineSpan()} - "
                             + "it is a borrow everywhere outside its constructor; the object dies with its "

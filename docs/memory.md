@@ -369,8 +369,11 @@ is spec-first — the correctness is in the placement, not the allocation.
    - **Borrow-only everywhere else.** A write outside the constructor would
      leak the current value; a read classifies through the Tier-0 use rules
      (`TacEscape.PointerUseEscapes`) — member access and caged arguments
-     borrow, an alias/return/capture/ref would outlive the teardown and fails
-     loud (a borrow-local of an owned field is a recorded debt).
+     borrow, an alias/capture/ref would outlive the teardown and fails
+     loud (a borrow-local of an owned field is a recorded debt). The one
+     way out is a borrowed return: a non-virtual sync member may `return f;`
+     its own receiver's field, and its callers then treat the result as a
+     use of the receiver (`byref.md`, mechanism C).
    - **No by-value travel.** A value copy of a type carrying owned fields
      (directly or via its base chain) duplicates the ownership and
      double-frees: by-value locals, parameters, returns, property types, and
