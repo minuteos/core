@@ -277,7 +277,9 @@ public class KernelTest
     //! Order and lifetime the analysis must keep (docs/memory.md, Tier 0).
     static uint OrderRound(uint i)
     {
-        Part? spare = Parts.Make(i + 18);
+        uint s = Parts.Step();
+        uint weighed = Parts.Weigh(new Part(Parts.Step()), Parts.Step()) - 17 * s;   // 18: the constructor's argument runs first
+        Part? spare = Parts.Make(i + weighed);
         ref uint r = ref spare.v;               // a ref into an owner is one more name: read before the release
         return r;                               // i + 18
     }
@@ -410,12 +412,15 @@ public class Tally
 public static class Parts
 {
     static readonly Tally? tally = new Tally(50);
+    static uint step;
     public static Part? Make(uint v) { return new Part(v); }
     public static Pair? MakePair(uint x) { return new Pair(x); }
     public static Rig? MakeRig(uint x) { return new Rig(x); }
     public static uint Sink([Owned] Part? p) { return p.v; }
     public static uint Peek(Part? p) { return p.v; }
     public static uint Tick() { return tally.Next(); }
+    public static uint Step() { step += 1; return step; }
+    public static uint Weigh(Part? p, uint x) { return p.v * 16 + x; }
 }
 
 //! The collected node the kernel test churns (docs/gc.md).

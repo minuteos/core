@@ -195,13 +195,7 @@ escape, in a callee as in the body that built the object, so a method that
 hands out a `ref` into its parameter's object lets that parameter escape.
 
 **Owed (recorded debts, not silent gaps).**
-- *Holes found reviewing `byref.md` step 2, open.* Each predates that step;
-  the first accepts a program and emits wrong code, so it is the one to
-  close first.
-  - *Argument order around a `new`.* An object creation is a leaf to the
-    statement splitter, so the calls in its constructor arguments run after
-    those of a later argument the splitter hoists:
-    `Use(new Item(Next()), Next() + 1)` evaluates the second `Next()` first.
+- *Holes found reviewing `byref.md` step 2, open.* Each predates that step.
   - *A `return` that reads an owner inside a `switch` section* declares its
     hoist temp in braces the `return` is outside of, and does not compile.
   - *A pointer operand spilled across an await* (`Use(n, await G())`) gets a
