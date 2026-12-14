@@ -98,6 +98,18 @@ static class TacEscape
 
     /// <summary>Whether the tracked parameter escapes the callee body - the
     /// (method, position>=0) summary case.</summary>
+    /// <summary>Fails loud when the constructor a `new` runs may keep `this`
+    /// (docs/memory.md).</summary>
+    public static void RejectKeptThis(BaseObjectCreationExpressionSyntax oc, SemanticModel model,
+        Func<IMethodSymbol, int, bool> escapes)
+    {
+        if (model.GetSymbolInfo(oc).Symbol is IMethodSymbol ctor && escapes(ctor, -1))
+            throw new TranspileException(
+                $"`{oc}` at {oc.GetLocation().GetLineSpan()} is built in storage that is reclaimed, but the constructor "
+                + $"of `{ctor.ContainingType.Name}` may keep `this` - only a [Collected] object or a static inline member "
+                + "may be built by a constructor that does (docs/memory.md)");
+    }
+
     public static bool ParameterEscapesBody(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
         Func<IMethodSymbol, int, bool> escapes)
         => FirstTrackedEscape(parameter, body, model, escapes) != null;

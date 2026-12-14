@@ -240,7 +240,7 @@ static class OwnedContract
     /// type: by its initializer alone, or by one top-level `f = new T(...)` in
     /// every constructor (the definite-assignment contract of [Owned] fields -
     /// the storage is raw until then). A static one has only its initializer.</summary>
-    public static void ValidateInlineMembers(SemanticModel model, SyntaxNode root)
+    public static void ValidateInlineMembers(SemanticModel model, SyntaxNode root, Func<IMethodSymbol, int, bool> escapes)
     {
         foreach (var cls in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
@@ -275,6 +275,8 @@ static class OwnedContract
                         $"inline member `{f.Name}` {at} has an initializer and is also constructed in a "
                         + "constructor - it is constructed exactly once (docs/byref.md)");
                 if (f.IsStatic) continue;
+                foreach (var b in births)
+                    TacEscape.RejectKeptThis(b, model, escapes);
                 CheckHeldCycle(f, new System.Collections.Generic.HashSet<ITypeSymbol>(SymbolEqualityComparer.Default) { type });
                 if (created.DeclaringSyntaxReferences.Any(r => r.SyntaxTree == cls.SyntaxTree && r.Span.Start > cls.SpanStart))
                     throw new TranspileException(

@@ -231,17 +231,40 @@ sealed class MiddleEnd
     private bool BodyEscapes(IMethodSymbol m, int position, HashSet<(IMethodSymbol, int)> chain)
     {
         if (!chain.Add((m, position)) || m.IsAbstract) return false;
+        if (m.MethodKind == MethodKind.Constructor)
+        {
+            // an argument can leave through `: base(p)`, outside the body the parameter walk reads
+            if (position >= 0 || MemberMarkers.CppName(m.ContainingType) != null || ChainedCtorKeepsThis(m, chain))
+                return true;
+            if (m.IsImplicitlyDeclared) return false;
+        }
         // A native or unresolved target could stash the value behind an unseen
         // body, so it escapes conservatively - the analysis never guesses across
         // an opaque edge.
-        if (MemberMarkers.CppName(m) != null || CalleeBody(m) is not { } cb)
+        if (MemberMarkers.CppName(m) != null)
             return true;
+        if (CalleeBody(m) is not { } cb)
+            // a bodiless accessor of a transpiled auto-property only reads or writes its backing field
+            return position >= 0 || m.AssociatedSymbol is not IPropertySymbol auto
+                || MemberMarkers.CppName(auto) != null || MemberMarkers.CppName(m.ContainingType) != null
+                || !m.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                    .Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, auto));
         var model = Model(cb.Body.SyntaxTree);
         if (position < 0)
             return TacEscape.ReceiverEscapesBody(cb.Body, model, (c, p) => Escapes(c, p, chain));
         if (position >= cb.Params.Count || model.GetDeclaredSymbol(cb.Params[position]) is not { } param)
             return true;
         return TacEscape.ParameterEscapesBody(param, cb.Body, model, (c, p) => Escapes(c, p, chain));
+    }
+
+    private bool ChainedCtorKeepsThis(IMethodSymbol ctor, HashSet<(IMethodSymbol, int)> chain)
+    {
+        if (ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ConstructorDeclarationSyntax { Initializer: { } init })
+            return Model(init.SyntaxTree).GetSymbolInfo(init).Symbol is not IMethodSymbol next || Escapes(next, -1, chain);
+        // no initializer: the base constructor that takes no argument - the join over those that can
+        return ctor.ContainingType.BaseType is { SpecialType: SpecialType.None } b
+            && b.InstanceConstructors.Where(c => c.Parameters.All(p => p.IsOptional || p.IsParams))
+                .Any(c => Escapes(c, -1, chain));
     }
 
     private readonly Dictionary<IMethodSymbol, bool> _ownsReturn = new(SymbolEqualityComparer.Default);
@@ -308,7 +331,7 @@ sealed class MiddleEnd
     }
 
     // The body a callee analysis reads plus its parameter declarations: a method,
-    // or a property/indexer accessor - a property read/write desugars to a getter
+    // a constructor, or a property/indexer accessor - a property read/write desugars to a getter
     // or setter call, analyzed like any other method. An accessor with no source
     // body (an auto-property, a native stub) resolves to null and escapes
     // conservatively, the same opaque-edge rule as any unseen callee.
@@ -319,6 +342,8 @@ sealed class MiddleEnd
             {
                 case MethodDeclarationSyntax d when (d.Body ?? (SyntaxNode?)d.ExpressionBody) is { } b:
                     return (b, d.ParameterList.Parameters);
+                case ConstructorDeclarationSyntax c when (c.Body ?? (SyntaxNode?)c.ExpressionBody) is { } b:
+                    return (b, c.ParameterList.Parameters);
                 case AccessorDeclarationSyntax a when (a.Body ?? (SyntaxNode?)a.ExpressionBody) is { } b:
                     return (b, s_noParams);
                 case PropertyDeclarationSyntax { ExpressionBody: { } e }:
