@@ -357,7 +357,7 @@ public partial class TranspilerDriver
         // pointer (docs/gc.md).
         if (collected) InterruptContract.Validate(compilation);
         for (int i = 0; i < files.Count; i++)
-            OwnedContract.ValidateInlineMembers(compilation.GetSemanticModel(trees[i]), trees[i].GetCompilationUnitRoot());
+            OwnedContract.ValidateInlineMembers(compilation.GetSemanticModel(trees[i]), trees[i].GetCompilationUnitRoot(), middleEnd.Escapes);
         for (int i = 0; i < files.Count; i++)
         {
             var model = compilation.GetSemanticModel(trees[i]);

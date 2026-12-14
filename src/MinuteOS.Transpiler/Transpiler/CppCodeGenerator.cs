@@ -506,7 +506,7 @@ class CppCodeGenerator
                     && TargetIsPointer(ioc)
                 => IsOwnedReturnContext(ioc) || IsOwnedFieldCtorAssign(ioc) || IsOwnedParamArg(ioc)
                     ? EmitOwnedPoolNew(_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!), ioc.ArgumentList, ioc)
-                    : IsBorrowedTemporary(ioc) ? $"_temporary({ConstructedValue(ioc)})"
+                    : IsBorrowedTemporary(ioc) ? Temporary(ioc)
                     : throw new TranspileException(
                         $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
                         + "carries no ownership - make every return of the enclosing method an owned source so it "
@@ -1179,7 +1179,7 @@ class CppCodeGenerator
             if (IsOwnedReturnContext(creation) || IsOwnedFieldCtorAssign(creation) || IsOwnedParamArg(creation))
                 return EmitOwnedPoolNew(MapType(creation.Type), creation.ArgumentList, creation);
             if (IsBorrowedTemporary(creation))
-                return $"_temporary({ConstructedValue(creation)})";
+                return Temporary(creation);
             throw new TranspileException(
                 $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
                 + "target that carries no ownership - make every return of the enclosing method an owned source "
@@ -1232,6 +1232,7 @@ class CppCodeGenerator
             or ImplicitObjectCreationExpressionSyntax { Initializer: not null })
             throw new TranspileException(
                 $"Object initializer at {at.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
+        RejectKeptThis(at);
         var args = argList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
         return $"new (MemPoolGet<{type}>()->Alloc()) {type}({string.Join(", ", args)})";
     }
@@ -1341,6 +1342,15 @@ class CppCodeGenerator
     }
 
     // ---- register field views ([RegisterFields(prefix)]): a [CppName("uint32_t")]
+    private string Temporary(BaseObjectCreationExpressionSyntax creation)
+    {
+        RejectKeptThis(creation);
+        return $"_temporary({ConstructedValue(creation)})";
+    }
+
+    private void RejectKeptThis(BaseObjectCreationExpressionSyntax creation)
+        => TacEscape.RejectKeptThis(creation, _model, EscapesOracle ?? ((_, _) => true));
+
     // struct whose properties name one hardware register's fields; every member
     // lowers through the CMSIS <prefix>_<FIELD>_Pos/_Msk defines. ----
 

@@ -252,6 +252,8 @@ field in waiting), and a non-`readonly` one fails loud as before.
   always as the same created type, with no `return` ahead of the assignment
   (a hole the `[Owned]` field contract had too, closed for both); a class
   container only; no embedding cycle; and, for an instance member, a
+  constructor that does not keep `this` (`memory.md`, Tier 0 - the object
+  dies with its container, where a static one is immortal) and a
   created type declared before its container when both are in one file
   (the header follows source order, and embedding needs the type
   complete). An instance member obeys the `[Owned]` field's use rules, since its
@@ -340,8 +342,9 @@ from rare to every other line. Each is a row of measurement 3:
   to the end of the full-expression, which is all a borrowing callee
   needs, so it takes no declaration, no frame slot and no hoisting, and it
   is built as the created type. An `[Owned]` parameter still gets a pool
-  block. Refused, as before: a callee that keeps the argument; an
-  awaitable callee (async, or returning a task), whose activation can
+  block. Refused, as before: a callee that keeps the argument; a constructor
+  that may keep `this` (`memory.md`, Tier 0); an awaitable callee (async, or
+  returning a task), whose activation can
   outlive the call; and any statement that awaits, where the splitter may
   hold an argument across the suspension - a temporary there would need
   frame storage, a debt. A constructor argument is never a temporary: a constructor that

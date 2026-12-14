@@ -177,15 +177,21 @@ guesses across an opaque edge). An escaping site, and a `new` whose construction
 itself spans a suspension (an awaited constructor argument), fail loud with the
 source location.
 
+One more name of the object is followed, because its own uses do not show
+it. **The constructor that builds it** is asked through the same summary:
+its receiver, the constructor its initializer names, and without one the join
+over the base constructors that take no argument. One that may keep `this`
+gives the object a name that outlives the storage, so a `new` it builds fails
+loud wherever that storage is reclaimed - a local, a site, a temporary, an
+instance inline member, a pool block - and stays legal only for a
+`[Collected]` object or a static inline member. A native type's constructor
+is not read and may keep it; an auto-property's accessor only reaches its
+backing field and borrows its receiver, in a constructor as anywhere.
+
 **Owed (recorded debts, not silent gaps).**
 - *Holes found reviewing `byref.md` step 2, open.* Each predates that step;
-  the first three accept a program and emit wrong code, so they are the
+  the first two accept a program and emit wrong code, so they are the
   ones to close first.
-  - *A constructor that keeps `this`.* The escape summary is asked about the
-    uses of the new object, never about the constructor that builds it:
-    `class Reg { static Reg? last; Reg() { last = this; } }` materializes
-    on the stack - as a local, a temporary, a site or an inline member -
-    and `last` dangles.
   - *A `ref` local into an owner.* `ref int r = ref a.v;` is a field read,
     hence a borrow, and no name of the object: `r` is read after the
     owner's release or handoff.
@@ -197,6 +203,10 @@ source location.
     hoist temp in braces the `return` is outside of, and does not compile.
   - *A pointer operand spilled across an await* (`Use(n, await G())`) gets a
     frame temp of the pointee's value type, and does not compile.
+- *A constructor that keeps `this`, building a by-value object.* The check
+  above covers the objects a pointer names; `T x = new T(...)` and a by-value
+  field are not asked, and a kept `this` names a value that is copied and
+  dies with its scope.
 - *By-value copies, devirtualization, indexer writes.* Passing the pointer to a
   **by-value** parameter would be a copy (hence a borrow), but the argument
   emission does not deref a `T?` into a `T` parameter - it emitted broken `f(n)`,

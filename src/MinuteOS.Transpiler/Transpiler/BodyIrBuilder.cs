@@ -802,6 +802,7 @@ sealed class BodyIrBuilder
                 $"heap `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
+        TacEscape.RejectKeptThis(oc, _model, _middleEnd.Escapes);
 
         // The dialect leaves fields raw (docs/dialect.md), so reading one the
         // construction never set and the body never assigns is an uninitialized
@@ -858,6 +859,7 @@ sealed class BodyIrBuilder
         int n = 0;
         foreach (var site in sites)
         {
+            TacEscape.RejectKeptThis(site, _model, _middleEnd.Escapes);
             if (site.DescendantNodes().OfType<AwaitExpressionSyntax>().Any())
                 throw new TranspileException(
                     $"`{site}` at {site.GetLocation().GetLineSpan()} awaits while constructing - not yet supported "
