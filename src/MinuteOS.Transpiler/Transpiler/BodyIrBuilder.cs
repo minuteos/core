@@ -149,7 +149,11 @@ sealed class BodyIrBuilder
     {
         var built = new BuiltBody(_ir, shape, _frameLocals,
             new Dictionary<ISymbol, string>(_frameSlot, SymbolEqualityComparer.Default),
-            _exprTempDecls.ToList(), _jumpScope, _ownedBackings.ToList(), _ownedReceipts.ToList(),
+            _exprTempDecls.ToList(), _jumpScope,
+            // A statement that awaits holds what it read (a spilled operand, the callee's argument) under no name.
+            _ownedBackings.Select(b => (b.Pointers.Any(p => _frameLocals.Contains(p) || _awaitNames.Contains(p)),
+                b.Name, b.Type)).ToList(),
+            _ownedReceipts.ToList(),
             new Dictionary<SyntaxNode, (string, ITypeSymbol)>(_birthSites));
         if (Environment.GetEnvironmentVariable("DUMP_IR") != null)
             TacDump.Dump(_model.GetDeclaredSymbol(key)?.ToDisplayString() ?? key.ToString(),
@@ -158,6 +162,7 @@ sealed class BodyIrBuilder
         _frameSlot = new(SymbolEqualityComparer.Default);
         _frameLocals = new(SymbolEqualityComparer.Default);
         _ownedBackings.Clear();
+        _awaitNames.Clear();
         _ownedReceipts.Clear();
         _birthSites.Clear();
         return built;
@@ -627,6 +632,12 @@ sealed class BodyIrBuilder
             return;
         }
 
+        foreach (var part in stmt.ChildNodes().Where(n => n is not (StatementSyntax or ElseClauseSyntax)
+                     && n.DescendantNodesAndSelf().OfType<AwaitExpressionSyntax>().Any()))
+            foreach (var id in part.DescendantNodes().OfType<IdentifierNameSyntax>())
+                if (_model.GetSymbolInfo(id).Symbol is ILocalSymbol or IParameterSymbol)
+                    _awaitNames.Add(_model.GetSymbolInfo(id).Symbol!);
+
         switch (stmt)
         {
             case BlockSyntax b: EmitScope(b); return;
@@ -869,6 +880,7 @@ sealed class BodyIrBuilder
     // Owned `new` backings materialized in an async body; ComputeFrameSlots frames
     // each whose pointer the framing analysis placed in the frame.
     private readonly List<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> _ownedBackings = new();
+    private readonly HashSet<ISymbol> _awaitNames = new(SymbolEqualityComparer.Default);
 
     // Tier-1 receipt (docs/memory.md slices 1b/2): the local becomes the single
     // owner of the [Owned] callee's allocation, and this body owes its release
