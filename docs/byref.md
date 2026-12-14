@@ -351,7 +351,20 @@ from rare to every other line. Each is a row of measurement 3:
   pointer that selects one. (No destructors run in this dialect, so an
   abandoned object costs nothing.)
 - **Block-scoped owners.** An owner received in a nested block releases at
-  that block's exits; today it must be top-level in the body.
+  that block's exits; today it must be top-level in the body. *Shipped.*
+  The declaring block is the owner's scope (`BodyIrBuilder.EmitScope`).
+  Its release lands where control falls off the block's end; at a `break`
+  or `continue`, for every owner declared inside the loop (or, for
+  `break`, the `switch`) the jump leaves; and, as before, for every owner
+  in scope at a `return`, a `throw` and an awaited child's
+  exception-propagate path - innermost first. Past the block the owner is
+  gone: later exits owe it nothing. A loop body is a block like any other,
+  so an owner received per iteration is released per iteration. Still
+  refused: an owner declared directly in a `switch` section (its scope has
+  no single end), or anywhere in a switch that uses `goto case`; a
+  goto-carrying body; and handing a nested owner to an
+  `[Owned]` parameter - the sanctioned handoff reasons about a top-level
+  statement only.
 - **Virtual calls.** A call's escape summary is the join over every
   override in the program - the fan-out `InterruptContract` already
   computes - instead of "escapes". *Shipped* (`MiddleEnd.Escapes`): the
