@@ -195,10 +195,12 @@ source location.
   interleave the object's construction with a suspension; materialization stores
   the whole object at one site, so this fails loud rather than split the
   construction across states.
-- *Other `new` positions.* Only the local-declaration shape is materialized -
-  both `T? x = new T(...)` and the target-typed `T? x = new()`. A `new`/`new()`
+- *Other `new` positions.* The local-declaration shape is materialized -
+  both `T? x = new T(...)` and the target-typed `T? x = new()` - and so is an
+  argument to a parameter the callee only borrows, as a temporary
+  (`byref.md`, mechanism C). A `new`/`new()`
   flowing into any other pointer (`T?`) target — a return, a field/assignment, an
-  argument — is escaping-by-construction (Tier 1) and **fails loud** (via
+  argument the callee keeps — is escaping-by-construction (Tier 1) and **fails loud** (via
   `TargetIsPointer`, on both the explicit and implicit translation) rather than
   emit a value where a pointer is required.
 

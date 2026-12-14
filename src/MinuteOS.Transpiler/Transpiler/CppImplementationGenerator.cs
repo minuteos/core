@@ -235,7 +235,7 @@ class CppImplementationGenerator : CppCodeGenerator
                         var obj = _typeMapper.MapType(created);
                         _sb.AppendLine($"{placement}alignas({obj}) char {className}::{v.Identifier.Text}[sizeof({obj})];");
                         cctors.Add((className, $"new ({v.Identifier.Text}) "
-                            + $"{InlineValue((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)};"));
+                            + $"{ConstructedValue((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)};"));
                         continue;
                     }
                     var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
@@ -270,7 +270,8 @@ class CppImplementationGenerator : CppCodeGenerator
         // Pool code needs the allocator's declaration, which the async runtime
         // header brings and nothing else does; the emitted text is the precise
         // witness of whether this unit names the pool.
-        if (!asyncRuntime && _sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt).Contains("MemPoolGet<"))
+        if (!asyncRuntime && _sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt) is var text
+            && (text.Contains("MemPoolGet<") || text.Contains("_temporary(")))
             _sb.Insert(poolIncludeAt, $"#include <{_options.AsyncAbiInclude}>\n");
         return _sb.ToString();
     }

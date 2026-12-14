@@ -230,3 +230,6 @@ constexpr size_t _poolSizeClass(size_t size)
 template<size_t sizeClass> inline MemPool _poolFor { sizeClass };
 template<typename T> ALWAYS_INLINE constexpr MemPool* MemPoolGet()
     { return &_poolFor<_poolSizeClass(sizeof(T))>; }
+
+//! The address of a temporary: valid to the end of the full-expression, no further.
+template<typename T> ALWAYS_INLINE T* _temporary(T&& v) { return &v; }

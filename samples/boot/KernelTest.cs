@@ -250,7 +250,8 @@ public class KernelTest
         uint first = rig.First.v;               // an accessor hands out part of the rig: a borrow of the rig
         Part? spare = Parts.Make(i);
         Part? same = spare;                     // a borrow local: a second name, read before the owner's release
-        return g.Read() + first + same.v;       // 3i + 2
+        uint seen = Parts.Peek(new Part(i));    // a temporary: the callee only borrows it
+        return g.Read() + first + same.v + seen;   // 4i + 2
     }
 
     public async Task TaskTiers()
@@ -269,7 +270,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 10 + 2 && sum == 11475 + 400 && flow == 3775 && steady && parked == 15 && tallied) verdict |= 2048;
+        if (warm == 10 + 2 && sum == 11475 + 400 && flow == 5000 && steady && parked == 15 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -379,6 +380,7 @@ public static class Parts
     public static Pair? MakePair(uint x) { return new Pair(x); }
     public static Rig? MakeRig(uint x) { return new Rig(x); }
     public static uint Sink([Owned] Part? p) { return p.v; }
+    public static uint Peek(Part? p) { return p.v; }
     public static uint Tick() { return tally.Next(); }
 }
 
