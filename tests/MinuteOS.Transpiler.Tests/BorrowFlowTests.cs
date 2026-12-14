@@ -255,6 +255,50 @@ public class BorrowFlowTests
     }
 
     [Fact]
+    public void RefLocal_IntoAnOwner_IsReadBeforeTheRelease()
+    {
+        var cpp = Cpp(Engines + "public class W { static int F() { Engine? e = Util.Make(); ref int r = ref e.rpm; return r; } }");
+        Assert.Matches(@"int __ret = r;\s+MemPoolGet<Engine>\(\)->Free\(e\);\s+return __ret;", cpp);
+    }
+
+    [Fact]
+    public void RefLocal_UsedAfterItsOwnerIsHandedOff_IsRejected()
+    {
+        var msg = Rejected(Engines + """
+            public class W { static int F() { Engine? e = Util.Make(); ref int r = ref e.rpm; Util.Sink(e); return r; } }
+            """);
+        Assert.Contains("carries no ownership to hand over", msg);
+    }
+
+    [Theory]
+    [InlineData("static ref int F() { Engine? e = new Engine(); return ref e.rpm; }")]
+    [InlineData("static ref int F() { Engine? e = new Engine(); ref int r = ref e.rpm; return ref r; }")]
+    [InlineData("static ref int F() { Engine? e = new Engine(); ref int r = ref e.rpm; ref int q = ref r; return ref q; }")]
+    // a callee that hands out a ref into its parameter's object lets the parameter escape
+    [InlineData("static ref int Rpm(Engine? e) { return ref e.rpm; } static int F() { Engine? e = new Engine(); return Rpm(e); }")]
+    [InlineData("static ref int F() { Engine? e = Util.Make(); return ref e.rpm; }")]
+    [InlineData("static int F(ref int o) { ref int r = ref o; if (o > 0) { Engine? e = Util.Make(); r = ref e.rpm; } return r; }")]
+    [InlineData("static ref int F([Owned] Engine? e) { return ref e.rpm; }")]
+    public void Ref_IntoAnObjectTheBodyReclaims_ThatLeavesIt_IsRejected(string members)
+    {
+        var msg = Rejected(Engines + "public class W { " + members + " }");
+        Assert.Contains("escapes via `e`", msg);
+    }
+
+    [Fact]
+    public void Ref_IntoATemporary_IsRejected()
+    {
+        var msg = Rejected(Engines + """
+            public class W
+            {
+                static ref int Rpm(Engine? e) { return ref e.rpm; }
+                static int F() { ref int r = ref Rpm(new Engine()); return r; }
+            }
+            """);
+        Assert.Contains("carries no ownership", msg);
+    }
+
+    [Fact]
     public void BorrowLocal_AcrossAnAwait_KeepsTheObjectInTheFrame()
     {
         // only the borrow is live across the suspension; the storage it names

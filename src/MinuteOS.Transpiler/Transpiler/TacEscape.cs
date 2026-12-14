@@ -81,23 +81,23 @@ static class TacEscape
     static SyntaxNode? Callable(ISymbol variable)
         => variable.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl ? Callable(decl) : null;
 
-    /// <summary>The root and every pointer local that may name its object or
-    /// part of it: an over-approximation of the borrow locals (docs/byref.md),
-    /// by an initializer that mentions the root or an earlier such local.</summary>
+    /// <summary>The root and every pointer or `ref` local that may name its
+    /// object or part of it: an over-approximation of the borrow locals
+    /// (docs/byref.md), by an initializer that mentions the root or an earlier
+    /// such local.</summary>
     public static HashSet<ISymbol> Names(ISymbol root, SemanticModel model)
     {
         var names = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { root };
         // document order is lexical order: an initializer can only mention what precedes it
         foreach (var d in Callable(root)?.DescendantNodes().OfType<VariableDeclaratorSyntax>() ?? [])
-            if (d.Initializer != null && model.GetDeclaredSymbol(d) is ILocalSymbol { Type.IsReferenceType: true } local
+            if (d.Initializer != null
+                && model.GetDeclaredSymbol(d) is ILocalSymbol local && (local.Type.IsReferenceType || local.IsRef)
                 && d.Initializer.Value.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
                     .Any(id => model.GetSymbolInfo(id).Symbol is { } s && names.Contains(s)))
                 names.Add(local);
         return names;
     }
 
-    /// <summary>Whether the tracked parameter escapes the callee body - the
-    /// (method, position>=0) summary case.</summary>
     /// <summary>Fails loud when the constructor a `new` runs may keep `this`
     /// (docs/memory.md).</summary>
     public static void RejectKeptThis(BaseObjectCreationExpressionSyntax oc, SemanticModel model,
@@ -110,6 +110,8 @@ static class TacEscape
                 + "may be built by a constructor that does (docs/memory.md)");
     }
 
+    /// <summary>Whether the tracked parameter escapes the callee body - the
+    /// (method, position>=0) summary case.</summary>
     public static bool ParameterEscapesBody(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
         Func<IMethodSymbol, int, bool> escapes)
         => FirstTrackedEscape(parameter, body, model, escapes) != null;
@@ -129,9 +131,20 @@ static class TacEscape
                 // A lambda/local function captures by reference ([&]) and may
                 // outlive the frame, so any use of the pointer inside a closure
                 // escapes - the same rule the receiver walk applies.
-                && (InClosure(id, scope) || PointerUseEscapes(id, model, escapes)))
+                && (InClosure(id, scope) || RefEscapes(id, model) || PointerUseEscapes(id, model, escapes)))
                 return id;
         return null;
+    }
+
+    // A `ref` that mentions the object may reach into it: a ref local taking it is one more name (Names).
+    static bool RefEscapes(SyntaxNode use, SemanticModel model)
+    {
+        if (use.FirstAncestorOrSelf<RefExpressionSyntax>() is not { } re) return false;
+        if (re.Parent is not EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax d }
+            || model.GetDeclaredSymbol(d) is not ILocalSymbol alias)
+            return true;
+        return Callable(d).DescendantNodes().OfType<IdentifierNameSyntax>().Any(id =>
+            SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, alias) && RefEscapes(id, model));
     }
 
     // A use of a pointer VALUE expression, classified by the context it sits in.
