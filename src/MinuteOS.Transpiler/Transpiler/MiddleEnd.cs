@@ -213,13 +213,28 @@ sealed class MiddleEnd
         (method, position) = Unreduce(method, position);
         var m = (IMethodSymbol)method.OriginalDefinition;
         if (_escapes.TryGetValue((m, position), out var hit)) return hit;
-        if (!chain.Add((m, position))) return false;
-        // A static method has no receiver; a native, unresolved, or dynamically
-        // dispatched target could stash the value behind an unseen body, so it
-        // escapes conservatively - the analysis never guesses across an opaque edge.
         if (position < 0 && m.IsStatic) return false;
-        if (m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface
-            || MemberMarkers.CppName(m) != null || CalleeBody(m) is not { } cb)
+        if (m.ContainingType?.TypeKind == TypeKind.Interface) return true;
+        // a virtual call may run any implementation of its slot: the join over them (docs/byref.md)
+        if (m.IsVirtual || m.IsAbstract || m.IsOverride)
+        {
+            _overriders ??= InterruptContract.Overriders(_compilation);
+            var slot = InterruptContract.Slot(m);
+            return BodyEscapes(slot, position, chain)
+                || (_overriders.TryGetValue(slot, out var all) && all.Any(o => BodyEscapes(o, position, chain)));
+        }
+        return BodyEscapes(m, position, chain);
+    }
+
+    private Dictionary<IMethodSymbol, List<IMethodSymbol>>? _overriders;
+
+    private bool BodyEscapes(IMethodSymbol m, int position, HashSet<(IMethodSymbol, int)> chain)
+    {
+        if (!chain.Add((m, position)) || m.IsAbstract) return false;
+        // A native or unresolved target could stash the value behind an unseen
+        // body, so it escapes conservatively - the analysis never guesses across
+        // an opaque edge.
+        if (MemberMarkers.CppName(m) != null || CalleeBody(m) is not { } cb)
             return true;
         var model = Model(cb.Body.SyntaxTree);
         if (position < 0)

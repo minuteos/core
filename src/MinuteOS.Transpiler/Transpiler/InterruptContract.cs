@@ -168,14 +168,14 @@ static class InterruptContract
     }
 
     // The virtual slot a method occupies: the declaration at the top of its override chain.
-    private static IMethodSymbol Slot(IMethodSymbol m)
+    internal static IMethodSymbol Slot(IMethodSymbol m)
     {
         m = m.OriginalDefinition;
         while (m.OverriddenMethod is { } up) m = up.OriginalDefinition;
         return m;
     }
 
-    private static Dictionary<IMethodSymbol, List<IMethodSymbol>> Overriders(CSharpCompilation compilation)
+    internal static Dictionary<IMethodSymbol, List<IMethodSymbol>> Overriders(CSharpCompilation compilation)
     {
         var map = new Dictionary<IMethodSymbol, List<IMethodSymbol>>(SymbolEqualityComparer.Default);
         foreach (var tree in compilation.SyntaxTrees)

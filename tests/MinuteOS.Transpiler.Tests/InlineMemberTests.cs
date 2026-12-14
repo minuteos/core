@@ -175,13 +175,11 @@ public class InlineMemberTests
         Assert.Contains("Rig::__release(r);", cpp);
     }
 
-    // Debt (docs/byref.md): the created type is known, so the call could bind to
-    // its override; until the escape summary joins overrides it stays an escape.
     [Fact]
-    public void VirtualCallOnAMember_IsStillAnEscape()
+    public void VirtualCallOnAMember_Borrows_WhenNoOverrideKeepsTheReceiver()
     {
-        var msg = Rejected("public class Sign { readonly Shape? s = new Circle(); public int A() { return s.Area(); } }");
-        Assert.Contains("inline member `s` escapes", msg);
+        var cpp = Cpp("public class Sign { readonly Shape? s = new Circle(); public int A() { return s.Area(); } }");
+        Assert.Contains("return static_cast<Shape*>(&s)->Area();", cpp);
     }
 
     [Fact]
