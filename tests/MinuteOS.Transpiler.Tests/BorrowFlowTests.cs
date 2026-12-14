@@ -352,4 +352,159 @@ public class BorrowFlowTests
             """);
         Assert.Contains("carries no ownership", msg);
     }
+
+    private static int Count(string text, string needle)
+        => System.Text.RegularExpressions.Regex.Matches(text, System.Text.RegularExpressions.Regex.Escape(needle)).Count;
+
+    [Fact]
+    public void BlockOwner_IsReleasedAtTheEndOfItsBlock()
+    {
+        var cpp = Cpp(Engines + """
+            public class W { static int F(bool c) { int s = 0; if (c) { Engine? x = Util.Make(); s = x.Rpm(); } return s; } }
+            """);
+        Assert.Matches(@"s = x->Rpm\(\);\s+MemPoolGet<Engine>\(\)->Free\(x\);\s+\}\s+(#line[^\n]*\s+)?return s;", cpp);
+        Assert.Equal(1, Count(cpp, "Free(x)"));
+    }
+
+    [Fact]
+    public void BlockOwner_InALoop_IsReleasedAtContinueBreakAndTheBodysEnd()
+    {
+        var cpp = Cpp(Engines + """
+            public class W
+            {
+                static int F(int n)
+                {
+                    int s = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        Engine? x = Util.Make();
+                        if (i == 3) continue;
+                        if (i == 7) break;
+                        s += x.Rpm();
+                    }
+                    return s;
+                }
+            }
+            """);
+        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?continue;", cpp);
+        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?break;", cpp);
+        Assert.Equal(3, Count(cpp, "Free(x)"));
+    }
+
+    [Fact]
+    public void Return_FromInsideABlock_ReleasesEveryOwnerInScope_InnermostFirst()
+    {
+        var cpp = Cpp(Engines + """
+            public class W
+            {
+                static int F(int n)
+                {
+                    Engine? o = Util.Make();
+                    while (n > 0) { Engine? e = Util.Make(); if (e.Rpm() > n) return o.Rpm() + e.Rpm(); n--; }
+                    return o.Rpm();
+                }
+            }
+            """);
+        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(e\);\s+MemPoolGet<Engine>\(\)->Free\(o\);\s+return __ret;", cpp);
+        // after the loop only the outer owner is left
+        Assert.Matches(@"int __ret_2 = o->Rpm\(\);\s+MemPoolGet<Engine>\(\)->Free\(o\);\s+return __ret_2;", cpp);
+    }
+
+    [Fact]
+    public void BlockOwner_AcrossAnAwait_IsReleasedOnThatBlocksPathsOnly()
+    {
+        var cpp = Cpp(Engines + """
+            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
+            public class W
+            {
+                static async Task<int> Child(int x) { await Async.DelayTicks(1); if (x > 3) throw new Fault(1); return x; }
+                static async Task<int> F(bool c)
+                {
+                    int s = 0;
+                    if (c) { Engine? e = Util.Make(); s = await Child(2); s += e.Rpm(); }
+                    s += await Child(1);
+                    return s;
+                }
+            }
+            """);
+        // the block's end, and the inline and resumed exception paths of the
+        // await inside it; the await after the block owes nothing
+        Assert.Equal(3, Count(cpp, "MemPoolGet<Engine>()->Free(f.e)"));
+        Assert.Contains("if (__r.u.IsException()) return _drPropagate(", cpp);
+    }
+
+    [Fact]
+    public void BlockOwner_InASwitchSection_IsReleasedOnceBeforeItsBreak()
+    {
+        // the break releases; the block's end, right behind it, must not release again
+        var cpp = Cpp(Engines + """
+            public class W
+            {
+                static int F(int k)
+                {
+                    int s = 0;
+                    switch (k) { case 1: { Engine? x = Util.Make(); s = x.Rpm(); break; } default: break; }
+                    return s;
+                }
+            }
+            """);
+        Assert.Matches(@"s = x->Rpm\(\);\s+(#line[^\n]*\s+)?MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?break;", cpp);
+        Assert.Equal(1, Count(cpp, "Free(x)"));
+    }
+
+    [Fact]
+    public void Continue_ThroughASwitch_ReleasesTheLoopBodysOwners()
+    {
+        var cpp = Cpp(Engines + """
+            public class W
+            {
+                static int F(int n)
+                {
+                    int s = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        Engine? x = Util.Make();
+                        switch (i) { case 1: continue; default: break; }
+                        s += x.Rpm();
+                    }
+                    return s;
+                }
+            }
+            """);
+        // the continue leaves the loop body; the switch's own break leaves nothing of x's
+        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?continue;", cpp);
+        Assert.Equal(2, Count(cpp, "Free(x)"));
+    }
+
+    [Fact]
+    public void BlockOwner_InASwitchThatJumpsBetweenSections_IsRejected()
+    {
+        // `goto case` leaves the block without passing its end
+        var msg = Rejected(Engines + """
+            public class W
+            {
+                static int F(int k)
+                {
+                    int s = 0;
+                    switch (k)
+                    {
+                        case 1: { Engine? x = Util.Make(); s = x.Rpm(); if (s > 0) goto case 2; break; }
+                        case 2: s += 1; break;
+                    }
+                    return s;
+                }
+            }
+            """);
+        Assert.Contains("a switch that jumps between its sections", msg);
+    }
+
+    [Fact]
+    public void BlockOwner_CannotBeHandedOff()
+    {
+        // the sanctioned handoff reasons about a top-level statement only
+        var msg = Rejected(Engines + """
+            public class W { static void F(bool c) { if (c) { Engine? e = Util.Make(); Util.Sink(e); } } }
+            """);
+        Assert.Contains("carries no ownership to hand over", msg);
+    }
 }

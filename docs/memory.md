@@ -310,8 +310,9 @@ is spec-first — the correctness is in the placement, not the allocation.
      the block's first word (the freelist link), so a return value that reads
      the owner is hoisted into a typed temp (`__ret`) before the frees.
      Placement soundness is bought by scope, every violation failing loud:
-     the owner must be **top-level in a plain sync body** (lexical order =
-     dominance), non-escaping (`TacEscape`, reassignment included), not in a
+     the owner sits **in a block of a plain sync body** (lexical order =
+     dominance; a nested block releases at its own exits - `byref.md`,
+     mechanism C), non-escaping (`TacEscape`, reassignment included), not in a
      goto-carrying body, and a deferred statement hiding a method-exit
      `return` from the placed frees is rejected. Two riders shipped with it,
      because a real `Free` makes them reachable:
@@ -325,7 +326,7 @@ is spec-first — the correctness is in the placement, not the allocation.
        returns non-null, so the placed `Free` needs no guard.
      - **The receipt type pin**: the consumer local's declared type must equal
        the producer's return type — the release names the pool by it.
-     Debts (each fails loud today): nested-scope owners, worker/packed
+     Debts (each fails loud today): worker/packed
      bodies, goto scopes, a consumer re-transferring its owner
      (`return n` from an `[Owned]` member), and a discarded owned result
      (`Make();` — an immediate-free placement, trivially placeable later).

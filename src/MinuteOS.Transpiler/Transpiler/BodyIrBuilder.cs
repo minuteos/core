@@ -482,6 +482,23 @@ sealed class BodyIrBuilder
         foreach (var s in stmts)
             EmitStatement(s);
     }
+
+    // A nested block is the scope of the owners received in it (docs/byref.md): falling off its end releases them.
+    private void EmitScope(BlockSyntax block)
+    {
+        EmitStmts(block.Statements);
+        // a trailing break/continue released on its own way out and, being deferred, did not close the state
+        if (!_closed && block.Statements.LastOrDefault() is not (BreakStatementSyntax or ContinueStatementSyntax))
+            EmitOwnedReleases(src: null, within: block);
+        _ownedConsumers.RemoveAll(c => DeclaredIn(c.Sym, block));
+    }
+
+    private static bool DeclaredIn(ISymbol owner, SyntaxNode scope)
+        => owner is ILocalSymbol && owner.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl
+            && scope.Contains(decl);
+
+    private static bool IsLoop(SyntaxNode n)
+        => n is ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax;
     private void EmitStatement(StatementSyntax stmt)
     {
         // The synthetic marker for an expression body.
@@ -523,6 +540,9 @@ sealed class BodyIrBuilder
             // DrComplete, a throw as DrThrow, an expression statement is a
             // rendered parts line. Control-flow statements stay deferred syntax
             // until statement-level blocks land.
+            if (stmt is BreakStatementSyntax or ContinueStatementSyntax)
+                EmitOwnedReleases(src: stmt, within: stmt.Ancestors().First(a =>
+                    IsLoop(a) || (a is SwitchStatementSyntax && stmt is BreakStatementSyntax)));
             switch (stmt)
             {
                 case IfStatementSyntax i:
@@ -607,7 +627,7 @@ sealed class BodyIrBuilder
 
         switch (stmt)
         {
-            case BlockSyntax b: EmitStmts(b.Statements); return;
+            case BlockSyntax b: EmitScope(b); return;
             case IfStatementSyntax i: EmitIf(i); return;
             case WhileStatementSyntax w: EmitWhile(w); return;
             case DoStatementSyntax d: EmitDo(d); return;
@@ -722,7 +742,7 @@ sealed class BodyIrBuilder
             }
             // Tier-1 receipt (docs/memory.md slice 1b): a pointer local bound from
             // an [Owned] call takes the callee's release obligation - the local
-            // becomes the single owner, freed on every exit of this body.
+            // becomes the single owner, freed on every exit of its block.
             if (ld.Declaration.Type is NullableTypeSyntax cnt
                 && v.Initializer?.Value is InvocationExpressionSyntax cInv
                 && _model.GetSymbolInfo(cInv).Symbol is IMethodSymbol producer
@@ -805,14 +825,14 @@ sealed class BodyIrBuilder
 
     // Tier-1 receipt (docs/memory.md slices 1b/2): the local becomes the single
     // owner of the [Owned] callee's allocation, and this body owes its release
-    // - `MemPoolGet<T>()->Free` placed on every exit. The owner must sit at top
-    // level of a plain sync or async (framed) body, where lexical order is
-    // dominance and the exit set is closed: in sync, every return and the
-    // fall-off (sync throws are rejected wholesale); in async, additionally
-    // every DrThrow and every awaited child's exception-propagate path - the
-    // same terminators that tear the frame down. Everything outside that
-    // placement - worker/forwarder/packed bodies, goto scopes, nested owners,
-    // an escaping owner - fails loud rather than leak.
+    // - `MemPoolGet<T>()->Free` placed on every exit of the block that declares
+    // it, in a plain sync or async (framed) body, where lexical order is
+    // dominance and the exit set is closed: the block's own end, a break or
+    // continue leaving it, every return (sync throws are rejected wholesale),
+    // and in async additionally every DrThrow and every awaited child's
+    // exception-propagate path - the same terminators that tear the frame
+    // down. Everything outside that placement - worker/forwarder/packed
+    // bodies, goto scopes, an escaping owner - fails loud rather than leak.
     private void EmitOwnedConsumer(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
         NullableTypeSyntax nt, InvocationExpressionSyntax inv, IMethodSymbol producer, ILocalSymbol recv)
     {
@@ -825,10 +845,11 @@ sealed class BodyIrBuilder
             throw new TranspileException(
                 $"owned call `{inv}` {at} received in a goto-carrying body - a jump can bypass or re-run the "
                 + "placed release, not yet supported (docs/memory.md)");
-        if (ld.Parent is not BlockSyntax { Parent: BaseMethodDeclarationSyntax or AccessorDeclarationSyntax })
+        if (ld.Ancestors().OfType<SwitchStatementSyntax>().Any(sw => sw.DescendantNodes().OfType<GotoStatementSyntax>()
+                .Any(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))))
             throw new TranspileException(
-                $"owned call `{inv}` {at} received in a nested scope - release placement covers only a "
-                + "top-level owner, not yet supported (docs/memory.md)");
+                $"owned call `{inv}` {at} received inside a switch that jumps between its sections - a "
+                + "`goto case` leaves the owner's block past the placed release, not yet supported (docs/memory.md)");
         // The release names the pool by the local's declared type, so it must be
         // the producer's exact return type - pools are per-type size classes, and
         // freeing a Derived block through the Node pool corrupts both freelists.
@@ -855,11 +876,10 @@ sealed class BodyIrBuilder
     // owns-graph acyclic and every field definitely assigned).
     private List<OwnedFreeLine> OwnedFrees(ITypeSymbol type, ISymbol sym, string raw)
         => new() { new OwnedFreeLine(type, sym, raw) };
-    // The owners this body must release ([Owned] parameters from entry, then
-    // Tier-1 receipt locals in declaration order); every one is top-level, so
-    // every exit after its birth ends its lifetime - unless a sanctioned
-    // transfer statement hands it off first. Each carries its flattened free
-    // list (fields deepest-first, then itself).
+    // The owners in scope where the walk stands ([Owned] parameters from entry,
+    // then Tier-1 receipt locals in declaration order): an exit emitted now
+    // releases them. One leaves the list at the end of its block, or at the
+    // sanctioned transfer statement that hands it off.
     private readonly List<(ISymbol Sym, HashSet<ISymbol> Names, List<OwnedFreeLine> Frees)> _ownedConsumers = new();
     // Receipt invocations sanctioned by a placed release; the render's
     // CheckOwnedReceipt guard passes exactly these.
@@ -922,9 +942,9 @@ sealed class BodyIrBuilder
         _ownedConsumers.RemoveAll(c => moved.Any(s => SymbolEqualityComparer.Default.Equals(s, c.Sym)));
     }
 
-    private void EmitOwnedReleases(SyntaxNode? src)
+    private void EmitOwnedReleases(SyntaxNode? src, SyntaxNode? within = null)
     {
-        foreach (var fr in OwnedReleasesFor(_curState) ?? Array.Empty<OwnedFreeLine>())
+        foreach (var fr in OwnedReleasesFor(_curState, within) ?? Array.Empty<OwnedFreeLine>())
             EmitParts(P(fr), src: src);
     }
 
@@ -932,13 +952,14 @@ sealed class BodyIrBuilder
     // declaration order). Registers each owner in the state so the framing
     // decision sees the synthetic use - an owner crossing a suspension must be
     // frame-resident for the late frees to read it.
-    private IReadOnlyList<OwnedFreeLine>? OwnedReleasesFor(int state)
+    private IReadOnlyList<OwnedFreeLine>? OwnedReleasesFor(int state, SyntaxNode? within = null)
     {
         if (_ownedConsumers.Count == 0) return null;
         var rel = new List<OwnedFreeLine>();
         for (int i = _ownedConsumers.Count - 1; i >= 0; i--)
         {
             var c = _ownedConsumers[i];
+            if (within != null && !DeclaredIn(c.Sym, within)) continue;
             Add(c.Sym, state);
             rel.AddRange(c.Frees);
         }
@@ -1318,7 +1339,7 @@ sealed class BodyIrBuilder
     // (EmitInlineBlock) so those declarations keep their scope too.
     private void EmitArm(StatementSyntax s)
     {
-        if (s is BlockSyntax b) EmitStmts(b.Statements);
+        if (s is BlockSyntax b) EmitScope(b);
         else EmitStatement(s);
     }
     // A BARE await-free block statement dissolves into its own sub-state block
@@ -1337,7 +1358,7 @@ sealed class BodyIrBuilder
         SwitchTo(body);
         var jump = _jumpScope;
         _jumpScope = false;
-        EmitStmts(b.Statements);
+        EmitScope(b);
         _jumpScope = jump;
         if (!_closed) Goto(after);
 
@@ -1996,7 +2017,7 @@ sealed class BodyIrBuilder
             {
                 case SwitchStatementSyntax sw when stmt is BreakStatementSyntax:
                     return false;   // binds to the switch (never lowered)
-                case ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax:
+                case var loop when IsLoop(loop):
                     return BodyIrBuilder.StatementContainsAwait((StatementSyntax)anc, model);
                 case MethodDeclarationSyntax:
                     return false;

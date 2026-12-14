@@ -281,14 +281,17 @@ public class OwnedTransferTests
     }
 
     [Fact]
-    public void Consumer_InNestedScope_FailsLoud()
+    public void Consumer_InNestedScope_ReleasesOnTheBlocksExits()
     {
-        var ex = Assert.Throws<TranspileException>(() => Cpp(MakeNode + """
+        // block-scoped owners (docs/byref.md): the return inside the block
+        // frees it; the return after the block does not
+        var cpp = Cpp(MakeNode + """
             public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { if (c > 0) { Node? n = Make(); return n.V; } return 0; } }
-            """));
-        Assert.Contains("nested scope", ex.Message);
+            """);
+        Assert.Matches(@"int __ret = n->V;\s+MemPoolGet<Node>\(\)->Free\(n\);\s+return __ret;", cpp);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(cpp, @"Free\(n\)"));
     }
 
     [Fact]
