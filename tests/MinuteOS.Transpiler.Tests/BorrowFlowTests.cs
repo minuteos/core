@@ -177,4 +177,101 @@ public class BorrowFlowTests
             """);
         Assert.Contains("inline member `e` escapes", msg);
     }
+
+    private const string Engines = """
+        using System.Threading.Tasks;
+        using MinuteOS;
+        using MinuteOS.Attributes;
+        public class Engine { public int rpm = 0; public void Start() { rpm = 1; } public int Rpm() { return rpm; } }
+        public static class Util
+        {
+            public static Engine? Make() { return new Engine(); }
+            public static int Sink([Owned] Engine? e) { return e.rpm; }
+            public static int Peek(Engine? e) { Engine? again = e; return again.Rpm(); }
+        }
+
+        """;
+
+    [Fact]
+    public void BorrowLocal_IsASecondNameForTheSameObject()
+    {
+        var cpp = Cpp(Engines + "public class W { static int F() { Engine? e = new Engine(); Engine? g = e; g.Start(); return e.Rpm(); } }");
+        Assert.Contains("Engine __own_e = Engine();", cpp);
+        Assert.Contains("Engine* g = e;", cpp);
+    }
+
+    [Fact]
+    public void BorrowLocal_ThatInitializesAField_IsNotAnUninitializedRead()
+    {
+        // the read-before-write rider follows one name; with two it stands down
+        var cpp = Cpp("""
+            public class Item { public int v; }
+            public class W { static int F() { Item? x = new Item(); Item? g = x; g.v = 4; return x.v; } }
+            """);
+        Assert.Contains("Item __own_x = Item();", cpp);
+    }
+
+    [Fact]
+    public void BorrowLocal_InACallee_KeepsItsParameterCaged()
+    {
+        var cpp = Cpp(Engines + "public class W { static int F() { Engine? e = new Engine(); return Util.Peek(e); } }");
+        Assert.Contains("Engine __own_e = Engine();", cpp);
+    }
+
+    [Theory]
+    [InlineData("kept = g;")]                  // the second name is stored
+    [InlineData("g = null;")]                  // rebinding it is not a borrow of one object
+    [InlineData("Engine? h = g; kept = h;")]   // through a third name
+    public void BorrowLocal_ThatEscapes_EscapesTheObject(string use)
+    {
+        var msg = Rejected(Engines + $$"""
+            public class W { static Engine? kept; static void F() { Engine? e = new Engine(); Engine? g = e; {{use}} } }
+            """);
+        Assert.Contains("escapes via `e`", msg);
+    }
+
+    [Fact]
+    public void BorrowLocal_DeclaredByValue_IsNotABorrow()
+    {
+        var msg = Rejected(Engines + "public class W { static int F() { Engine? e = new Engine(); Engine g = e; return g.Rpm(); } }");
+        Assert.Contains("escapes via `e`", msg);
+    }
+
+    [Fact]
+    public void BorrowLocal_OfAnOwner_IsReadBeforeTheRelease()
+    {
+        // the return names only the borrow, and the free overwrites the block
+        var cpp = Cpp(Engines + "public class W { static int F() { Engine? e = Util.Make(); Engine? g = e; return g.Rpm(); } }");
+        Assert.Matches(@"int __ret = [^;]*;\s+MemPoolGet<Engine>\(\)->Free\(e\);\s+return __ret;", cpp);
+    }
+
+    [Fact]
+    public void BorrowLocal_UsedAfterItsOwnerIsHandedOff_IsRejected()
+    {
+        var msg = Rejected(Engines + """
+            public class W { static int F() { Engine? e = Util.Make(); Engine? g = e; Util.Sink(e); return g.Rpm(); } }
+            """);
+        Assert.Contains("carries no ownership to hand over", msg);
+    }
+
+    [Fact]
+    public void BorrowLocal_AcrossAnAwait_KeepsTheObjectInTheFrame()
+    {
+        // only the borrow is live across the suspension; the storage it names
+        // must survive it all the same
+        var cpp = Cpp(Engines + """
+            public class W { static async Task<int> F() { Engine? e = new Engine(); Engine? g = e; await Async.DelayTicks(1); return g.Rpm(); } }
+            """);
+        Assert.Contains("f.__own_e = Engine();", cpp);
+        Assert.Contains("&f.__own_e", cpp);
+    }
+
+    [Fact]
+    public void BorrowLocal_OfAHeldField_Borrows()
+    {
+        var cpp = Cpp(Engines + """
+            public class Car { readonly Engine? e = new Engine(); public int Go() { Engine? g = e; g.Start(); return g.Rpm(); } }
+            """);
+        Assert.Contains("Engine* g = (&e);", cpp);
+    }
 }

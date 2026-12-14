@@ -268,15 +268,16 @@ public class OwnedTransferTests
     }
 
     [Fact]
-    public void Consumer_AliasedOwner_FailsLoud()
+    public void Consumer_BorrowLocalOfTheOwner_IsReadBeforeTheRelease()
     {
-        // An alias outlives the placement's single-owner reasoning - an escape.
-        var ex = Assert.Throws<TranspileException>(() => Cpp(MakeNode + """
+        // a second name for the owner's object (docs/byref.md): the release
+        // still has one owner, and the return's read is hoisted ahead of it
+        var cpp = Cpp(MakeNode + """
             public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); Node? m = n; return m.V; } }
-            """));
-        Assert.Contains("escapes", ex.Message);
+            """);
+        Assert.Matches(@"int __ret = m->V;\s+MemPoolGet<Node>\(\)->Free\(n\);\s+return __ret;", cpp);
     }
 
     [Fact]
@@ -632,14 +633,15 @@ public class OwnedTransferTests
     }
 
     [Fact]
-    public void OwnedField_AliasedIntoLocal_FailsLoud()
+    public void OwnedField_BorrowedIntoLocal_IsReadBeforeTheContainerIsReleased()
     {
-        var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
+        // a borrow local of a member (docs/byref.md): it names part of `m`
+        var cpp = Cpp(MsgScaffold + """
             public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static int F() { Msg? m = MakeMsg(); Node? p = m.payload; return p.V; } }
-            """));
-        Assert.Contains("escapes", ex.Message);
+            """);
+        Assert.Matches(@"int __ret = p->V;\s+Msg::__release\(m\);\s+return __ret;", cpp);
     }
 
     [Fact]

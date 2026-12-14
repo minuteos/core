@@ -266,8 +266,6 @@ field in waiting), and a non-`readonly` one fails loud as before.
   an inline member. A member that holds no pool blocks is not visited.
 
 Debts, each failing loud or recorded here:
-- *Borrows of a member.* A local naming a member is an escape until C's
-  borrow locals.
 - *Static construction order* is by class name, then declaration. A static
   whose constructor reads another class's static object sees it constructed
   only if that class sorts first; nothing orders by dependency, and nothing
@@ -320,7 +318,20 @@ from rare to every other line. Each is a row of measurement 3:
 
 - **Borrow locals.** A local initialized from a borrowable expression is a
   second name for the same object: escape is checked through every name,
-  and the object's own lifetime does not change.
+  and the object's own lifetime does not change. *Shipped.* A pointer
+  local's initializer (`T? g = e;`, or `var`) is a borrow of what it reads
+  as long as no use of the new name escapes, recursively
+  (`TacEscape.PointerUseEscapes`); the source may be a local, a parameter,
+  a held field or a borrowed return. Three places that reasoned about one
+  name now reason about all of them (`TacEscape.Names`: the object's root
+  and every pointer local whose initializer mentions it or an earlier such
+  local, an over-approximation): an owner handed to an `[Owned]` parameter
+  may not be used afterwards under any name; a `return` that reads an
+  owner under any name is hoisted ahead of the release; and a Tier 0
+  backing moves into the frame when any of its names is live across a
+  suspension, not only the first. Still an escape: assigning to an
+  existing local (`g = e;`), rebinding a borrow local, a by-value
+  declaration, and a `for`-initializer.
 - **Temporaries.** A `new` in argument position, for a parameter that
   borrows, materializes in the enclosing statement's scope.
 - **Per-site storage.** Reassigning a non-escaping local, or choosing

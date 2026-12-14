@@ -179,7 +179,7 @@ enum AsyncShape
 /// printer re-applies).</summary>
 sealed record BuiltBody(BodyIr Ir, AsyncShape? Shape, HashSet<ISymbol> FrameLocals,
     Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls, bool JumpScope,
-    IReadOnlyList<(ISymbol Pointer, string Name, TypeSyntax Type)> OwnedBackings,
+    IReadOnlyList<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> OwnedBackings,
     IReadOnlyList<SyntaxNode> OwnedReceipts);
 
 /// <summary>One body's IR: the recorded states with their structural
