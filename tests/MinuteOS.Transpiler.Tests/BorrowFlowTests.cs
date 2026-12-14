@@ -220,7 +220,7 @@ public class BorrowFlowTests
 
     [Theory]
     [InlineData("kept = g;")]                  // the second name is stored
-    [InlineData("g = null;")]                  // rebinding it is not a borrow of one object
+    [InlineData("g = e;")]                     // an assignment is a store, not a declaration
     [InlineData("Engine? h = g; kept = h;")]   // through a third name
     public void BorrowLocal_ThatEscapes_EscapesTheObject(string use)
     {
@@ -506,5 +506,138 @@ public class BorrowFlowTests
             public class W { static void F(bool c) { if (c) { Engine? e = Util.Make(); Util.Sink(e); } } }
             """);
         Assert.Contains("carries no ownership to hand over", msg);
+    }
+
+    private const string Ctors = """
+        using System.Threading.Tasks;
+        using MinuteOS;
+        using MinuteOS.Attributes;
+        public class Engine { public int rpm; public Engine(int r) { rpm = r; } public int Rpm() { return rpm; } }
+        public static class Factory
+        {
+            public static Engine? Make() { return new Engine(0); }
+        }
+
+        """;
+
+    [Fact]
+    public void Rebirth_GivesTheSiteStorageOfItsOwn_InTheLocalsScope()
+    {
+        // no pool code in the unit: the placement new alone brings the header in
+        var cpp = Cpp("""
+            public class Engine { public int rpm; public Engine(int r) { rpm = r; } public int Rpm() { return rpm; } }
+            public class W { static int F() { Engine? e = new Engine(1); int a = e.Rpm(); e = new Engine(5); return a + e.Rpm(); } }
+            """);
+        Assert.Matches(@"alignas\(Engine\) char __own_e__1\[sizeof\(Engine\)\];\s+(#line[^\n]*\s+)?Engine __own_e = Engine\(1\);", cpp);
+        Assert.Contains("e = new (__own_e__1) Engine(5);", cpp);
+        Assert.Contains("#include <kernel/async.h>", cpp);
+        Assert.DoesNotContain("MemPoolGet", cpp);
+    }
+
+    [Fact]
+    public void Choice_BetweenSiblings_ConstructsEachArmInItsOwnStorage_AsTheDeclaredType()
+    {
+        var cpp = Cpp(Shapes + """
+            public class Square : Shape { public override int Area() { return 4; } }
+            public class W { static int F(bool c) { Shape? s = c ? new Circle() : new Square(); return s.Area(); } }
+            """);
+        Assert.Contains("alignas(Circle) char __own_s__1[sizeof(Circle)];", cpp);
+        Assert.Contains("alignas(Square) char __own_s__2[sizeof(Square)];", cpp);
+        Assert.Contains("c ? static_cast<Shape*>(new (__own_s__1) Circle()) : static_cast<Shape*>(new (__own_s__2) Square())", cpp);
+    }
+
+    [Fact]
+    public void Choice_WithNull_AndALaterRebirth()
+    {
+        var cpp = Cpp(Ctors + """
+            public class W { static int F(bool c) { Engine? e = c ? new Engine(1) : null; if (e == null) e = new(2); return e.Rpm(); } }
+            """);
+        Assert.Contains("Engine* e = c ? new (__own_e__1) Engine(1) : NULL;", cpp);
+        Assert.Contains("e = new (__own_e__2) Engine(2);", cpp);
+    }
+
+    [Fact]
+    public void Rebirth_InAFramedBody_ConstructsInTheFrame()
+    {
+        var cpp = Cpp(Ctors + """
+            public class W
+            {
+                static async Task<int> F(bool c)
+                {
+                    Engine? e = new Engine(1);
+                    await Async.DelayTicks(1);
+                    if (c) e = new Engine(5);
+                    await Async.DelayTicks(1);
+                    return e.Rpm();
+                }
+            }
+            """);
+        Assert.Contains("Engine __own_e__1; Engine __own_e;", cpp);   // both carried in the frame struct
+        Assert.Contains("f.e = new (&f.__own_e__1) Engine(5);", cpp);
+        Assert.DoesNotContain("alignas", cpp);
+    }
+
+    [Fact]
+    public void Rebirth_InALoop_ReusesItsStorage()
+    {
+        var cpp = Cpp(Ctors + """
+            public class W { static int F(int n) { Engine? e = new Engine(0); for (int i = 0; i < n; i++) { e = new Engine(e.Rpm() + i); } return e.Rpm(); } }
+            """);
+        Assert.Contains("e = new (__own_e__1) Engine(e->Rpm() + i);", cpp);
+    }
+
+    [Fact]
+    public void Rebirth_InALoop_WithABorrowLocal_IsRejected()
+    {
+        // the borrow would name the rebuilt object, where C# keeps the old one
+        var msg = Rejected(Ctors + """
+            public class W
+            {
+                static int F(int n)
+                {
+                    Engine? e = new Engine(0);
+                    int s = 0;
+                    for (int i = 0; i < n; i++) { Engine? old = e; e = new Engine(i); s += old.Rpm(); }
+                    return s;
+                }
+            }
+            """);
+        Assert.Contains("inside a loop while a borrow local may still name", msg);
+    }
+
+    [Fact]
+    public void Rebirth_OfABorrowLocal_GivesItAnObjectOfItsOwn()
+    {
+        var cpp = Cpp(Ctors + """
+            public class W { static int F() { Engine? e = new Engine(1); Engine? g = e; g = new Engine(2); return e.Rpm() + g.Rpm(); } }
+            """);
+        Assert.Contains("g = new (__own_g__1) Engine(2);", cpp);
+    }
+
+    [Fact]
+    public void Rebirth_TakesTheLocalOutOfTheUninitializedReadCheck()
+    {
+        // the check knows one object per local: `rpm` here is read from the second, which sets it
+        var cpp = Cpp("""
+            public class Blank { public int rpm; public Blank() { } public Blank(int r) { rpm = r; } }
+            public class W { static int F() { Blank? e = new Blank(); e = new Blank(5); return e.rpm; } }
+            """);
+        Assert.Contains("e = new (__own_e__1) Blank(5);", cpp);
+    }
+
+    [Theory]
+    [InlineData("static async Task<int> G() { await Async.DelayTicks(1); return 2; } static async Task<int> F() { Engine? e = null; e = new Engine(await G()); return e.Rpm(); }",
+        "awaits while constructing")]
+    [InlineData("static int F(int n) { Engine? e = new Engine(0); again: e = new Engine(n); if (--n > 0) goto again; return e.Rpm(); }",
+        "goto-carrying body")]
+    [InlineData("static Engine? kept; static void F() { Engine? e = new Engine(1); e = new Engine(2); kept = e; }", "escapes via `e`")]
+    [InlineData("static void F() { Engine? e = Factory.Make(); e = new Engine(2); }", "an owner cannot be rebound")]
+    [InlineData("static int Sink([Owned] Engine? owned) { owned = new Engine(1); return owned.rpm; }", "an owner cannot be rebound")]
+    [InlineData("static void F(Engine? p) { p = new Engine(2); }", "carries no ownership")]   // a parameter has no storage to give
+    [InlineData("static void F(Engine? m) { Engine? e = new Engine(1); e = m ?? new Engine(2); }", "escapes via `e`")]
+    public void Rebirth_ThatIsNotSound_IsRejected(string body, string expected)
+    {
+        var msg = Rejected(Ctors + "public class W { " + body + " }");
+        Assert.Contains(expected, msg);
     }
 }

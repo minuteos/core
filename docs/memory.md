@@ -202,7 +202,9 @@ source location.
   flowing into any other pointer (`T?`) target — a return, a field/assignment, an
   argument the callee keeps — is escaping-by-construction (Tier 1) and **fails loud** (via
   `TargetIsPointer`, on both the explicit and implicit translation) rather than
-  emit a value where a pointer is required.
+  emit a value where a pointer is required. A later `x = new T(...)` of a
+  non-escaping local, or a choice of `new`s, is not such a target: it is a
+  birth site with storage of its own (`byref.md`, per-site storage).
 
 **Read-before-write rider (`TacInit.cs`).** The dialect leaves fields raw
 (`dialect.md`: fields are uninitialized unless explicitly initialized; pool
@@ -219,8 +221,10 @@ definite-assignment over the state CFG - the recorded refs are slot-level, not
 field-level, so this is real dataflow, not the free rider the sketch imagined;
 it is a debt (a missed diagnostic, never a wrong one). Inherited fields, and
 fields read only through an accessor body, are likewise out of the subset, and
-so is a local with a borrow name (`byref.md`, mechanism C): the check follows
-one name and would miss a write through the other.
+so is a local with a borrow name or a rebirth (`byref.md`, mechanism C): the
+check follows one name and one object, and would miss a write through the
+other name or take a read of the later object for one of the first. The
+objects born at a per-site birth are not checked at all.
 
 ## Tier 1 — unique ownership inference
 
@@ -677,7 +681,8 @@ code and three times the RAM of an embedded one, and the flip itself is not
 a migration (the corpus already names classes as `T?`). Its sequence puts
 the missing mechanisms first - inline members, stored borrows, everyday
 borrow flow - and the default change last. Inline members and static
-storage are shipped (its step 1); 14 of 22 idioms compile.
+storage are shipped (its step 1), and so is everyday borrow flow (its
+step 2); 21 of 22 idioms compile, the last being a stored borrow.
 
 ## Sequencing
 

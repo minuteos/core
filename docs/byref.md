@@ -1,8 +1,8 @@
 # By-reference classes — design study
 
 **Status: accepted.** The five decisions at the end are taken, all as
-recommended, and the sequence is under way: **steps 0 and 1 are shipped**,
-steps 2 to 5 are not started. It is the design pass `memory.md` ("The larger arc",
+recommended, and the sequence is under way: **steps 0, 1 and 2 are
+shipped**, steps 3 to 5 are not started. It is the design pass `memory.md` ("The larger arc",
 sequencing step 3) and `dialect.md` ("Value vs reference") called for
 before the class default flips from value to reference.
 
@@ -329,9 +329,9 @@ from rare to every other line. Each is a row of measurement 3:
   may not be used afterwards under any name; a `return` that reads an
   owner under any name is hoisted ahead of the release; and a Tier 0
   backing moves into the frame when any of its names is live across a
-  suspension, not only the first. Still an escape: assigning to an
-  existing local (`g = e;`), rebinding a borrow local, a by-value
-  declaration, and a `for`-initializer.
+  suspension, not only the first. Still an escape: assigning an existing
+  object to a local (`g = e;`), a by-value declaration, and a
+  `for`-initializer.
 - **Temporaries.** A `new` in argument position, for a parameter that
   borrows, materializes in the enclosing statement's scope. *Shipped.* A
   `new` passed to a parameter the callee's summary keeps caged is a C++
@@ -349,7 +349,29 @@ from rare to every other line. Each is a row of measurement 3:
 - **Per-site storage.** Reassigning a non-escaping local, or choosing
   between two `new`s, gives each site its own storage; the local is the
   pointer that selects one. (No destructors run in this dialect, so an
-  abandoned object costs nothing.)
+  abandoned object costs nothing.) *Shipped.* The sites of a pointer local
+  are the `new`s that reach it other than a plain `T? x = new T(...)`:
+  the arms of a choice in its initializer, and every *rebirth* - a
+  statement `x = new T(...)`, or a choice of `new`s and `null`
+  (`TacEscape.BirthSites`). Each gets raw storage declared with the local
+  (`alignas(T) char __own_x__1[sizeof(T)];`, or a frame field when any of
+  the local's names crosses a suspension) and constructs in it
+  (`x = new (__own_x__1) T(...)`), cast to the declared type where the
+  created one differs so the arms of a choice have one type. A rebirth is
+  not an escape of the local. Two rules the sketch above did not need to
+  state:
+  - *An owner cannot be rebound.* Its release frees what the variable
+    names; a receipt local or `[Owned]` parameter given a `new` fails loud.
+  - *A site in a loop excludes borrow locals.* A site that can run again
+    while the local lives rebuilds its storage in place. A borrow local
+    taken before would then name the new object, where C# keeps the old
+    one alive - a silent change of meaning, so a local with a site inside
+    a loop may have no borrow locals. The same reasoning refuses sites in
+    a goto-carrying body.
+  Still refused: a rebirth of a parameter (it has no scope to hold the
+  storage), a site whose construction awaits, a local declared in a
+  `for`-initializer or by an awaited declaration, and a choice through
+  `??`.
 - **Block-scoped owners.** An owner received in a nested block releases at
   that block's exits; today it must be top-level in the body. *Shipped.*
   The declaring block is the owner's scope (`BodyIrBuilder.EmitScope`).
@@ -490,7 +512,18 @@ accepted.
    form a pinned string still accepted, and the boot build refused it. One sample
    is not coverage: what the mechanism accepts has to be compiled shape by
    shape.
-2. **Borrow flow** (C). *Exit: the probe's remaining tier idioms pass.*
+2. **Borrow flow** (C, shipped). *Exit: the probe's remaining tier idioms
+   pass.* Met: the probe reports 21 of 22, and the one left is the
+   collaborator stored through a constructor, which is B. The six gaps
+   shipped as six slices, each recorded under mechanism C above with what
+   it still refuses, and each executed in `KernelTest` (`FlowRound`, and
+   the framed forms in `TierRoundAsync`) under the same pool watermark as
+   the tiers. Building them added three rules the mechanism's sketch did
+   not state: a second name multiplies every place that reasoned about
+   one (the handoff, the release hoist, the frame backing); an owner
+   cannot be rebound; and a site in a loop excludes borrow locals.
+   Compiling the shapes found one defect in step 1 (an embedded member
+   was unreachable from a C# getter, a C++ const member function).
 3. **Stored borrows** (B), the immortal rule first, the scoped holder
    second. *Exit: `idioms.py` reports 22 of 22.*
 4. **The flip.** `[ByVal]` joins the attribute table; the type mapper and

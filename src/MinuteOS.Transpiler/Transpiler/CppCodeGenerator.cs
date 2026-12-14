@@ -449,7 +449,9 @@ class CppCodeGenerator
     // pointer, same rule as MapType(TypeSyntax).
     private string ExprCppType(ExpressionSyntax e)
     {
-        var t = _model.GetTypeInfo(e).Type
+        // a target-typed conditional has no type of its own, only the one it converts to
+        var info = _model.GetTypeInfo(e);
+        var t = info.Type ?? info.ConvertedType
             ?? throw new TranspileException(
                 $"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}");
         return _typeMapper.MapType(t);
@@ -494,6 +496,7 @@ class CppCodeGenerator
                     $"Object initializer at {ioc.GetLocation().GetLineSpan()} is not supported - assign the members after construction"),
             ImplicitObjectCreationExpressionSyntax ioc when InlineMembers.IsBirth(ioc, _model)
                 => ConstructedValue(ioc),
+            ImplicitObjectCreationExpressionSyntax ioc when SiteNew(ioc) is { } site => site,
             // A `new()` used as a pointer (T?) is an owned heap allocation; the
             // materialized local shape renders its backing value here (excluded), so
             // any other pointer target escapes and needs Tier 1 (docs/memory.md).
@@ -1156,6 +1159,8 @@ class CppCodeGenerator
             return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
         if (InlineMembers.IsBirth(creation, _model))
             return ConstructedValue(creation);
+        if (SiteNew(creation) is { } site)
+            return site;
         // A `new` used as a pointer (T?) is an owned heap allocation. The
         // materialized local shape (`T? x = new T()`) renders its backing value
         // here and is handled by EmitOwnedNew; a `new` flowing into any other
@@ -1292,6 +1297,15 @@ class CppCodeGenerator
         && TacEscape.ParamIndex(arg, list, callee) is int idx
         && idx >= 0 && idx < callee.Parameters.Length
         && MemberMarkers.IsOwnedParam(callee.Parameters[idx]);
+
+    /// <summary>A birth site's placement construction, or null for any other
+    /// `new`: only a built body knows its sites (docs/byref.md).</summary>
+    protected virtual string? SiteNew(BaseObjectCreationExpressionSyntax creation) => null;
+
+    /// <summary>Whether emitted text needs the ABI floor's header. The text is
+    /// the witness: bodies render through generators that share no flag.</summary>
+    internal static bool UsesAbiFloor(string text)
+        => text.Contains("MemPoolGet<") || text.Contains("_temporary(") || text.Contains("new (__own_");
 
     /// <summary>The escape summary (MiddleEnd.Escapes); a bare generator has
     /// none and treats every callee as keeping what it is passed.</summary>

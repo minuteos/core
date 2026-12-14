@@ -71,6 +71,8 @@ readonly record struct AddrOfPart(string Name);
 /// &lt;init&gt;;` as a plain local, or `f.name = &lt;init&gt;;` (a store into the frame
 /// slot) when frame-resident (docs/memory.md).</summary>
 readonly record struct OwnedBackingLine(string Name, TypeSyntax Type, List<object> Init);
+// One birth site's raw storage (docs/byref.md): a local byte array, or nothing when it is a frame field.
+readonly record struct SiteStorageLine(string Name, TypeSyntax Type);
 /// <summary>A Tier-1 owner's placed release at an exit of the owning body
 /// (docs/memory.md): `MemPoolGet&lt;T&gt;()->Free(&lt;owner&gt;);`, or
 /// `T::__release(&lt;owner&gt;);` when T carries [Owned] fields - the class
@@ -180,7 +182,8 @@ enum AsyncShape
 sealed record BuiltBody(BodyIr Ir, AsyncShape? Shape, HashSet<ISymbol> FrameLocals,
     Dictionary<ISymbol, string> RawSlots, List<(string Name, ITypeSymbol? Type)> TempDecls, bool JumpScope,
     IReadOnlyList<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> OwnedBackings,
-    IReadOnlyList<SyntaxNode> OwnedReceipts);
+    IReadOnlyList<SyntaxNode> OwnedReceipts,
+    IReadOnlyDictionary<SyntaxNode, (string Storage, ITypeSymbol Declared)> BirthSites);
 
 /// <summary>One body's IR: the recorded states with their structural
 /// annotations (groups, fold shapes, labels), the derived CFG, and the

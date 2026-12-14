@@ -234,9 +234,7 @@ public class OwnedNewTests
     [InlineData("Node? f = new Node();")]                                               // field initializer
     [InlineData("static Node? g = new Node();")]                                        // static field initializer
     [InlineData("static void F() { for (Node? n = new Node(); n.V < 3; n.V++) { } }")] // for-initializer
-    [InlineData("static void F(bool c) { Node? n = c ? new Node() : null; }")]          // through a conditional
     [InlineData("static void F(Node? m) { Node? n = m ?? new Node(); }")]               // through a coalesce
-    [InlineData("static void F() { Node? n = (new Node()); }")]                         // through parentheses
     public void PointerNew_InNonLocalPosition_FailsLoud(string body)
     {
         // A `new` flowing into a pointer (T?) target that carries no ownership -
@@ -268,7 +266,6 @@ public class OwnedNewTests
     [Theory]
     [InlineData("static Node? F(int c) { if (c > 0) return new(); return null; }")] // mixed returns: not a producer
     [InlineData("Node? f = new();")]                                                // field initializer
-    [InlineData("static void F(bool c) { Node? n = c ? new() : null; }")]           // through a conditional
     public void TargetTypedNew_InNonLocalPosition_FailsLoud(string body)
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
