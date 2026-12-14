@@ -239,6 +239,8 @@ public class KernelTest
         Part? made = Parts.Make(i + 1);         // Tier 1: freed when the frame completes
         Part? again = local;                    // the only name live across the await: the backing follows it
         Part? swap = new Part(i + 3);
+        Part? lent = new Part(i + 5);
+        uint late = await PeekLater(lent);      // lent to a callee that parks: the object is in this frame, not on its stack
         uint inner;
         {
             Part? scoped = Parts.Make(i + 2);   // received in a block: released at its end, past the await inside it
@@ -246,7 +248,7 @@ public class KernelTest
             inner = scoped.v;
         }
         swap = new Part(swap.v + 1);            // rebound past the await: its site's storage is in the frame too
-        return again.v + made.v + inner + swap.v;   // 4i + 7
+        return again.v + made.v + inner + swap.v + late;   // 5i + 12
     }
 
     //! Everyday borrow flow (docs/byref.md, mechanism C), in the same rounds.
@@ -272,6 +274,12 @@ public class KernelTest
         return g.Read() + first + same.v + seen + scoped + chosen + pick.Read();   // 7i + 6 (+1 when odd)
     }
 
+    async Task<uint> PeekLater(Part? p)
+    {
+        await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
+        return p.v;
+    }
+
     public async Task TaskTiers()
     {
         tierGate = 1;   // open (set here: a field initializer on a static object is a dynamic initializer)
@@ -288,7 +296,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 6 + 7 && sum == 11475 + 900 && flow == 8900 && steady && parked == 35 && tallied) verdict |= 2048;
+        if (warm == 9 + 6 + 12 && sum == 11475 + 1190 && flow == 8900 && steady && parked == 47 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 

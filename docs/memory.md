@@ -178,6 +178,25 @@ itself spans a suspension (an awaited constructor argument), fail loud with the
 source location.
 
 **Owed (recorded debts, not silent gaps).**
+- *Holes found reviewing `byref.md` step 2, open.* Each predates that step;
+  the first three accept a program and emit wrong code, so they are the
+  ones to close first.
+  - *A constructor that keeps `this`.* The escape summary is asked about the
+    uses of the new object, never about the constructor that builds it:
+    `class Reg { static Reg? last; Reg() { last = this; } }` materializes
+    on the stack - as a local, a temporary, a site or an inline member -
+    and `last` dangles.
+  - *A `ref` local into an owner.* `ref int r = ref a.v;` is a field read,
+    hence a borrow, and no name of the object: `r` is read after the
+    owner's release or handoff.
+  - *Argument order around a `new`.* An object creation is a leaf to the
+    statement splitter, so the calls in its constructor arguments run after
+    those of a later argument the splitter hoists:
+    `Use(new Item(Next()), Next() + 1)` evaluates the second `Next()` first.
+  - *A `return` that reads an owner inside a `switch` section* declares its
+    hoist temp in braces the `return` is outside of, and does not compile.
+  - *A pointer operand spilled across an await* (`Use(n, await G())`) gets a
+    frame temp of the pointee's value type, and does not compile.
 - *By-value copies, devirtualization, indexer writes.* Passing the pointer to a
   **by-value** parameter would be a copy (hence a borrow), but the argument
   emission does not deref a `T?` into a `T` parameter - it emitted broken `f(n)`,
@@ -501,6 +520,16 @@ defects, all fixed:
   static instance makes the static's initializer dynamic, and this image
   runs no static constructors: the object stayed zeroed without a word.
   The linker script now counts `.init_array` and fails the link on one.
+
+One more, found reviewing `byref.md` step 2 and present since Tier 0 first
+materialized in async bodies: a backing was framed only when its pointer was
+live across a suspension *by name*. A statement that awaits holds what it
+read before suspending under no name at all - the argument of the awaited
+callee (`await Use(n)`, where `n` is not named again), an operand the
+splitter spilled - and the object sat on a state function's stack that had
+already returned. A backing is now framed whenever a statement that awaits
+names any name of its object. `TierRoundAsync` lends a stack object to a
+callee that parks; without the fix the parked round reads garbage.
 
 Debt: the release on an exception path is still not executed - the v2
 floor defines no user exception type to throw (`DECLARE_EXCEPTION` is

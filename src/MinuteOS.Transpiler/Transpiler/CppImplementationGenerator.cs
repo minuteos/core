@@ -23,7 +23,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // Materialized owned `new` backings (docs/memory.md): the per-body list from
     // the build, and the subset ComputeFrameSlots put in the frame (a frame-slot
     // store `f.name` vs a plain local `T name`, resolved when rendering the parts).
-    private IReadOnlyList<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> _ownedBackings = System.Array.Empty<(IReadOnlySet<ISymbol>, string, TypeSyntax)>();
+    private IReadOnlyList<(bool Framed, string Name, TypeSyntax Type)> _ownedBackings = System.Array.Empty<(bool, string, TypeSyntax)>();
     private readonly HashSet<string> _framedOwned = new();
     private IReadOnlyDictionary<SyntaxNode, (string Storage, ITypeSymbol Declared)> _birthSites
         = new Dictionary<SyntaxNode, (string, ITypeSymbol)>();
@@ -942,7 +942,19 @@ class CppImplementationGenerator : CppCodeGenerator
         _tempSlot.Clear();
         _slotByRaw.Clear();
         _gcSlots.Clear();
-        if (vars.Count == 0) return new();
+        // An owned `new` whose pointer is framed needs its backing in the frame too
+        // (docs/memory.md): a dedicated field, reclaimed with the frame on
+        // completion and on the DrThrow unwind. It never shares a slot - its
+        // lifetime is the whole activation, and it carries no liveness of its own
+        // (every access rides the pointer).
+        var backings = new List<string>();
+        foreach (var (framed, name, elemType) in _ownedBackings)
+            if (framed)
+            {
+                _framedOwned.Add(name);
+                backings.Add($"{MapType(elemType)} {name}");
+            }
+        if (vars.Count == 0) return backings;
 
         // A slot's members share one C++ type, so a collected pointer slot is
         // collected for every member: the frame map (docs/gc.md) lists it once.
@@ -1000,17 +1012,7 @@ class CppImplementationGenerator : CppCodeGenerator
             decls.Add($"{type} {field}");
             if (gcNames.Contains(members[0])) _gcSlots.Add(field);
         }
-        // An owned `new` whose pointer is framed needs its backing in the frame too
-        // (docs/memory.md): a dedicated field, reclaimed with the frame on
-        // completion and on the DrThrow unwind. It never shares a slot - its
-        // lifetime is the whole activation, and it carries no liveness of its own
-        // (every access rides the pointer).
-        foreach (var (pointers, name, elemType) in _ownedBackings)
-            if (pointers.Any(_frameLocals.Contains))
-            {
-                _framedOwned.Add(name);
-                decls.Add($"{MapType(elemType)} {name}");
-            }
+        decls.AddRange(backings);
         return decls;
     }
 

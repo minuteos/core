@@ -267,6 +267,37 @@ public class BorrowFlowTests
     }
 
     [Fact]
+    public void Object_LentToAnAwaitedCallee_LivesInTheFrame()
+    {
+        // no local names it after the await, but the callee holds it across its own suspension
+        var cpp = Cpp(Engines + """
+            public class W
+            {
+                static async Task<int> Later(Engine? e) { await Async.DelayTicks(1); return e.Rpm(); }
+                static async Task<int> F() { Engine? e = new Engine(); return await Later(e); }
+            }
+            """);
+        Assert.Contains("f.__own_e = Engine();", cpp);
+        Assert.Contains("Engine* e = &f.__own_e;", cpp);
+    }
+
+    [Fact]
+    public void Borrow_SpilledAcrossAnAwait_KeepsItsObjectInTheFrame()
+    {
+        // the splitter holds `b.It()` in a frame temp while the second argument suspends
+        var cpp = Cpp(Engines + """
+            public class Box { readonly Engine? it = new Engine(); public Engine? It() { return it; } }
+            public class W
+            {
+                static int Use(Engine? e, int x) { return e.Rpm() + x; }
+                static async Task<int> G() { await Async.DelayTicks(1); return 2; }
+                static async Task<int> F() { Box? b = new Box(); return Use(b.It(), await G()); }
+            }
+            """);
+        Assert.Contains("f.__own_b = Box();", cpp);
+    }
+
+    [Fact]
     public void BorrowLocal_OfAHeldField_Borrows()
     {
         var cpp = Cpp(Engines + """
