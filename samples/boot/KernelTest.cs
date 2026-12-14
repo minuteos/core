@@ -238,13 +238,15 @@ public class KernelTest
         Part? local = new Part(i);              // Tier 0: a frame-resident backing
         Part? made = Parts.Make(i + 1);         // Tier 1: freed when the frame completes
         Part? again = local;                    // the only name live across the await: the backing follows it
+        Part? swap = new Part(i + 3);
         uint inner;
         {
             Part? scoped = Parts.Make(i + 2);   // received in a block: released at its end, past the await inside it
             await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
             inner = scoped.v;
         }
-        return again.v + made.v + inner;        // 3i + 3
+        swap = new Part(swap.v + 1);            // rebound past the await: its site's storage is in the frame too
+        return again.v + made.v + inner + swap.v;   // 4i + 7
     }
 
     //! Everyday borrow flow (docs/byref.md, mechanism C), in the same rounds.
@@ -264,7 +266,10 @@ public class KernelTest
             scoped += p.v;                      // k = 1: i + 1
             if (k == 1) break;
         }
-        return g.Read() + first + same.v + seen + scoped;   // 5i + 3
+        Gauge? pick = (i & 1) == 0 ? new Gauge(i) : new Dial(i);   // a choice: each arm in storage of its own
+        uint chosen = pick.Read();              // i + 1, or i + 2 when odd
+        pick = new Dial(i);                     // rebound: a third site, the first object abandoned
+        return g.Read() + first + same.v + seen + scoped + chosen + pick.Read();   // 7i + 6 (+1 when odd)
     }
 
     public async Task TaskTiers()
@@ -283,7 +288,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 3 + 3 && sum == 11475 + 630 && flow == 6275 && steady && parked == 24 && tallied) verdict |= 2048;
+        if (warm == 9 + 6 + 7 && sum == 11475 + 900 && flow == 8900 && steady && parked == 35 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 

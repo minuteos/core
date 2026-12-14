@@ -25,6 +25,18 @@ class CppImplementationGenerator : CppCodeGenerator
     // store `f.name` vs a plain local `T name`, resolved when rendering the parts).
     private IReadOnlyList<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> _ownedBackings = System.Array.Empty<(IReadOnlySet<ISymbol>, string, TypeSyntax)>();
     private readonly HashSet<string> _framedOwned = new();
+    private IReadOnlyDictionary<SyntaxNode, (string Storage, ITypeSymbol Declared)> _birthSites
+        = new Dictionary<SyntaxNode, (string, ITypeSymbol)>();
+
+    protected override string? SiteNew(BaseObjectCreationExpressionSyntax creation)
+    {
+        if (!_birthSites.TryGetValue(creation, out var site)) return null;
+        var built = $"new ({(_framedOwned.Contains(site.Storage) ? "&f." : "")}{site.Storage}) {ConstructedValue(creation)}";
+        // the arms of a choice need one type, and siblings have none in common but the declared one
+        return SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(creation).Type,
+                site.Declared.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
+            ? built : $"static_cast<{_typeMapper.MapType(site.Declared)}>({built})";
+    }
 
     // The frame field a framed variable lives in (a shared slot after coloring, or
     // its own name before/without coloring).
@@ -116,6 +128,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _framedOwned.Clear();   // ComputeFrameSlots re-populates for a framed body
         _ownedReceipts.Clear();
         foreach (var n in b.OwnedReceipts) _ownedReceipts.Add(n);
+        _birthSites = b.BirthSites;
         ResetPrintState(b);
         return b;
     }
@@ -267,11 +280,8 @@ class CppImplementationGenerator : CppCodeGenerator
             if (wrapped) { _sb.AppendLine("}"); _sb.AppendLine(); }
         }
 
-        // Pool code needs the allocator's declaration, which the async runtime
-        // header brings and nothing else does; the emitted text is the precise
-        // witness of whether this unit names the pool.
-        if (!asyncRuntime && _sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt) is var text
-            && (text.Contains("MemPoolGet<") || text.Contains("_temporary(")))
+        // the async runtime header brings the ABI floor's; no other unit gets it unasked
+        if (!asyncRuntime && UsesAbiFloor(_sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt)))
             _sb.Insert(poolIncludeAt, $"#include <{_options.AsyncAbiInclude}>\n");
         return _sb.ToString();
     }
@@ -1079,6 +1089,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 : $"MemPoolGet<{_typeMapper.MapType(fr.Type)}>()->Free(",
             _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
+        SiteStorageLine s => P(_framedOwned.Contains(s.Name) ? ""
+            : $"alignas({MapType(s.Type)}) char {s.Name}[sizeof({MapType(s.Type)})];"),
         WrapVal wv => P("(", wv.Inner, ")"),
         PreVal pv => P(pv.Op, "(", pv.Operand, ")"),
         BinVal bv => P(bv.L, $" {bv.Op} ", bv.R),

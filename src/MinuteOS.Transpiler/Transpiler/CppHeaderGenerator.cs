@@ -194,10 +194,7 @@ class CppHeaderGenerator
         }
         FlushDeferredInline();
         TrackCrossFileIncludes(root);
-        // Pool code - an inline producer, a class's own release - needs the
-        // allocator's declaration. The emitted text is the precise witness: the
-        // bodies render through other generators, which share no flag with this one.
-        if (_body.ToString() is var text && (text.Contains("MemPoolGet<") || text.Contains("_temporary(")))
+        if (CppCodeGenerator.UsesAbiFloor(_body.ToString()))
             _includes.Add(_options.AsyncAbiInclude);
 
         // Write header

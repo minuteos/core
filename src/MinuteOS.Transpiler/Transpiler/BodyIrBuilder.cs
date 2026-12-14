@@ -149,7 +149,8 @@ sealed class BodyIrBuilder
     {
         var built = new BuiltBody(_ir, shape, _frameLocals,
             new Dictionary<ISymbol, string>(_frameSlot, SymbolEqualityComparer.Default),
-            _exprTempDecls.ToList(), _jumpScope, _ownedBackings.ToList(), _ownedReceipts.ToList());
+            _exprTempDecls.ToList(), _jumpScope, _ownedBackings.ToList(), _ownedReceipts.ToList(),
+            new Dictionary<SyntaxNode, (string, ITypeSymbol)>(_birthSites));
         if (Environment.GetEnvironmentVariable("DUMP_IR") != null)
             TacDump.Dump(_model.GetDeclaredSymbol(key)?.ToDisplayString() ?? key.ToString(),
                 _ir, shape, _frameLocals, Console.Error);
@@ -158,6 +159,7 @@ sealed class BodyIrBuilder
         _frameLocals = new(SymbolEqualityComparer.Default);
         _ownedBackings.Clear();
         _ownedReceipts.Clear();
+        _birthSites.Clear();
         return built;
     }
 
@@ -728,6 +730,9 @@ sealed class BodyIrBuilder
         foreach (var v in ld.Declaration.Variables)
         {
             RecordRefs(v, _curState);
+            if (ld.Declaration.Type is NullableTypeSyntax snt
+                && _model.GetDeclaredSymbol(v) is ILocalSymbol { Type.IsReferenceType: true } rebound)
+                EmitSiteStorage(ld, v, snt, rebound);
             // Tier-0 heap `new`: a pointer-typed local (`T? x = new T(...)` or the
             // target-typed `T? x = new()`) is an owned allocation. Escape analysis
             // proving it never leaves this body materializes it in place - a backing
@@ -790,9 +795,11 @@ sealed class BodyIrBuilder
         // The dialect leaves fields raw (docs/dialect.md), so reading one the
         // construction never set and the body never assigns is an uninitialized
         // read - fail loud (docs/memory.md read-before-write rider). The rider
-        // follows one name and would miss a write through a second.
+        // follows one name and one object: it would miss a write through a
+        // second name, and take a read of a later object for one of this.
         var names = TacEscape.Names(owned, _model);
-        if (names.Count == 1 && TacInit.FirstUninitRead(owned, oc, _model) is { } uninit)
+        if (names.Count == 1 && !TacEscape.Rebirths(owned, _model).Any()
+            && TacInit.FirstUninitRead(owned, oc, _model) is { } uninit)
             throw new TranspileException(
                 $"field `{uninit.Field}` of `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} is read at "
                 + $"{uninit.Read.GetLocation().GetLineSpan().StartLinePosition} but never initialized - the dialect "
@@ -819,6 +826,46 @@ sealed class BodyIrBuilder
         if (!_syncBody && !_worker)
             _ownedBackings.Add((names, backing, backingType));
     }
+    // Per-site storage (docs/byref.md): declared with the local, so each site's
+    // object lives as long as the local can name it.
+    private void EmitSiteStorage(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
+        NullableTypeSyntax nt, ILocalSymbol local)
+    {
+        var sites = TacEscape.BirthSites(local, v, _model);
+        if (sites.Count == 0) return;
+        var at = $"`{v.Identifier.Text}` at {v.Identifier.GetLocation().GetLineSpan()}";
+        if (_jumpScope)
+            throw new TranspileException(
+                $"local {at} is given a `new` object outside its declaration in a goto-carrying body - a jump "
+                + "can run a site again while its last object is in use, not yet supported (docs/byref.md)");
+        if (TacEscape.FirstEscape(local, _model, _middleEnd.Escapes) is { } escape)
+            throw new TranspileException(
+                $"heap `new {nt.ElementType}` for local {at} escapes via `{escape}` at "
+                + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "
+                + "feature, not yet supported (docs/memory.md)");
+        var names = TacEscape.Names(local, _model);
+        int n = 0;
+        foreach (var site in sites)
+        {
+            if (site.DescendantNodes().OfType<AwaitExpressionSyntax>().Any())
+                throw new TranspileException(
+                    $"`{site}` at {site.GetLocation().GetLineSpan()} awaits while constructing - not yet supported "
+                    + "(docs/memory.md)");
+            // a site that runs again rebuilds its storage under a borrow local, where C# keeps the old object
+            if (names.Count > 1 && site.Ancestors().TakeWhile(a => a != ld.Parent).Any(IsLoop))
+                throw new TranspileException(
+                    $"`{site}` at {site.GetLocation().GetLineSpan()} rebuilds local {at} inside a loop while a "
+                    + "borrow local may still name the object it replaces - not yet supported (docs/byref.md)");
+            var storage = $"__own_{Slot(local)}__{++n}";
+            var created = site is ObjectCreationExpressionSyntax { Type: var t } ? t : nt.ElementType;
+            EmitParts(P(new SiteStorageLine(storage, created)), src: ld);
+            _birthSites[site] = (storage, local.Type);
+            if (!_syncBody && !_worker)
+                _ownedBackings.Add((names, storage, created));
+        }
+    }
+    private readonly Dictionary<SyntaxNode, (string Storage, ITypeSymbol Declared)> _birthSites = new();
+
     // Owned `new` backings materialized in an async body; ComputeFrameSlots frames
     // each whose pointer the framing analysis placed in the frame.
     private readonly List<(IReadOnlySet<ISymbol> Pointers, string Name, TypeSyntax Type)> _ownedBackings = new();
@@ -859,6 +906,7 @@ sealed class BodyIrBuilder
                 $"owned local `{v.Identifier.Text}` {at} is declared `{nt}` but the producer returns "
                 + $"`{producer.ReturnType.ToDisplayString()}` - the declared type names the release pool and must "
                 + "match exactly (docs/memory.md)");
+        RejectRebirth(recv);
         if (TacEscape.FirstEscape(recv, _model, _middleEnd.Escapes) is { } escape
             && !TryRecordTransfer(escape, recv))
             throw new TranspileException(
@@ -908,6 +956,7 @@ sealed class BodyIrBuilder
                 throw new TranspileException(
                     $"[Owned] parameter {at} in a goto-carrying body - a jump can bypass the placed "
                     + "release, not yet supported (docs/memory.md)");
+            RejectRebirth(p);
             if (TacEscape.FirstEscape(p, body, _model, _middleEnd.Escapes) is { } escape
                 && !TryRecordTransfer(escape, p))
                 throw new TranspileException(
@@ -917,6 +966,14 @@ sealed class BodyIrBuilder
             var elem = p.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
             _ownedConsumers.Add((p, TacEscape.Names(p, _model), OwnedFrees(elem, p, Slot(p))));
         }
+    }
+
+    private void RejectRebirth(ISymbol owner)
+    {
+        if (TacEscape.Rebirths(owner, _model).FirstOrDefault() is { } a)
+            throw new TranspileException(
+                $"owner `{owner.Name}` is given a new object at {a.GetLocation().GetLineSpan()} - its release "
+                + "frees what the variable names, so an owner cannot be rebound (docs/memory.md)");
     }
 
     // An escaping use that is the sanctioned lexical handoff (OwnedContract

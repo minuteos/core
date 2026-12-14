@@ -40,6 +40,44 @@ static class TacEscape
             a is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or LocalFunctionStatementSyntax)
             ?? node.SyntaxTree.GetRoot();
 
+    // The `new`s an expression can yield when all it can yield is a fresh `new`
+    // or null, through parentheses and the arms of a choice; else null.
+    static List<BaseObjectCreationExpressionSyntax>? Births(ExpressionSyntax e)
+    {
+        switch (e)
+        {
+            case ParenthesizedExpressionSyntax p: return Births(p.Expression);
+            case BaseObjectCreationExpressionSyntax oc: return [oc];
+            case ConditionalExpressionSyntax c when Births(c.WhenTrue) is { } t && Births(c.WhenFalse) is { } f:
+                t.AddRange(f);
+                return t;
+            default: return e.IsKind(SyntaxKind.NullLiteralExpression) ? [] : null;
+        }
+    }
+
+    static bool IsRebirth(AssignmentExpressionSyntax a)
+        => a.IsKind(SyntaxKind.SimpleAssignmentExpression) && a.Parent is ExpressionStatementSyntax
+            && Births(a.Right) != null;
+
+    /// <summary>The statements that rebind a local or parameter to a fresh
+    /// object: `x = new T(...);`, or a choice of them.</summary>
+    public static IEnumerable<AssignmentExpressionSyntax> Rebirths(ISymbol variable, SemanticModel model)
+        => (Callable(variable)?.DescendantNodes().OfType<AssignmentExpressionSyntax>() ?? []).Where(a =>
+            IsRebirth(a) && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(a.Left).Symbol, variable));
+
+    /// <summary>The `new` sites that give a pointer local an object beyond a
+    /// plain `T? x = new T(...)` declaration (docs/byref.md, per-site storage):
+    /// the arms of a choice in its initializer, and every rebirth.</summary>
+    public static List<BaseObjectCreationExpressionSyntax> BirthSites(ILocalSymbol local, VariableDeclaratorSyntax decl,
+        SemanticModel model)
+    {
+        var sites = decl.Initializer?.Value is { } init and not BaseObjectCreationExpressionSyntax
+            ? Births(init) ?? [] : [];
+        foreach (var a in Rebirths(local, model))
+            sites.AddRange(Births(a.Right)!);
+        return sites;
+    }
+
     static SyntaxNode? Callable(ISymbol variable)
         => variable.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl ? Callable(decl) : null;
 
@@ -101,6 +139,8 @@ static class TacEscape
             BinaryExpressionSyntax b when NullGuard(b) => false,
             // a borrowed result nobody receives
             ExpressionStatementSyntax => false,
+            // `p = new T(...);` rebinds: the object it named is abandoned in place, not passed on
+            AssignmentExpressionSyntax a when a.Left == e && IsRebirth(a) => false,
             // `T? g = p;` borrows as long as no use of the new name escapes either
             EqualsValueClauseSyntax
             {
