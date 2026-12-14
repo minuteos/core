@@ -299,6 +299,17 @@ class CppCodeGenerator
                 }
                 return EmitStep(new TacCall(_tempN++, callee, callArgs, hi));
             }
+            // A creation is built where it stands - a temporary dies with its
+            // statement, an owner is born into its target - but its arguments split
+            // (CreationArguments). Not in an arm: the fold cannot see those temps.
+            case BaseObjectCreationExpressionSyntax oc when _tacCapture == null:
+            {
+                var (save, outer) = (_stmtSplit, _splitCreation);
+                (_stmtSplit, _splitCreation) = (false, oc);
+                var built = TranslateExpression(oc);
+                (_stmtSplit, _splitCreation) = (save, outer);
+                return Leaf(e, built);
+            }
             default:
             {
                 // Opaque leaf: fold it. Statement-level splitting propagates only into an
@@ -515,7 +526,7 @@ class CppCodeGenerator
             // `new()`: value-init for no args, else a constructor call on the target type
             ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
                 ? "{}"
-                : $"{_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!)}({string.Join(", ", ioc.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)))})",
+                : $"{_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!)}({CreationArguments(ioc.ArgumentList)})",
             // A register view derived from another value (v with { F = x }): general
             // masked merge; the self-assigned form is caught in TranslateAssignment.
             WithExpressionSyntax w
@@ -1191,9 +1202,7 @@ class CppCodeGenerator
         if (creation.Initializer != null)
             throw new TranspileException(
                 $"Object initializer at {creation.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        var type = MapType(creation.Type);
-        var args = creation.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
-        return $"{type}({string.Join(", ", args)})";
+        return $"{MapType(creation.Type)}({CreationArguments(creation.ArgumentList)})";
     }
 
     // A read of an inline member (docs/byref.md) is the embedded object's address, as the field's declared type.
@@ -1219,8 +1228,18 @@ class CppCodeGenerator
         if (born.Initializer != null)
             throw new TranspileException(
                 $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        var args = born.ArgumentList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
-        return $"{_typeMapper.MapType(_model.GetTypeInfo(born).Type!)}({string.Join(", ", args)})";
+        return $"{_typeMapper.MapType(_model.GetTypeInfo(born).Type!)}({CreationArguments(born.ArgumentList)})";
+    }
+
+    // The creation whose arguments split: the one the splitter is rendering, never one nested in a folded operand.
+    private BaseObjectCreationExpressionSyntax? _splitCreation;
+
+    private string CreationArguments(BaseArgumentListSyntax? list)
+    {
+        bool split = list != null && list.Parent == _splitCreation;
+        return string.Join(", ", list?.Arguments.Select(a => split && a.RefKindKeyword.IsKind(SyntaxKind.None)
+            ? TacIr.Val(SplitVal(a.Expression, operand: true), TacIr.NoDefs, operand: false)
+            : TranslateExpression(a.Expression)) ?? []);
     }
 
     // A pool-allocated owner (docs/memory.md Tier 1): raw memory from the type's
@@ -1233,8 +1252,7 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"Object initializer at {at.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
         RejectKeptThis(at);
-        var args = argList?.Arguments.Select(a => TranslateExpression(a.Expression)) ?? Array.Empty<string>();
-        return $"new (MemPoolGet<{type}>()->Alloc()) {type}({string.Join(", ", args)})";
+        return $"new (MemPoolGet<{type}>()->Alloc()) {type}({CreationArguments(argList)})";
     }
 
     // Receipt invocations the middle end sanctioned with a placed release (the
@@ -1323,6 +1341,15 @@ class CppCodeGenerator
         && (creation.FirstAncestorOrSelf<StatementSyntax>() ?? (SyntaxNode?)creation.FirstAncestorOrSelf<ArrowExpressionClauseSyntax>())
             ?.DescendantNodes().OfType<AwaitExpressionSyntax>().Any() != true;
 
+    private string Temporary(BaseObjectCreationExpressionSyntax creation)
+    {
+        RejectKeptThis(creation);
+        return $"_temporary({ConstructedValue(creation)})";
+    }
+
+    private void RejectKeptThis(BaseObjectCreationExpressionSyntax creation)
+        => TacEscape.RejectKeptThis(creation, _model, EscapesOracle ?? ((_, _) => true));
+
     // Whether an expression is the return value of an enclosing [Owned] member -
     // the one context where an owned pointer flows out without a local release
     // obligation (the ownership transfers to the caller). Stops at a lambda
@@ -1342,15 +1369,6 @@ class CppCodeGenerator
     }
 
     // ---- register field views ([RegisterFields(prefix)]): a [CppName("uint32_t")]
-    private string Temporary(BaseObjectCreationExpressionSyntax creation)
-    {
-        RejectKeptThis(creation);
-        return $"_temporary({ConstructedValue(creation)})";
-    }
-
-    private void RejectKeptThis(BaseObjectCreationExpressionSyntax creation)
-        => TacEscape.RejectKeptThis(creation, _model, EscapesOracle ?? ((_, _) => true));
-
     // struct whose properties name one hardware register's fields; every member
     // lowers through the CMSIS <prefix>_<FIELD>_Pos/_Msk defines. ----
 

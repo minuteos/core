@@ -52,7 +52,17 @@ splitter feeds it one primitive per instruction in these positions:
   analysis needs (each call is a potential transfer point).
 
 Node coverage inside those positions: pure order-neutral binaries,
-pure prefix unary, casts, and (M1) invocations. Constants never split.
+pure prefix unary, casts, (M1) invocations, and the arguments of an object
+creation. Constants never split.
+
+A creation itself stays where it stands - a temporary dies with its
+statement and an owner is born into its target, so neither can move into a
+temp - but the by-value arguments of one the splitter reaches split like a
+call's: the calls in them are instructions, in source order with those
+hoisted from a later operand (`Use(new Item(Next()), Next() + 1)` builds the
+item from the first `Next()`), and the constructor receives the values it
+would have folded. A creation in an arm of a choice keeps its arguments
+folded, since the fold cannot see a temp a leaf's text embeds.
 
 ## The folded residue (deliberate, with analysis contracts)
 
@@ -104,6 +114,17 @@ pure prefix unary, casts, and (M1) invocations. Constants never split.
    a `ref` local confined to one state segment keeps full reference
    semantics (it prints as a plain `T&` local of that state function, the
    same emission as a sync body).
+
+6. **Order against what stays folded** - only calls and the arguments of a
+   creation are ordered. What stays in place runs after the calls hoisted
+   from a later operand: a constructor's own body
+   (`Use(new Counter(), Next())`), a call buried in any other leaf
+   (`Wrap(Next()).v`, an index, a creation in an arm), and a plain read,
+   which sees what the later call wrote (`Use(n, Bump())` passes the bumped
+   `n`). And a statement that never splits - a header-inlined single
+   `return`, a jump-scope declaration, a Tier 0 backing's initializer -
+   leaves its sibling arguments in C++'s unspecified order. A debt: each
+   needs its leaf split, or its value taken into a temp, in order.
 
 ## Roadmap
 

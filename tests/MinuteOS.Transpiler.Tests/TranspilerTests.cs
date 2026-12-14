@@ -457,6 +457,56 @@ public class TranspilerTests
         Assert.Matches(@"auto&& __t\d+ = F\(a\);[\s\S]*?n = F\(__t\d+\);", cpp);
     }
 
+    [Theory]
+    [InlineData("Borrow(new Item(Next()), Next() + 1)", @"Borrow\(_temporary\(Item\(__t\1\)\), __t\3\)")]
+    [InlineData("Borrow(new(Next()), Next() + 1)", @"Borrow\(_temporary\(Item\(__t\1\)\), __t\3\)")]
+    [InlineData("Copy(new Item(Next()), Next() + 1)", @"Copy\(Item\(__t\1\), __t\3\)")]
+    [InlineData("Take(new Item(Next()), Next() + 1)", @"Take\(new \(MemPoolGet<Item>\(\)->Alloc\(\)\) Item\(__t\1\), __t\3\)")]
+    public void Transpile_Tac_CreationArguments_SplitInSourceOrder(string call, string emitted)
+    {
+        var result = _transpiler.Transpile($$"""
+            using MinuteOS.Attributes;
+            public class Item { public int v; public Item(int v) { this.v = v; } }
+            public class W
+            {
+                static int n;
+                static int Next() { return ++n; }
+                static int Borrow(Item? i, int x) { return i.v + x; }
+                static int Copy(Item i, int x) { return i.v + x; }
+                static int Take([Owned] Item? i, int x) { return i.v + x; }
+                public static void M() { n = {{call}}; }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Matches(@"auto&& __t(\d+) = Next\(\);[\s\S]*?auto&& __t(\d+) = Next\(\);[\s\S]*?"
+            + @"auto&& __t(\d+) = __t\2 \+ 1;[\s\S]*?n = " + emitted + ";", cpp);
+    }
+
+    [Theory]
+    // in a choice a native callee keeps folded: its guard must still guard the call
+    [InlineData("n = Native.Take(p != null ? new Item(p.Get() + 1) : d);", "native_take(p != NULL ? Item(p->Get() + 1) : d)")]
+    // in an arm of a split choice: the fold cannot see an argument's temp
+    [InlineData("d = c ? new Item(n + 1) : new Item(Next());", "d = c ? Item(n + 1) : Item(Next());")]
+    // an argument that renders as a brace list takes no parentheses
+    [InlineData("d = new Item(default(S), n);", "d = Item({}, n);")]
+    public void Transpile_Tac_CreationArguments_StayFoldedWhereTheyCannotSplit(string statement, string emitted)
+    {
+        var result = _transpiler.Transpile($$"""
+            using MinuteOS.Attributes;
+            public struct S { public int a; }
+            public class Item { public int v; public Item(int v) { this.v = v; } public Item(S s, int v) { this.v = v; } public int Get() { return v; } }
+            public static class Native { [CppName("native_take")] public static int Take(Item i) { return 0; } }
+            public class W
+            {
+                static int n;
+                static int Next() { return ++n; }
+                public static void M(Item? p, Item d, bool c) { {{statement}} }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains(emitted, cpp);
+    }
+
     [Fact]
     public void Transpile_UnresolvedType_FailsHard()
     {

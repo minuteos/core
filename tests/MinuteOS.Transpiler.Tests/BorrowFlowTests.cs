@@ -658,7 +658,7 @@ public class BorrowFlowTests
         var cpp = Cpp(Ctors + """
             public class W { static int F(int n) { Engine? e = new Engine(0); for (int i = 0; i < n; i++) { e = new Engine(e.Rpm() + i); } return e.Rpm(); } }
             """);
-        Assert.Contains("e = new (__own_e__1) Engine(e->Rpm() + i);", cpp);
+        Assert.Matches(@"auto&& __t0 = e->Rpm\(\);\s+(#[^\n]*\n)?\s*auto&& __t1 = __t0 \+ i;\s+(#[^\n]*\n)?\s*e = new \(__own_e__1\) Engine\(__t1\);", cpp);
     }
 
     [Fact]
