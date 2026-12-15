@@ -331,7 +331,9 @@ class CppCodeGenerator
         => new TacLeaf(rendered, e is IdentifierNameSyntax or LiteralExpressionSyntax
             or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax
             or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
-            or ThisExpressionSyntax or ParenthesizedExpressionSyntax);
+            or ThisExpressionSyntax or ParenthesizedExpressionSyntax
+            // `{}`: parenthesized, it would be a GNU statement expression
+            or DefaultExpressionSyntax);
 
     private TacVal EmitStep(TacInstr i)
     {
