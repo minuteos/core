@@ -225,14 +225,16 @@ static class TacEscape
 
     // A property/indexer access: the read calls the getter and the write the
     // setter, each a method call on the pointer as receiver, so the pointer
-    // escapes iff an invoked accessor lets its receiver escape (or is opaque - an
-    // auto-property/native accessor resolves to no body and escapes upstream).
+    // escapes iff an invoked accessor lets its receiver escape (or is opaque - a
+    // native accessor resolves to no body and escapes upstream). A write with no
+    // setter is a constructor's store to its get-only auto-property's backing
+    // field - unless the property returns a ref, which the write goes through.
     static bool PropertyReceiverEscapes(IPropertySymbol prop, ExpressionSyntax access,
         Func<IMethodSymbol, int, bool> escapes)
     {
         var (read, write) = AccessMode(access);
         if (read && (prop.GetMethod is not { } g || escapes(g, -1))) return true;
-        if (write && (prop.SetMethod is not { } s || escapes(s, -1))) return true;
+        if (write && (prop.SetMethod is { } s ? escapes(s, -1) : prop.RefKind != RefKind.None)) return true;
         return false;
     }
 

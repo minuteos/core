@@ -186,7 +186,9 @@ loud wherever that storage is reclaimed - a local, a site, a temporary, an
 instance inline member, a pool block - and stays legal only for a
 `[Collected]` object or a static inline member. A native type's constructor
 is not read and may keep it; an auto-property's accessor only reaches its
-backing field and borrows its receiver, in a constructor as anywhere.
+backing field and borrows its receiver, in a constructor as anywhere, and a
+constructor's assignment to its own get-only auto-property is a store to that
+field (`_prop_X = v`), with no accessor to ask.
 **A `ref` whose operand mentions the object** may reach into it: taken by a
 `ref` local it is one more name (the release hoist, the handoff check and the
 loop-site rule see it, like a borrow local), whose own `ref` uses classify the

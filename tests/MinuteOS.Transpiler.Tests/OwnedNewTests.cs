@@ -176,6 +176,7 @@ public class OwnedNewTests
     [Theory]
     [InlineData("public static Node? S; public int P { get { S = this; return V; } }", "return n.P;")]      // getter leaks this
     [InlineData("public static Node? S; public int P { get { return V; } set { S = this; } }", "n.P = 1;")] // setter leaks this
+    [InlineData("public ref int P => ref V;", "n.P = 1;")]                                                  // a write through a ref the getter hands out
     public void Property_AccessorEscapes_FailsLoud(string member, string use)
     {
         // A property whose invoked accessor lets the receiver escape is no

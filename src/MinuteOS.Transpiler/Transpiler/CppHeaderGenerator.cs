@@ -936,7 +936,7 @@ class CppHeaderGenerator
         // Auto-property: accessors over a private backing field (declared in GenerateClass).
         if (IsAutoProperty(prop))
         {
-            var fieldName = AutoPropBackingName(prop);
+            var fieldName = AutoPropBackingName(prop.Identifier.Text);
 
             if (hasGetter)
                 WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} {{ return {fieldName}; }}");
@@ -1403,8 +1403,7 @@ class CppHeaderGenerator
         && list.Accessors.All(a => a.Body == null && a.ExpressionBody == null);
 
     // A distinctive backing-field name that won't collide with idiomatic _camelCase fields.
-    private static string AutoPropBackingName(PropertyDeclarationSyntax prop)
-        => $"_prop_{prop.Identifier.Text}";
+    internal static string AutoPropBackingName(string property) => $"_prop_{property}";
 
     // The private backing field an auto-property's accessors read/write. A static
     // one uses `static inline` so its definition (and initializer) stays in-class -
@@ -1413,7 +1412,7 @@ class CppHeaderGenerator
     {
         var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static inline " : "";
         var init = prop.Initializer != null ? $" = {TranslateExpression(prop.Initializer.Value)}" : "";
-        WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop)}{init};");
+        WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop.Identifier.Text)}{init};");
     }
 
     // The C++ name of the (single) base class of the type the initializer belongs to.
