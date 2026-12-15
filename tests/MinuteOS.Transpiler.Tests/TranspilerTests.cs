@@ -508,6 +508,22 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Tac_DefaultValueArgument_TakesNoParentheses()
+    {
+        var result = _transpiler.Transpile("""
+            public struct S { public int a; }
+            public class W
+            {
+                static int n;
+                static int Use(S s, int x) { return s.a + x; }
+                public static void M() { n = Use(default(S), n); }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("n = Use({}, n);", cpp);
+    }
+
+    [Fact]
     public void Transpile_UnresolvedType_FailsHard()
     {
         // References a type that exists in no assembly - must fail, not guess.
