@@ -72,6 +72,7 @@ public class KeptThisTests
 
     [Theory]
     [InlineData("public class Reg { public int Z { get; set; } public int x; public Reg() { Z = 1; x = Z; } }")]
+    [InlineData("public class Reg { public int Z { get; } public int x; public Reg() { Z = 1; x = Z; } }")]
     [InlineData("public class Base { public int b; public Base(int b = 0) { this.b = b; } } public class Reg : Base { public int x; public Reg() { x = 1; } }")]
     public void Constructor_WhoseEveryStepIsRead_StillMaterializes(string types)
     {

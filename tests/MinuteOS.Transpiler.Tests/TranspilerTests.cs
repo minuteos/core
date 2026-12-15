@@ -1365,6 +1365,21 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_GetOnlyAutoProperty_WrittenByItsConstructor_StoresToTheBackingField()
+    {
+        var result = _transpiler.Transpile("""
+            public class Gauge
+            {
+                public int Level { get; }
+                public Gauge(int level) { Level = level; this.Level += 1; }
+            }
+            """, "Gauge.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("_prop_Level = level;", cpp);
+        Assert.Contains("_prop_Level += 1;", cpp);
+    }
+
+    [Fact]
     public void Transpile_AutoProperty_DeclaresDistinctBackingField()
     {
         var result = _transpiler.Transpile("""

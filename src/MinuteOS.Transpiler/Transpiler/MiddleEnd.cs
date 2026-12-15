@@ -333,8 +333,8 @@ sealed class MiddleEnd
     // The body a callee analysis reads plus its parameter declarations: a method,
     // a constructor, or a property/indexer accessor - a property read/write desugars to a getter
     // or setter call, analyzed like any other method. An accessor with no source
-    // body (an auto-property, a native stub) resolves to null and escapes
-    // conservatively, the same opaque-edge rule as any unseen callee.
+    // body resolves to null: an auto-property's, which BodyEscapes reads as its
+    // backing field, or a native stub, which escapes like any unseen callee.
     internal static (SyntaxNode Body, IReadOnlyList<ParameterSyntax> Params)? CalleeBody(IMethodSymbol m)
     {
         foreach (var r in m.DeclaringSyntaxReferences)
