@@ -835,13 +835,7 @@ class CppCodeGenerator
         if (assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken))
         {
             // the target prints three times, so it must be storage that reads the same each time
-            if (!IsPointerReceiver(assign.Left)
-                || !assign.Left.DescendantNodesAndSelf().All(n => n is ThisExpressionSyntax or BaseExpressionSyntax
-                        or ParenthesizedExpressionSyntax
-                    || n.IsKind(SyntaxKind.SuppressNullableWarningExpression)
-                    || (n is IdentifierNameSyntax or MemberAccessExpressionSyntax
-                        && _model.GetSymbolInfo(n).Symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol
-                            or INamespaceOrTypeSymbol)))
+            if (!IsPointerReceiver(assign.Left) || !IsRepeatableRead(assign.Left))
                 throw new TranspileException(
                     $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - `??=` needs a "
                     + "pointer (T?) field, local or parameter, reached without a call, to test and assign");
@@ -861,6 +855,11 @@ class CppCodeGenerator
             var target = PropertyTarget(assign.Left);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
                 return $"{target}({rhs})";
+            if (assign.Left is MemberAccessExpressionSyntax { Expression: var receiver } && !IsRepeatableRead(receiver))
+                throw new TranspileException(
+                    $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - a compound write to a "
+                    + "property reads it through the getter and writes it through the setter, so its receiver would "
+                    + "be evaluated twice: bind the receiver to a local first");
             // e.g. Prop += x  ->  Prop(Prop() <op> x)
             var op = assign.OperatorToken.Text.TrimEnd('=');
             return $"{target}({target}() {op} {rhs})";
@@ -900,6 +899,20 @@ class CppCodeGenerator
         var backing = CppHeaderGenerator.AutoPropBackingName(prop.Name);
         return step is PrefixUnaryExpressionSyntax ? op.Text + backing : backing + op.Text;
     }
+    // An expression that may print more than once: nothing in it runs code or changes state.
+    // A getter is a call; an instance [CppName] property is a duck-typed field.
+    private bool IsRepeatableRead(ExpressionSyntax e)
+        => !e.DescendantNodesAndSelf().Any(n => n is AssignmentExpressionSyntax or AwaitExpressionSyntax
+                or AnonymousFunctionExpressionSyntax
+            || n.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression
+                or SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression
+            || (n is ExpressionSyntax x && _model.GetSymbolInfo(x).Symbol switch
+            {
+                IMethodSymbol m => m.MethodKind != MethodKind.BuiltinOperator,
+                IPropertySymbol p => p.IsStatic || MemberMarkers.CppName(p) == null,
+                _ => false,
+            }));
+
 
     // The setter/getter reference for a property, without the call parentheses.
     private string PropertyTarget(ExpressionSyntax target)

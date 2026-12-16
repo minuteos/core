@@ -1389,6 +1389,7 @@ public class TranspilerTests
             public ref int this[int i] => ref box.V;
             public int this[uint i] { get => V; set { V = value; } }
             [CppName("raw")] public int Raw { get; set; }
+            [CppName("peer")] public N? Peer { get; set; }
             [CppName("g_ticks")] public static int Ticks { get; set; }
             public static N? Make() { return null; }
         }
@@ -1451,6 +1452,25 @@ public class TranspilerTests
     {
         var ex = Assert.Throws<TranspileException>(() => PropsCpp("static void M(N? p, N? q, Box b) { " + statement + " }"));
         Assert.Contains("`??=` needs a pointer (T?) field, local or parameter, reached without a call", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("p.P += 1;", "p->P(p->P() + 1);")]
+    [InlineData("p.Peer.P += 1;", "p->peer->P(p->peer->P() + 1);")]     // a duck-typed field is no getter
+    [InlineData("a[i].P += 1;", "a[i].P(a[i].P() + 1);")]
+    public void Transpile_CompoundPropertyWrite_PrintsItsReceiverTwice(string statement, string emitted)
+    {
+        Assert.Contains(emitted, PropsCpp("static unsafe void M(N? p, N* a, int i) { " + statement + " }"));
+    }
+
+    [Theory]
+    [InlineData("N.Make().P += 1;")]     // a call
+    [InlineData("p.Link.P += 1;")]       // a getter
+    [InlineData("a[i++].P += 1;")]
+    public void Transpile_CompoundPropertyWrite_ThroughAReceiverThatRunsCode_FailsLoud(string statement)
+    {
+        var ex = Assert.Throws<TranspileException>(() => PropsCpp("static unsafe void M(N? p, N* a, int i) { " + statement + " }"));
+        Assert.Contains("its receiver would be evaluated twice", ex.Message);
     }
 
     [Fact]
