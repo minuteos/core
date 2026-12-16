@@ -274,14 +274,19 @@ public class KernelTest
         return g.Read() + first + same.v + seen + scoped + chosen + pick.Read();   // 7i + 6 (+1 when odd)
     }
 
-    //! Order and lifetime the analysis must keep (docs/memory.md, Tier 0).
+    //! Order and lifetime the analysis must keep (docs/memory.md, Tier 0;
+    //! docs/tac-ir.md, evaluation order).
     static uint OrderRound(uint i)
     {
         uint s = Parts.Step();
         uint weighed = Parts.Weigh(new Part(Parts.Step()), Parts.Step()) - 17 * s;   // 18: the constructor's argument runs first
+        uint read = Parts.Mix(Parts.Seen, Parts.Step()) - 17 * (s + 2);            // 1: a read comes before the call that moves it
+        uint held = Parts.Mix(Parts.Hold(Parts.Step()).v, Parts.Step()) - 17 * (s + 3);   // 18: so does a call inside a member access
+        uint stamped = Parts.Weigh(new Stamp(), Parts.Step()) - 17 * (s + 5);       // 1: and a constructor's own body
         Part? spare = Parts.Make(i + weighed);
+        spare.v += Parts.Shift(spare);          // the old value is read before the call that changes it: + 1, not + 101
         ref uint r = ref spare.v;               // a ref into an owner is one more name: read before the release
-        return r;                               // i + 18
+        return r + read + held + stamped;       // i + 39
     }
 
     async Task<uint> PeekLater(Part? p)
@@ -306,7 +311,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 6 + 18 + 12 && sum == 11475 + 1190 && flow == 8900 + 2125 && steady && parked == 47 && tallied) verdict |= 2048;
+        if (warm == 9 + 6 + 39 + 12 && sum == 11475 + 1190 && flow == 8900 + 3175 && steady && parked == 47 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -352,6 +357,12 @@ public class Part
 {
     public uint v;
     public Part(uint v) { this.v = v; }
+}
+
+//! A part whose construction reads the step counter where it stands.
+public class Stamp : Part
+{
+    public Stamp() : base(0) { v = Parts.Seen; }
 }
 
 //! A container that owns two parts: its fields are private, so only its own
@@ -420,7 +431,11 @@ public static class Parts
     public static uint Peek(Part? p) { return p.v; }
     public static uint Tick() { return tally.Next(); }
     public static uint Step() { step += 1; return step; }
+    public static uint Seen => step;
     public static uint Weigh(Part? p, uint x) { return p.v * 16 + x; }
+    public static uint Mix(uint a, uint b) { return a * 16 + b; }
+    public static Part Hold(uint v) { return new Part(v); }
+    public static uint Shift(Part? p) { p.v += 100; return 1; }
 }
 
 //! The collected node the kernel test churns (docs/gc.md).
