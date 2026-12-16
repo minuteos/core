@@ -896,7 +896,7 @@ class CppHeaderGenerator
                 // initializer moves to the out-of-line definition in the .cpp
                 WriteLine($"static {decl};");
             else
-                WriteLine($"{decl}{init};");
+                WriteLine($"{(symbol != null && HandedOutByRef(symbol) ? "mutable " : "")}{decl}{init};");
         }
     }
 
@@ -1401,6 +1401,36 @@ class CppHeaderGenerator
 
     private static string SimpleName(string className)
         => className.Contains("::") ? className[(className.LastIndexOf("::") + 2)..] : className;
+
+    // A getter is a C++ const member function, so a field it hands out by `ref` - or one held
+    // by value that it reaches through - is declared mutable. A pointer it holds needs nothing.
+    private bool HandedOutByRef(IFieldSymbol field)
+    {
+        IFieldSymbol? Root(ExpressionSyntax e, SemanticModel model)
+        {
+            while (e is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
+                e = e is ParenthesizedExpressionSyntax p ? p.Expression : ((PostfixUnaryExpressionSyntax)e).Operand;
+            return e switch
+            {
+                MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own => Root(own.Name, model),
+                MemberAccessExpressionSyntax ma when model.GetSymbolInfo(ma).Symbol is IFieldSymbol
+                    && Root(ma.Expression, model) is { } root
+                    && model.GetSymbolInfo(ma.Expression).Symbol is IFieldSymbol { Type: var held }
+                    && held.TypeKind != TypeKind.Pointer
+                    && !(held.IsReferenceType && held.NullableAnnotation == NullableAnnotation.Annotated) => root,
+                IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol as IFieldSymbol,
+                _ => null,
+            };
+        }
+        return field.ContainingType.DeclaringSyntaxReferences
+            .SelectMany(r => r.GetSyntax().ChildNodes().OfType<BasePropertyDeclarationSyntax>())
+            .SelectMany(p => p is PropertyDeclarationSyntax { ExpressionBody: { } arrow } ? [arrow]
+                : p is IndexerDeclarationSyntax { ExpressionBody: { } indexed } ? [indexed]
+                : p.AccessorList?.Accessors.Where(a => a.IsKind(SyntaxKind.GetAccessorDeclaration)) ?? Enumerable.Empty<SyntaxNode>())
+            .SelectMany(getter => getter.DescendantNodes().OfType<RefExpressionSyntax>())
+            .Any(r => SymbolEqualityComparer.Default.Equals(
+                Root(r.Expression, _model.Compilation.GetSemanticModel(r.SyntaxTree)), field));
+    }
 
     private static bool IsAutoProperty(PropertyDeclarationSyntax prop)
         => prop.AccessorList is { Accessors.Count: > 0 } list

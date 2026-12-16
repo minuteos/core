@@ -23,7 +23,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   method, or declare it as a static inline member (next). A C# static
   constructor fails loud for the same reason.
 - **A property is a getter and a setter function** (`P()`, `P(value)`; an
-  `init` accessor is a setter). A write calls the setter, and a compound
+  `init` accessor is a setter). A getter is a const member function, so a
+  field it hands out by `ref` - or one held by value that it reaches
+  through - is declared `mutable`; a `ref` through a pointer it holds needs
+  nothing, like a span's. A write calls the setter, and a compound
   one the getter first (`P += x` -> `P(P() + x)`): its receiver prints
   twice, so one that runs code - a call, a getter, a step - fails loud.
   `P++` fails loud, since
