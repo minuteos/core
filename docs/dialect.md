@@ -30,6 +30,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   steps too. A property or indexer that returns a `ref` is written through
   like any lvalue (`p->R() = v`, `(*p)[i]++`); an indexer has a getter only,
   so a write to one that returns no `ref` fails loud.
+- **`a ??= b`** tests and assigns a pointer (`T?`) field, local or parameter
+  reached without a call (`(a ? a : (a = b))`: the target prints three
+  times); any other target fails loud.
 - **`readonly T? f` given a `new` is an inline member** (`byref.md`,
   mechanism A): the object is embedded in the container as the created
   type and constructed in place - by the field's initializer, or by one

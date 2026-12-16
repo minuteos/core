@@ -837,6 +837,23 @@ class CppCodeGenerator
                 return $"MODMASK({TranslateExpression(assign.Left)}, {masks}, {values})";
         }
 
+        if (assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken))
+        {
+            // the target prints three times, so it must be storage that reads the same each time
+            if (!IsPointerReceiver(assign.Left)
+                || !assign.Left.DescendantNodesAndSelf().All(n => n is ThisExpressionSyntax or BaseExpressionSyntax
+                        or ParenthesizedExpressionSyntax
+                    || n.IsKind(SyntaxKind.SuppressNullableWarningExpression)
+                    || (n is IdentifierNameSyntax or MemberAccessExpressionSyntax
+                        && _model.GetSymbolInfo(n).Symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol
+                            or INamespaceOrTypeSymbol)))
+                throw new TranspileException(
+                    $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - `??=` needs a "
+                    + "pointer (T?) field, local or parameter, reached without a call, to test and assign");
+            var storage = TranslateExpression(assign.Left);
+            return $"({storage} ? {storage} : ({storage} = {TranslateExpression(assign.Right)}))";
+        }
+
         // A ref the getter hands out is assigned through like any lvalue, and an indexer has a getter only.
         if (_model.GetSymbolInfo(assign.Left).Symbol is IPropertySymbol { RefKind: RefKind.None, IsIndexer: false } prop
             // an instance [CppName] property is a duck-typed field, not a setter
