@@ -53,7 +53,14 @@ Marked members are rendered with their full body in the header via the shared
 `CppCodeGenerator`, and skipped by the `.cpp` collector. A `constexpr`
 **constructor** is special-cased for C++17: body assignments `field = expr;` are
 hoisted into the member-initializer list (`: field(expr)`), since a C++17
-constexpr ctor may not assign members in its body.
+constexpr ctor may not assign members in its body. Only the leading run of
+such statements hoists, and C++ initializes members in declaration order,
+whatever order the list is in. A get-only auto-property's store hoists to
+its backing field, declared after every field in its property's order: a
+store that would run out of turn - a field after a property, a property
+declared before the last one - ends the run, and what stays in the body is
+the C++ compiler's complaint. Field stores are not held to that yet: two
+written against their declaration order still hoist, a debt.
 
 ## Always header, regardless
 

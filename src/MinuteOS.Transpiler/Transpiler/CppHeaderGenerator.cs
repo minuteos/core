@@ -1248,33 +1248,36 @@ class CppHeaderGenerator
         // statements it followed. The remainder prints from the built IR like
         // any other inline body; a member the remainder leaves uninitialized is
         // the C++ compiler's constexpr complaint, at the mapped source line.
+        // A backing field is declared after every field, in its property's order, and C++
+        // initializes in declaration order: a store that would run out of turn ends the run.
         var hoisted = new HashSet<SyntaxNode>();
+        IPropertySymbol? last = null;
         foreach (var stmt in ctor.Body!.Statements)
         {
-            if (stmt is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
-                && asg.OperatorToken.IsKind(SyntaxKind.EqualsToken)
-                && TryInstanceFieldName(asg.Left, out var field))
+            if (stmt is not ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
+                || !asg.OperatorToken.IsKind(SyntaxKind.EqualsToken)
+                || (asg.Left is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own ? own.Name : asg.Left as SimpleNameSyntax)
+                    is not { } name)
+                break;
+            var member = _model.GetSymbolInfo(name).Symbol;
+            if (member is IFieldSymbol { IsStatic: false } && last == null)
+                inits.Add($"{member.Name}({TranslateExpression(asg.Right)})");
+            else if (member is IPropertySymbol property && GetOnlyBacking(property) is { } backing
+                && (last == null || DeclaredAfter(property, last)))
             {
-                inits.Add($"{field}({TranslateExpression(asg.Right)})");
-                hoisted.Add(stmt);
+                inits.Add($"{backing}({TranslateExpression(asg.Right)})");
+                last = property;
             }
             else break;
+            hoisted.Add(stmt);
         }
 
         EmitInlineBody(inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig, ctor, hoisted);
     }
 
-    // True if the expression is a write to an instance field of the enclosing type
-    // (`field` or `this.field`); yields the C++ member name.
-    private bool TryInstanceFieldName(ExpressionSyntax target, out string field)
-    {
-        field = "";
-        var inner = target is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } ma ? ma.Name : target as SimpleNameSyntax;
-        if (inner == null) return false;
-        if (_model.GetSymbolInfo(inner).Symbol is not IFieldSymbol { IsStatic: false } f) return false;
-        field = f.Name;
-        return true;
-    }
+    private static bool DeclaredAfter(ISymbol member, ISymbol other)
+        => member.DeclaringSyntaxReferences is [var m] && other.DeclaringSyntaxReferences is [var o]
+            && m.SyntaxTree == o.SyntaxTree && m.Span.Start > o.Span.Start;
 
     // C# operators are static with explicit operands. We emit a namespace-scope
     // friend function (1:1 with the C# signature, found by ADL, and granted access
@@ -1399,9 +1402,6 @@ class CppHeaderGenerator
         return target != null ? $" : {target}({args})" : "";
     }
 
-    private static string SimpleName(string className)
-        => className.Contains("::") ? className[(className.LastIndexOf("::") + 2)..] : className;
-
     // A getter is a C++ const member function, so a field it hands out by `ref` - or one held
     // by value that it reaches through - is declared mutable. A pointer it holds needs nothing.
     private bool HandedOutByRef(IFieldSymbol field)
@@ -1432,12 +1432,21 @@ class CppHeaderGenerator
                 Root(r.Expression, _model.Compilation.GetSemanticModel(r.SyntaxTree)), field));
     }
 
+    private static string SimpleName(string className)
+        => className.Contains("::") ? className[(className.LastIndexOf("::") + 2)..] : className;
+
     private static bool IsAutoProperty(PropertyDeclarationSyntax prop)
         => prop.AccessorList is { Accessors.Count: > 0 } list
         && list.Accessors.All(a => a.Body == null && a.ExpressionBody == null);
 
     // A distinctive backing-field name that won't collide with idiomatic _camelCase fields.
     internal static string AutoPropBackingName(string property) => $"_prop_{property}";
+
+    /// <summary>The backing field a store to a property with no setter goes to: C# allows
+    /// one only for a get-only auto-property, in its own constructor.</summary>
+    internal static string? GetOnlyBacking(IPropertySymbol property)
+        => property is { SetMethod: null, RefKind: RefKind.None, IsIndexer: false } && MemberMarkers.CppName(property) == null
+            ? AutoPropBackingName(property.Name) : null;
 
     // The private backing field an auto-property's accessors read/write. A static
     // one uses `static inline` so its definition (and initializer) stays in-class -
