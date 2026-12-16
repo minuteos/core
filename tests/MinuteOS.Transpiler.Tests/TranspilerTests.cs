@@ -1380,6 +1380,16 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_StaticConstructor_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class G { static int seed; static G() { seed = 3; } }
+            """, "G.cs"));
+        Assert.Contains("static constructor", ex.Message);
+        Assert.Contains("[Init]", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_AutoProperty_DeclaresDistinctBackingField()
     {
         var result = _transpiler.Transpile("""

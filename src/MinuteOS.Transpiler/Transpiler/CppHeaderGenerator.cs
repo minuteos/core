@@ -1205,6 +1205,10 @@ class CppHeaderGenerator
 
     private void GenerateConstructorDeclaration(ConstructorDeclarationSyntax ctor, string className)
     {
+        if (HasModifier(ctor, SyntaxKind.StaticKeyword))
+            throw new TranspileException(
+                $"static constructor at {ctor.GetLocation().GetLineSpan()} is not supported - the image runs none: "
+                + "initialize the statics from an [Init] method, or declare a static inline member (docs/dialect.md)");
         var parms = GenerateParameterList(ctor.ParameterList);
         // [Inline]/[Constexpr] add a marker and force the body into the header.
         var inlineKw = MemberMarkers.IsInline(ctor, _model) ? AlwaysInline : "";
