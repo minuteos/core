@@ -240,20 +240,15 @@ class CppCodeGenerator
                 int dst = _tempN++;
                 var arm = CaptureArm(sc.Right);
                 return EmitCond(new TacCond(dst, isAnd ? TacShape.And : TacShape.Or, "bool",
-                    left.Steps, left.Value, arm, null, CanFold: true, sc));
+                    left.Steps, left.Value, arm, null, sc));
             }
             case BinaryExpressionSyntax co when co.IsKind(SyntaxKind.CoalesceExpression):
             {
                 var left = CaptureArm(co.Left);
                 int dst = _tempN++;
                 var arm = CaptureArm(co.Right);
-                // The fold prints the left value twice; only a plain storage read
-                // whose repetition is free may fold - a temp's definition would be
-                // inlined (and evaluated) twice, anything else could re-evaluate.
-                bool canFold = left.Value is TacLeaf
-                    && _model.GetSymbolInfo(co.Left).Symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol;
                 return EmitCond(new TacCond(dst, TacShape.Coalesce, ExprCppType(co),
-                    left.Steps, left.Value, arm, null, canFold, co));
+                    left.Steps, left.Value, arm, null, co));
             }
             case ConditionalExpressionSyntax ce:
             {
@@ -262,7 +257,7 @@ class CppCodeGenerator
                 var whenTrue = CaptureArm(ce.WhenTrue);
                 var whenFalse = CaptureArm(ce.WhenFalse);
                 return EmitCond(new TacCond(dst, TacShape.Conditional, ExprCppType(ce),
-                    cond.Steps, cond.Value, whenTrue, whenFalse, CanFold: true, ce));
+                    cond.Steps, cond.Value, whenTrue, whenFalse, ce));
             }
             case CastExpressionSyntax c:
                 return EmitStep(new TacCast(_tempN++, MapType(c.Type), SplitVal(c.Expression, operand: true), c));
@@ -480,10 +475,10 @@ class CppCodeGenerator
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
-            // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick.
+            // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
             // `is`/`as` are RTTI type tests with no minuteOS equivalent - fail loud.
             BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression)
-                => $"({TranslateExpression(coalesce.Left)} ? {TranslateExpression(coalesce.Left)} : {TranslateExpression(coalesce.Right)})",
+                => $"({TranslateExpression(coalesce.Left)} ?: {TranslateExpression(coalesce.Right)})",
             BinaryExpressionSyntax typeTest when typeTest.IsKind(SyntaxKind.IsExpression) || typeTest.IsKind(SyntaxKind.AsExpression)
                 => throw new TranspileException(
                     $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI"),

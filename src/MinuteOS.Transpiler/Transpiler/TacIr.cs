@@ -36,10 +36,9 @@ sealed record TacArg(TacVal V, string? PinType);
 /// <summary>A branch diamond: the Pre steps and Cond evaluate unconditionally
 /// (Cond is also the result for the binary shapes), each arm's steps run only
 /// on its path. The fold swallows single-use Pre steps into the expression -
-/// the display half of "re-folds single-use pure temps". CanFold: a Coalesce
-/// fold prints Cond twice, so it is set only when re-reading it is free.</summary>
+/// the display half of "re-folds single-use pure temps".</summary>
 sealed record TacCond(int Dst, TacShape Shape, string CppType, IReadOnlyList<TacInstr> Pre, TacVal Cond,
-    TacArm WhenTrue, TacArm? WhenFalse, bool CanFold, ExpressionSyntax Source) : TacInstr(Dst, Source);
+    TacArm WhenTrue, TacArm? WhenFalse, ExpressionSyntax Source) : TacInstr(Dst, Source);
 sealed record TacArm(IReadOnlyList<TacInstr> Steps, TacVal Value);
 enum TacShape { And, Or, Coalesce, Conditional }
 
@@ -87,7 +86,7 @@ static class TacIr
     /// arm keeps the explicit branch print (which prints every step in order).</summary>
     public static bool Foldable(TacInstr i)
         => i is not TacCond c
-        || (c.CanFold && ArmFolds(new TacArm(c.Pre, c.Cond))
+        || (ArmFolds(new TacArm(c.Pre, c.Cond))
             && ArmFolds(c.WhenTrue) && (c.WhenFalse == null || ArmFolds(c.WhenFalse)));
 
     static bool ArmFolds(TacArm a)
@@ -168,7 +167,7 @@ static class TacIr
         {
             TacShape.And => $"{cond} && {Arm(c.WhenTrue)}",
             TacShape.Or => $"{cond} || {Arm(c.WhenTrue)}",
-            TacShape.Coalesce => $"{cond} ? {cond} : {Arm(c.WhenTrue)}",
+            TacShape.Coalesce => $"{cond} ?: {Arm(c.WhenTrue)}",
             _ => $"{cond} ? {Arm(c.WhenTrue)} : {Arm(c.WhenFalse!)}",
         };
     }

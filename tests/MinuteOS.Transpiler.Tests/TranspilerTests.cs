@@ -236,11 +236,9 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_Tac_CoalesceWithCallLeft_KeepsBranchPrint()
+    public void Transpile_Tac_Coalesce_ReadsItsLeftSideOnce()
     {
-        // ?? folds to `l ? l : r`, which reads the left value twice - free for a
-        // plain storage read, wrong for a call (re-evaluation). A call-valued
-        // left keeps the explicit branch: one evaluation, assigned per path.
+        // GNU `l ?: r` evaluates the left side once, so a call there folds like any other left side
         var result = _transpiler.Transpile("""
             public class N { }
             public class W
@@ -251,19 +249,13 @@ public class TranspilerTests
                 {
                     N? r = Probe() ?? Fallback();
                     N? s = given ?? Fallback();
-                    return r;
+                    return r ?? s;
                 }
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // call-left: hoisted once, branch-assigned - never called twice
-        Assert.Contains("auto&& __t0 = Probe();", cpp);
-        Assert.Contains("N* __t1 = __t0;", cpp);
-        // the arm's call is its own conditional step inside the branch
-        Assert.Matches(@"if \(!__t1\)\s*\{[\s\S]*?auto&& __t2 = Fallback\(\);[\s\S]*?__t1 = __t2;\s*\}", cpp);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(cpp, @"Probe\(\);"));
-        // parameter-left: re-reading is free, the printer folds
-        Assert.Contains("N* s = given ? given : Fallback();", cpp);
+        Assert.Contains("N* r = Probe() ?: Fallback();", cpp);
+        Assert.Contains("N* s = given ?: Fallback();", cpp);
     }
 
     [Fact]
@@ -5309,14 +5301,13 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_NullCoalescing_BecomesTernary()
+    public void Transpile_NullCoalescing_BecomesTheElvisOperator()
     {
         var result = _transpiler.Transpile("""
             public class Node { public Node? next; public Node? M(Node? fallback) => next ?? fallback; }
             """, "Node.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("? ", header);   // ternary form
-        Assert.DoesNotContain("??", header);
+        Assert.Contains("return (next ?: fallback);", header);
     }
 
     [Fact]
