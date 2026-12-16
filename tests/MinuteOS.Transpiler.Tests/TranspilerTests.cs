@@ -1371,12 +1371,92 @@ public class TranspilerTests
             public class Gauge
             {
                 public int Level { get; }
-                public Gauge(int level) { Level = level; this.Level += 1; }
+                public Gauge(int level) { Level = level; this.Level += 1; Level++; }
             }
             """, "Gauge.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("_prop_Level = level;", cpp);
         Assert.Contains("_prop_Level += 1;", cpp);
+        Assert.Contains("_prop_Level++;", cpp);
+    }
+
+    private const string Props = """
+        using System;
+        using MinuteOS.Attributes;
+        public class Box { public int V; }
+        public class N
+        {
+            public int V;
+            public N? next;
+            public static N? head;
+            public Box? box;
+            public Box plain;
+            public int P { get { return V; } set { V = value; } }
+            public N? Link { get; set; }
+            public ref int R => ref box.V;
+            public ref int this[int i] => ref box.V;
+            public int this[uint i] { get => V; set { V = value; } }
+            [CppName("raw")] public int Raw { get; set; }
+            [CppName("g_ticks")] public static int Ticks { get; set; }
+            public static N? Make() { return null; }
+        }
+
+        """;
+
+    private string PropsCpp(string members)
+        => _transpiler.Transpile(Props + "public class W { " + members + " }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+
+    [Theory]
+    [InlineData("p.R = 1;", "p->R() = 1;")]
+    [InlineData("p.R += 2;", "p->R() += 2;")]
+    [InlineData("p.R++;", "p->R()++;")]
+    [InlineData("p[0] = 3;", "(*p)[0] = 3;")]
+    [InlineData("p[0]++;", "(*p)[0]++;")]
+    [InlineData("s[0] = 4;", "s[0] = 4;")]
+    public void Transpile_WriteThroughARefTheGetterHandsOut_IsAPlainWrite(string statement, string emitted)
+    {
+        var cpp = PropsCpp("static void M(N? p, Span<int> s) { " + statement + " }");
+        Assert.Contains(emitted, cpp);
+    }
+
+    [Theory]
+    [InlineData("p.Raw++;", "p->raw++;")]
+    [InlineData("N.Ticks++;", "g_ticks++;")]
+    public void Transpile_NativePropertyStep_StepsTheNativeName(string statement, string emitted)
+    {
+        var cpp = PropsCpp("static void M(N? p) { " + statement + " }");
+        Assert.Contains(emitted, cpp);
+    }
+
+    [Theory]
+    [InlineData("static void M(N? p) { p[1u] = 3; }", "an indexer has no setter here")]
+    [InlineData("static void M(N? p) { p[1u]--; }", "an indexer has no setter here")]
+    [InlineData("static void M(N? p) { p.P++; }", "write `p.P += 1`")]
+    [InlineData("static void M(N? p) { --p.P; }", "write `p.P -= 1`")]
+    public void Transpile_PropertyWrite_WithNoLowering_FailsLoud(string members, string expected)
+    {
+        var ex = Assert.Throws<TranspileException>(() => PropsCpp(members));
+        Assert.Contains(expected, ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_InitAccessor_IsASetter()
+    {
+        var result = _transpiler.Transpile("""
+            public class Gauge
+            {
+                int raw;
+                public int Level { get; init; }
+                public int Scaled { get { return raw; } init { raw = value * 2; } }
+                public Gauge(int level) { Level = level; Scaled = level; }
+            }
+            """, "Gauge.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("void Level(int value) { _prop_Level = value; }", header);
+        Assert.Contains("void Gauge::Scaled(int value)", cpp);
+        Assert.Contains("Level(level);", cpp);
     }
 
     [Fact]

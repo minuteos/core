@@ -22,6 +22,14 @@ drove every rule, and `ports/README.md` for validation workflow).
   static that needs one is a link error - initialize it from an `[Init]`
   method, or declare it as a static inline member (next). A C# static
   constructor fails loud for the same reason.
+- **A property is a getter and a setter function** (`P()`, `P(value)`; an
+  `init` accessor is a setter). A write calls the setter, and a compound
+  one the getter first (`P += x` -> `P(P() + x)`); `P++` fails loud, since
+  there is no storage to step - write `P += 1`. A get-only auto-property
+  written by its constructor is a store to its backing field, which `++`
+  steps too. A property or indexer that returns a `ref` is written through
+  like any lvalue (`p->R() = v`, `(*p)[i]++`); an indexer has a getter only,
+  so a write to one that returns no `ref` fails loud.
 - **`readonly T? f` given a `new` is an inline member** (`byref.md`,
   mechanism A): the object is embedded in the container as the created
   type and constructed in place - by the field's initializer, or by one

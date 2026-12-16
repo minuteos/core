@@ -1867,7 +1867,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine("}");
                 _sb.AppendLine();
             }
-            else if (accessor.IsKind(SyntaxKind.SetAccessorDeclaration))
+            else if (accessor.Kind() is SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration)
             {
                 RestoreBuilt(accessor);
                 _syncBody = true;

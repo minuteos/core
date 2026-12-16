@@ -931,7 +931,7 @@ class CppHeaderGenerator
         if (prop.AccessorList == null) return;
 
         bool hasGetter = prop.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
-        bool hasSetter = prop.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.SetAccessorDeclaration));
+        bool hasSetter = prop.AccessorList.Accessors.Any(a => a.Kind() is SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration);
 
         // Auto-property: accessors over a private backing field (declared in GenerateClass).
         if (IsAutoProperty(prop))
