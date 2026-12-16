@@ -1430,6 +1430,17 @@ public class TranspilerTests
     }
 
     [Theory]
+    [InlineData("p.next ??= q;", "(p->next ? p->next : (p->next = q));")]
+    [InlineData("p!.next ??= q;", "(p->next ? p->next : (p->next = q));")]
+    [InlineData("N.head ??= q;", "(N::head ? N::head : (N::head = q));")]
+    [InlineData("N? l = null; l ??= q; p.next = l;", "(l ? l : (l = q));")]
+    public void Transpile_CoalesceAssignment_TestsThenAssigns(string statement, string emitted)
+    {
+        var cpp = PropsCpp("static void M(N? p, N? q) { " + statement + " }");
+        Assert.Contains(emitted, cpp);
+    }
+
+    [Theory]
     [InlineData("static void M(N? p) { p[1u] = 3; }", "an indexer has no setter here")]
     [InlineData("static void M(N? p) { p[1u]--; }", "an indexer has no setter here")]
     [InlineData("static void M(N? p) { p.P++; }", "write `p.P += 1`")]
@@ -1438,6 +1449,16 @@ public class TranspilerTests
     {
         var ex = Assert.Throws<TranspileException>(() => PropsCpp(members));
         Assert.Contains(expected, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("p.Link ??= q;")]          // a property
+    [InlineData("p.plain ??= b;")]         // a by-value object
+    [InlineData("N.Make().next ??= q;")]   // reached through a call
+    public void Transpile_CoalesceAssignment_ToAnythingButPointerStorage_FailsLoud(string statement)
+    {
+        var ex = Assert.Throws<TranspileException>(() => PropsCpp("static void M(N? p, N? q, Box b) { " + statement + " }"));
+        Assert.Contains("`??=` needs a pointer (T?) field, local or parameter, reached without a call", ex.Message);
     }
 
     [Fact]
