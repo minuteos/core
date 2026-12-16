@@ -834,8 +834,7 @@ class CppCodeGenerator
         {
             var rhs = split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right);
             // No setter to call: C# lets a constructor store to its own get-only auto-property's backing field.
-            // Instance only: a static constructor is not emitted as one, and its store must not compile.
-            if (prop is { SetMethod: null, RefKind: RefKind.None, IsStatic: false })
+            if (prop is { SetMethod: null, RefKind: RefKind.None })
                 return $"{CppHeaderGenerator.AutoPropBackingName(prop.Name)} {assign.OperatorToken.Text} {rhs}";
             var target = PropertyTarget(assign.Left);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
