@@ -128,7 +128,9 @@ folded, since the fold cannot see a temp a leaf's text embeds.
 
 7. **Brace lists in operand position** - an operand that is not a primary
    expression is parenthesized, and a parenthesized brace list is a GNU
-   statement expression. `default(T)` is exempt (`{}`); a collection
+   statement expression. `default(T)` is exempt (`{}`), and for the same
+   reason is not cast to a `[CppType]` pin (the printer decides that from
+   the rendered `{}`: the pin is display, not structure); a collection
    expression or an array initializer as an argument still prints
    `({ 1, 2 })` and does not compile. Bare, it would compile and mean
    something else: a span parameter reads `{ 0, 2 }` as pointer and length.

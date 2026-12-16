@@ -1092,7 +1092,7 @@ class CppCodeGenerator
                 && i < callee.Parameters.Length
                 && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
                 && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
-                return $"({pinned})({text})";
+                return TacIr.Pinned(pinned, text);
             return text;
         });
     }

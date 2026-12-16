@@ -1490,6 +1490,26 @@ public class TranspilerTests
         Assert.Contains("[Init]", ex.Message);
     }
 
+    [Theory]
+    [InlineData("n = Pin(default(S), n);", "n = Pin({}, n);")]
+    [InlineData("n = Id(Pin(default(S), n));", "= Pin({}, n);")]
+    public void Transpile_DefaultValue_ForAPinnedParameter_IsNotCast(string statement, string emitted)
+    {
+        var result = _transpiler.Transpile($$"""
+            using MinuteOS.Attributes;
+            public struct S { public int a; }
+            public class W
+            {
+                static int n;
+                static int Pin([CppType("S")] S s, int x) { return x; }
+                static int Id(int x) { return x; }
+                static void M() { {{statement}} }
+            }
+            """, "W.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains(emitted, cpp);
+    }
+
     [Fact]
     public void Transpile_AutoProperty_DeclaresDistinctBackingField()
     {
