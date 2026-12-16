@@ -488,11 +488,13 @@ class CppCodeGenerator
                 => throw new TranspileException(
                     $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI"),
             BinaryExpressionSyntax bin => $"{TranslateExpression(bin.Left)} {bin.OperatorToken.Text} {TranslateExpression(bin.Right)}",
-            PrefixUnaryExpressionSyntax pre => $"{RejectRegisterFieldMutation(pre.Operand, pre.OperatorToken)}{pre.OperatorToken.Text}{TranslateExpression(pre.Operand)}",
+            PrefixUnaryExpressionSyntax pre => RejectRegisterFieldMutation(pre.Operand, pre.OperatorToken)
+                + (PropertyStep(pre, pre.Operand, pre.OperatorToken) ?? pre.OperatorToken.Text + TranslateExpression(pre.Operand)),
             // the null-suppression operator is a C#-side annotation only
             PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression)
                 => TranslateExpression(post.Operand),
-            PostfixUnaryExpressionSyntax post => $"{RejectRegisterFieldMutation(post.Operand, post.OperatorToken)}{TranslateExpression(post.Operand)}{post.OperatorToken.Text}",
+            PostfixUnaryExpressionSyntax post => RejectRegisterFieldMutation(post.Operand, post.OperatorToken)
+                + (PropertyStep(post, post.Operand, post.OperatorToken) ?? TranslateExpression(post.Operand) + post.OperatorToken.Text),
             ParenthesizedExpressionSyntax paren => $"({TranslateExpression(paren.Expression)})",
             MemberAccessExpressionSyntax access => InlineRead(access, TranslateMemberAccess(access)),
             InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
@@ -754,11 +756,18 @@ class CppCodeGenerator
     // indexer symbol and is emitted unchanged.
     private string TranslateElementAccess(ElementAccessExpressionSyntax elem)
     {
+        var indexer = _model.GetSymbolInfo(elem).Symbol as IPropertySymbol;
+        // only the getter is emitted (operator[]): a write needs the ref it hands out
+        if (indexer is { RefKind: RefKind.None }
+            && (elem.Parent is AssignmentExpressionSyntax a && a.Left == elem
+                || elem.Parent.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression
+                    or SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression))
+            throw new TranspileException(
+                $"write to `{elem}` at {elem.GetLocation().GetLineSpan()} is not supported - an indexer has no "
+                + "setter here: return a `ref` from its getter");
         var recv = TranslateExpression(elem.Expression);
         var args = string.Join(", ", elem.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
-        return _model.GetSymbolInfo(elem).Symbol is IPropertySymbol { IsIndexer: true } && IsPointerReceiver(elem.Expression)
-            ? $"(*{recv})[{args}]"
-            : $"{recv}[{args}]";
+        return indexer != null && IsPointerReceiver(elem.Expression) ? $"(*{recv})[{args}]" : $"{recv}[{args}]";
     }
 
     protected virtual string TranslateIdentifier(IdentifierNameSyntax id)
@@ -828,13 +837,14 @@ class CppCodeGenerator
                 return $"MODMASK({TranslateExpression(assign.Left)}, {masks}, {values})";
         }
 
-        if (_model.GetSymbolInfo(assign.Left).Symbol is IPropertySymbol prop
+        // A ref the getter hands out is assigned through like any lvalue, and an indexer has a getter only.
+        if (_model.GetSymbolInfo(assign.Left).Symbol is IPropertySymbol { RefKind: RefKind.None, IsIndexer: false } prop
             // an instance [CppName] property is a duck-typed field, not a setter
             && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
         {
             var rhs = split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right);
             // No setter to call: C# lets a constructor store to its own get-only auto-property's backing field.
-            if (prop is { SetMethod: null, RefKind: RefKind.None })
+            if (prop.SetMethod == null)
                 return $"{CppHeaderGenerator.AutoPropBackingName(prop.Name)} {assign.OperatorToken.Text} {rhs}";
             var target = PropertyTarget(assign.Left);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
@@ -861,6 +871,22 @@ class CppCodeGenerator
                 $"'{op.Text}' on register field '{ma.Name}' at {operand.GetLocation().GetLineSpan()}"
                 + " - RMW the whole register explicitly: reg = reg with { ... }");
         return "";
+    }
+
+    // `++`/`--` on a property would step the getter's result: only a get-only auto-property in
+    // its constructor has storage to step. Null for any other operand.
+    private string? PropertyStep(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
+    {
+        if (!(op.IsKind(SyntaxKind.PlusPlusToken) || op.IsKind(SyntaxKind.MinusMinusToken))
+            || _model.GetSymbolInfo(operand).Symbol is not IPropertySymbol { RefKind: RefKind.None, IsIndexer: false } prop
+            || MemberMarkers.CppName(prop) != null)
+            return null;
+        if (prop.SetMethod != null)
+            throw new TranspileException(
+                $"`{step}` at {step.GetLocation().GetLineSpan()} is not supported - a property is read and written "
+                + $"through its accessors: write `{operand} {op.Text[0]}= 1`");
+        var backing = CppHeaderGenerator.AutoPropBackingName(prop.Name);
+        return step is PrefixUnaryExpressionSyntax ? op.Text + backing : backing + op.Text;
     }
 
     // The setter/getter reference for a property, without the call parentheses.

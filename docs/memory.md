@@ -217,8 +217,8 @@ hands out a `ref` into its parameter's object lets that parameter escape.
   conservative; a virtual one joins its slot's implementations and is not
   narrowed to the created type. An
   indexer *read* now borrows (its getter is analyzed like any accessor); a
-  *write* through a settable (ref-returning) indexer stays a conservative escape,
-  since indexer-write emission on a pointer receiver is itself unbuilt. The
+  *write* through a ref-returning indexer or property stays a conservative
+  escape: it goes through the ref the getter hands out. The
   summary is the borrow half of Tier 1's parameter-direction ownership summaries
   (`owns`/`borrows`), which extend it with the release obligation.
 - *Awaited construction.* A `new` whose constructor argument awaits would
