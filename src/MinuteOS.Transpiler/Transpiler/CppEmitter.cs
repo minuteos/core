@@ -48,7 +48,7 @@ sealed partial class CppEmitter
     private CppImplementationGenerator ImplGen(int i, SemanticModel model)
         => _implGens[i] ??= new CppImplementationGenerator(_options, _typeMapper, model)
             { SourceHeaders = _sourceHeaders, ThrowAnalysis = _throwAnalysis, MiddleEnd = MiddleEnd,
-              OwnsReturnOracle = MiddleEnd.OwnsReturn, EscapesOracle = MiddleEnd.Escapes };
+              OwnsReturnOracle = MiddleEnd.OwnsReturn, EscapesOracle = MiddleEnd.Escapes, QuietOracle = MiddleEnd.Quiet };
 
     /// <summary>Registers a file's model and tree so its emitter can read the
     /// middle end's built bodies back (through Get) at emission time.</summary>

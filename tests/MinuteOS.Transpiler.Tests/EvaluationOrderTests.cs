@@ -1,0 +1,210 @@
+using System.Text.RegularExpressions;
+using MinuteOS.Transpiler;
+
+namespace MinuteOS.Transpiler.Tests;
+
+// C# evaluates operands left to right; C++ leaves most of that open (docs/tac-ir.md, evaluation order).
+public class EvaluationOrderTests
+{
+    private readonly TranspilerDriver _transpiler = new(new TranspilerOptions { LineDirectives = false });
+
+    private const string World = """
+        using MinuteOS.Attributes;
+        public class Item
+        {
+            public int v;
+            public Item? next;
+            public Item(int v) { this.v = v; }
+            public Item(int a, int b) { v = a + b; }
+            public int P { get { return v; } set { v = value; } }
+            public void Set(int x) { v = x; }
+        }
+        public class Probe
+        {
+            int hits;
+            public int A { get; set; }
+            public int Counted { get { hits++; return hits; } }
+            public virtual int Virt() { return 1; }
+        }
+        public struct Pt { public int v; public int Bump() { v += 1; return v; } }
+        public struct Meter { public int v; public static implicit operator int(Meter m) => W.Next(); }
+        public class Holder
+        {
+            public Item kept = new Item(0);
+            public static Pt[] pts;
+            public ref Pt At(int i) { return ref pts[i]; }
+        }
+        public class Counter { public static int made; public int id; public Counter() { made += 1; id = made; } }
+        public static class Native
+        {
+            [CppName("native_use")] public static int Use(int a, int b) { return 0; }
+            [CppName("native_take")] public static int Take(ref int a, int b) { return 0; }
+        }
+        public class W
+        {
+            static int n;
+            static Item? head;
+            static Probe? probe;
+            static Holder? holder;
+            static int[] cells;
+            static int Raise(ref int x) { x += 1; return x; }
+            static int Lift(ref int x, int by) { x += by; return x; }
+            static ref int Cell(int i) { return ref cells[i]; }
+            static int Run(System.Func<int> f) { return f(); }
+            static int Apply(System.Func<int> f, int v) { return v; }
+            static unsafe int Poke(int* q) { *q = 9; return 1; }
+            static int Weigh(Pt s, int b) { return s.v + b; }
+            static int Chain(int x) { return Twice(x) + 1; }   // quiet: so is all it calls
+            public static int Next() { return ++n; }       // runs code: it changes `n`
+            static int Fact(int x) { return x <= 1 ? 1 : x * Fact(x - 1); }   // quiet, though it calls itself
+            static int Twice(int x) { return x * 2; }       // quiet: it changes nothing
+            static Item Wrap(int x) { return new Item(x); }
+            static Item? Find(int x) { return head; }
+            static int Use(int a, int b) { return a * 100 + b; }
+            static int Borrow(Item? i, int x) { return i.v + x; }
+            static int Copy(Item i, int x) { return i.v + x; }
+            static int Take([Owned] Item? i, int x) { return i.v + x; }
+            static int Count(Counter? c, int b) { return c.id + b; }
+
+        """;
+
+    // the body of M, one line
+    private string Body(string statements)
+    {
+        var cpp = _transpiler.Transpile(World + "static unsafe void M(Item? p, int x, bool c) { " + statements + " }\n}", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        return Regex.Replace(Regex.Match(cpp, @"void W::M\([^)]*\)\s*\{(.*?)\n\}", RegexOptions.Singleline).Groups[1].Value, @"\s+", " ").Trim();
+    }
+
+    [Theory]
+    [InlineData("int r = Use(n, Next()); n = r;", "auto __t0 = n; auto&& __t1 = Next(); int r = Use(__t0, __t1); n = r;")]
+    [InlineData("int r = n + Next(); n = r;", "auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = __t0 + __t1; int r = __t2; n = r;")]
+    [InlineData("int r = Use(p.v, Next()); n = r;", "auto __t0 = p->v; auto&& __t1 = Next(); int r = Use(__t0, __t1); n = r;")]
+    // a local is taken only before an operand that assigns it
+    [InlineData("int r = Use(x, x = 5); n = r;", "auto __t0 = x; int r = Use(__t0, (x = 5)); n = r;")]
+    // or before code it was handed to: by `ref`, or as the struct a method is called on
+    [InlineData("int r = Use(x, Raise(ref x)); n = r;", "auto __t0 = x; auto&& __t1 = Raise(x); int r = Use(__t0, __t1); n = r;")]
+    [InlineData("Pt s = default(Pt); int r = Weigh(s, s.Bump()); n = r;",
+        "Pt s = {}; auto __t0 = s; auto&& __t1 = s.Bump(); int r = Weigh(__t0, __t1); n = r;")]
+    // or reached by a second name: a capture, a `ref`, an address
+    [InlineData("System.Func<int> f = () => x; int r = Use(x, Run(f)); n = r;", 
+        "Delegate<int> f = [&]() { return x; }; auto __t0 = x; auto&& __t1 = Run(f); int r = Use(__t0, __t1); n = r;")]
+    [InlineData("ref int same = ref x; int r = Use(x, same = 5); n = r;", "int& same = x; auto __t0 = x; int r = Use(__t0, (same = 5)); n = r;")]
+    [InlineData("int* q = &x; int r = Use(x, Poke(q)); n = r;", "int* q = &x; auto __t0 = x; auto&& __t1 = Poke(q); int r = Use(__t0, __t1); n = r;")]
+    // a `ref` a call hands out is storage: its value is taken
+    [InlineData("int r = Use(Cell(x), Next()); n = r;", "auto&& __t0 = Cell(x); auto __t1 = __t0; auto&& __t2 = Next(); int r = Use(__t1, __t2); n = r;")]
+    // a pointer stays a pointer under `!`
+    [InlineData("int r = Borrow(p.next!, Next()); n = r;", "auto __t0 = p->next; auto&& __t1 = Next(); int r = Borrow(__t0, __t1); n = r;")]
+    // an implicit user conversion is a call
+    [InlineData("Meter m = default(Meter); int r = Use(n, m); n = r;", "Meter m = {}; auto __t0 = n; int r = Use(__t0, m); n = r;")]
+    public void Read_IsTakenBeforeWhatCouldChangeIt(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+
+    [Theory]
+    [InlineData("int r = Use(x, Next()); n = r;", "auto&& __t0 = Next(); int r = Use(x, __t0); n = r;")]              // no code reaches a local
+    [InlineData("int r = Use(n, Twice(x)); n = r;", "auto&& __t0 = Twice(x); int r = Use(n, __t0); n = r;")]          // a quiet callee changes nothing
+    [InlineData("int r = Use(n, p.v); n = r;", "int r = Use(n, p->v); n = r;")]                                      // two reads
+    [InlineData("int r = Use(Next(), n); n = r;", "auto&& __t0 = Next(); int r = Use(__t0, n); n = r;")]              // the call is a step already
+    [InlineData("n += Twice(x);", "n += Twice(x);")]
+    [InlineData("x += Next(); n = x;", "x += Next(); n = x;")]
+    [InlineData("p.v = Next();", "p->v = Next();")]
+    [InlineData("int r = Apply(() => 1, n); n = r;", "int r = Apply(([&]() { return 1; }), n); n = r;")]             // a lambda is not called where it is written
+    public void Operand_WhoseOrderIsFree_StaysWhereItIs(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+
+    [Theory]
+    [InlineData("int r = Use(n, Chain(x)); n = r;", "auto&& __t0 = Chain(x); int r = Use(n, __t0); n = r;")]
+    [InlineData("int r = Use(n, probe.A); n = r;", "int r = Use(n, probe->A()); n = r;")]                           // an auto-property's getter
+    [InlineData("int r = Use(n, Fact(x)); n = r;", "auto&& __t0 = Fact(x); int r = Use(n, __t0); n = r;")]
+    // a body that writes storage, a virtual slot and a native are not quiet
+    [InlineData("int r = Use(n, probe.Counted); n = r;", "auto __t0 = n; int r = Use(__t0, probe->Counted()); n = r;")]
+    [InlineData("int r = Use(n, probe.Virt()); n = r;", "auto __t0 = n; auto&& __t1 = probe->Virt(); int r = Use(__t0, __t1); n = r;")]
+    [InlineData("int r = Use(n, Native.Use(1, 2)); n = r;", "auto __t0 = n; int r = Use(__t0, native_use(1, 2)); n = r;")]
+    public void Callee_IsQuiet_OnlyWhenItsBodyChangesNothing(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+
+    [Theory]
+    // a call buried in a member access runs in its turn
+    [InlineData("int r = Use(Wrap(Next()).v, Next()); n = r;",
+        "auto&& __t0 = Next(); auto&& __t1 = Wrap(__t0); auto __t2 = __t1.v; auto&& __t3 = Next(); int r = Use(__t2, __t3); n = r;")]
+    [InlineData("int r = Use(Find(Next()).P, Next()); n = r;",
+        "auto&& __t0 = Next(); auto&& __t1 = Find(__t0); auto __t2 = __t1->P(); auto&& __t3 = Next(); int r = Use(__t2, __t3); n = r;")]
+    // a receiver is reached before the arguments are evaluated
+    [InlineData("Find(Next()).Set(Next());", "auto&& __t0 = Next(); auto&& __t1 = Find(__t0); auto&& __t2 = Next(); __t1->Set(__t2);")]
+    [InlineData("p.next.Set(Next());", "auto __t0 = p->next; auto&& __t1 = Next(); __t0->Set(__t1);")]
+    // so is the path of a `ref` argument
+    [InlineData("int r = Lift(ref Find(Next()).v, Next()); n = r;",
+        "auto&& __t0 = Next(); auto&& __t1 = Find(__t0); auto&& __t2 = Next(); int r = Lift(__t1->v, __t2); n = r;")]
+    // a part that needs an order of its own is split where it stands
+    [InlineData("Find(Use(n, Next())).v = x;",
+        "auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); auto&& __t3 = Find(__t2); __t3->v = x;")]
+    // an object held by value is passed on as itself, never as a copy
+    [InlineData("int r = Copy(holder.kept, Next()); n = r;",
+        "auto __t0 = holder; auto&& __t1 = __t0->kept; auto&& __t2 = Next(); int r = Copy(__t1, __t2); n = r;")]
+    public void AccessPath_IsReachedBeforeWhatFollowsIt(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+
+    [Theory]
+    [InlineData("int r = Count(new Counter(), Next()); n = r;", "auto __t0 = Counter(); auto&& __t1 = Next(); int r = Count(&__t0, __t1); n = r;")]
+    [InlineData("int r = Copy(new Item(Next()), Next()); n = r;",
+        "auto&& __t0 = Next(); auto __t1 = Item(__t0); auto&& __t2 = Next(); int r = Copy(__t1, __t2); n = r;")]
+    [InlineData("int r = Take(new Item(Next()), Next()); n = r;",
+        "auto&& __t0 = Next(); auto __t1 = new (MemPoolGet<Item>()->Alloc()) Item(__t0); auto&& __t2 = Next(); int r = Take(__t1, __t2); n = r;")]
+    [InlineData("int r = Borrow(new(Next()), Next() + 1); n = r;",
+        "auto&& __t0 = Next(); auto __t1 = Item(__t0); auto&& __t2 = Next(); auto&& __t3 = __t2 + 1; int r = Borrow(&__t1, __t3); n = r;")]
+    // with nothing after it, it stays the temporary it was
+    [InlineData("int r = Borrow(new Item(Next()), x); n = r;", "auto&& __t0 = Next(); int r = Borrow(_temporary(Item(__t0)), x); n = r;")]
+    public void Construction_RunsBeforeWhatFollowsIt(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+
+    [Theory]
+    [InlineData("Find(Next()).v = Next();", "auto&& __t0 = Next(); auto&& __t1 = Find(__t0); __t1->v = Next();")]
+    [InlineData("p.next.v = Next();", "auto __t0 = p->next; __t0->v = Next();")]
+    [InlineData("cells[Next()] = Next();", "auto __t0 = cells; auto&& __t1 = Next(); __t0[__t1] = Next();")]
+    // a place handed out by `ref` is held, not copied
+    [InlineData("holder.At(Next()).v = Next();", "auto __t0 = holder; auto&& __t1 = Next(); auto&& __t2 = __t0->At(__t1); __t2.v = Next();")]
+    // a compound assignment reads its target first
+    [InlineData("n += Next();", "auto __t0 = n; auto&& __t1 = Next(); n = __t0 + __t1;")]
+    [InlineData("p.P += Next();", "auto __t0 = p->P(); auto&& __t1 = Next(); p->P(__t0 + __t1);")]
+    // and reaches it once
+    [InlineData("cells[x++] += Next();", "auto __t0 = cells; auto&& __t1 = __t0[x++]; auto __t2 = __t1; auto&& __t3 = Next(); __t1 = __t2 + __t3;")]
+    public void Assignment_ReachesAndReadsItsTargetFirst(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+
+    [Fact]
+    public void Choice_WhoseArmNeedsAnOrder_PrintsAsBranches()
+    {
+        // folded back into `?:`, the two calls would be arguments C++ may evaluate either way round
+        Assert.Equal("int __t0; if (c) { auto&& __t1 = Next(); auto&& __t2 = Next(); auto&& __t3 = Use(__t1, __t2); __t0 = __t3; } "
+            + "else { __t0 = 0; } int r = __t0; n = r;", Body("int r = c ? Use(Next(), Next()) : 0; n = r;"));
+        Assert.Equal("int r = c ? Use(x, Next()) : 0; n = r;", Body("int r = c ? Use(x, Next()) : 0; n = r;"));
+        // C++17 sequences a shift's operands
+        Assert.Equal("int r = c ? ((n) << Next()) : 0; n = r;", Body("int r = c ? n << Next() : 0; n = r;"));
+    }
+
+    [Theory]
+    // a native callee may be a macro: its arguments cannot be taken into temps
+    [InlineData("int r = Native.Use(Next(), Next()); n = r;")]
+    [InlineData("int r = Native.Use(n, Next()); n = r;")]
+    // an arm is conditional: a creation there keeps its arguments folded
+    [InlineData("Item r = c ? new Item(Next(), Next()) : new Item(0); n = r.v;")]
+    public void Order_ThatNothingCanForce_FailsLoud(string statements)
+    {
+        var ex = Assert.Throws<TranspileException>(() => Body(statements));
+        Assert.Contains("an order C++ does not promise", ex.Message);
+    }
+
+    [Fact]
+    public void Temporary_BuiltAheadInAnArm_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Body("int r = c ? Borrow(new Item(1), Next()) : 0; n = r;"));
+        Assert.Contains("a temporary built in a conditional arm", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("int r = Native.Use(x, Next()); n = r;", "int r = native_use(x, Next()); n = r;")]
+    [InlineData("int r = Native.Use(n << Next(), 1); n = r;", "int r = native_use(n << Next(), 1); n = r;")]   // C++17 sequences a shift's operands
+    [InlineData("int r = Native.Take(ref n, Next()); n = r;", "int r = native_take(n, Next()); n = r;")]       // a `ref` names a place, it reads nothing
+    public void NativeCall_WhoseArgumentsNeedNoOrder_StaysFolded(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+}

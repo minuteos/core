@@ -244,11 +244,7 @@ sealed class MiddleEnd
         if (MemberMarkers.CppName(m) != null)
             return true;
         if (CalleeBody(m) is not { } cb)
-            // a bodiless accessor of a transpiled auto-property only reads or writes its backing field
-            return position >= 0 || m.AssociatedSymbol is not IPropertySymbol auto
-                || MemberMarkers.CppName(auto) != null || MemberMarkers.CppName(m.ContainingType) != null
-                || !m.ContainingType.GetMembers().OfType<IFieldSymbol>()
-                    .Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, auto));
+            return position >= 0 || !IsAutoAccessor(m);
         var model = Model(cb.Body.SyntaxTree);
         if (position < 0)
             return TacEscape.ReceiverEscapesBody(cb.Body, model, (c, p) => Escapes(c, p, chain));
@@ -265,6 +261,72 @@ sealed class MiddleEnd
         return ctor.ContainingType.BaseType is { SpecialType: SpecialType.None } b
             && b.InstanceConstructors.Where(c => c.Parameters.All(p => p.IsOptional || p.IsParams))
                 .Any(c => Escapes(c, -1, chain));
+    }
+
+    // A bodiless accessor of a transpiled auto-property only reads or writes its backing field.
+    private static bool IsAutoAccessor(IMethodSymbol m)
+        => m.AssociatedSymbol is IPropertySymbol auto
+            && MemberMarkers.CppName(auto) == null && MemberMarkers.CppName(m.ContainingType) == null
+            && m.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                .Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, auto));
+
+    private readonly Dictionary<IMethodSymbol, bool> _quiet = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Whether a call to this method changes nothing an operand
+    /// evaluated around it could read (docs/tac-ir.md, evaluation order): its
+    /// body assigns only its own locals and value parameters, and calls only
+    /// quiet methods.</summary>
+    public bool Quiet(IMethodSymbol method)
+        => _quiet.TryGetValue(method.OriginalDefinition, out var hit) ? hit
+            : _quiet[method.OriginalDefinition] = Quiet(method, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+    // The chain set breaks call cycles, as for Escapes: a cycle that changes nothing changes nothing.
+    private bool Quiet(IMethodSymbol method, HashSet<IMethodSymbol> chain)
+    {
+        var m = method.OriginalDefinition;
+        if (_quiet.TryGetValue(m, out var hit)) return hit;
+        if (!chain.Add(m)) return true;
+        if (m.IsAsync || m.IsVirtual || m.IsAbstract || m.IsOverride || m.MethodKind == MethodKind.Constructor
+            || m.ContainingType?.TypeKind == TypeKind.Interface || MemberMarkers.CppName(m) != null)
+            return false;
+        if (CalleeBody(m) is not { } cb)
+            return m.MethodKind == MethodKind.PropertyGet && IsAutoAccessor(m);
+        var model = Model(cb.Body.SyntaxTree);
+        return !cb.Body.DescendantNodesAndSelf().Any(n => n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax
+            || Stored(n) is { } target && !IsOwnLocal(model.GetSymbolInfo(target).Symbol)
+            || n is ExpressionSyntax x && Calls(x, model).Any(callee => !Quiet(callee, chain)));
+    }
+
+    /// <summary>What a node stores into: an assignment's target, or what `++`/`--` steps.</summary>
+    internal static ExpressionSyntax? Stored(SyntaxNode n) => n switch
+    {
+        AssignmentExpressionSyntax a => a.Left,
+        PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PreIncrementExpression or (int)SyntaxKind.PreDecrementExpression } u => u.Operand,
+        PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PostIncrementExpression or (int)SyntaxKind.PostDecrementExpression } u => u.Operand,
+        _ => null,
+    };
+
+    /// <summary>A local or value parameter: storage only its own body names.</summary>
+    internal static bool IsOwnLocal(ISymbol? s)
+        => s is ILocalSymbol { RefKind: RefKind.None } or IParameterSymbol { RefKind: RefKind.None };
+
+    /// <summary>The code an expression node itself calls: a method, an operator, a
+    /// user conversion, a property's getter.</summary>
+    internal static IEnumerable<IMethodSymbol> Calls(ExpressionSyntax x, SemanticModel model)
+    {
+        if (model.GetConversion(x).MethodSymbol is { } conversion) yield return conversion;
+        switch (model.GetSymbolInfo(x).Symbol)
+        {
+            // a method's name is not a call: the invocation, operator or conversion node is
+            case IMethodSymbol { MethodKind: not (MethodKind.BuiltinOperator or MethodKind.AnonymousFunction) } m
+                when x is not (SimpleNameSyntax or MemberAccessExpressionSyntax):
+                yield return m;
+                break;
+            // an instance [CppName] property is a duck-typed field
+            case IPropertySymbol { GetMethod: { } getter } p when p.IsStatic || MemberMarkers.CppName(p) == null:
+                yield return getter;
+                break;
+        }
     }
 
     private readonly Dictionary<IMethodSymbol, bool> _ownsReturn = new(SymbolEqualityComparer.Default);

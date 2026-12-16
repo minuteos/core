@@ -188,10 +188,9 @@ class CppCodeGenerator
     // ===== expressions =====
 
     // TAC lowering of an expression: build typed instructions (docs/tac-ir.md M3 -
-    // the splitter builds, printing is a separate display decision), left-deep so
-    // evaluation order and value match the folded form - the optimizer folds the
-    // printed temps straight back (verified -Os-identical). A linear step prints
-    // immediately as a debug-mapped `auto&&` temp; a branch diamond's arms are
+    // the splitter builds, printing is a separate display decision), in C# evaluation
+    // order (docs/tac-ir.md, "Evaluation order"). A linear step prints
+    // immediately as a debug-mapped temp; a branch diamond's arms are
     // captured unprinted and the printer folds the diamond back into its source
     // operator (or prints the explicit branch when folding could re-evaluate).
     // Returns a safe-to-embed atom: a temp name, or a rendering - parenthesized
@@ -208,25 +207,45 @@ class CppCodeGenerator
     // they run conditionally, so they must not print at statement scope.
     private List<TacInstr>? _tacCapture;
 
-    private TacVal SplitVal(ExpressionSyntax e, bool operand)
+    // `after`: what evaluating the operands that follow this one does - an operand that must not wait for them is taken here.
+    // `place`: the operand is wanted for the storage it names, not for the value there.
+    private TacVal SplitVal(ExpressionSyntax e, bool operand, Evaluation? after = null, bool place = false)
     {
+        after ??= Evaluation.Nothing;
         // A compile-time-constant subexpression has no runtime step to observe, and
         // splitting it only perturbs the backend - fold it whole.
         if (_model.GetConstantValue(e).HasValue) return Leaf(e, TranslateExpression(e));
+        TacVal v;
+        // evaluated by a step of its own, into a value nothing later can change
+        bool settled = true;
+        // Statement-level splitting propagates only into an invocation (its arguments may
+        // split - SplitExpr is statement-level by contract); any other leaf renders with
+        // splitting off, so a lambda body can never have computation hoisted out to statement scope.
+        TacVal Whole()
+        {
+            var save = _stmtSplit;
+            _stmtSplit = e is InvocationExpressionSyntax;
+            var rendered = TranslateExpression(e);
+            _stmtSplit = save;
+            settled = false;
+            return Leaf(e, rendered);
+        }
         switch (e)
         {
             case ParenthesizedExpressionSyntax p:
-                return SplitVal(p.Expression, operand);
+                return SplitVal(p.Expression, operand, after, place);
             case BinaryExpressionSyntax b when IsSplittableBinary(b):
             {
-                var l = SplitVal(b.Left, operand: true);
+                var l = SplitVal(b.Left, operand: true, EvaluationOf(b.Right));
                 var r = SplitVal(b.Right, operand: true);
-                return EmitStep(new TacBin(_tempN++, b.OperatorToken.Text, l, r, b));
+                v = EmitStep(new TacBin(_tempN++, b.OperatorToken.Text, l, r, b));
+                break;
             }
             case PrefixUnaryExpressionSyntax u when u.Kind() is SyntaxKind.UnaryMinusExpression
                     or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
                     or SyntaxKind.LogicalNotExpression:
-                return EmitStep(new TacUn(_tempN++, u.OperatorToken.Text, SplitVal(u.Operand, operand: true), u));
+                v = EmitStep(new TacUn(_tempN++, u.OperatorToken.Text, SplitVal(u.Operand, operand: true), u));
+                break;
             // Short-circuit and conditional expressions become branch diamonds:
             // the conditionally-evaluated side is captured as an arm, so control
             // flow never hides inside an instruction. Whether the diamond prints
@@ -239,16 +258,20 @@ class CppCodeGenerator
                 var left = CaptureArm(sc.Left);
                 int dst = _tempN++;
                 var arm = CaptureArm(sc.Right);
-                return EmitCond(new TacCond(dst, isAnd ? TacShape.And : TacShape.Or, "bool",
-                    left.Steps, left.Value, arm, null, sc));
+                v = EmitCond(new TacCond(dst, isAnd ? TacShape.And : TacShape.Or, "bool",
+                    left.Steps, left.Value, arm, null, OrderMatters(sc), sc));
+                settled = v is TacTemp && _tacCapture == null;
+                break;
             }
             case BinaryExpressionSyntax co when co.IsKind(SyntaxKind.CoalesceExpression):
             {
                 var left = CaptureArm(co.Left);
                 int dst = _tempN++;
                 var arm = CaptureArm(co.Right);
-                return EmitCond(new TacCond(dst, TacShape.Coalesce, ExprCppType(co),
-                    left.Steps, left.Value, arm, null, co));
+                v = EmitCond(new TacCond(dst, TacShape.Coalesce, ExprCppType(co),
+                    left.Steps, left.Value, arm, null, OrderMatters(co), co));
+                settled = v is TacTemp && _tacCapture == null;
+                break;
             }
             case ConditionalExpressionSyntax ce:
             {
@@ -256,11 +279,14 @@ class CppCodeGenerator
                 int dst = _tempN++;
                 var whenTrue = CaptureArm(ce.WhenTrue);
                 var whenFalse = CaptureArm(ce.WhenFalse);
-                return EmitCond(new TacCond(dst, TacShape.Conditional, ExprCppType(ce),
-                    cond.Steps, cond.Value, whenTrue, whenFalse, ce));
+                v = EmitCond(new TacCond(dst, TacShape.Conditional, ExprCppType(ce),
+                    cond.Steps, cond.Value, whenTrue, whenFalse, OrderMatters(ce), ce));
+                settled = v is TacTemp && _tacCapture == null;
+                break;
             }
             case CastExpressionSyntax c:
-                return EmitStep(new TacCast(_tempN++, MapType(c.Type), SplitVal(c.Expression, operand: true), c));
+                v = EmitStep(new TacCast(_tempN++, MapType(c.Type), SplitVal(c.Expression, operand: true), c));
+                break;
             // An operand-position call is its own instruction (a potential
             // ownership-transfer point - docs/tac-ir.md), built structured -
             // callee text plus typed argument values - so its argument steps stay
@@ -274,50 +300,250 @@ class CppCodeGenerator
                         or "System.Runtime.CompilerServices.Unsafe"):
             {
                 CheckOwnedReceipt(hi);
-                var save = _stmtSplit;
-                _stmtSplit = false;
-                var callee = TranslateExpression(hi.Expression);
-                _stmtSplit = save;
+                var arguments = hi.ArgumentList.Arguments;
+                string callee;
+                using (Anchor(hi.Expression, Following(arguments, -1)))
+                {
+                    var save = _stmtSplit;
+                    _stmtSplit = false;
+                    callee = TranslateExpression(hi.Expression);
+                    _stmtSplit = save;
+                }
                 var callArgs = new List<TacArg>();
                 var sym = _model.GetSymbolInfo(hi).Symbol as IMethodSymbol;
-                for (int ai = 0; ai < hi.ArgumentList.Arguments.Count; ai++)
+                for (int ai = 0; ai < arguments.Count; ai++)
                 {
-                    var a = hi.ArgumentList.Arguments[ai];
-                    // only a by-value argument may split - ref/out needs the lvalue
-                    var v = a.RefKindKeyword.IsKind(SyntaxKind.None)
-                        ? SplitVal(a.Expression, operand: true)
-                        : Leaf(a.Expression, TranslateExpression(a.Expression));
                     string? pin = sym != null && ai < sym.Parameters.Length
                         && sym.Parameters[ai].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
                         ? MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) : null;
-                    callArgs.Add(new TacArg(v, pin));
+                    callArgs.Add(new TacArg(SplitArgument(arguments[ai], Following(arguments, ai)), pin));
                 }
-                return EmitStep(new TacCall(_tempN++, callee, callArgs, hi));
+                v = EmitStep(new TacCall(_tempN++, callee, callArgs, hi));
+                // a ref it hands out is storage, not a value
+                settled = place || sym?.RefKind is null or RefKind.None;
+                break;
             }
             // A creation is built where it stands - a temporary dies with its
             // statement, an owner is born into its target - but its arguments split
             // (CreationArguments). Not in an arm: the fold cannot see those temps.
             case BaseObjectCreationExpressionSyntax oc when _tacCapture == null:
             {
+                // Built ahead of what follows it, a temporary is one no longer: it is a
+                // local of the statement's block, passed by its address.
+                bool ahead = Conflict(EvaluationOf(oc), after) && IsBorrowedTemporary(oc);
+                if (ahead) RejectKeptThis(oc);
                 var (save, outer) = (_stmtSplit, _splitCreation);
                 (_stmtSplit, _splitCreation) = (false, oc);
-                var built = TranslateExpression(oc);
+                var built = ahead ? ConstructedValue(oc) : TranslateExpression(oc);
                 (_stmtSplit, _splitCreation) = (save, outer);
-                return Leaf(e, built);
+                if (ahead) return new TacLeaf("&" + Taken(built, place: false, oc), Primary: true);
+                v = Leaf(e, built);
+                settled = false;
+                break;
             }
-            default:
+            // a block local of the arm would die before the statement that borrowed it ends
+            case BaseObjectCreationExpressionSyntax inArm when Conflict(EvaluationOf(e), after) && IsBorrowedTemporary(inArm):
+                throw new TranspileException(
+                    $"`{e}` at {e.GetLocation().GetLineSpan()} is a temporary built in a conditional arm, ahead of "
+                    + "operands evaluated after it - construct it into a local first (docs/tac-ir.md)");
+            case MemberAccessExpressionSyntax or ElementAccessExpressionSyntax:
             {
-                // Opaque leaf: fold it. Statement-level splitting propagates only into an
-                // invocation (its arguments may split - SplitExpr is statement-level by
-                // contract); any other leaf renders with splitting off, so a lambda body
-                // can never have computation hoisted out to statement scope.
-                var save = _stmtSplit;
-                _stmtSplit = e is InvocationExpressionSyntax;
-                var r0 = TranslateExpression(e);
-                _stmtSplit = save;
-                return Leaf(e, r0);
+                using var anchors = Anchor(e, after);
+                v = Whole();
+                break;
+            }
+            case InvocationExpressionSyntax:
+                v = Whole();
+                break;
+            default:
+                RequireOrder(e);
+                v = Whole();
+                break;
+        }
+        return settled || !Conflict(EvaluationOf(e), after) ? v : EmitStep(new TacTake(_tempN++, v, place || IsObject(e), e));
+    }
+
+    // The kind of a class or struct an expression holds by value, not through a pointer (T?).
+    private TypeKind? HeldByValue(ExpressionSyntax e)
+        => !IsPointerReceiver(e) && _model.GetTypeInfo(e).Type is { SpecialType: SpecialType.None, TypeKind: TypeKind.Class or TypeKind.Struct } held
+            ? held.TypeKind : null;
+
+    // An object is passed on as itself, so taking it copies nothing; one being built is not held yet.
+    private bool IsObject(ExpressionSyntax e) => e is not BaseObjectCreationExpressionSyntax && HeldByValue(e) == TypeKind.Class;
+
+    private string Taken(string rendered, bool place, ExpressionSyntax source)
+        => TacIr.Val(EmitStep(new TacTake(_tempN++, new TacLeaf(rendered, Primary: true), place, source)), TacIr.NoDefs, operand: true);
+
+    // Only a by-value argument may split - ref/out needs the lvalue, with its path anchored.
+    private TacVal SplitArgument(ArgumentSyntax a, Evaluation after)
+    {
+        if (a.RefKindKeyword.IsKind(SyntaxKind.None)) return SplitVal(a.Expression, operand: true, after);
+        using var anchors = Anchor(a.Expression, after);
+        return Leaf(a.Expression, TranslateExpression(a.Expression));
+    }
+
+    // ===== Evaluation order (docs/tac-ir.md) =====
+
+    // Ordered by strength: Conflict and EvaluationOf compare the levels.
+    private enum Effect { None, Reads, Runs }
+
+    // What evaluating an expression can do to the operands around it, or learn from them, and the locals it reads and writes.
+    private sealed record Evaluation(Effect Effect, HashSet<ISymbol> LocalsRead, HashSet<ISymbol> LocalsWritten)
+    {
+        public static readonly Evaluation Nothing = new(Effect.None, [], []);
+        public Evaluation And(Evaluation other) => new(Effect > other.Effect ? Effect : other.Effect,
+            [.. LocalsRead, .. other.LocalsRead], [.. LocalsWritten, .. other.LocalsWritten]);
+    }
+
+    private readonly Dictionary<SyntaxNode, Evaluation> _evaluations = new();
+    private readonly Dictionary<SyntaxNode, HashSet<ISymbol>> _exposed = new();
+
+    private Evaluation EvaluationOf(ExpressionSyntax e)
+    {
+        if (_evaluations.TryGetValue(e, out var known)) return known;
+        if (_model.GetConstantValue(e).HasValue) return _evaluations[e] = Evaluation.Nothing;
+        var (effect, read, written) = (Effect.None, new HashSet<ISymbol>(SymbolEqualityComparer.Default), new HashSet<ISymbol>(SymbolEqualityComparer.Default));
+        void Does(Effect one) { if (one > effect) effect = one; }
+        HashSet<ISymbol>? exposed = null;
+        bool Private(ISymbol? s) => MiddleEnd.IsOwnLocal(s) && !(exposed ??= Exposed(e)).Contains(s!);
+        // a lambda's body runs when it is called, not where it is written
+        foreach (var n in e.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).OfType<ExpressionSyntax>())
+        {
+            if (n is AwaitExpressionSyntax) Does(Effect.Runs);
+            if (MiddleEnd.Stored(n) is { } target)
+            {
+                if (_model.GetSymbolInfo(target).Symbol is { } stored && Private(stored)) written.Add(stored);
+                else Does(Effect.Runs);
+            }
+            foreach (var callee in MiddleEnd.Calls(n, _model))
+                Does(QuietOracle?.Invoke(callee) == true ? Effect.Reads : Effect.Runs);
+            var symbol = _model.GetSymbolInfo(n).Symbol;
+            if (Private(symbol)) read.Add(symbol!);
+            else if (symbol is IPropertySymbol or IFieldSymbol { IsConst: false } or IEventSymbol or ILocalSymbol or IParameterSymbol
+                || symbol == null && (n is ElementAccessExpressionSyntax || n.IsKind(SyntaxKind.PointerIndirectionExpression)))
+                Does(Effect.Reads);
+        }
+        return _evaluations[e] = new Evaluation(effect, read, written);
+    }
+
+    // The locals of a member that code elsewhere can reach.
+    private HashSet<ISymbol> Exposed(SyntaxNode within)
+    {
+        var member = within.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().First();
+        if (_exposed.TryGetValue(member, out var known)) return known;
+        bool HandsOut(SyntaxNode a) => a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or RefExpressionSyntax
+            or ArgumentSyntax { RefKindKeyword.RawKind: not (int)SyntaxKind.None } || a.IsKind(SyntaxKind.AddressOfExpression);
+        bool ReachedInPlace(IdentifierNameSyntax id) => HeldByValue(id) == TypeKind.Struct
+            && (id.Parent is MemberAccessExpressionSyntax ma && ma.Expression == id
+                || id.Parent is ElementAccessExpressionSyntax ea && ea.Expression == id);
+        return _exposed[member] = new HashSet<ISymbol>(member.DescendantNodes().OfType<IdentifierNameSyntax>()
+            .Where(id => ReachedInPlace(id) || id.Ancestors().TakeWhile(a => a != member).Any(HandsOut))
+            .Select(id => _model.GetSymbolInfo(id).Symbol).Where(MiddleEnd.IsOwnLocal)!, SymbolEqualityComparer.Default);
+    }
+
+    // A `ref` argument names a place: only reaching it is evaluated where the argument stands.
+    private Evaluation EvaluationOf(ArgumentSyntax a)
+        => a.RefKindKeyword.IsKind(SyntaxKind.None) ? EvaluationOf(a.Expression) : Reach(a.Expression);
+
+    private Evaluation Reach(ExpressionSyntax place)
+    {
+        while (place is ParenthesizedExpressionSyntax p) place = p.Expression;
+        return place switch
+        {
+            MemberAccessExpressionSyntax ma => EvaluationOf(ma.Expression),
+            ElementAccessExpressionSyntax ea => Together(ea.ArgumentList.Arguments.Select(EvaluationOf).Prepend(EvaluationOf(ea.Expression))),
+            _ => Evaluation.Nothing,
+        };
+    }
+
+    private static Evaluation Together(IEnumerable<Evaluation> all)
+        => all.Aggregate(Evaluation.Nothing, (sum, one) => sum.And(one));
+
+    private Evaluation Following(SeparatedSyntaxList<ArgumentSyntax> arguments, int i)
+        => Together(arguments.Skip(i + 1).Select(EvaluationOf));
+
+    // Whether two operands could tell which of them was evaluated first.
+    private static bool Conflict(Evaluation a, Evaluation b)
+        => (a.Effect == Effect.Runs && b.Effect != Effect.None) || (b.Effect == Effect.Runs && a.Effect != Effect.None)
+        || a.LocalsWritten.Overlaps(b.LocalsRead) || a.LocalsWritten.Overlaps(b.LocalsWritten) || a.LocalsRead.Overlaps(b.LocalsWritten);
+
+    private bool Unordered(SeparatedSyntaxList<ArgumentSyntax> arguments)
+        => Enumerable.Range(0, arguments.Count).Any(i => Conflict(EvaluationOf(arguments[i]), Following(arguments, i)));
+
+    // Whether an expression, printed as one C++ expression, relies on an order C++ leaves open.
+    private bool OrderMatters(ExpressionSyntax e)
+        => !_model.GetConstantValue(e).HasValue
+        && e.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).Any(n => n switch
+        {
+            InvocationExpressionSyntax i => Unordered(i.ArgumentList.Arguments),
+            BaseObjectCreationExpressionSyntax { ArgumentList: { } list } => Unordered(list.Arguments),
+            // C++17 sequences a shift's operands, left first
+            BinaryExpressionSyntax b when IsSplittableBinary(b) && !b.IsKind(SyntaxKind.LeftShiftExpression)
+                && !b.IsKind(SyntaxKind.RightShiftExpression) => Conflict(EvaluationOf(b.Left), EvaluationOf(b.Right)),
+            // C++ evaluates the value first; a compound assignment reads its target as well
+            AssignmentExpressionSyntax a => Conflict(
+                a.IsKind(SyntaxKind.SimpleAssignmentExpression) ? Reach(a.Left) : EvaluationOf(a.Left), EvaluationOf(a.Right)),
+            _ => false,
+        });
+
+    private void RequireOrder(ExpressionSyntax e)
+    {
+        if (OrderMatters(e))
+            throw new TranspileException(
+                $"`{e}` at {e.GetLocation().GetLineSpan()} evaluates its operands in an order C++ does not promise, "
+                + "and nothing here can take them into temps - evaluate them into locals first (docs/tac-ir.md)");
+    }
+
+    // Parts of access paths already evaluated into temps: their rendering is the temp.
+    private readonly Dictionary<ExpressionSyntax, string> _anchored = new();
+
+    private sealed class Anchors(Dictionary<ExpressionSyntax, string> anchored) : List<ExpressionSyntax>, IDisposable
+    {
+        public void Dispose() { foreach (var part in this) anchored.Remove(part); }
+    }
+
+    // Takes, ahead of `after`, what the place `access` goes through and must not wait: the receiver of a
+    // member, an indexed object, the indices. An object held by value is a place itself, never a value
+    // to take. The temps stand in for those parts until the result is disposed.
+    private Anchors Anchor(ExpressionSyntax access, Evaluation after)
+    {
+        var anchors = new Anchors(_anchored);
+        void Through(ExpressionSyntax part, Evaluation after)
+        {
+            while (part is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
+                part = part is ParenthesizedExpressionSyntax p ? p.Expression : ((PostfixUnaryExpressionSyntax)part).Operand;
+            var symbol = _model.GetSymbolInfo(part).Symbol;
+            if (part is ThisExpressionSyntax or BaseExpressionSyntax || symbol is INamespaceOrTypeSymbol) return;
+            bool byValue = HeldByValue(part) != null;
+            if (byValue && (symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol || part is ElementAccessExpressionSyntax && symbol == null))
+            {
+                Place(part, after);
+                return;
+            }
+            if (!Conflict(EvaluationOf(part), after) && !OrderMatters(part)) return;
+            _anchored[part] = TacIr.Val(SplitVal(part, operand: true, after, place: byValue), TacIr.NoDefs, operand: true);
+            anchors.Add(part);
+        }
+        void Place(ExpressionSyntax place, Evaluation after)
+        {
+            switch (place)
+            {
+                case ParenthesizedExpressionSyntax p:
+                    Place(p.Expression, after);
+                    break;
+                case MemberAccessExpressionSyntax ma:
+                    Through(ma.Expression, after);
+                    break;
+                case ElementAccessExpressionSyntax ea:
+                    var indices = ea.ArgumentList.Arguments;
+                    Through(ea.Expression, after.And(Following(indices, -1)));
+                    for (int i = 0; i < indices.Count; i++)
+                        Through(indices[i].Expression, after.And(Following(indices, i)));
+                    break;
             }
         }
+        Place(access, after);
+        return anchors;
     }
 
     // A rendered leaf atom; Primary mirrors the C++ grammar (re-embedding a
@@ -369,7 +595,7 @@ class CppCodeGenerator
     {
         EmitLineDirective(i.Source, force: true);
         int col = i.Source.GetLocation().GetLineSpan().StartLinePosition.Character;
-        WriteRaw($"{new string(' ', col)}auto&& __t{i.Dst} = {TacIr.Rhs(i, defs)};");
+        WriteRaw($"{new string(' ', col)}{(i is TacTake { Place: false } ? "auto" : "auto&&")} __t{i.Dst} = {TacIr.Rhs(i, defs)};");
     }
 
     // The explicit-branch print of a diamond that must not fold (a step consumed
@@ -472,6 +698,7 @@ class CppCodeGenerator
 
     protected string TranslateExpression(ExpressionSyntax expr)
     {
+        if (_anchored.TryGetValue(expr, out var temp)) return temp;
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
@@ -796,6 +1023,8 @@ class CppCodeGenerator
         // splits: a register RMW is volatile and must stay a single folded MODMASK.
         var split = _stmtSplit && !assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken);
         _stmtSplit = false;
+        // C# reaches the target before it evaluates the value; C++ takes the value first
+        using var anchors = split ? Anchor(assign.Left, EvaluationOf(assign.Right)) : null;
 
         // Constructed where the statement stands, not in the member-init list: the arguments may read earlier writes.
         if (assign.Right is BaseObjectCreationExpressionSyntax born && InlineMembers.IsBirth(born, _model))
@@ -848,25 +1077,38 @@ class CppCodeGenerator
             // an instance [CppName] property is a duck-typed field, not a setter
             && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
         {
-            var rhs = split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right);
             if (CppHeaderGenerator.GetOnlyBacking(prop) is { } field)
-                return $"{field} {assign.OperatorToken.Text} {rhs}";
+                return Store(assign, field, split);
             var target = PropertyTarget(assign.Left);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
-                return $"{target}({rhs})";
+                return $"{target}({(split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right))})";
             // e.g. Prop += x  ->  Prop(Prop() <op> x)
             if (assign.Left is MemberAccessExpressionSyntax { Expression: var receiver } && !IsRepeatableRead(receiver))
                 throw new TranspileException(
                     $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - a compound write to a "
                     + "property reads it through the getter and writes it through the setter, so its receiver would "
                     + "be evaluated twice: bind the receiver to a local first");
-            var op = assign.OperatorToken.Text.TrimEnd('=');
-            return $"{target}({target}() {op} {rhs})";
+            var old = ReadsFirst(assign, split) ? Taken($"{target}()", place: false, assign.Left) : $"{target}()";
+            var rhs = split ? SplitOperand(assign.Right) : TranslateExpression(assign.Right);
+            return $"{target}({old} {assign.OperatorToken.Text.TrimEnd('=')} {rhs})";
         }
         // The LHS must render before the RHS: the async lowering's write-suppression
         // is consumed by the LHS identifier render (see TranslateIdentifier).
-        return $"{TranslateExpression(assign.Left)} {assign.OperatorToken.Text} "
-            + (split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right));
+        return Store(assign, TranslateExpression(assign.Left), split);
+    }
+
+    private bool ReadsFirst(AssignmentExpressionSyntax assign, bool split)
+        => split && !assign.IsKind(SyntaxKind.SimpleAssignmentExpression)
+            && Conflict(EvaluationOf(assign.Left), EvaluationOf(assign.Right));
+
+    private string Store(AssignmentExpressionSyntax assign, string target, bool split)
+    {
+        if (!ReadsFirst(assign, split))
+            return $"{target} {assign.OperatorToken.Text} {(split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right))}";
+        // a target that would not read the same twice is reached once, and held
+        if (!IsRepeatableRead(assign.Left)) target = Taken(target, place: true, assign.Left);
+        var old = Taken(target, place: false, assign.Left);
+        return $"{target} = {old} {assign.OperatorToken.Text.TrimEnd('=')} {SplitOperand(assign.Right)}";
     }
 
     // ++/-- on a register field would translate through the masked-read path to an
@@ -1073,14 +1315,16 @@ class CppCodeGenerator
     {
         // Captured eagerly: the Select is lazy and the ambient flag may have been
         // switched (e.g. around the callee render) by the time the args materialize.
-        // Only a by-value argument may split - ref/out needs the original lvalue.
         var split = _stmtSplit && IsHoistableCall(invocation);
+        // a callee that may be a macro keeps its arguments folded, in whatever order C++ takes them
+        if (_stmtSplit && !split) RequireOrder(invocation);
         return invocation.ArgumentList.Arguments.Select((a, i) =>
         {
             // operand position: a call argument that is itself a call hoists
             // into its own instruction (calls are instructions - docs/tac-ir.md)
-            var text = split && a.RefKindKeyword.IsKind(SyntaxKind.None)
-                ? SplitOperand(a.Expression) : TranslateExpression(a.Expression);
+            var text = split
+                ? TacIr.Val(SplitArgument(a, Following(invocation.ArgumentList.Arguments, i)), TacIr.NoDefs, operand: true)
+                : TranslateExpression(a.Expression);
             // A pointer (T?) argument to a by-value user-class parameter (T) would
             // pass a pointer where a value is required; the dialect inserts no
             // deref/copy, so fail loud rather than emit broken `f(n)` (docs/dialect.md).
@@ -1111,6 +1355,9 @@ class CppCodeGenerator
             && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
             return $"\"{nm}\"";
         CheckOwnedReceipt(invocation);
+        // C# evaluates the receiver before the arguments
+        using var anchors = _stmtSplit && IsHoistableCall(invocation)
+            ? Anchor(invocation.Expression, Following(invocation.ArgumentList.Arguments, -1)) : null;
         var args = TranslateArguments(invocation);
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)
@@ -1292,8 +1539,8 @@ class CppCodeGenerator
     private string CreationArguments(BaseArgumentListSyntax? list)
     {
         bool split = list != null && list.Parent == _splitCreation;
-        return string.Join(", ", list?.Arguments.Select(a => split && a.RefKindKeyword.IsKind(SyntaxKind.None)
-            ? TacIr.Val(SplitVal(a.Expression, operand: true), TacIr.NoDefs, operand: false)
+        return string.Join(", ", list?.Arguments.Select((a, i) => split
+            ? TacIr.Val(SplitArgument(a, Following(list.Arguments, i)), TacIr.NoDefs, operand: false)
             : TranslateExpression(a.Expression)) ?? []);
     }
 
@@ -1384,6 +1631,10 @@ class CppCodeGenerator
     /// <summary>The escape summary (MiddleEnd.Escapes); a bare generator has
     /// none and treats every callee as keeping what it is passed.</summary>
     internal Func<IMethodSymbol, int, bool>? EscapesOracle { get; set; }
+
+    /// <summary>The quiet-callee summary (MiddleEnd.Quiet); a bare generator has
+    /// none and takes every call for one that may change what an operand reads.</summary>
+    internal Func<IMethodSymbol, bool>? QuietOracle { get; set; }
 
     // A `new` passed to a parameter the callee only borrows is a temporary
     // (docs/byref.md) - unless something can hold it past the call: an awaitable

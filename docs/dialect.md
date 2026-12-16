@@ -39,6 +39,13 @@ drove every rule, and `ports/README.md` for validation workflow).
   code (`(a ? a : (a = b))`: the target prints three
   times); any other target fails loud. **`a ?? b`** is GNU `a ?: b`, which
   reads `a` once.
+- **Operands evaluate left to right**, as C# says: a read is not shown
+  what the call after it writes, a receiver is reached before its
+  arguments, an assignment's target before its value (`tac-ir.md`,
+  "Evaluation order"). Where no temp can hold an operand - the arguments of
+  a native callee - an order C++ does not promise fails loud: name the
+  operand in a local. The statements this does not cover yet are listed
+  there as residue 6.
 - **`readonly T? f` given a `new` is an inline member** (`byref.md`,
   mechanism A): the object is embedded in the container as the created
   type and constructed in place - by the field's initializer, or by one

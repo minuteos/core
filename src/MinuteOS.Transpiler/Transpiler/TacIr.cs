@@ -31,14 +31,20 @@ sealed record TacCast(int Dst, string Type, TacVal V, ExpressionSyntax Source) :
 /// argument steps stay visible to the fold; a null Args means Text is the
 /// whole pre-rendered call (a nested opaque shape).</summary>
 sealed record TacCall(int Dst, string Text, IReadOnlyList<TacArg>? Args, ExpressionSyntax Source) : TacInstr(Dst, Source);
+/// <summary>An operand taken now, ahead of what is evaluated after it: its value,
+/// `auto __tN = v;`, where a step's `auto&&` would bind the storage it was read
+/// from - or, when it names a Place, exactly that binding.</summary>
+sealed record TacTake(int Dst, TacVal V, bool Place, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>An argument value; PinType is the [CppType]-pinned parameter cast.</summary>
 sealed record TacArg(TacVal V, string? PinType);
 /// <summary>A branch diamond: the Pre steps and Cond evaluate unconditionally
 /// (Cond is also the result for the binary shapes), each arm's steps run only
 /// on its path. The fold swallows single-use Pre steps into the expression -
-/// the display half of "re-folds single-use pure temps".</summary>
+/// the display half of "re-folds single-use pure temps". Ordered: some steps
+/// must run in the order they were built, which one folded expression would
+/// not promise.</summary>
 sealed record TacCond(int Dst, TacShape Shape, string CppType, IReadOnlyList<TacInstr> Pre, TacVal Cond,
-    TacArm WhenTrue, TacArm? WhenFalse, ExpressionSyntax Source) : TacInstr(Dst, Source);
+    TacArm WhenTrue, TacArm? WhenFalse, bool Ordered, ExpressionSyntax Source) : TacInstr(Dst, Source);
 sealed record TacArm(IReadOnlyList<TacInstr> Steps, TacVal Value);
 enum TacShape { And, Or, Coalesce, Conditional }
 
@@ -86,7 +92,7 @@ static class TacIr
     /// arm keeps the explicit branch print (which prints every step in order).</summary>
     public static bool Foldable(TacInstr i)
         => i is not TacCond c
-        || (ArmFolds(new TacArm(c.Pre, c.Cond))
+        || (!c.Ordered && ArmFolds(new TacArm(c.Pre, c.Cond))
             && ArmFolds(c.WhenTrue) && (c.WhenFalse == null || ArmFolds(c.WhenFalse)));
 
     static bool ArmFolds(TacArm a)
@@ -112,6 +118,7 @@ static class TacIr
             case TacBin b: return new[] { b.L, b.R };
             case TacUn u: return new[] { u.V };
             case TacCast c: return new[] { c.V };
+            case TacTake t: return new[] { t.V };
             case TacCall c: return c.Args?.Select(a => a.V) ?? Enumerable.Empty<TacVal>();
             case TacCond c:
             {
@@ -145,6 +152,7 @@ static class TacIr
         TacBin b => $"{Val(b.L, defs, true)} {b.Op} {Val(b.R, defs, true)}",
         TacUn u => $"{u.Op}{Val(u.V, defs, true)}",
         TacCast c => $"({c.Type}){Val(c.V, defs, true)}",
+        TacTake t => Val(t.V, defs, false),
         TacCall { Args: null } c => c.Text,
         TacCall c => $"{c.Text}({string.Join(", ", c.Args!.Select(a => a.PinType != null
             ? Pinned(a.PinType, Val(a.V, defs, true)) : Val(a.V, defs, true)))})",

@@ -55,14 +55,85 @@ Node coverage inside those positions: pure order-neutral binaries,
 pure prefix unary, casts, (M1) invocations, and the arguments of an object
 creation. Constants never split.
 
-A creation itself stays where it stands - a temporary dies with its
-statement and an owner is born into its target, so neither can move into a
-temp - but the by-value arguments of one the splitter reaches split like a
-call's: the calls in them are instructions, in source order with those
-hoisted from a later operand (`Use(new Item(Next()), Next() + 1)` builds the
-item from the first `Next()`), and the constructor receives the values it
-would have folded. A creation in an arm of a choice keeps its arguments
-folded, since the fold cannot see a temp a leaf's text embeds.
+A creation stays where it stands - a temporary dies with its statement,
+unless it is built ahead of a later operand ("Evaluation order"), and an
+owner is born into its target - but the by-value arguments of one the
+splitter reaches split like a call's. A creation in an arm of a choice keeps
+its arguments folded, since the fold cannot see a temp a leaf's text embeds.
+
+## Evaluation order
+
+C# evaluates operands left to right. C++ leaves the order of a call's
+arguments and of an arithmetic or comparison operator's operands open, and
+evaluates an assignment's value before its target. A statement the splitter
+lowers keeps the C# order: where two operands could tell the difference, the
+earlier one is evaluated into a temp, as a statement of its own.
+
+**What an operand does** (`CppCodeGenerator.EvaluationOf`). Each operand is
+summarized by the most it can do to the operands around it, or learn from
+them: nothing; *read* storage that code can change (a field, an element, a
+`ref`, a local that a lambda captures or that a `ref` or an address names a
+second time, a struct local whose members are reached in place); *run* code
+that may change it. It also lists the locals no other code reaches that it
+reads and that it assigns. Two operands conflict when one runs code and the
+other reads or runs, or when one assigns a local the other reads or
+assigns. Two reads never conflict, and code cannot reach a private local.
+
+The locals are found by a walk of the operand's syntax. Roslyn's region
+analysis (`AnalyzeDataFlow`) would list them, but it refuses a region that
+is a call's receiver, an assignment's target or a `ref` operand - the very
+operands asked about here.
+
+**Quiet callees** (`MiddleEnd.Quiet`). A call *runs code* unless its callee
+is quiet: its body assigns only its own locals and value parameters and
+calls only quiet methods (an auto-property's getter is quiet). A quiet call
+only reads. The summary is inferred over the call graph like the escape
+summary, cycles broken the same way. A native, virtual, interface or async
+target is never quiet, and neither is a constructor: there is no annotation
+to say otherwise yet.
+
+**Taking an operand** (`TacTake`). An operand in conflict with what follows
+it is taken by value, `auto __tN = v;` - a step's `auto&&` would bind the
+storage it read, and see what the later code writes. An object held by
+value is the exception: it is passed on as itself, so taking it binds it,
+`auto&& __tN = o->kept;`, and copies nothing. What is taken:
+
+- a *read* ahead of code that runs: `Use(n, Next())` passes the `n` it read
+  first, `n + Next()` adds it;
+- *code* ahead of anything that could observe it: a getter, a native call
+  (a transpiled call is a step already; its result is taken only when it
+  is a `ref`);
+- a *construction*: built ahead of what follows, a temporary is a local of
+  the statement's block and is passed by its address
+  (`auto __t0 = Counter(); ... Count(&__t0, __t1)`); a pool block or a
+  by-value object is taken like any value;
+- the *old value* of a compound assignment's target, read before the value
+  is evaluated (`n += Next()` is `auto __t0 = n; ... n = __t0 + __t1;`). A
+  target that would not read the same twice is reached once and held:
+  `cells[x++] += Next()` is `auto&& __t1 = __t0[x++]; auto __t2 = __t1;
+  ... __t1 = __t2 + __t3;`.
+
+**Reaching a place** (`Anchor`). A member access, an indexed element and a
+call's receiver name a place through other operands - the receiver, the
+indexed object, the indices - and those are evaluated first, into temps the
+path then reads: `Find(Next()).v`, `p.next.Set(Next())`, and the target of
+an assignment, which C++ would reach after the value
+(`Find(Next()).v = Next()`). An object held by value is a place itself and
+is never copied; only what its own path goes through is taken. A place a
+call or an indexer hands out is bound, not copied
+(`auto&& __t2 = __t0->At(__t1); __t2.v = Next();`).
+
+**Choices.** The arms of `&&`, `||`, `??` and `?:` are lowered the same
+way, and a diamond whose source expression relies on an order C++ leaves
+open (`TacCond.Ordered`) prints as branches: folded back into that
+expression, its steps would be siblings again.
+
+**Where nothing can take an operand** the transpiler fails loud rather than
+emit an order C++ does not promise: the arguments of a native callee, which
+may be a macro; a creation in an arm, whose arguments stay folded, and a
+temporary there that would have to be built ahead - a local of the arm's
+block dies before the statement that borrowed it ends; any other leaf the
+splitter renders whole.
 
 ## The folded residue (deliberate, with analysis contracts)
 
@@ -115,16 +186,20 @@ folded, since the fold cannot see a temp a leaf's text embeds.
    semantics (it prints as a plain `T&` local of that state function, the
    same emission as a sync body).
 
-6. **Order against what stays folded** - only calls and the arguments of a
-   creation are ordered. What stays in place runs after the calls hoisted
-   from a later operand: a constructor's own body
-   (`Use(new Counter(), Next())`), a call buried in any other leaf
-   (`Wrap(Next()).v`, an index, a creation in an arm), and a plain read,
-   which sees what the later call wrote (`Use(n, Bump())` passes the bumped
-   `n`). And a statement that never splits - a header-inlined single
-   `return`, a jump-scope declaration, a Tier 0 backing's initializer -
-   leaves its sibling arguments in C++'s unspecified order. A debt: each
-   needs its leaf split, or its value taken into a temp, in order.
+6. **Evaluation order outside the split set** - the order above holds in
+   the statements the splitter lowers. Still in C++'s order, with no
+   diagnostic:
+   - a statement that never splits: a header-inlined single `return` or
+     expression body, a declaration in a jump scope, a Tier 0 backing's
+     initializer, a lambda body, a field or constructor initializer;
+   - a statement that awaits: the async decomposition spills the operands
+     ahead of the await, but `n += await G()` reads `n` after it.
+
+   And the summary is coarse where it could know more: every constructor
+   and every native counts as running code, so `a.Length != b.Length` over
+   a native span takes one length into a temp, and a native call beside a
+   field read as arguments of a native is refused until one is named in a
+   local.
 
 7. **Brace lists in operand position** - an operand that is not a primary
    expression is parenthesized, and a parenthesized brace list is a GNU
@@ -295,13 +370,18 @@ folded, since the fold cannot see a temp a leaf's text embeds.
 
 ## Invariants (hold at every milestone)
 
-- Splitting never changes evaluation order or evaluates anything the source
-  would not (left-deep, both-sides-unconditional nodes only).
-- Folded is always correct; split is analysis precision. A position may
-  only be *added* to the split set with a soundness argument (this file).
-- `-Os` output is byte-comparable before/after splitting changes (the
-  optimizer folds temps back); the boot gate and size-compare enforce this
-  in practice. Branch *expansion* may shift codegen by a few bytes (an
-  if/else is not always laid out like the folded ternary - kernel: +4 B at
-  M2); M3's printer re-folds where the difference matters (the +4 B came
-  back at the M3 expression layer - kernel 668 B, the pre-M2 number).
+- A split statement evaluates in C# order ("Evaluation order") and never
+  evaluates anything the source would not (both-sides-unconditional nodes
+  only; arms stay conditional).
+- Folded is what C++ makes of it: correct where no two operands could tell
+  an order apart, which is what the splitter proves before it leaves
+  anything in place. A position may only be *added* to the split set with
+  a soundness argument (this file).
+- `-Os` output is byte-comparable before/after splitting changes that take
+  nothing new (the optimizer folds temps back); the boot gate and
+  size-compare enforce this in practice. A read taken ahead of a call is a
+  real difference and may cost a register. Branch *expansion* may shift
+  codegen by a few bytes (an if/else is not always laid out like the
+  folded ternary - kernel: +4 B at M2); M3's printer re-folds where the
+  difference matters (the +4 B came back at the M3 expression layer -
+  kernel 668 B, the pre-M2 number).

@@ -261,7 +261,10 @@ public static unsafe class Kernel
                 // scope - every task parked in its frames - and the block it
                 // yields is what the task resumes with (docs/gc.md)
                 if (ResType(task.res) == AsyncResult.Collect)
-                    task.res = GcCollect(active, parked, ResValue(task.res));
+                {
+                    nint typeIdx = ResValue(task.res);
+                    task.res = GcCollect(active, parked, typeIdx);
+                }
                 AsyncRes res = task.fn(task.arg, task.res);
                 // direct-resume trampoline: Continue re-invokes the repointed fn,
                 // delivering the completion result _ResumeWith parked in res
