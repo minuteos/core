@@ -1474,6 +1474,35 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_Field_AGetterHandsOutByRef_IsMutable()
+    {
+        var result = _transpiler.Transpile("""
+            public class Box { public int V; }
+            public class N
+            {
+                public int own;
+                public int bodied;
+                public Box held;
+                public Box? far;
+                public int plain;
+                public ref int Own => ref own;
+                public ref int Bodied { get { plain++; return ref this.bodied; } }
+                public int Plain { get { return plain; } set { ref int x = ref plain; x = value; } }
+                public ref int this[int i] => ref held!.V;
+                public ref int Far => ref far.V;
+            }
+            """, "N.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("mutable int own;", header);
+        Assert.Contains("mutable int bodied;", header);
+        Assert.Contains("mutable Box held;", header);
+        // through a pointer it holds, or in a setter, nothing of the getter's own object is handed out
+        Assert.Contains("    Box* far;", header);
+        Assert.Contains("    int plain;", header);
+        Assert.Contains("int& Own() const { return own; }", header);
+    }
+
+    [Fact]
     public void Transpile_InitAccessor_IsASetter()
     {
         var result = _transpiler.Transpile("""
