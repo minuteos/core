@@ -137,6 +137,9 @@ static class TacIr
         _ => throw new InvalidOperationException(),
     };
 
+    /// <summary>An argument cast to its parameter's pinned type - but `({})` is a GNU statement expression.</summary>
+    public static string Pinned(string pin, string value) => value == "{}" ? value : $"({pin})({value})";
+
     /// <summary>The defining expression of a linear step (the rhs of its temp line).</summary>
     public static string Rhs(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs) => i switch
     {
@@ -145,7 +148,7 @@ static class TacIr
         TacCast c => $"({c.Type}){Val(c.V, defs, true)}",
         TacCall { Args: null } c => c.Text,
         TacCall c => $"{c.Text}({string.Join(", ", c.Args!.Select(a => a.PinType != null
-            ? $"({a.PinType})({Val(a.V, defs, true)})" : Val(a.V, defs, true)))})",
+            ? Pinned(a.PinType, Val(a.V, defs, true)) : Val(a.V, defs, true)))})",
         _ => throw new InvalidOperationException(),
     };
 
