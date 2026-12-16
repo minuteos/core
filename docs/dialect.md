@@ -32,7 +32,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   so a write to one that returns no `ref` fails loud.
 - **`a ??= b`** tests and assigns a pointer (`T?`) field, local or parameter
   reached without a call (`(a ? a : (a = b))`: the target prints three
-  times); any other target fails loud.
+  times); any other target fails loud. **`a ?? b`** is GNU `a ?: b`, which
+  reads `a` once.
 - **`readonly T? f` given a `new` is an inline member** (`byref.md`,
   mechanism A): the object is embedded in the container as the created
   type and constructed in place - by the field's initializer, or by one

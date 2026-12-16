@@ -73,8 +73,8 @@ folded, since the fold cannot see a temp a leaf's text embeds.
    into its source operator (swallowing its single-use condition-side
    steps); the explicit-branch print remains for a diamond the fold cannot
    express — an arm step consumed outside the value graph (a temp embedded
-   in an opaquely-rendered leaf), or a `??` whose left re-read could
-   re-evaluate. In non-split contexts (lambda bodies, register RMWs) no
+   in an opaquely-rendered leaf). A `??` folds to GNU `l ?: r`, which reads
+   its left side once, so a call there folds too. In non-split contexts (lambda bodies, register RMWs) no
    structure is built at all, and the owner-flow contract applies:
    **owner-typed values must not flow through folded conditional
    expressions — the ownership analysis errors**, it never guesses.
