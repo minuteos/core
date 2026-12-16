@@ -849,18 +849,17 @@ class CppCodeGenerator
             && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
         {
             var rhs = split ? SplitExpr(assign.Right) : TranslateExpression(assign.Right);
-            // No setter to call: C# lets a constructor store to its own get-only auto-property's backing field.
-            if (prop.SetMethod == null)
-                return $"{CppHeaderGenerator.AutoPropBackingName(prop.Name)} {assign.OperatorToken.Text} {rhs}";
+            if (CppHeaderGenerator.GetOnlyBacking(prop) is { } field)
+                return $"{field} {assign.OperatorToken.Text} {rhs}";
             var target = PropertyTarget(assign.Left);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
                 return $"{target}({rhs})";
+            // e.g. Prop += x  ->  Prop(Prop() <op> x)
             if (assign.Left is MemberAccessExpressionSyntax { Expression: var receiver } && !IsRepeatableRead(receiver))
                 throw new TranspileException(
                     $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - a compound write to a "
                     + "property reads it through the getter and writes it through the setter, so its receiver would "
                     + "be evaluated twice: bind the receiver to a local first");
-            // e.g. Prop += x  ->  Prop(Prop() <op> x)
             var op = assign.OperatorToken.Text.TrimEnd('=');
             return $"{target}({target}() {op} {rhs})";
         }
@@ -896,9 +895,10 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"`{step}` at {step.GetLocation().GetLineSpan()} is not supported - a property is read and written "
                 + $"through its accessors: write `{operand} {op.Text[0]}= 1`");
-        var backing = CppHeaderGenerator.AutoPropBackingName(prop.Name);
+        var backing = CppHeaderGenerator.GetOnlyBacking(prop)!;
         return step is PrefixUnaryExpressionSyntax ? op.Text + backing : backing + op.Text;
     }
+
     // An expression that may print more than once: nothing in it runs code or changes state.
     // A getter is a call; an instance [CppName] property is a duck-typed field.
     private bool IsRepeatableRead(ExpressionSyntax e)
@@ -912,7 +912,6 @@ class CppCodeGenerator
                 IPropertySymbol p => p.IsStatic || MemberMarkers.CppName(p) == null,
                 _ => false,
             }));
-
 
     // The setter/getter reference for a property, without the call parentheses.
     private string PropertyTarget(ExpressionSyntax target)

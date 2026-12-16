@@ -1503,6 +1503,23 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ConstexprConstructor_HoistsAGetOnlyAutoPropertyStore_AfterTheFields()
+    {
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public class K { public int raw; public int Value { get; } [Constexpr] public K(int v) { raw = v; Value = v; } }
+            public class Early { public int raw; public int Value { get; } [Constexpr] public Early(int v) { Value = v; raw = v; } }
+            public class Swapped { public int A { get; } public int B { get; } [Constexpr] public Swapped(int v) { B = v; A = B + 1; } }
+            """, "K.cs");
+        var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("constexpr K(int v) : raw(v), _prop_Value(v)", header);
+        // the backing field is declared after `raw`: hoisted, `raw(v)` would run first
+        Assert.Matches(@"constexpr Early\(int v\) : _prop_Value\(v\)\s*\{[^}]*raw = v;", header);
+        // and `_prop_A` before `_prop_B`, whatever order the statements are in
+        Assert.Matches(@"constexpr Swapped\(int v\) : _prop_B\(v\)\s*\{[^}]*_prop_A = ", header);
+    }
+
+    [Fact]
     public void Transpile_InitAccessor_IsASetter()
     {
         var result = _transpiler.Transpile("""
