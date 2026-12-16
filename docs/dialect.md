@@ -24,14 +24,16 @@ drove every rule, and `ports/README.md` for validation workflow).
   constructor fails loud for the same reason.
 - **A property is a getter and a setter function** (`P()`, `P(value)`; an
   `init` accessor is a setter). A write calls the setter, and a compound
-  one the getter first (`P += x` -> `P(P() + x)`); `P++` fails loud, since
+  one the getter first (`P += x` -> `P(P() + x)`): its receiver prints
+  twice, so one that runs code - a call, a getter, a step - fails loud.
+  `P++` fails loud, since
   there is no storage to step - write `P += 1`. A get-only auto-property
   written by its constructor is a store to its backing field, which `++`
   steps too. A property or indexer that returns a `ref` is written through
   like any lvalue (`p->R() = v`, `(*p)[i]++`); an indexer has a getter only,
   so a write to one that returns no `ref` fails loud.
-- **`a ??= b`** tests and assigns a pointer (`T?`) field, local or parameter
-  reached without a call (`(a ? a : (a = b))`: the target prints three
+- **`a ??= b`** tests and assigns pointer (`T?`) storage whose read runs no
+  code (`(a ? a : (a = b))`: the target prints three
   times); any other target fails loud. **`a ?? b`** is GNU `a ?: b`, which
   reads `a` once.
 - **`readonly T? f` given a `new` is an inline member** (`byref.md`,
