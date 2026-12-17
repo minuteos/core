@@ -304,10 +304,56 @@ records; the middle end answers it from the callee's derived realization
 ## Shared base: `CppCodeGenerator`
 
 Both generators extend `CppCodeGenerator`, which owns the expression translation
-every body shares: `TranslateExpression`, and `SplitExpr` (= `TacIr.Val` over the
-split of an expression). So expression-level TAC splitting is common to all
-bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
-`CppImplementationGenerator` adds on top.
+every body shares: `Expr` (and `TranslateExpression`, its printed text), and
+`SplitExpr` (= `TacIr.Val` over the split of an expression). So expression-level
+TAC splitting is common to all bodies; the per-body **structural** IR
+(instruction stream + CFG) is the layer `CppImplementationGenerator` adds on top.
+
+## The C++ expression form
+
+An expression is built as a tree (`CppExpr.cs`) and printed once. A node says
+what it is - a binary, a unary, a cast, a choice, a call - and the printer
+decides the parentheses between nodes, from C++ precedence. So a builder
+never needs to know where its value will stand, and a node embedded under an
+operator cannot lose its grouping: the class of bug where one renderer
+returned bare `l op r` text and another dropped the parentheses around it.
+
+Beyond what the grammar needs, the printer wraps three things, for the
+reader and for `-Wparentheses`: another operator inside a shift or a bitwise
+one, `&&` inside `||`, a comparison inside a comparison; anything looser
+than `||` in the middle of a choice; and a sign over the same sign, which
+would otherwise print as a step (`- -x`).
+
+Who builds nodes today:
+
+- `CppCodeGenerator.Expr`: binary and unary operators, `++`/`--`, casts,
+  choices, `??`, `default(T)` and source parentheses;
+- the TAC printer (`TacIr.Expr`): a step's defining expression, a folded
+  diamond, a hoisted call and its pinned arguments. A leaf is the node the
+  translator built, so its precedence is known, not guessed.
+
+**Still text** (a debt: each is an escape the form exists to close). What a
+translator renders whole enters the tree as `CppText`: text labelled with
+the level its outermost operator binds at.
+
+- Member access, element access, invocation, assignment, creation,
+  identifiers, lambdas and the register forms are rendered by
+  string-returning translators. The label comes from the C# node, so a
+  translator that renders looser than its node needs a label of its own:
+  a register view built from its fields is their `|`. A rendering nobody
+  labelled would embed ungrouped.
+- Those translators embed their operands by interpolation, and rely on the
+  parentheses the source wrote. That is why `CppParen` keeps them, and why
+  `a ?? b`, though a node, is wrapped whole. Where a translator builds a
+  shape the source did not have - a compound property write's
+  `P(P() op v)` - it wraps by hand.
+- `TacIr.Val(..., operand: true)` serves the same callers: it wraps anything
+  looser than a postfix expression, since it cannot see the operator.
+- The await decomposition's values (`BinVal`, `PreVal`, `CastVal`, `WrapVal`
+  in `BodyIr.cs`) are spelled by the back end's part expansion, with their
+  own grouping rule.
+- A value-initializing `new()` and the `default` literal are recognized by
+  their rendered `{}`.
 
 ## Key files
 
@@ -323,7 +369,8 @@ bodies; the per-body **structural** IR (instruction stream + CFG) is the layer
 | `CppEmitter.cs` | the back end's front door: emit policy, generators, whole-program units — the driver's single backend seam |
 | `BodyIr.cs` | the per-body IR object (states, groups, fold shapes, CFG) and its analyses: DeriveCfg, DeriveRealization, ComputeFrameLocals |
 | `CppHeaderGenerator.cs` | the `.h` side: declarations, inline bodies, includes |
-| `TacIr.cs` | the typed TAC instructions and `DrTerm` terminators, and the fold-to-C++ printer helpers |
+| `CppExpr.cs` | the C++ expression form and its printer: the one place parentheses are decided |
+| `TacIr.cs` | the typed TAC instructions and `DrTerm` terminators, and their fold into `CppExpr` |
 | `TacLiveness.cs` | middle-end liveness + interference over the state CFG (the live-in of a resume state is the continuation's live-across set); slot coloring stays in the back end |
 | `TacDump.cs` | `DUMP_IR=1`: dumps each analyzed body IR at the middle-end boundary, from the IR and source text alone — deliberately unable to spell C++ |
 | `CppTypeMapper.cs` / `TypeMap.cs` | C# type → C++ type mapping |

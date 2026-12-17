@@ -1526,6 +1526,8 @@ public class TranspilerTests
     [Theory]
     [InlineData("n = Pin(default(S), n);", "n = Pin({}, n);")]
     [InlineData("n = Id(Pin(default(S), n));", "= Pin({}, n);")]
+    [InlineData("int k = 1; n = Pin(new(), k);", "n = Pin({}, k);")]
+    [InlineData("int k = 1; n = Id(Pin(new(), k));", "= Pin({}, k);")]
     public void Transpile_DefaultValue_ForAPinnedParameter_IsNotCast(string statement, string emitted)
     {
         var result = _transpiler.Transpile($$"""
@@ -1541,6 +1543,73 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains(emitted, cpp);
+    }
+
+    [Theory]
+    [InlineData("return x >>> 2;")]
+    [InlineData("x >>>= 2; return x;")]
+    [InlineData("return a[^1];")]
+    public void Transpile_OperatorCppLacks_FailsLoud(string statements)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "public class W { static int F(int x, int[] a) { " + statements + " } }", "W.cs"));
+        Assert.Contains("C++ has no such operator", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_SignOverTheSameSign_IsNotAStep()
+    {
+        var header = _transpiler.Transpile("""
+            public class W { static int F(int x) { return - -x; } }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("return -(-x);", header);
+    }
+
+    [Theory]
+    [InlineData("n = Sum([1, 2], Next());")]
+    [InlineData("n = Sum(new[] { 1, n }, Next());")]
+    public void Transpile_ListOfValuesAsAnArgument_FailsLoud(string statement)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile($$"""
+            using System;
+            public class W
+            {
+                static int n;
+                static int Next() { return ++n; }
+                static int Sum(ReadOnlySpan<int> a, int b) { return b; }
+                static void M() { {{statement}} }
+            }
+            """, "W.cs"));
+        Assert.Contains("a list of values as a call's argument", ex.Message);
+    }
+
+    [Theory]
+    // source parentheses are what a translator that embeds its operand by text relies on
+    [InlineData("return (c ? a : b).v;", "return (c ? a : b)->v;")]
+    // a translator that builds a shape of its own wraps what it embeds
+    [InlineData("a.P += c ? 1 : 2; return 0;", "a->P(a->P() + (c ? 1 : 2));")]
+    // text is wrapped by the level its node claims
+    [InlineData("int x = 0; n = (x = 5) + Next(); return x;", "= (x = 5) + __t0;")]
+    [InlineData("return sizeof(int) * n;", "return sizeof(int) * n;")]
+    // a register view built from its fields is their `|`
+    [InlineData("return Pin(new Bits { Lo = 1, Hi = 2 }, 3);",
+        "Pin((uint8_t)(((1) << REG_Lo_Pos & REG_Lo_Msk) | ((2) << REG_Hi_Pos & REG_Hi_Msk)), 3)")]
+    public void Transpile_OperandsKeepTheirGrouping(string statements, string emitted)
+    {
+        var result = _transpiler.Transpile($$"""
+            using MinuteOS.Attributes;
+            public class Item { public int v; public int P { get { return v; } set { v = value; } } }
+            [RegisterFields("REG")] public struct Bits { public uint Lo { get; set; } public uint Hi { get; set; } }
+            public class W
+            {
+                static int n;
+                static int Next() { return ++n; }
+                static int Pin([CppType("uint8_t")] Bits s, int x) { return x; }
+                static unsafe int M(bool c, Item? a, Item? b) { {{statements}} }
+            }
+            """, "W.cs");
+        var text = string.Concat(result.OutputFiles.Select(f => f.Content));
+        Assert.Contains(emitted, text);
     }
 
     [Fact]
@@ -1881,7 +1950,7 @@ public class TranspilerTests
         Assert.Contains("__minute_externc void __aeabi_memclr(void* d, size_t n)", cpp);
         // A C# call to an [ExternC] method drops the class qualifier (the
         // [CppType] pin casts the argument).
-        Assert.Contains("memset(d, 0, (size_t)(n));", cpp);
+        Assert.Contains("memset(d, 0, (size_t)n);", cpp);
         Assert.DoesNotContain("Libc::", cpp);
     }
 

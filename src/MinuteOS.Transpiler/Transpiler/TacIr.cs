@@ -14,11 +14,10 @@ namespace MinuteOS.Transpiler;
 // sub-state basic blocks under the resume-tagged groups; the worker and sync
 // lowerings adopting the same per-body IR are the remaining M3 roadmap.
 
-/// <summary>An operand: a numbered `__tN` temp or an already-rendered leaf
-/// atom (Primary: re-embedding under an operator needs no parentheses).</summary>
+/// <summary>An operand: a numbered `__tN` temp, or a leaf the translator built.</summary>
 abstract record TacVal;
 sealed record TacTemp(int N) : TacVal;
-sealed record TacLeaf(string Text, bool Primary) : TacVal;
+sealed record TacLeaf(CppExpr E) : TacVal;
 
 /// <summary>One evaluation step defining `__tN`; Source carries the C# node
 /// for the #line/column debug mapping.</summary>
@@ -28,9 +27,8 @@ sealed record TacUn(int Dst, string Op, TacVal V, ExpressionSyntax Source) : Tac
 sealed record TacCast(int Dst, string Type, TacVal V, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>A hoisted invocation - every call a distinct step, the ownership
 /// transfer point. Args carries the argument values (Text is the callee), so
-/// argument steps stay visible to the fold; a null Args means Text is the
-/// whole pre-rendered call (a nested opaque shape).</summary>
-sealed record TacCall(int Dst, string Text, IReadOnlyList<TacArg>? Args, ExpressionSyntax Source) : TacInstr(Dst, Source);
+/// argument steps stay visible to the fold.</summary>
+sealed record TacCall(int Dst, string Text, IReadOnlyList<TacArg> Args, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>An operand taken now, ahead of what is evaluated after it: its value,
 /// `auto __tN = v;`, where a step's `auto&&` would bind the storage it was read
 /// from - or, when it names a Place, exactly that binding.</summary>
@@ -119,7 +117,7 @@ static class TacIr
             case TacUn u: return new[] { u.V };
             case TacCast c: return new[] { c.V };
             case TacTake t: return new[] { t.V };
-            case TacCall c: return c.Args?.Select(a => a.V) ?? Enumerable.Empty<TacVal>();
+            case TacCall c: return c.Args.Select(a => a.V);
             case TacCond c:
             {
                 var inner = c.Pre.Concat(c.WhenTrue.Steps).Concat(c.WhenFalse?.Steps ?? Array.Empty<TacInstr>())
@@ -134,58 +132,55 @@ static class TacIr
         }
     }
 
-    /// <summary>Renders a value; defs maps temps whose defining step folds
-    /// inline instead of printing.</summary>
-    public static string Val(TacVal v, IReadOnlyDictionary<int, TacInstr> defs, bool operand) => v switch
+    /// <summary>A value as text; defs maps temps whose defining step folds inline instead of
+    /// printing. `operand`: the caller embeds the text under an operator of its own, so anything
+    /// looser than a postfix expression is wrapped.</summary>
+    public static string Val(TacVal v, IReadOnlyDictionary<int, TacInstr> defs, bool operand)
+        => operand ? Expr(v, defs).Under(CppPrec.Postfix) : Expr(v, defs).Print();
+
+    /// <summary>An argument cast to its parameter's pinned type - but `({})` is a GNU statement expression.</summary>
+    public static CppExpr Pinned(string pin, CppExpr value) => value is CppBraces ? value : new CppCast(pin, value);
+
+    /// <summary>The defining expression of a linear step (the rhs of its temp line).</summary>
+    public static string Rhs(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs) => Expr(i, defs).Print();
+
+    public static CppExpr Expr(TacVal v, IReadOnlyDictionary<int, TacInstr> defs) => v switch
     {
-        TacTemp t => defs.TryGetValue(t.N, out var d) ? Folded(d, defs, operand) : $"__t{t.N}",
-        TacLeaf l => !operand || l.Primary ? l.Text : $"({l.Text})",
+        TacTemp t => defs.TryGetValue(t.N, out var d) ? Expr(d, defs) : new CppText($"__t{t.N}", CppPrec.Postfix),
+        TacLeaf l => l.E,
         _ => throw new InvalidOperationException(),
     };
 
-    /// <summary>An argument cast to its parameter's pinned type - but `({})` is a GNU statement expression.</summary>
-    public static string Pinned(string pin, string value) => value == "{}" ? value : $"({pin})({value})";
-
-    /// <summary>The defining expression of a linear step (the rhs of its temp line).</summary>
-    public static string Rhs(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs) => i switch
+    static CppExpr Expr(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs) => i switch
     {
-        TacBin b => $"{Val(b.L, defs, true)} {b.Op} {Val(b.R, defs, true)}",
-        TacUn u => $"{u.Op}{Val(u.V, defs, true)}",
-        TacCast c => $"({c.Type}){Val(c.V, defs, true)}",
-        TacTake t => Val(t.V, defs, false),
-        TacCall { Args: null } c => c.Text,
-        TacCall c => $"{c.Text}({string.Join(", ", c.Args!.Select(a => a.PinType != null
-            ? Pinned(a.PinType, Val(a.V, defs, true)) : Val(a.V, defs, true)))})",
+        TacBin b => new CppBinary(Expr(b.L, defs), b.Op, Expr(b.R, defs)),
+        TacUn u => new CppUnary(u.Op, Expr(u.V, defs)),
+        TacCast c => new CppCast(c.Type, Expr(c.V, defs)),
+        TacTake t => Expr(t.V, defs),
+        TacCall c => new CppCall(c.Text,
+            c.Args.Select(a => a.PinType != null ? Pinned(a.PinType, Expr(a.V, defs)) : Expr(a.V, defs)).ToList()),
+        TacCond c => Fold(c, defs),
         _ => throw new InvalidOperationException(),
     };
 
     /// <summary>A foldable diamond as its source operator (Pre steps swallowed).</summary>
-    public static string Fold(TacCond c, IReadOnlyDictionary<int, TacInstr> defs)
+    public static CppExpr Fold(TacCond c, IReadOnlyDictionary<int, TacInstr> defs)
     {
         var pre = new Dictionary<int, TacInstr>(defs);
         foreach (var s in c.Pre) pre[s.Dst] = s;
-        string Arm(TacArm a)
+        CppExpr Arm(TacArm a)
         {
             var d = new Dictionary<int, TacInstr>(pre);
             foreach (var s in a.Steps) d[s.Dst] = s;
-            return Val(a.Value, d, operand: true);
+            return Expr(a.Value, d);
         }
-        var cond = Val(c.Cond, pre, operand: true);
+        var cond = Expr(c.Cond, pre);
         return c.Shape switch
         {
-            TacShape.And => $"{cond} && {Arm(c.WhenTrue)}",
-            TacShape.Or => $"{cond} || {Arm(c.WhenTrue)}",
-            TacShape.Coalesce => $"{cond} ?: {Arm(c.WhenTrue)}",
-            _ => $"{cond} ? {Arm(c.WhenTrue)} : {Arm(c.WhenFalse!)}",
+            TacShape.And => new CppBinary(cond, "&&", Arm(c.WhenTrue)),
+            TacShape.Or => new CppBinary(cond, "||", Arm(c.WhenTrue)),
+            TacShape.Coalesce => new CppCond(cond, null, Arm(c.WhenTrue)),
+            _ => new CppCond(cond, Arm(c.WhenTrue), Arm(c.WhenFalse!)),
         };
     }
-
-    static string Folded(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs, bool operand) => i switch
-    {
-        TacCall c => Rhs(c, defs),   // a call is primary - embeds without parens
-        TacCond c => Paren(Fold(c, defs), operand),
-        _ => Paren(Rhs(i, defs), operand),
-    };
-
-    static string Paren(string s, bool operand) => operand ? $"({s})" : s;
 }

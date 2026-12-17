@@ -99,7 +99,7 @@ public class EvaluationOrderTests
     [InlineData("int r = n + Next(); n = r;", "auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = __t0 + __t1; int r = __t2; n = r;")]
     [InlineData("int r = Use(p.v, Next()); n = r;", "auto __t0 = p->v; auto&& __t1 = Next(); int r = Use(__t0, __t1); n = r;")]
     // a local is taken only before an operand that assigns it
-    [InlineData("int r = Use(x, x = 5); n = r;", "auto __t0 = x; int r = Use(__t0, (x = 5)); n = r;")]
+    [InlineData("int r = Use(x, x = 5); n = r;", "auto __t0 = x; int r = Use(__t0, x = 5); n = r;")]
     // or before code it was handed to: by `ref`, or as the struct a method is called on
     [InlineData("int r = Use(x, Raise(ref x)); n = r;", "auto __t0 = x; auto&& __t1 = Raise(x); int r = Use(__t0, __t1); n = r;")]
     [InlineData("Pt s = default(Pt); int r = Weigh(s, s.Bump()); n = r;",
@@ -107,7 +107,7 @@ public class EvaluationOrderTests
     // or reached by a second name: a capture, a `ref`, an address
     [InlineData("System.Func<int> f = () => x; int r = Use(x, Run(f)); n = r;", 
         "Delegate<int> f = [&]() { return x; }; auto __t0 = x; auto&& __t1 = Run(f); int r = Use(__t0, __t1); n = r;")]
-    [InlineData("ref int same = ref x; int r = Use(x, same = 5); n = r;", "int& same = x; auto __t0 = x; int r = Use(__t0, (same = 5)); n = r;")]
+    [InlineData("ref int same = ref x; int r = Use(x, same = 5); n = r;", "int& same = x; auto __t0 = x; int r = Use(__t0, same = 5); n = r;")]
     [InlineData("int* q = &x; int r = Use(x, Poke(q)); n = r;", "int* q = &x; auto __t0 = x; auto&& __t1 = Poke(q); int r = Use(__t0, __t1); n = r;")]
     // a `ref` a call hands out is storage: its value is taken
     [InlineData("int r = Use(Cell(x), Next()); n = r;", "auto&& __t0 = Cell(x); auto __t1 = __t0; auto&& __t2 = Next(); int r = Use(__t1, __t2); n = r;")]
@@ -126,7 +126,7 @@ public class EvaluationOrderTests
     [InlineData("n += Twice(x);", "n += Twice(x);")]
     [InlineData("x += Next(); n = x;", "x += Next(); n = x;")]
     [InlineData("p.v = Next();", "p->v = Next();")]
-    [InlineData("int r = Apply(() => 1, n); n = r;", "int r = Apply(([&]() { return 1; }), n); n = r;")]             // a lambda is not called where it is written
+    [InlineData("int r = Apply(() => 1, n); n = r;", "int r = Apply([&]() { return 1; }, n); n = r;")]             // a lambda is not called where it is written
     public void Operand_WhoseOrderIsFree_StaysWhereItIs(string statements, string emitted)
         => Assert.Equal(emitted, Body(statements));
 
@@ -204,7 +204,7 @@ public class EvaluationOrderTests
             + "else { __t0 = 0; } int r = __t0; n = r;", Body("int r = c ? Use(Next(), Next()) : 0; n = r;"));
         Assert.Equal("int r = c ? Use(x, Next()) : 0; n = r;", Body("int r = c ? Use(x, Next()) : 0; n = r;"));
         // C++17 sequences a shift's operands
-        Assert.Equal("int r = c ? ((n) << Next()) : 0; n = r;", Body("int r = c ? n << Next() : 0; n = r;"));
+        Assert.Equal("int r = c ? n << Next() : 0; n = r;", Body("int r = c ? n << Next() : 0; n = r;"));
     }
 
     [Theory]

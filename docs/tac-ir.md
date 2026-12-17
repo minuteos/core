@@ -223,14 +223,14 @@ expression as the statement it is.
    a field read as arguments of a native is refused until one is named in
    a local.
 
-7. **Brace lists in operand position** - an operand that is not a primary
-   expression is parenthesized, and a parenthesized brace list is a GNU
-   statement expression. `default(T)` is exempt (`{}`), and for the same
-   reason is not cast to a `[CppType]` pin (the printer decides that from
-   the rendered `{}`: the pin is display, not structure); a collection
-   expression or an array initializer as an argument still prints
-   `({ 1, 2 })` and does not compile. Bare, it would compile and mean
-   something else: a span parameter reads `{ 0, 2 }` as pointer and length.
+7. **Brace lists in operand position** - a parenthesized brace list is a
+   GNU statement expression. Value-initialization is its own node
+   (`CppBraces`, `{}`): it takes no parentheses and no `[CppType]` pin
+   cast. A collection expression or an array creation as an argument of a
+   split call is refused: bare, it would compile and mean something else -
+   a span parameter reads `{ 0, 2 }` as pointer and length. As the argument
+   of a call that stays folded, or nested in another operand, it still
+   prints bare: the debt.
 
 ## Roadmap
 

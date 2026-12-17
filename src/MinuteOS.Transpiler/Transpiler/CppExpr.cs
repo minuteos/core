@@ -1,0 +1,85 @@
+namespace MinuteOS.Transpiler;
+
+// The C++ expression form (docs/transpiler-architecture.md).
+
+/// <summary>C++ operator precedence, tightest first: the order is compared.</summary>
+enum CppPrec { Postfix, Unary, Multiplicative, Additive, Shift, Relational, Equality, BitAnd, BitXor, BitOr, And, Or, Assignment }
+
+abstract record CppExpr
+{
+    public CppPrec Prec => this switch
+    {
+        CppText t => t.Level,
+        CppUnary or CppCast => CppPrec.Unary,
+        CppBinary b => b.Op switch
+        {
+            "*" or "/" or "%" => CppPrec.Multiplicative,
+            "+" or "-" => CppPrec.Additive,
+            "<<" or ">>" => CppPrec.Shift,
+            "<" or ">" or "<=" or ">=" => CppPrec.Relational,
+            "==" or "!=" => CppPrec.Equality,
+            "&" => CppPrec.BitAnd,
+            "^" => CppPrec.BitXor,
+            "|" => CppPrec.BitOr,
+            "&&" => CppPrec.And,
+            "||" => CppPrec.Or,
+            _ => throw new InvalidOperationException($"no C++ binary operator `{b.Op}`"),
+        },
+        CppCond => CppPrec.Assignment,
+        _ => CppPrec.Postfix,
+    };
+
+    public string Print() => this switch
+    {
+        CppText t => t.Text,
+        CppBraces => "{}",
+        CppParen p => $"({p.Inner.Print()})",
+        // `- -x` must not print as a decrement
+        CppUnary u => u.Op + (u.Operand is CppUnary inner && u.Op[^1] is '+' or '-' && inner.Op[0] == u.Op[^1]
+            ? $"({inner.Print()})" : u.Operand.Under(CppPrec.Unary)),
+        CppPostfix p => p.Operand.Under(CppPrec.Postfix) + p.Op,
+        CppCast c => $"({c.Type}){c.Operand.Under(CppPrec.Unary)}",
+        // left-associative: the right operand must bind tighter
+        CppBinary b => $"{Operand(b, b.L, b.Prec)} {b.Op} {Operand(b, b.R, b.Prec - 1)}",
+        CppCond { Then: null } c => $"{c.If.Under(CppPrec.Or)} ?: {c.Else.Under(CppPrec.Assignment)}",
+        // the grammar takes anything in the middle of a choice; a reader does not
+        CppCond c => $"{c.If.Under(CppPrec.Or)} ? {c.Then.Under(CppPrec.Or)} : {c.Else.Under(CppPrec.Assignment)}",
+        CppCall c => $"{c.Callee}({string.Join(", ", c.Args.Select(a => a.Print()))})",
+        _ => throw new InvalidOperationException(),
+    };
+
+    /// <summary>Printed as an operand of an operator that binds at `level`.</summary>
+    public string Under(CppPrec level) => Prec <= level ? Print() : $"({Print()})";
+
+    // -Wparentheses asks for more than the grammar: another operator inside a shift or a bitwise
+    // one, `&&` inside `||`, a comparison inside a comparison.
+    private static string Operand(CppBinary outer, CppExpr e, CppPrec level)
+        => e is CppBinary inner
+            && (inner.Prec != outer.Prec && outer.Prec is CppPrec.Shift or CppPrec.BitAnd or CppPrec.BitXor or CppPrec.BitOr
+                || outer.Prec == CppPrec.Or && inner.Prec == CppPrec.And
+                || outer.Prec is CppPrec.Relational or CppPrec.Equality && inner.Prec is CppPrec.Relational or CppPrec.Equality)
+            ? $"({inner.Print()})" : e.Under(level);
+}
+
+/// <summary>Text a translator renders whole, labelled with the level its outermost operator binds at.</summary>
+sealed record CppText(string Text, CppPrec Level) : CppExpr;
+
+/// <summary>`{}`: value-initialization. Parenthesized, it would be a GNU statement expression.</summary>
+sealed record CppBraces : CppExpr;
+
+/// <summary>Parentheses the source wrote. The translators that embed an operand
+/// by text rely on them, so they are kept wherever the source has them.</summary>
+sealed record CppParen(CppExpr Inner) : CppExpr;
+
+sealed record CppUnary(string Op, CppExpr Operand) : CppExpr;
+
+sealed record CppPostfix(CppExpr Operand, string Op) : CppExpr;
+
+sealed record CppCast(string Type, CppExpr Operand) : CppExpr;
+
+sealed record CppBinary(CppExpr L, string Op, CppExpr R) : CppExpr;
+
+/// <summary>`a ? b : c`, or GNU `a ?: c` (Then null), which reads `a` once.</summary>
+sealed record CppCond(CppExpr If, CppExpr? Then, CppExpr Else) : CppExpr;
+
+sealed record CppCall(string Callee, IReadOnlyList<CppExpr> Args) : CppExpr;
