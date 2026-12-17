@@ -82,19 +82,14 @@ readonly record struct SiteStorageLine(string Name, TypeSyntax Type);
 /// same release lands in sync and async bodies. Type is the un-annotated
 /// element type: it names the pool, or the class whose release runs.</summary>
 readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw);
-/// <summary>A parenthesized re-embeddable value `(&lt;inner&gt;)` - the
-/// decomposition's safety parens.</summary>
-readonly record struct WrapVal(List<object> Inner);
-/// <summary>A source prefix-unary over a decomposed operand: `&lt;op&gt;(&lt;v&gt;)`.</summary>
-readonly record struct PreVal(string Op, List<object> Operand);
-/// <summary>A source binary over decomposed operands: `&lt;l&gt; &lt;op&gt; &lt;r&gt;`. It is
-/// the one value that is not an atom, so as an operand of another it comes
-/// wrapped (WrapVal): the grouping is the tree's, wherever it prints.</summary>
-readonly record struct BinVal(List<object> L, string Op, List<object> R);
-/// <summary>A source cast over a decomposed operand: `(&lt;type&gt;)(&lt;v&gt;)`.</summary>
-readonly record struct CastVal(TypeSyntax Type, List<object> Operand);
-/// <summary>A call over decomposed arguments: `&lt;callee&gt;(&lt;a0&gt;, &lt;a1&gt;, ...)`.</summary>
-readonly record struct CallVal(ExpressionSyntax Callee, List<List<object>> Args);
+/// <summary>A source prefix-unary over a decomposed operand.</summary>
+readonly record struct PreVal(string Op, object Operand);
+/// <summary>A source binary over decomposed operands.</summary>
+readonly record struct BinVal(object L, string Op, object R);
+/// <summary>A source cast over a decomposed operand.</summary>
+readonly record struct CastVal(TypeSyntax Type, object Operand);
+/// <summary>A call over decomposed arguments.</summary>
+readonly record struct CallVal(ExpressionSyntax Callee, List<object> Args);
 /// <summary>The synthesized always-true condition of a condition-less `for`.</summary>
 readonly record struct TruePart;
 /// <summary>Closes the await result scope AwaitCallPart opened.</summary>
@@ -144,7 +139,7 @@ enum AwaitCheck
 readonly record struct AwaitCheckPart(AwaitCheck Check, int Resume, IReadOnlyList<OwnedFreeLine>? Releases = null);
 enum PartMode
 {
-    Operand,      // SplitOperand: TAC-lowered, parenthesized if non-primary
+    Operand,      // TAC-lowered in operand position: a call is a step of its own
     Root,         // SplitExpr: TAC-lowered, unparenthesized root
     Stmt,         // statement-position expression: the statement-level split set applies
     Plain,        // TranslateExpression as-is

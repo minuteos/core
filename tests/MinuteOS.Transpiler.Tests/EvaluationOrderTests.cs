@@ -316,10 +316,33 @@ public class EvaluationOrderTests
     [InlineData("n = (n + await R()) * 2;", @"C::n = \(f\.__x0 \+ f\.__x1\) \* 2;")]
     [InlineData("n = n - (total - await R());", @"C::n = f\.__x0 - \(f\.__x1 - f\.__x2\);")]
     // the grouping is the tree's, not the source's parentheses
-    [InlineData("n = n + total * await R();", @"C::n = f\.__x0 \+ \(f\.__x1 \* f\.__x2\);")]
+    [InlineData("n = n + total * await R();", @"C::n = f\.__x0 \+ f\.__x1 \* f\.__x2;")]
     [InlineData("total -= n - await R();", @"__self->total = f\.__x0 - \(f\.__x1 - f\.__x2\);")]
+    [InlineData("n = ~await R() & (n | await R());", @"C::n = ~f\.__x0 & \(f\.__x1 \| f\.__x2\);")]
+    [InlineData("n = (byte)await R();", @"C::n = \(uint8_t\)f\.__x0;")]
+    [InlineData("n = (byte)(n + await R());", @"C::n = \(uint8_t\)\(f\.__x0 \+ f\.__x1\);")]
+    // the compiler warns about a shift inside `|` without them
+    [InlineData("n = n << (int)await R() | 1;", @"C::n = \(f\.__x0 << \(int\)f\.__x1\) \| 1;")]
+    [InlineData("peer = Pick(n + await R());", @"__self->peer = C::Pick\(f\.__x0 \+ f\.__x1\);")]
+    [InlineData("while (n + await R() < 5) n++;", @"if \(f\.__x0 \+ f\.__x1 < 5\) \{")]
+    // an operand the splitter folded is grouped by what holds it
+    [InlineData("n = await R() + (n > 1 ? 2u : 3u);", @"C::n = f\.__x0 \+ \(C::n > 1 \? 2u : 3u\);")]
+    [InlineData("n = await R() > 0 ? (n > 1 ? 2u : 3u) : 4u;", @"f\.\w+ = C::n > 1 \? 2u : 3u;")]
     public void AwaitedOperand_KeepsItsGrouping(string statement, string emitted)
         => Assert.Matches(emitted, Async("public async Task M() { " + statement + " }"));
+
+    [Theory]
+    [InlineData("n = n >>> (int)await R();", "C++ has no such operator")]
+    [InlineData("total >>>= (int)await R();", "C++ has no such operator")]
+    [InlineData("uint mine = 1; mine >>>= await I(); n = mine;", "C++ has no such operator")]
+    [InlineData("System.Index i = ^(int)await R();", "C++ has no such operator")]
+    [InlineData("n = await Make() is C ? 1u : 0u;", "minuteOS has no RTTI")]
+    [InlineData("peer = await Make() as C;", "minuteOS has no RTTI")]
+    [InlineData("peer = peer ?? await Make();", "await inside a CoalesceExpression is not supported")]
+    public void AwaitedOperand_UnderAnOperatorWithNoTranslation_FailsLoud(string statement, string reason)
+        => Assert.Contains(reason, Assert.Throws<TranspileException>(() => Async(
+            "async Task<int> I() { await Async.DelayTicks(1); return 1; } async Task<C?> Make() { await Async.DelayTicks(1); return null; } "
+            + "public async Task M() { " + statement + " }")).Message);
 
     [Fact]
     public void Temporary_BuiltAheadInAnArm_FailsLoud()

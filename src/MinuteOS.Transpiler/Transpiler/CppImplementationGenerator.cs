@@ -1067,9 +1067,9 @@ class CppImplementationGenerator : CppCodeGenerator
 
 
     // Lowers a typed payload part into the primitive parts its C++ spelling
-    // uses - the ONE place the realization/type text of these enters the
-    // stream, reached only from print (ComposeParts) or the CHECK_REFS
-    // scratch render, never from the walk.
+    // uses - with ValueExpr (decomposed values) the only places the
+    // realization/type text of these enters the stream, reached only from
+    // print (ComposeParts) or the CHECK_REFS scratch render, never from the walk.
     private List<object> ExpandPart(object p) => p switch
     {
         BareLocalDeclPart b => ExpandBareDecl(b),
@@ -1093,11 +1093,6 @@ class CppImplementationGenerator : CppCodeGenerator
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         SiteStorageLine s => P(_framedOwned.Contains(s.Name) ? ""
             : $"alignas({MapType(s.Type)}) char {s.Name}[sizeof({MapType(s.Type)})];"),
-        WrapVal wv => P("(", wv.Inner, ")"),
-        PreVal pv => P(pv.Op, "(", pv.Operand, ")"),
-        BinVal bv => P(bv.L, $" {bv.Op} ", bv.R),
-        CastVal cv => P($"({MapType(cv.Type)})(", cv.Operand, ")"),
-        CallVal cl => ExpandCall(cl),
         TruePart => P("true"),
         BraceClose => P("}"),
         ResultCastPart rc => P("(intptr_t)(", rc.Inner, ")"),
@@ -1259,29 +1254,29 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? $"f.{Slot(dp.Sym)}" : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
+                PreVal or BinVal or CastVal or CallVal => ValueExpr(p, sp => SlotText(sp.Raw)).Print(),
                 _ => ComposeParts(ExpandPart(p).ToArray()),
             });
         return sb.ToString();
     }
 
-    private List<object> ExpandCall(CallVal c)
+    private CppExpr ValueExpr(object value, Func<SlotPart, string> slot) => value switch
     {
-        var composed = P(new ExprPart(c.Callee, PartMode.Plain), "(");
-        for (int i = 0; i < c.Args.Count; i++)
-        {
-            if (i > 0) composed.Add(", ");
-            composed.AddRange(c.Args[i]);
-        }
-        composed.Add(")");
-        return composed;
-    }
+        SlotPart sp => new CppText(slot(sp), CppPrec.Postfix),
+        ExprPart { Mode: PartMode.Operand } ep => SplitOperandExpr((ExpressionSyntax)ep.Node),
+        PreVal pv => new CppUnary(pv.Op, ValueExpr(pv.Operand, slot)),
+        BinVal bv => new CppBinary(ValueExpr(bv.L, slot), bv.Op, ValueExpr(bv.R, slot)),
+        CastVal cv => new CppCast(MapType(cv.Type), ValueExpr(cv.Operand, slot)),
+        CallVal cl => new CppCall(TranslateExpression(cl.Callee), cl.Args.Select(a => ValueExpr(a, slot)).ToList()),
+        _ => throw new InvalidOperationException(),
+    };
 
     private string SlotText(string raw)
         => "f." + (_slotByRaw.TryGetValue(raw, out var slot) ? slot : raw);
 
     private string RenderPart(ExprPart ep) => ep.Mode switch
     {
-        PartMode.Operand => SplitOperand((ExpressionSyntax)ep.Node),
+        PartMode.Operand => SplitOperandExpr((ExpressionSyntax)ep.Node).Print(),
         PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node),
         PartMode.Stmt => StmtExpr((ExpressionSyntax)ep.Node),
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
@@ -1334,6 +1329,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? Ref(Slot(dp.Sym), write: true) : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
+                PreVal or BinVal or CastVal or CallVal => ValueExpr(p, sp => Ref(sp.Raw, sp.Write)).Print(),
                 _ => RenderScratch(ExpandPart(p)),
             });
         return sb.ToString();

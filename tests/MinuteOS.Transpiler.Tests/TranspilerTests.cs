@@ -3230,7 +3230,7 @@ public class TranspilerTests
         Assert.Contains("__x", cpp);                                   // synthesized frame temps
         // every awaited value lands in a synthesized temp (inline from __r, resumed
         // from __in - results ride registers, there is no frame scratch to park in)
-        Assert.Matches(@"f\.\w*__x\d+ = \(f\.\w*__x\d+ < f\.\w*__x\d+\);", cpp);
+        Assert.Matches(@"f\.\w*__x\d+ = f\.\w*__x\d+ < f\.\w*__x\d+;", cpp);
         Assert.Matches(@"= f\.\w*__x\d+ \+ f\.\w*__x\d+;", cpp);
         // the || branch: left result true skips the right side's states entirely
         Assert.Matches(@"if \(f\.\w*__x\d+\) \{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \} else \{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \}", cpp);
