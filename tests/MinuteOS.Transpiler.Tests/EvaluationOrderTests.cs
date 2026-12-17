@@ -268,6 +268,50 @@ public class EvaluationOrderTests
     public void Place_ThroughObjectsHeldByValue_ReadsNothing()
         => Assert.Contains("h.kept.v = Next()", Body("Holder h = new Holder(); for (int i = 0; i < 1; i++, h.kept.v = Next()) { }"));
 
+    private string Async(string members) => _transpiler.Transpile("""
+        using System.Threading.Tasks;
+        using MinuteOS;
+        public class C
+        {
+            static uint n;
+            static uint[] cells;
+            uint total;
+            C? peer;
+            static uint Next() { return ++n; }
+            static C? Pick(uint x) { return null; }
+            async Task<uint> R() { await Async.DelayTicks(1); return 1; }
+            async Task<uint> Add(uint a, uint b) { await Async.DelayTicks(1); return a + b; }
+
+        """ + members + "\n}", "C.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+
+    [Fact]
+    public void AwaitedCompoundStore_ReadsItsTargetBeforeTheAwait()
+    {
+        var cpp = Async("public async Task M() { uint mine = 0; total += await R(); mine += await R(); total = mine; }");
+        // a field may change while the task waits: its old value is spilled first
+        Assert.Matches(@"f\.(__x\d+) = __self->total;[\s\S]*__self->total = f\.\1 \+ \(f\.__x\d+\);", cpp);
+        // a local lives in the task's own frame
+        Assert.Contains("f.mine += ", cpp);
+    }
+
+    [Theory]
+    [InlineData("cells[Next()] += await R();", "would run twice")]        // the target prints for the read and again for the store
+    [InlineData("peer ??= await Make();", "not supported")]
+    public void AwaitedCompoundStore_ThatCannotBeOrdered_FailsLoud(string statement, string why)
+    {
+        var ex = Assert.Throws<TranspileException>(() => Async("async Task<C?> Make() { await Async.DelayTicks(1); return null; }\n"
+            + "public async Task M() { " + statement + " }"));
+        Assert.Contains(why, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("n = await Add(n, Next());", @"auto __t0 = C::n;\s+auto&& __t1 = C::Next\(\);[^;]*Add\(&s1, __base, __t0, __t1\)")]
+    // the receiver is reached before the arguments
+    [InlineData("n = await Pick(Next()).Add(n, Next());",
+        @"auto&& __t1 = C::Pick\(__t0\);\s+auto __t2 = C::n;\s+auto&& __t3 = C::Next\(\);[^;]*__t1->Add\(&s1, __base, __t2, __t3\)")]
+    public void AwaitedCall_TakesItsReceiverAndArgumentsInOrder(string statement, string emitted)
+        => Assert.Matches(emitted, Async("public async Task M() { " + statement + " }"));
+
     [Fact]
     public void Temporary_BuiltAheadInAnArm_FailsLoud()
     {

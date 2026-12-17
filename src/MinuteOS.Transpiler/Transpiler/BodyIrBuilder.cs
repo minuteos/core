@@ -1927,6 +1927,15 @@ sealed class BodyIrBuilder
                     $"await inside a {e.Kind()} is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
         }
     }
+    private List<object> OldValue(AssignmentExpressionSyntax asg)
+    {
+        // the target prints again for the store, after the await
+        if (!CppCodeGenerator.IsRepeatableRead(asg.Left, _model))
+            throw new TranspileException(
+                $"`{asg}` at {asg.GetLocation().GetLineSpan()} reads its target before the await and stores into it "
+                + "after, so what the target goes through would run twice - bind it to a local first (docs/tac-ir.md)");
+        return Decompose(asg.Left, awaitsFollow: true);
+    }
     //! Statement forms whose expressions need general decomposition (multiple/nested
     //! awaits). The single-await shapes stay on the optimized store/branch paths.
     private bool TryEmitDecomposedStatement(StatementSyntax stmt)
@@ -1934,13 +1943,16 @@ sealed class BodyIrBuilder
         switch (stmt)
         {
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
-                when asg.OperatorToken.IsKind(SyntaxKind.SimpleAssignmentExpression) || asg.OperatorToken.Text == "=":
+                when !asg.IsKind(SyntaxKind.CoalesceAssignmentExpression):
                 // A property setter is a method call, not an lvalue; an indexer maps
                 // to an assignable operator[], so it stays on the store path.
                 if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     return false;
                 {
+                    // C# reads a compound store's target before it evaluates the value: the old one is spilled
+                    var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) ? null : OldValue(asg);
                     var v = DecomposeTop(asg.Right);
+                    if (old != null) v = P(new BinVal(old, asg.OperatorToken.Text.TrimEnd('='), P(new WrapVal(v))));
                     RecordRefs(asg.Left, _curState);
                     // The lhs's role comes from the walk: a framed identifier under a
                     // simple `=` is the write (kill), anything else reads its parts.
@@ -2051,6 +2063,9 @@ sealed class BodyIrBuilder
                 if (_model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     throw new TranspileException(
                         $"assigning an awaited value to a property is not supported at {stmt.GetLocation().GetLineSpan()} - store to a local first");
+                // a compound store reads its target before the await; only a local, in the task's own frame, can wait
+                if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression) && !MiddleEnd.IsOwnLocal(_model.GetSymbolInfo(asg.Left).Symbol))
+                    return null;
                 return (op, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);
 
             case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } ld when SuspendingOperand(vars[0].Initializer?.Value) is { } op:
