@@ -289,7 +289,7 @@ public class EvaluationOrderTests
     {
         var cpp = Async("public async Task M() { uint mine = 0; total += await R(); mine += await R(); total = mine; }");
         // a field may change while the task waits: its old value is spilled first
-        Assert.Matches(@"f\.(__x\d+) = __self->total;[\s\S]*__self->total = f\.\1 \+ \(f\.__x\d+\);", cpp);
+        Assert.Matches(@"f\.(__x\d+) = __self->total;[\s\S]*__self->total = f\.\1 \+ f\.__x\d+;", cpp);
         // a local lives in the task's own frame
         Assert.Contains("f.mine += ", cpp);
     }
@@ -310,6 +310,15 @@ public class EvaluationOrderTests
     [InlineData("n = await Pick(Next()).Add(n, Next());",
         @"auto&& __t1 = C::Pick\(__t0\);\s+auto __t2 = C::n;\s+auto&& __t3 = C::Next\(\);[^;]*__t1->Add\(&s1, __base, __t2, __t3\)")]
     public void AwaitedCall_TakesItsReceiverAndArgumentsInOrder(string statement, string emitted)
+        => Assert.Matches(emitted, Async("public async Task M() { " + statement + " }"));
+
+    [Theory]
+    [InlineData("n = (n + await R()) * 2;", @"C::n = \(f\.__x0 \+ f\.__x1\) \* 2;")]
+    [InlineData("n = n - (total - await R());", @"C::n = f\.__x0 - \(f\.__x1 - f\.__x2\);")]
+    // the grouping is the tree's, not the source's parentheses
+    [InlineData("n = n + total * await R();", @"C::n = f\.__x0 \+ \(f\.__x1 \* f\.__x2\);")]
+    [InlineData("total -= n - await R();", @"__self->total = f\.__x0 - \(f\.__x1 - f\.__x2\);")]
+    public void AwaitedOperand_KeepsItsGrouping(string statement, string emitted)
         => Assert.Matches(emitted, Async("public async Task M() { " + statement + " }"));
 
     [Fact]

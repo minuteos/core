@@ -87,7 +87,9 @@ readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw);
 readonly record struct WrapVal(List<object> Inner);
 /// <summary>A source prefix-unary over a decomposed operand: `&lt;op&gt;(&lt;v&gt;)`.</summary>
 readonly record struct PreVal(string Op, List<object> Operand);
-/// <summary>A source binary over decomposed operands: `&lt;l&gt; &lt;op&gt; &lt;r&gt;`.</summary>
+/// <summary>A source binary over decomposed operands: `&lt;l&gt; &lt;op&gt; &lt;r&gt;`. It is
+/// the one value that is not an atom, so as an operand of another it comes
+/// wrapped (WrapVal): the grouping is the tree's, wherever it prints.</summary>
 readonly record struct BinVal(List<object> L, string Op, List<object> R);
 /// <summary>A source cast over a decomposed operand: `(&lt;type&gt;)(&lt;v&gt;)`.</summary>
 readonly record struct CastVal(TypeSyntax Type, List<object> Operand);
