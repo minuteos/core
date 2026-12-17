@@ -494,7 +494,7 @@ class CppCodeGenerator
     };
 
     // Whether an expression, printed as one C++ expression, relies on an order C++ leaves open.
-    private bool OrderMatters(ExpressionSyntax e)
+    internal bool OrderMatters(ExpressionSyntax e)
         => !_model.GetConstantValue(e).HasValue
         && e.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).Any(OperandsUnordered);
 

@@ -34,8 +34,10 @@ public class EvaluationOrderTests
             extension(Item i)
             {
                 public int Sum(int x) { return i.v + x; }
+                public int Tick() => W.Mix(i.v, W.Next());
                 public int Calm() => W.Mix(W.seen, W.Dbl(i.v));
             }
+            public static int Tock(this Item i) => W.Mix(i.v, W.Next());
             public static int Still(this Item i) => W.Mix(W.seen, W.Dbl(i.v));
         }
         public class Holder
@@ -230,13 +232,26 @@ public class EvaluationOrderTests
     [InlineData("public int Made => Use(n, Next());")]      // an arrow property has no body to put a statement in
     [InlineData("W(int a, int b) { } W() : this(n, Next()) { }")]
     [InlineData("W(int a, int b) { n = a; n = b; } W() : this(n, Next()) { n = 1; n = 2; }")]   // out of line
-    [InlineData("static int One() => Use(n, Next());")]     // a one-line body the header inlines
-    [InlineData("static int One() { return Use(n, Next()); }")]
     public void Member_ThatPrintsAsOneExpression_FailsLoud(string member)
     {
         var ex = Assert.Throws<TranspileException>(() => Emitted(member, ".h"));
         Assert.Contains("an order C++ does not promise", ex.Message);
     }
+
+    [Theory]
+    [InlineData("static int One() => Use(n, Next());", "static int One() { auto __t0 = n; auto&& __t1 = Next(); return Use(__t0, __t1); }")]
+    [InlineData("static int One() { return Use(n, Next()); }", "static int One() { auto __t0 = n; auto&& __t1 = Next(); return Use(__t0, __t1); }")]
+    // a void body's expression is a statement, not a value to return
+    [InlineData("static void One() => Use(n, Next());", "static void One() { auto __t0 = n; auto&& __t1 = Next(); Use(__t0, __t1); return; }")]
+    [InlineData("static void One() => n = Use(n, Next());", "static void One() { auto __t0 = n; auto&& __t1 = Next(); n = Use(__t0, __t1); return; }")]
+    // a body the header defers below its class
+    [InlineData("static Item? One() => new Item(Use(n, Next()));",
+        "inline Item* W::One() { auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); return new (MemPoolGet<Item>()->Alloc()) Item(__t2); }")]
+    // an extension's, in a block or with a `this` parameter
+    [InlineData("", "static int Tick(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]
+    [InlineData("", "static int Tock(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]
+    public void OneLineBody_WhoseOperandsNeedAnOrder_PrintsAsStatements(string method, string emitted)
+        => Assert.Contains(emitted, Regex.Replace(Emitted(method, ".h"), @"\s+", " "));
 
     [Theory]
     [InlineData("static int Calm(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
