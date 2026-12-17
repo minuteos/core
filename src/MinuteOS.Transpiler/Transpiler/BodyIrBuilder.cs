@@ -66,11 +66,11 @@ sealed class BodyIrBuilder
             case MethodDeclarationSyntax m:
                 return BuildMethod(m);
             case ConstructorDeclarationSyntax c when c.Body != null:
-                return BuildSync(c, c.Body, packed: false);
+                return BuildSync(c, c.Body, null, packed: false);
             case OperatorDeclarationSyntax o when o.Body != null:
-                return BuildSync(o, o.Body, packed: false);
+                return BuildSync(o, o.Body, null, packed: false);
             case AccessorDeclarationSyntax a when a.Body != null:
-                return BuildSync(a, a.Body, packed: false);
+                return BuildSync(a, a.Body, null, packed: false);
             default:
                 return null;
         }
@@ -80,22 +80,24 @@ sealed class BodyIrBuilder
     {
         if (AsyncClassifier.IsAsync(method, _model))
             return MemberMarkers.IsWorker(method, _model) ? BuildWorker(method) : BuildAsync(method);
-        if (method.Body == null) return null;
+        // the header prints a one-line body from its built IR when the expression needs statements
+        if (method.Body == null)
+            return method.ExpressionBody is { } arrow ? BuildSync(method, null, arrow.Expression, packed: false) : null;
         // an [ExternC] body is an ordinary sync body (the header gate already
         // rejected async/generic/[Inline] combinations)
         if (MemberMarkers.IsExternC(method, _model))
-            return BuildSync(method, method.Body, packed: false);
+            return BuildSync(method, method.Body, null, packed: false);
         // the packed-return facts are a walk input (the packed return closes);
         // unsupported widths fail loud here, before anything emits
         int? packedWords = MemberMarkers.ValidatedPackedWords(method, _model);
-        return BuildSync(method, method.Body, packed: packedWords is int);
+        return BuildSync(method, method.Body, null, packed: packedWords is int);
     }
 
-    private BuiltBody BuildSync(SyntaxNode key, BlockSyntax body, bool packed)
+    private BuiltBody BuildSync(SyntaxNode key, BlockSyntax? body, ExpressionSyntax? exprBody, bool packed)
     {
         _syncBody = true;
         _packed = packed;
-        BuildStates(key, body, null);
+        BuildStates(key, body, exprBody);
         _ir.DeriveCfg();
         return Finish(key, shape: null);
     }
@@ -511,7 +513,8 @@ sealed class BodyIrBuilder
         // The synthetic marker for an expression body.
         if (ReferenceEquals(stmt, _exprBodyMarker))
         {
-            EmitReturnExpr(_exprBodyReturn!);
+            if (_syncBody) EmitSyncExpressionBody(_exprBodyReturn!);
+            else EmitReturnExpr(_exprBodyReturn!);
             return;
         }
 
@@ -652,6 +655,14 @@ sealed class BodyIrBuilder
                 throw new TranspileException(
                     $"await in this position is not supported by the frame lowering at {stmt.GetLocation().GetLineSpan()}");
         }
+    }
+    // A sync body that is one expression: a void method's statement, or the value it returns.
+    private void EmitSyncExpressionBody(ExpressionSyntax expr)
+    {
+        RecordRefs(expr, _curState);
+        bool isVoid = ReturnTypeOf(expr) is PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword };
+        if (isVoid) EmitParts(P(new StmtLine(P(new ExprPart(expr, PartMode.Stmt)))));
+        CloseTerm(new DrComplete(isVoid ? P() : P(new ExprPart(expr, PartMode.Root))));
     }
     private void EmitReturnExpr(ExpressionSyntax expr)
     {

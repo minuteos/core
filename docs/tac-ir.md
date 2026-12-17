@@ -148,9 +148,12 @@ loud; nothing prints in an unpromised order. That covers:
 - a lambda body, a field initializer, a constructor initializer;
 - an arrow-bodied property, operator, conversion or indexer;
 - a `[Packed]` return, and the `return` of a worker or a frameless async
-  body;
-- a one-line method body the header inlines: an arrow body, or a single
-  `return`.
+  body.
+
+A one-line method body is not on the list. The header prints
+`{ return e; }` only when `e` needs no order; when it does, the header
+prints the built body, statements and temps, in its place - a void body's
+expression as the statement it is.
 
 ## The folded residue (deliberate, with analysis contracts)
 

@@ -545,7 +545,7 @@ class CppHeaderGenerator
         var receiver = _model.GetDeclaredSymbol(method.ParameterList.Parameters[0]) as IParameterSymbol;
 
         WriteXmlDocComment(method);
-        if (method.ExpressionBody != null)
+        if (method.ExpressionBody != null && !ExprGen.OrderMatters(method.ExpressionBody.Expression))
         {
             var g = new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
                 { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle };
@@ -1054,6 +1054,10 @@ class CppHeaderGenerator
             var tmpl = TemplatePrefix(method.TypeParameterList);
             var head = $"{tmpl}{inlineKw}{prefix}{constexprKw}{ret} {method.Identifier.Text}({parms}){suffix}";
             bool isGeneric = method.TypeParameterList != null;
+            // a one-line body whose operands need an order prints as statements, from its built IR
+            var oneLine = method.ExpressionBody?.Expression
+                ?? (MemberMarkers.IsInlinableBody(method, _model) ? ((ReturnStatementSyntax)method.Body!.Statements[0]).Expression : null);
+            bool statements = oneLine != null && ExprGen.OrderMatters(oneLine);
 
             // [DeferInline]: declare in-class, define below every type (a later sibling
             // it dereferences is complete only there). Always always-inline.
@@ -1066,7 +1070,7 @@ class CppHeaderGenerator
                     && ExprGen.PoolAllocates(method)))
             {
                 WriteLine($"{prefix}{ret} {method.Identifier.Text}({parms}){suffix};");
-                var body = method.ExpressionBody != null
+                var body = method.ExpressionBody != null && !statements
                     ? (ret == "void"
                         ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
                         : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
@@ -1079,7 +1083,7 @@ class CppHeaderGenerator
             {
                 WriteLine($"{head} = 0;");
             }
-            else if (method.ExpressionBody != null)
+            else if (method.ExpressionBody != null && !statements)
             {
                 var expr = TranslateExpression(method.ExpressionBody.Expression);
                 WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
@@ -1088,7 +1092,7 @@ class CppHeaderGenerator
             {
                 WriteLine($"{head} {{ }}");
             }
-            else if (isGeneric || _inGenericType || MemberMarkers.ForcesHeaderBody(method, _model))
+            else if (isGeneric || _inGenericType || MemberMarkers.ForcesHeaderBody(method, _model) || statements)
             {
                 EmitInlineBody(head, method);
             }

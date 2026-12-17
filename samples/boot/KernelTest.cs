@@ -283,10 +283,11 @@ public class KernelTest
         uint read = Parts.Mix(Parts.Seen, Parts.Step()) - 17 * (s + 2);            // 1: a read comes before the call that moves it
         uint held = Parts.Mix(Parts.Hold(Parts.Step()).v, Parts.Step()) - 17 * (s + 3);   // 18: so does a call inside a member access
         uint stamped = Parts.Weigh(new Stamp(), Parts.Step()) - 17 * (s + 5);       // 1: and a constructor's own body
+        uint inlined = Parts.Both() - 17 * (s + 6);                                // 1: and a one-line body the header inlines
         Part? spare = Parts.Make(i + weighed);
         spare.v += Parts.Shift(spare);          // the old value is read before the call that changes it: + 1, not + 101
         ref uint r = ref spare.v;               // a ref into an owner is one more name: read before the release
-        return r + read + held + stamped;       // i + 39
+        return r + read + held + stamped + inlined;   // i + 40
     }
 
     async Task<uint> PeekLater(Part? p)
@@ -311,7 +312,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 6 + 39 + 12 && sum == 11475 + 1190 && flow == 8900 + 3175 && steady && parked == 47 && tallied) verdict |= 2048;
+        if (warm == 9 + 6 + 40 + 12 && sum == 11475 + 1190 && flow == 8900 + 3225 && steady && parked == 47 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -434,6 +435,7 @@ public static class Parts
     public static uint Seen => step;
     public static uint Weigh(Part? p, uint x) { return p.v * 16 + x; }
     public static uint Mix(uint a, uint b) { return a * 16 + b; }
+    public static uint Both() => Mix(Seen, Step());
     public static Part Hold(uint v) { return new Part(v); }
     public static uint Shift(Part? p) { p.v += 100; return 1; }
 }
