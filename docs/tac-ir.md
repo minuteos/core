@@ -207,11 +207,16 @@ expression as the statement it is.
    same emission as a sync body).
 
 6. **Evaluation order across an await** - the async decomposition spills
-   the operands ahead of an await, and an awaited call's arguments that
-   need an order are refused like any folded print. Still in the wrong
-   order, with no diagnostic: `n += await G()` reads `n` after the await,
-   and the target of an awaited store is reached when the value lands
-   (`head.next = await F()` reads `head` after it).
+   the operands ahead of an await, an awaited call's arguments are taken
+   in order ahead of the call like any other's, and a compound store
+   whose target other code could change meanwhile spills the old value
+   first (`total += await F()` on a field) - refused when the target
+   would not read the same twice, since it prints for the read and again
+   for the store. Still in the wrong order, with no diagnostic: the
+   *target* of an awaited store is reached when the value lands, so
+   `head.next = await F()` reads `head` after the await where C# reads it
+   before. Spilling the path is the pointer-operand spill `memory.md`
+   already owes.
 
    And the summary is coarse where it could know more: every constructor
    and every native method counts as running code, so a native call beside

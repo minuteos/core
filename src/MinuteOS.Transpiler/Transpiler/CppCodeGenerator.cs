@@ -302,7 +302,7 @@ class CppCodeGenerator
                 CheckOwnedReceipt(hi);
                 var arguments = hi.ArgumentList.Arguments;
                 string callee;
-                using (Anchor(hi.Expression, Following(arguments, -1)))
+                using (AnchorCallee(hi))
                 {
                     var save = _stmtSplit;
                     _stmtSplit = false;
@@ -514,6 +514,10 @@ class CppCodeGenerator
     {
         public void Dispose() { foreach (var part in this) anchored.Remove(part); }
     }
+
+    // C# reaches a call's receiver before its arguments, which split ahead of the call.
+    protected IDisposable AnchorCallee(InvocationExpressionSyntax call)
+        => Anchor(call.Expression, Following(call.ArgumentList.Arguments, -1));
 
     // Takes, ahead of `after`, the parts of the path to `access` that must not wait; their temps stand in until disposed.
     private Anchors Anchor(ExpressionSyntax access, Evaluation after)
@@ -1161,12 +1165,14 @@ class CppCodeGenerator
 
     // An expression that may print more than once: nothing in it runs code or changes state.
     // A getter is a call; an instance [CppName] property is a duck-typed field.
-    private bool IsRepeatableRead(ExpressionSyntax e)
+    private bool IsRepeatableRead(ExpressionSyntax e) => IsRepeatableRead(e, _model);
+
+    internal static bool IsRepeatableRead(ExpressionSyntax e, SemanticModel model)
         => !e.DescendantNodesAndSelf().Any(n => n is AssignmentExpressionSyntax or AwaitExpressionSyntax
                 or AnonymousFunctionExpressionSyntax
             || n.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression
                 or SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression
-            || (n is ExpressionSyntax x && _model.GetSymbolInfo(x).Symbol switch
+            || (n is ExpressionSyntax x && model.GetSymbolInfo(x).Symbol switch
             {
                 IMethodSymbol m => m.MethodKind != MethodKind.BuiltinOperator,
                 IPropertySymbol p => p.IsStatic || MemberMarkers.CppName(p) == null,
@@ -1372,9 +1378,7 @@ class CppCodeGenerator
             && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
             return $"\"{nm}\"";
         CheckOwnedReceipt(invocation);
-        // C# evaluates the receiver before the arguments
-        using var anchors = _stmtSplit && IsHoistableCall(invocation)
-            ? Anchor(invocation.Expression, Following(invocation.ArgumentList.Arguments, -1)) : null;
+        using var anchors = _stmtSplit && IsHoistableCall(invocation) ? AnchorCallee(invocation) : null;
         var args = TranslateArguments(invocation);
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)

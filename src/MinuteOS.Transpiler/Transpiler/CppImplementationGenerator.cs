@@ -1285,15 +1285,30 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node),
         PartMode.Stmt => StmtExpr((ExpressionSyntax)ep.Node),
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
-        PartMode.AwaitCallee => TranslateAwaitCallee((ExpressionSyntax)ep.Node),
+        PartMode.AwaitCallee => AwaitCallee((ExpressionSyntax)ep.Node),
         PartMode.AwaitArgs => ((InvocationExpressionSyntax)ep.Node).ArgumentList.Arguments.Count > 0
-            ? ", " + string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node))
+            ? ", " + StmtArguments((InvocationExpressionSyntax)ep.Node)
             : "",
         PartMode.CallArgs => string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node)),
         PartMode.Result => _workerType != null || _framelessAsync
             ? TranslateExpression((ExpressionSyntax)ep.Node) : SplitExpr((ExpressionSyntax)ep.Node),
         _ => throw new InvalidOperationException(),
     };
+
+    private string AwaitCallee(ExpressionSyntax callee)
+    {
+        using var anchors = AnchorCallee((InvocationExpressionSyntax)callee.Parent!);
+        return TranslateAwaitCallee(callee);
+    }
+
+    // An awaited call's arguments are a statement's: they split, in order, ahead of the call.
+    private string StmtArguments(InvocationExpressionSyntax call)
+    {
+        _stmtSplit = true;
+        var s = string.Join(", ", TranslateArguments(call));
+        _stmtSplit = false;
+        return s;
+    }
 
     // A statement-position expression render: the statement-level split set
     // applies (simple-`=` RHS, by-value arguments), exactly as GenerateStatement
