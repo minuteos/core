@@ -28,6 +28,16 @@ public class EvaluationOrderTests
         }
         public struct Pt { public int v; public int Bump() { v += 1; return v; } }
         public struct Meter { public int v; public static implicit operator int(Meter m) => W.Next(); }
+        public struct Gauge { public int v; public static implicit operator int(Gauge g) => W.Mix(W.seen, W.Dbl(g.v)); }
+        public static class Ext
+        {
+            extension(Item i)
+            {
+                public int Sum(int x) { return i.v + x; }
+                public int Calm() => W.Mix(W.seen, W.Dbl(i.v));
+            }
+            public static int Still(this Item i) => W.Mix(W.seen, W.Dbl(i.v));
+        }
         public class Holder
         {
             public Item kept = new Item(0);
@@ -35,6 +45,7 @@ public class EvaluationOrderTests
             public ref Pt At(int i) { return ref pts[i]; }
         }
         public class Counter { public static int made; public int id; public Counter() { made += 1; id = made; } }
+        [CppName("Box")] public class Box { public extern int Size { get; } }
         public static class Native
         {
             [CppName("native_use")] public static int Use(int a, int b) { return 0; }
@@ -46,6 +57,11 @@ public class EvaluationOrderTests
             static Item? head;
             static Probe? probe;
             static Holder? holder;
+            static Box? box;
+            public static int seen;
+            public static int Mix(int a, int b) { return a * 100 + b; }
+            public static int Dbl(int x) { return x * 2; }
+            static Item? Fresh(int x) { n += x; return head; }
             static int[] cells;
             static int Raise(ref int x) { x += 1; return x; }
             static int Lift(ref int x, int by) { x += by; return x; }
@@ -69,12 +85,12 @@ public class EvaluationOrderTests
         """;
 
     // the body of M, one line
-    private string Body(string statements)
-    {
-        var cpp = _transpiler.Transpile(World + "static unsafe void M(Item? p, int x, bool c) { " + statements + " }\n}", "W.cs")
-            .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        return Regex.Replace(Regex.Match(cpp, @"void W::M\([^)]*\)\s*\{(.*?)\n\}", RegexOptions.Singleline).Groups[1].Value, @"\s+", " ").Trim();
-    }
+    private string Body(string statements) => Regex.Replace(Regex.Match(
+        Emitted("static unsafe void M(Item? p, int x, bool c) { " + statements + " }", ".cpp"),
+        @"void W::M\([^)]*\)\s*\{(.*?)\n\}", RegexOptions.Singleline).Groups[1].Value, @"\s+", " ").Trim();
+
+    private string Emitted(string members, string file)
+        => _transpiler.Transpile(World + members + "\n}", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(file)).Content;
 
     [Theory]
     [InlineData("int r = Use(n, Next()); n = r;", "auto __t0 = n; auto&& __t1 = Next(); int r = Use(__t0, __t1); n = r;")]
@@ -115,6 +131,7 @@ public class EvaluationOrderTests
     [Theory]
     [InlineData("int r = Use(n, Chain(x)); n = r;", "auto&& __t0 = Chain(x); int r = Use(n, __t0); n = r;")]
     [InlineData("int r = Use(n, probe.A); n = r;", "int r = Use(n, probe->A()); n = r;")]                           // an auto-property's getter
+    [InlineData("int r = Use(n, box.Size); n = r;", "int r = Use(n, box->Size()); n = r;")]                          // a native getter only reads
     [InlineData("int r = Use(n, Fact(x)); n = r;", "auto&& __t0 = Fact(x); int r = Use(n, __t0); n = r;")]
     // a body that writes storage, a virtual slot and a native are not quiet
     [InlineData("int r = Use(n, probe.Counted); n = r;", "auto __t0 = n; int r = Use(__t0, probe->Counted()); n = r;")]
@@ -138,6 +155,9 @@ public class EvaluationOrderTests
     // a part that needs an order of its own is split where it stands
     [InlineData("Find(Use(n, Next())).v = x;",
         "auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); auto&& __t3 = Find(__t2); __t3->v = x;")]
+    // an extension's receiver prints as its first argument
+    [InlineData("int r = Wrap(Next()).Sum(Next()); n = r;",
+        "auto&& __t0 = Next(); auto&& __t1 = Wrap(__t0); auto&& __t2 = Next(); int r = Ext::Sum(__t1, __t2); n = r;")]
     // an object held by value is passed on as itself, never as a copy
     [InlineData("int r = Copy(holder.kept, Next()); n = r;",
         "auto __t0 = holder; auto&& __t1 = __t0->kept; auto&& __t2 = Next(); int r = Copy(__t1, __t2); n = r;")]
@@ -152,6 +172,8 @@ public class EvaluationOrderTests
         "auto&& __t0 = Next(); auto __t1 = new (MemPoolGet<Item>()->Alloc()) Item(__t0); auto&& __t2 = Next(); int r = Take(__t1, __t2); n = r;")]
     [InlineData("int r = Borrow(new(Next()), Next() + 1); n = r;",
         "auto&& __t0 = Next(); auto __t1 = Item(__t0); auto&& __t2 = Next(); auto&& __t3 = __t2 + 1; int r = Borrow(&__t1, __t3); n = r;")]
+    [InlineData("Item? it = new Item(n, Next()); n = it.v;",
+        "auto __t0 = n; auto&& __t1 = Next(); Item __own_it = Item(__t0, __t1); Item* it = &__own_it; n = it->v;")]
     // with nothing after it, it stays the temporary it was
     [InlineData("int r = Borrow(new Item(Next()), x); n = r;", "auto&& __t0 = Next(); int r = Borrow(_temporary(Item(__t0)), x); n = r;")]
     public void Construction_RunsBeforeWhatFollowsIt(string statements, string emitted)
@@ -161,6 +183,7 @@ public class EvaluationOrderTests
     [InlineData("Find(Next()).v = Next();", "auto&& __t0 = Next(); auto&& __t1 = Find(__t0); __t1->v = Next();")]
     [InlineData("p.next.v = Next();", "auto __t0 = p->next; __t0->v = Next();")]
     [InlineData("cells[Next()] = Next();", "auto __t0 = cells; auto&& __t1 = Next(); __t0[__t1] = Next();")]
+    [InlineData("head.next ??= Fresh(1);", "auto __t0 = head; (__t0->next ? __t0->next : (__t0->next = Fresh(1)));")]
     // a place handed out by `ref` is held, not copied
     [InlineData("holder.At(Next()).v = Next();", "auto __t0 = holder; auto&& __t1 = Next(); auto&& __t2 = __t0->At(__t1); __t2.v = Next();")]
     // a compound assignment reads its target first
@@ -188,11 +211,47 @@ public class EvaluationOrderTests
     [InlineData("int r = Native.Use(n, Next()); n = r;")]
     // an arm is conditional: a creation there keeps its arguments folded
     [InlineData("Item r = c ? new Item(Next(), Next()) : new Item(0); n = r.v;")]
+    // what prints as one expression, where no statement can go before it
+    [InlineData("for (int i = 0; i < 3; i += Use(n, Next())) { }")]
+    [InlineData("switch (Use(n, Next())) { default: break; }")]
+    [InlineData("switch (x) { case 1: int r = Use(n, Next()); n = r; break; }")]
+    [InlineData("System.Func<int> f = () => Use(n, Next()); n = Run(f);")]
+    [InlineData("System.Func<int> f = () => n + Next(); n = Run(f);")]
+    [InlineData("System.Func<int> f = () => p.next.v = Next(); n = Run(f);")]
+    [InlineData("System.Func<int> f = () => Wrap(Next()).Sum(Next()); n = Run(f);")]
     public void Order_ThatNothingCanForce_FailsLoud(string statements)
     {
         var ex = Assert.Throws<TranspileException>(() => Body(statements));
         Assert.Contains("an order C++ does not promise", ex.Message);
     }
+
+    [Theory]
+    [InlineData("int made = Use(n, Next());")]
+    [InlineData("public int Made => Use(n, Next());")]      // an arrow property has no body to put a statement in
+    [InlineData("W(int a, int b) { } W() : this(n, Next()) { }")]
+    [InlineData("W(int a, int b) { n = a; n = b; } W() : this(n, Next()) { n = 1; n = 2; }")]   // out of line
+    [InlineData("static int One() => Use(n, Next());")]     // a one-line body the header inlines
+    [InlineData("static int One() { return Use(n, Next()); }")]
+    public void Member_ThatPrintsAsOneExpression_FailsLoud(string member)
+    {
+        var ex = Assert.Throws<TranspileException>(() => Emitted(member, ".h"));
+        Assert.Contains("an order C++ does not promise", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("static int Calm(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
+    [InlineData("static int Still(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
+    [InlineData("operator int() const { return W::Mix(W::seen, W::Dbl((*this).v)); }")]
+    public void OneLineBody_BesideAQuietCall_StaysFolded(string emitted)
+        => Assert.Contains(emitted, Emitted("", ".h"));
+
+    [Fact]
+    public void CoalescingStore_ReachesItsTargetLikeAStore()
+        => Assert.Contains("(p->next ? p->next : (p->next = Fresh(1)))", Body("for (int i = 0; i < 1; i++, p.next ??= Fresh(1)) { }"));
+
+    [Fact]
+    public void Place_ThroughObjectsHeldByValue_ReadsNothing()
+        => Assert.Contains("h.kept.v = Next()", Body("Holder h = new Holder(); for (int i = 0; i < 1; i++, h.kept.v = Next()) { }"));
 
     [Fact]
     public void Temporary_BuiltAheadInAnArm_FailsLoud()

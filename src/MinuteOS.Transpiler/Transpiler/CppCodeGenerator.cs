@@ -352,11 +352,7 @@ class CppCodeGenerator
                 v = Whole();
                 break;
             }
-            case InvocationExpressionSyntax:
-                v = Whole();
-                break;
             default:
-                RequireOrder(e);
                 v = Whole();
                 break;
         }
@@ -445,15 +441,24 @@ class CppCodeGenerator
     private Evaluation EvaluationOf(ArgumentSyntax a)
         => a.RefKindKeyword.IsKind(SyntaxKind.None) ? EvaluationOf(a.Expression) : Reach(a.Expression);
 
+    // What naming a place evaluates: what its path goes through, down to the objects held by value on it.
     private Evaluation Reach(ExpressionSyntax place)
     {
         while (place is ParenthesizedExpressionSyntax p) place = p.Expression;
         return place switch
         {
-            MemberAccessExpressionSyntax ma => EvaluationOf(ma.Expression),
+            MemberAccessExpressionSyntax ma => IsPlace(ma.Expression) ? Reach(ma.Expression) : EvaluationOf(ma.Expression),
             ElementAccessExpressionSyntax ea => Together(ea.ArgumentList.Arguments.Select(EvaluationOf).Prepend(EvaluationOf(ea.Expression))),
             _ => Evaluation.Nothing,
         };
+    }
+
+    // An object held by value where it is declared is a place itself, never a value to take.
+    private bool IsPlace(ExpressionSyntax part)
+    {
+        var symbol = _model.GetSymbolInfo(part).Symbol;
+        return HeldByValue(part) != null
+            && (symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol || part is ElementAccessExpressionSyntax && symbol == null);
     }
 
     private static Evaluation Together(IEnumerable<Evaluation> all)
@@ -470,27 +475,35 @@ class CppCodeGenerator
     private bool Unordered(SeparatedSyntaxList<ArgumentSyntax> arguments)
         => Enumerable.Range(0, arguments.Count).Any(i => Conflict(EvaluationOf(arguments[i]), Following(arguments, i)));
 
+    // Whether a node, printed as it stands, relies on an order C++ leaves open among its own operands.
+    private bool OperandsUnordered(SyntaxNode n) => n switch
+    {
+        InvocationExpressionSyntax i => Unordered(i.ArgumentList.Arguments)
+            // an extension's receiver prints as its first argument
+            || i.Expression is MemberAccessExpressionSyntax && _model.GetSymbolInfo(i).Symbol is IMethodSymbol m
+                && MemberMarkers.ExtensionHolder(m) != null && Conflict(Reach(i.Expression), Following(i.ArgumentList.Arguments, -1)),
+        BaseObjectCreationExpressionSyntax { ArgumentList: { } list } => Unordered(list.Arguments),
+        ConstructorInitializerSyntax chained => Unordered(chained.ArgumentList.Arguments),
+        // C++17 sequences a shift's operands, left first
+        BinaryExpressionSyntax b when IsSplittableBinary(b) && !b.IsKind(SyntaxKind.LeftShiftExpression)
+            && !b.IsKind(SyntaxKind.RightShiftExpression) => Conflict(EvaluationOf(b.Left), EvaluationOf(b.Right)),
+        // C++ evaluates the value first; an arithmetic compound assignment reads its target as well
+        AssignmentExpressionSyntax a => Conflict(a.Kind() is SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression
+            ? Reach(a.Left) : EvaluationOf(a.Left), EvaluationOf(a.Right)),
+        _ => false,
+    };
+
     // Whether an expression, printed as one C++ expression, relies on an order C++ leaves open.
     private bool OrderMatters(ExpressionSyntax e)
         => !_model.GetConstantValue(e).HasValue
-        && e.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).Any(n => n switch
-        {
-            InvocationExpressionSyntax i => Unordered(i.ArgumentList.Arguments),
-            BaseObjectCreationExpressionSyntax { ArgumentList: { } list } => Unordered(list.Arguments),
-            // C++17 sequences a shift's operands, left first
-            BinaryExpressionSyntax b when IsSplittableBinary(b) && !b.IsKind(SyntaxKind.LeftShiftExpression)
-                && !b.IsKind(SyntaxKind.RightShiftExpression) => Conflict(EvaluationOf(b.Left), EvaluationOf(b.Right)),
-            // C++ evaluates the value first; a compound assignment reads its target as well
-            AssignmentExpressionSyntax a => Conflict(
-                a.IsKind(SyntaxKind.SimpleAssignmentExpression) ? Reach(a.Left) : EvaluationOf(a.Left), EvaluationOf(a.Right)),
-            _ => false,
-        });
+        && e.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).Any(OperandsUnordered);
 
-    private void RequireOrder(ExpressionSyntax e)
+    // For a node about to print as it stands: nothing can take its operands into temps.
+    internal void RequireOrder(SyntaxNode printed)
     {
-        if (OrderMatters(e))
+        if (OperandsUnordered(printed))
             throw new TranspileException(
-                $"`{e}` at {e.GetLocation().GetLineSpan()} evaluates its operands in an order C++ does not promise, "
+                $"`{printed}` at {printed.GetLocation().GetLineSpan()} evaluates its operands in an order C++ does not promise, "
                 + "and nothing here can take them into temps - evaluate them into locals first (docs/tac-ir.md)");
     }
 
@@ -502,9 +515,7 @@ class CppCodeGenerator
         public void Dispose() { foreach (var part in this) anchored.Remove(part); }
     }
 
-    // Takes, ahead of `after`, what the place `access` goes through and must not wait: the receiver of a
-    // member, an indexed object, the indices. An object held by value is a place itself, never a value
-    // to take. The temps stand in for those parts until the result is disposed.
+    // Takes, ahead of `after`, the parts of the path to `access` that must not wait; their temps stand in until disposed.
     private Anchors Anchor(ExpressionSyntax access, Evaluation after)
     {
         var anchors = new Anchors(_anchored);
@@ -514,14 +525,13 @@ class CppCodeGenerator
                 part = part is ParenthesizedExpressionSyntax p ? p.Expression : ((PostfixUnaryExpressionSyntax)part).Operand;
             var symbol = _model.GetSymbolInfo(part).Symbol;
             if (part is ThisExpressionSyntax or BaseExpressionSyntax || symbol is INamespaceOrTypeSymbol) return;
-            bool byValue = HeldByValue(part) != null;
-            if (byValue && (symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol || part is ElementAccessExpressionSyntax && symbol == null))
+            if (IsPlace(part))
             {
                 Place(part, after);
                 return;
             }
             if (!Conflict(EvaluationOf(part), after) && !OrderMatters(part)) return;
-            _anchored[part] = TacIr.Val(SplitVal(part, operand: true, after, place: byValue), TacIr.NoDefs, operand: true);
+            _anchored[part] = TacIr.Val(SplitVal(part, operand: true, after, place: HeldByValue(part) != null), TacIr.NoDefs, operand: true);
             anchors.Add(part);
         }
         void Place(ExpressionSyntax place, Evaluation after)
@@ -709,7 +719,7 @@ class CppCodeGenerator
             BinaryExpressionSyntax typeTest when typeTest.IsKind(SyntaxKind.IsExpression) || typeTest.IsKind(SyntaxKind.AsExpression)
                 => throw new TranspileException(
                     $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI"),
-            BinaryExpressionSyntax bin => $"{TranslateExpression(bin.Left)} {bin.OperatorToken.Text} {TranslateExpression(bin.Right)}",
+            BinaryExpressionSyntax bin => TranslateBinary(bin),
             PrefixUnaryExpressionSyntax pre => RejectRegisterFieldMutation(pre.Operand, pre.OperatorToken)
                 + (PropertyStep(pre, pre.Operand, pre.OperatorToken) ?? pre.OperatorToken.Text + TranslateExpression(pre.Operand)),
             // the null-suppression operator is a C#-side annotation only
@@ -1013,6 +1023,12 @@ class CppCodeGenerator
         return $"{id.Identifier.Text}{call}";
     }
 
+    private string TranslateBinary(BinaryExpressionSyntax bin)
+    {
+        RequireOrder(bin);
+        return $"{TranslateExpression(bin.Left)} {bin.OperatorToken.Text} {TranslateExpression(bin.Right)}";
+    }
+
     // C# property writes/compound-assignments become setter/getter calls; everything
     // else is a plain C++ assignment.
     protected virtual string TranslateAssignment(AssignmentExpressionSyntax assign)
@@ -1021,10 +1037,12 @@ class CppCodeGenerator
         // bitwise compound assignments (`??=` short-circuits - its RHS must stay
         // folded), and is consumed here so nothing nested (LHS, register operands)
         // splits: a register RMW is volatile and must stay a single folded MODMASK.
-        var split = _stmtSplit && !assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken);
+        var statement = _stmtSplit;
+        var split = statement && !assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken);
         _stmtSplit = false;
         // C# reaches the target before it evaluates the value; C++ takes the value first
-        using var anchors = split ? Anchor(assign.Left, EvaluationOf(assign.Right)) : null;
+        using var anchors = statement ? Anchor(assign.Left, EvaluationOf(assign.Right)) : null;
+        if (!statement) RequireOrder(assign);
 
         // Constructed where the statement stands, not in the member-init list: the arguments may read earlier writes.
         if (assign.Right is BaseObjectCreationExpressionSyntax born && InlineMembers.IsBirth(born, _model))
@@ -1316,8 +1334,7 @@ class CppCodeGenerator
         // Captured eagerly: the Select is lazy and the ambient flag may have been
         // switched (e.g. around the callee render) by the time the args materialize.
         var split = _stmtSplit && IsHoistableCall(invocation);
-        // a callee that may be a macro keeps its arguments folded, in whatever order C++ takes them
-        if (_stmtSplit && !split) RequireOrder(invocation);
+        if (!split) RequireOrder(invocation);
         return invocation.ArgumentList.Arguments.Select((a, i) =>
         {
             // operand position: a call argument that is itself a call hoists
@@ -1539,6 +1556,7 @@ class CppCodeGenerator
     private string CreationArguments(BaseArgumentListSyntax? list)
     {
         bool split = list != null && list.Parent == _splitCreation;
+        if (!split && list?.Parent is { } printed) RequireOrder(printed);
         return string.Join(", ", list?.Arguments.Select((a, i) => split
             ? TacIr.Val(SplitArgument(a, Following(list.Arguments, i)), TacIr.NoDefs, operand: false)
             : TranslateExpression(a.Expression)) ?? []);
