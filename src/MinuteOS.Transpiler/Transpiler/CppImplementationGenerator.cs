@@ -1096,7 +1096,7 @@ class CppImplementationGenerator : CppCodeGenerator
         TruePart => P("true"),
         BraceClose => P("}"),
         ResultCastPart rc => P("(intptr_t)(", rc.Inner, ")"),
-        ResPart r => P(r.V switch
+        ResPart r => P(r.As is { } read ? $"({_typeMapper.MapType(read)})" : null, r.V switch
         {
             ResVal.Inline => "__r.u.value",
             ResVal.Resume => "_ASYNC_RES_VALUE(__in)",

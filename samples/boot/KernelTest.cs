@@ -335,6 +335,21 @@ public class KernelTest
         doneCount += 1;
     }
 
+    async Task<KernelTest?> Same(KernelTest? t, uint ticks) { if (ticks != 0) await Async.DelayTicks(ticks); return t; }
+    async Task<Grade> Rate(uint ticks) { if (ticks != 0) await Async.DelayTicks(ticks); return Grade.High; }
+
+    //! A pointer and an enum come back through the result word: with no ticks inline, else across a suspension.
+    public async Task TaskResults()
+    {
+        KernelTest? me = this;
+        KernelTest? here = await Same(me, 0);
+        KernelTest? there = await Same(me, 1);
+        Grade now = await Rate(0);
+        Grade later = await Rate(1);
+        if (here == me && there == me && now == Grade.High && later == Grade.High) verdict |= 4096;
+        doneCount += 1;
+    }
+
     //! Spawns the tasks and runs the kernel until they all complete.
     public static unsafe bool RunAll()
     {
@@ -348,10 +363,13 @@ public class KernelTest
         KernelTask.Run(p, p.TaskWorker);
         KernelTask.Run(p, p.TaskGc);
         KernelTask.Run(p, p.TaskTiers);
+        KernelTask.Run(p, p.TaskResults);
         Kernel.Run();
-        return verdict == 0xFFF && doneCount == 10;   // Hog never completes: GcExhausted ends it
+        return verdict == 0x1FFF && doneCount == 11;   // Hog never completes: GcExhausted ends it
     }
 }
+
+public enum Grade : byte { Low, High }
 
 //! The owned objects the kernel test's tier rounds allocate (docs/memory.md).
 public class Part
