@@ -779,7 +779,7 @@ public class TranspilerTests
         // Transpiled child: our resume state + frame ride the call as its linkage
         // (args once); the child's result arrives in registers as __in on resume.
         Assert.Contains("ReadRegister(&s1, __base, f._a_x)", cpp);
-        Assert.Contains("f._a_x = _ASYNC_RES_VALUE(__in);", cpp);
+        Assert.Contains("f._a_x = (int)_ASYNC_RES_VALUE(__in);", cpp);
         // Completion frees via the statically-known pool and trampolines.
         Assert.Contains("return _drComplete(MemPoolGet<__frame_Probe_Measure>(), __base, (intptr_t)(f._a_x));", cpp);
         Assert.DoesNotContain("AsyncSpec", cpp);
@@ -1103,7 +1103,7 @@ public class TranspilerTests
         // second store. Three framed vars, disjoint live ranges -> ONE slot.
         Assert.Contains("_DrLink __dr; P* __self; int _a_x_y;", cpp);
         Assert.Contains("__f->_a_x_y = a;", cpp);               // 'a' seeded into the shared slot
-        Assert.Contains("f._a_x_y = __r.u.value;", cpp);        // 'x'/'y' reuse it
+        Assert.Contains("f._a_x_y = (int)__r.u.value;", cpp);        // 'x'/'y' reuse it
         Assert.Contains("auto&& __t1 = f._a_x_y + 2;", cpp);    // return reads 'y' from it (TAC temp)
         Assert.Contains("(intptr_t)(__t1)", cpp);
     }
@@ -1718,7 +1718,7 @@ public class TranspilerTests
         // once function is never re-called.
         Assert.Contains("radio.WaitReady(0xFF)", cpp);
         Assert.Matches(@"return _drSuspend\(&s\d+, __base, __r\.p\);", cpp);
-        Assert.Contains("f.v = _ASYNC_RES_VALUE(__in);", cpp);
+        Assert.Contains("f.v = (int)_ASYNC_RES_VALUE(__in);", cpp);
         // A bare Task forwarder to an async_once is a plain frameless call.
         Assert.Contains("return radio.WaitReady(1);", cpp);
     }
@@ -2474,7 +2474,7 @@ public class TranspilerTests
         // registers - __r inline, __in on resume (the Timeout parameter defaults in C++).
         Assert.Contains("WaitMask(__self->status, 0xFFu, 5u)", cpp);
         Assert.Matches(@"return _drSuspend\(&s\d+, __base, __r\.p\);", cpp);
-        Assert.Contains("f.ok = _ASYNC_RES_VALUE(__in);", cpp);
+        Assert.Contains("f.ok = (bool)_ASYNC_RES_VALUE(__in);", cpp);
         // A bare Task forwarder to an async_once is a plain frameless call.
         Assert.Contains("return AcquireMask(status, 1u);", cpp);
     }
@@ -3319,6 +3319,45 @@ public class TranspilerTests
         Assert.Contains("for-loop", ex.Message);
     }
 
+    private const string ResultWorld = """
+        using System.Threading.Tasks;
+        using MinuteOS;
+        public enum Mode : byte { Off, On }
+        public class Base { public uint a; }
+        public class Derived : Base { public virtual uint V() { return 1; } }
+        public class W
+        {
+            static uint n;
+            W? peer; Derived? derived; Mode mode; object? any;
+            async Task<W?> Make() { await Async.DelayTicks(1); return peer; }
+            async Task<Mode> Pick() { await Async.DelayTicks(1); return Mode.On; }
+            async Task<object?> Any() { await Async.DelayTicks(1); return any; }
+            async Task<uint> R() { await Async.DelayTicks(1); return 1; }
+
+        """;
+
+    [Theory]
+    [InlineData("peer = await Make();", "__self->peer = (W*)__r.u.value; }", "__self->peer = (W*)_ASYNC_RES_VALUE(__in);")]
+    [InlineData("W? p = await Make(); peer = p;", "f.p = (W*)__r.u.value; }", "f.p = (W*)_ASYNC_RES_VALUE(__in);")]
+    [InlineData("if (await Make() != null) n = 1;", "f.__x0 = (W*)__r.u.value; }", "f.__x0 = (W*)_ASYNC_RES_VALUE(__in);")]
+    [InlineData("mode = await Pick();", "__self->mode = (Mode)__r.u.value; }", "__self->mode = (Mode)_ASYNC_RES_VALUE(__in);")]
+    [InlineData("any = await Any();", "__self->any = (void*)__r.u.value; }", "__self->any = (void*)_ASYNC_RES_VALUE(__in);")]
+    [InlineData("uint mine = 0; mine += await R(); n = mine;", "f.mine += (unsigned)__r.u.value; }", "f.mine += (unsigned)_ASYNC_RES_VALUE(__in);")]
+    public void Transpile_AwaitedResult_IsReadAsItsType(string statement, string inline, string resumed)
+    {
+        var cpp = _transpiler.Transpile(ResultWorld + "public async Task M() { " + statement + " }\n}", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains(inline, cpp);
+        Assert.Contains(resumed, cpp);
+    }
+
+    [Theory]
+    [InlineData("async Task<Base?> Up() { await Async.DelayTicks(1); return derived; }")]
+    [InlineData("async Task<Derived?> D() { await Async.DelayTicks(1); return derived; } async Task<Base?> Up() { return await D(); }")]
+    public void Transpile_PointerConvertedAtAnAsyncReturn_FailsLoud(string members)
+        => Assert.Contains("which cannot convert a pointer",
+            Assert.Throws<TranspileException>(() => _transpiler.Transpile(ResultWorld + members + "\n}", "W.cs")).Message);
+
     [Fact]
     public void Transpile_FinalAwaitInExpression_LandsInTempOnBothPaths()
     {
@@ -3340,8 +3379,8 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("f.__x0 = __r.u.value; }", cpp);
-        Assert.Contains("f.__x0 = _ASYNC_RES_VALUE(__in);", cpp);
+        Assert.Contains("f.__x0 = (int)__r.u.value; }", cpp);
+        Assert.Contains("f.__x0 = (int)_ASYNC_RES_VALUE(__in);", cpp);
         Assert.Contains("int y = f.__x0 + 1;", cpp);
     }
 

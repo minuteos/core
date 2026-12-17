@@ -86,7 +86,7 @@ static class TacDump
         TruePart => "true",
         BraceClose => "endawait",
         ResultCastPart rc => $"rescast({Parts(rc.Inner)})",
-        ResPart r => $"res({r.V})",
+        ResPart r => $"res({r.V}{(r.As != null ? $" as {r.As}" : "")})",
         WaitPart wp => $"wait({wp.Result}{(wp.Factory != null ? $"/{wp.Factory}" : "")}{(wp.Arg != null ? $" {Src(wp.Arg)}" : "")})",
         AwaitCallPart a => $"awaitcall({Src(a.Inv)}{(a.Resume is int r ? $" resume s{r}" : "")})",
         AwaitCheckPart c => $"check({c.Check}{(c.Check == AwaitCheck.SuspendRegister ? $" s{c.Resume}" : "")})",

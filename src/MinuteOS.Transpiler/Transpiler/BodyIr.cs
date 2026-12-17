@@ -107,7 +107,8 @@ readonly record struct ResultCastPart(List<object> Inner);
 /// <summary>An awaited result value: the inline __r word, the resumed __in
 /// word, or zero (a void resume / the fall-off complete).</summary>
 enum ResVal { Inline, Resume, Zero }
-readonly record struct ResPart(ResVal V);
+/// <summary>As: the awaited type a stored word is read as (null: the word passes on as it is).</summary>
+readonly record struct ResPart(ResVal V, ITypeSymbol? As = null);
 /// <summary>The wait an intrinsic suspend parks with: the scheduler result
 /// kind (Delay/Sleep), the constexpr Timeout factory that raw-encodes the
 /// argument at the await site, and the argument itself (null: no argument).</summary>

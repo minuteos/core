@@ -233,7 +233,12 @@ async_res_t in)`, and:
 - `AsyncFrame`, `AsyncSpec`, the step thunk, and the frame-header result slot
   cease to exist — the incoming result (child completion or wait outcome)
   arrives in registers as the state's `in` argument, riding `TCB.res` across
-  the completion trampoline;
+  the completion trampoline. The value is one word, read as the awaited
+  type where it is stored (`f.p = (C*)_ASYNC_RES_VALUE(__in);`), and it
+  carries a pointer as it is: a `return` that would convert one (a derived
+  class to its base) is refused. Debt: a result that is not one word (a
+  struct, an object by value, a 64-bit or floating value) is not refused -
+  the first two fail in the C++ compiler, the last two lose bits;
 - transitions between states are **tail calls** (verified `b.w` in the image —
   loop backedges grow no stack), and GCC re-inlines states where profitable,
   so the split costs almost nothing: the same test sources compile to 1524 B

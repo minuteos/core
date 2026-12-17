@@ -119,6 +119,7 @@ sealed class BodyIrBuilder
         // closes - and fail loud on a native child, which no forward can reach
         // (v2 has no native async ABI).
         _forwardAsync = !method.Modifiers.Any(mod => mod.IsKind(SyntaxKind.AsyncKeyword));
+        if (!_forwardAsync) RejectConvertedResult(method);
         PopulateRawSlots(method);
         BuildStates(method, method.Body, method.ExpressionBody?.Expression);
         _ir.DeriveCfg();
@@ -145,6 +146,19 @@ sealed class BodyIrBuilder
                         + "directly (docs/tac-ir.md)");
         }
         return Finish(method, shape);
+    }
+
+    // The result word carries a pointer as it is: a conversion that moves it (a derived class to its base) would be lost.
+    private void RejectConvertedResult(MethodDeclarationSyntax method)
+    {
+        var returned = method.DescendantNodes(DescendInto).OfType<ReturnStatementSyntax>().Select(r => r.Expression)
+            .Append(method.ExpressionBody?.Expression);
+        foreach (var value in returned)
+            if (value != null && _model.GetTypeInfo(value) is { Type: { IsReferenceType: true } from, ConvertedType: { } to }
+                && !SymbolEqualityComparer.Default.Equals(from, to))
+                throw new TranspileException(
+                    $"`{value}` at {value.GetLocation().GetLineSpan()} is returned as a `{to}` through the result word, "
+                    + "which cannot convert a pointer - convert it in a local of that type first");
     }
 
     private BuiltBody Finish(SyntaxNode key, AsyncShape? shape)
@@ -1684,14 +1698,14 @@ sealed class BodyIrBuilder
     // block on the inline path (after a terminator: both terminator paths
     // return, so the trailing brace just closes the scope).
     private void EmitAwaitResult(ResVal value, AwaitKind kind, (List<object> Target, string Op)? store, (int T, int F)? branch, int cont, bool brace,
-        (INamedTypeSymbol Type, BaseObjectCreationExpressionSyntax Creation)? construct = null)
+        (INamedTypeSymbol Type, BaseObjectCreationExpressionSyntax Creation)? construct = null, ITypeSymbol? awaited = null)
     {
         // A `return await` completion is a body exit; the result word is already
         // out of the owner, so owed releases land right before the close.
         if (kind == AwaitKind.Return) { EmitOwnedReleases(src: null); CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) EmitParts(P(new BraceClose())); return; }
         if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) EmitParts(P(new BraceClose())); return; }
         // a collected allocation's value is the placement-constructed block
-        object result = construct is { } c ? new GcNewPart(value, c.Type, c.Creation) : new ResPart(value);
+        object result = construct is { } c ? new GcNewPart(value, c.Type, c.Creation) : new ResPart(value, awaited);
         if (store is { } st)
             EmitParts(P(new AssignLine(st.Target, st.Op, P(result), CloseBrace: brace)));
         else
@@ -1726,20 +1740,20 @@ sealed class BodyIrBuilder
         // inside the exception branch, before the frame unwinds (docs/memory.md).
         if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcInline, resume, OwnedReleasesFor(_curState))));
         EmitParts(P(new AwaitCheckPart(childSelfRegisters ? AwaitCheck.SuspendSelfReg : AwaitCheck.SuspendRegister, resume)));
-        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true);
+        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true, awaited: Awaited(inv));
 
         SwitchTo(resume);
         if (childSelfRegisters)
         {
             // the child delivered its completion result (or exception) in __in
             if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume, OwnedReleasesFor(resume))));
-            EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false);
+            EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false, awaited: Awaited(inv));
         }
         else
         {
             // an intrinsic-suspending child (tail suspend / forward-to-intrinsic)
             // is void and cannot throw - the wake carries no result
-            EmitAwaitResult(ResVal.Zero, kind, store, branch, cont, brace: false);
+            EmitAwaitResult(ResVal.Zero, kind, store, branch, cont, brace: false, awaited: Awaited(inv));
         }
     }
     // Await of an async_once intrinsic (the wait family): a frameless call - the
@@ -1754,10 +1768,10 @@ sealed class BodyIrBuilder
         bool direct = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
         EmitAwaitCall(inv, direct ? null : resume);
         EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendRegister, resume)), new[] { resume });
-        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true);
+        EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true, awaited: Awaited(inv));
 
         SwitchTo(resume);
-        EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false);
+        EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false, awaited: Awaited(inv));
     }
     // v2 has no native async ABI: every awaitable is transpiled source, a suspend
     // intrinsic, or an async_once. Anything else is a hole in the program.
@@ -1781,6 +1795,7 @@ sealed class BodyIrBuilder
             inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null))), src: inv);
         SwitchTo(after);
     }
+    private ITypeSymbol? Awaited(InvocationExpressionSyntax inv) => _model.GetTypeInfo(inv.Parent!).Type;
     private string NewExprTemp(ExpressionSyntax e)
     {
         var name = $"__x{_exprTempN++}";
