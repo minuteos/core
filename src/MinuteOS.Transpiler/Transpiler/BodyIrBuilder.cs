@@ -1807,6 +1807,12 @@ sealed class BodyIrBuilder
     private void AssignLive(string tmp, List<object> rhs)
         => EmitParts(P(new AssignLine(P(new SlotPart(tmp, true)), "=", rhs)));
 
+    private static List<object> Bin(List<object> l, string op, List<object> r)
+    {
+        static List<object> Atom(List<object> v) => v is [BinVal] ? P(new WrapVal(v)) : v;
+        return P(new BinVal(Atom(l), op, Atom(r)));
+    }
+
     // Top-level decomposition of a statement/condition expression.
     private List<object> DecomposeTop(ExpressionSyntax e) => Decompose(e, awaitsFollow: false);
     //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
@@ -1899,7 +1905,7 @@ sealed class BodyIrBuilder
             {
                 var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
                 var r = Decompose(bin.Right, awaitsFollow);
-                return P(new BinVal(l, bin.OperatorToken.Text, r));
+                return Bin(l, bin.OperatorToken.Text, r);
             }
 
             case InvocationExpressionSyntax call:
@@ -1952,7 +1958,7 @@ sealed class BodyIrBuilder
                     // C# reads a compound store's target before it evaluates the value: the old one is spilled
                     var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) ? null : OldValue(asg);
                     var v = DecomposeTop(asg.Right);
-                    if (old != null) v = P(new BinVal(old, asg.OperatorToken.Text.TrimEnd('='), P(new WrapVal(v))));
+                    if (old != null) v = Bin(old, asg.OperatorToken.Text.TrimEnd('='), v);
                     RecordRefs(asg.Left, _curState);
                     // The lhs's role comes from the walk: a framed identifier under a
                     // simple `=` is the write (kill), anything else reads its parts.
