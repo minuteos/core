@@ -441,17 +441,16 @@ sealed class BodyIrBuilder
             else if (p is OwnedFreeLine fr) refs.Add(new FrameRef(fr.Raw, false, _condDepth > 0));
             else if (p is AwaitCheckPart { Releases: { } rel })
                 foreach (var r in rel) refs.Add(new FrameRef(r.Raw, false, true));
-            else if (p is WrapVal wv) refs.AddRange(PartsRefs(wv.Inner));
-            else if (p is PreVal pv) refs.AddRange(PartsRefs(pv.Operand));
-            else if (p is BinVal bv) { refs.AddRange(PartsRefs(bv.L)); refs.AddRange(PartsRefs(bv.R)); }
-            else if (p is CastVal cv) refs.AddRange(PartsRefs(cv.Operand));
+            else if (p is PreVal pv) refs.AddRange(PartsRefs(P(pv.Operand)));
+            else if (p is BinVal bv) refs.AddRange(PartsRefs(P(bv.L, bv.R)));
+            else if (p is CastVal cv) refs.AddRange(PartsRefs(P(cv.Operand)));
             // the placement-construct reads its constructor arguments (docs/gc.md)
             else if (p is GcNewPart gn && gn.Creation.ArgumentList is { } gl)
                 foreach (var a in gl.Arguments) refs.AddRange(WalkRefs(a.Expression));
             else if (p is CallVal cl)
             {
                 refs.AddRange(WalkRefs(cl.Callee));
-                foreach (var a in cl.Args) refs.AddRange(PartsRefs(a));
+                refs.AddRange(PartsRefs(cl.Args));
             }
             else if (p is ResultCastPart rc) refs.AddRange(PartsRefs(rc.Inner));
             else if (p is WaitPart { Arg: not null } w) refs.AddRange(WalkRefs(w.Arg));
@@ -650,6 +649,8 @@ sealed class BodyIrBuilder
             case ForStatementSyntax fr: EmitFor(fr); return;
             case ReturnStatementSyntax { Expression: AwaitExpressionSyntax } r: EmitReturnExpr(r.Expression!); return;
             default:
+                if (stmt is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax store })
+                    CppCodeGenerator.RequireOperator(store);
                 if (GetAwaitShape(stmt) != null) { EmitAwait(stmt); return; }
                 if (TryEmitDecomposedStatement(stmt)) return;
                 throw new TranspileException(
@@ -1807,19 +1808,13 @@ sealed class BodyIrBuilder
     private void AssignLive(string tmp, List<object> rhs)
         => EmitParts(P(new AssignLine(P(new SlotPart(tmp, true)), "=", rhs)));
 
-    private static List<object> Bin(List<object> l, string op, List<object> r)
-    {
-        static List<object> Atom(List<object> v) => v is [BinVal] ? P(new WrapVal(v)) : v;
-        return P(new BinVal(Atom(l), op, Atom(r)));
-    }
-
     // Top-level decomposition of a statement/condition expression.
-    private List<object> DecomposeTop(ExpressionSyntax e) => Decompose(e, awaitsFollow: false);
+    private List<object> DecomposeTop(ExpressionSyntax e) => P(Decompose(e, awaitsFollow: false));
     //! Lowers an expression that may contain awaits; returns a C++ rvalue (temps +
     //! rendered pure leaves). `awaitsFollow`: a later await exists in the enclosing
     //! decomposition, so an await-free operand must be hoisted to preserve its
     //! pre-suspension value and C#'s left-to-right side-effect order.
-    private List<object> Decompose(ExpressionSyntax e, bool awaitsFollow)
+    private object Decompose(ExpressionSyntax e, bool awaitsFollow)
     {
         if (!ExprContainsAwait(e))
         {
@@ -1828,12 +1823,13 @@ sealed class BodyIrBuilder
             // later await means the value must survive a suspension - a computation in
             // local temps capped by a store into the frame temp.
             RecordRefs(e, _curState);
-            if (!awaitsFollow) return P(new ExprPart(e, PartMode.Operand));
+            if (!awaitsFollow) return new ExprPart(e, PartMode.Operand);
             var t0 = NewExprTemp(e);
             AssignLive(t0, P(new ExprPart(e, PartMode.Root)));
-            return P(new SlotPart(t0, false));
+            return new SlotPart(t0, false);
         }
 
+        CppCodeGenerator.RequireOperator(e);
         switch (e)
         {
             case ParenthesizedExpressionSyntax par:
@@ -1847,7 +1843,7 @@ sealed class BodyIrBuilder
                 // so there is no frame scratch word to park a "final" await in.)
                 var tmp = NewExprTemp(e);
                 EmitAwaitInvocation(inv, AwaitKind.Assign, lhs: null, declLocal: null, storeTemp: tmp);
-                return P(new SlotPart(tmp, false));
+                return new SlotPart(tmp, false);
             }
 
             case BaseObjectCreationExpressionSyntax oc when IsCollectedNew(oc, _model):
@@ -1855,14 +1851,14 @@ sealed class BodyIrBuilder
                 // the same temp shape: a collected pointer slot the frame map lists
                 var tmp = NewExprTemp(e);
                 EmitCollectedNew(oc, AwaitKind.Assign, lhs: null, declLocal: null, storeTemp: tmp);
-                return P(new SlotPart(tmp, false));
+                return new SlotPart(tmp, false);
             }
 
             case PrefixUnaryExpressionSyntax pre:
-                return P(new PreVal(pre.OperatorToken.Text, Decompose(pre.Operand, awaitsFollow)));
+                return new PreVal(pre.OperatorToken.Text, Decompose(pre.Operand, awaitsFollow));
 
             case CastExpressionSyntax cast:
-                return P(new CastVal(cast.Type, Decompose(cast.Expression, awaitsFollow)));
+                return new CastVal(cast.Type, Decompose(cast.Expression, awaitsFollow));
 
             case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
                                               || bin.IsKind(SyntaxKind.LogicalOrExpression):
@@ -1871,7 +1867,7 @@ sealed class BodyIrBuilder
                 var tmp = NewExprTemp(bin);
                 int rightState = NewState(), done = NewState();
                 var l = Decompose(bin.Left, awaitsFollow: false);
-                AssignLive(tmp, P(new WrapVal(l)));   // the left result is consumed here
+                AssignLive(tmp, P(l));   // the left result is consumed here
                 // && evaluates the right side only when the left is true; || only
                 // when false - the short-circuit branches on the left result (a
                 // read of the temp)
@@ -1879,10 +1875,10 @@ sealed class BodyIrBuilder
                     : new DrBranch(P(new SlotPart(tmp, false)), done, rightState));
                 SwitchTo(rightState);
                 var r = Decompose(bin.Right, awaitsFollow: false);
-                AssignLive(tmp, P(new WrapVal(r)));
+                AssignLive(tmp, P(r));
                 Goto(done);
                 SwitchTo(done);
-                return P(new SlotPart(tmp, false));
+                return new SlotPart(tmp, false);
             }
 
             case ConditionalExpressionSyntax cond:
@@ -1890,22 +1886,23 @@ sealed class BodyIrBuilder
                 var tmp = NewExprTemp(cond);
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
                 var c = Decompose(cond.Condition, awaitsFollow: false);
-                CloseTerm(new DrBranch(P(new WrapVal(c)), whenTrue, whenFalse));
+                CloseTerm(new DrBranch(P(c), whenTrue, whenFalse));
                 SwitchTo(whenTrue);
-                AssignLive(tmp, P(new WrapVal(Decompose(cond.WhenTrue, awaitsFollow: false))));
+                AssignLive(tmp, P(Decompose(cond.WhenTrue, awaitsFollow: false)));
                 Goto(done);
                 SwitchTo(whenFalse);
-                AssignLive(tmp, P(new WrapVal(Decompose(cond.WhenFalse, awaitsFollow: false))));
+                AssignLive(tmp, P(Decompose(cond.WhenFalse, awaitsFollow: false)));
                 Goto(done);
                 SwitchTo(done);
-                return P(new SlotPart(tmp, false));
+                return new SlotPart(tmp, false);
             }
 
-            case BinaryExpressionSyntax bin:
+            // `??` is a pick, not an operator C++ has: it would take branch states like `||`
+            case BinaryExpressionSyntax bin when !bin.IsKind(SyntaxKind.CoalesceExpression):
             {
                 var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
                 var r = Decompose(bin.Right, awaitsFollow);
-                return Bin(l, bin.OperatorToken.Text, r);
+                return new BinVal(l, bin.OperatorToken.Text, r);
             }
 
             case InvocationExpressionSyntax call:
@@ -1914,7 +1911,7 @@ sealed class BodyIrBuilder
                 if (ExprContainsAwait(call.Expression))
                     throw new TranspileException(
                         $"await in the callee of a call is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
-                var parts = new List<List<object>>();
+                var parts = new List<object>();
                 var args = call.ArgumentList.Arguments;
                 for (int i = 0; i < args.Count; i++)
                 {
@@ -1925,7 +1922,7 @@ sealed class BodyIrBuilder
                 // so a receiver local/parameter must be recorded there or it escapes
                 // framing and goes out of scope.
                 RecordRefs(call.Expression, _curState);
-                return P(new CallVal(call.Expression, parts));
+                return new CallVal(call.Expression, parts);
             }
 
             default:
@@ -1933,7 +1930,7 @@ sealed class BodyIrBuilder
                     $"await inside a {e.Kind()} is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
         }
     }
-    private List<object> OldValue(AssignmentExpressionSyntax asg)
+    private object OldValue(AssignmentExpressionSyntax asg)
     {
         // the target prints again for the store, after the await
         if (!CppCodeGenerator.IsRepeatableRead(asg.Left, _model))
@@ -1957,12 +1954,12 @@ sealed class BodyIrBuilder
                 {
                     // C# reads a compound store's target before it evaluates the value: the old one is spilled
                     var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) ? null : OldValue(asg);
-                    var v = DecomposeTop(asg.Right);
-                    if (old != null) v = Bin(old, asg.OperatorToken.Text.TrimEnd('='), v);
+                    var v = Decompose(asg.Right, awaitsFollow: false);
+                    if (old != null) v = new BinVal(old, asg.OperatorToken.Text.TrimEnd('='), v);
                     RecordRefs(asg.Left, _curState);
                     // The lhs's role comes from the walk: a framed identifier under a
                     // simple `=` is the write (kill), anything else reads its parts.
-                    EmitParts(P(new AssignLine(P(new ExprPart(asg.Left, PartMode.Plain)), "=", v)));
+                    EmitParts(P(new AssignLine(P(new ExprPart(asg.Left, PartMode.Plain)), "=", P(v))));
                 }
                 return true;
 
@@ -2015,7 +2012,7 @@ sealed class BodyIrBuilder
             // the decomposition moves the branch to a later state; the terminator
             // lands there, where the branch actually lives (and so do its edges)
             var c = DecomposeTop(cond);
-            CloseTerm(new DrBranch(P(new WrapVal(c)), trueState, falseState));
+            CloseTerm(new DrBranch(c, trueState, falseState));
         }
         else
         {
@@ -2023,7 +2020,7 @@ sealed class BodyIrBuilder
             // Root mode TACs the condition at render time - sound for loop
             // conditions too, because in this lowering a loop condition lives in
             // its own state and re-evaluates per iteration (docs/tac-ir.md).
-            CloseTerm(new DrBranch(P(new WrapVal(P(new ExprPart(cond, PartMode.Root)))), trueState, falseState));
+            CloseTerm(new DrBranch(P(new ExprPart(cond, PartMode.Root)), trueState, falseState));
         }
     }
     //! `await X(...)` (optionally under `!`) as a whole loop/if condition: lower the

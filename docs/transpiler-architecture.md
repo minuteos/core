@@ -151,7 +151,8 @@ raw text at all: typed parts (statement lines, assignments, declarations,
 casts, decomposition values, result casts, suspend waits, the await-machinery
 lines, forward/packed closes, dispatch labels) hold syntax nodes and semantic
 facts, and every C++ spelling — punctuation included — happens in the back
-end's part expansion at print (`ExpandPart` and the close spellers). Cross-arm
+end's part expansion at print (`ExpandPart`, `ValueExpr` for decomposition
+values, and the close spellers). Cross-arm
 matching (goto-case → section) keys on semantic constants, not rendered text.
 The only strings inside typed parts are source-derived tokens (an operator's
 text) or semantic names (a scheduler result kind); the leaves are slot names +
@@ -330,7 +331,18 @@ Who builds nodes today:
   choices, `??`, `default(T)` and source parentheses;
 - the TAC printer (`TacIr.Expr`): a step's defining expression, a folded
   diamond, a hoisted call and its pinned arguments. A leaf is the node the
-  translator built, so its precedence is known, not guessed.
+  translator built, so its precedence is known, not guessed;
+- the async back end (`ValueExpr`): the values the await decomposition
+  records (`BinVal`, `PreVal`, `CastVal`, `CallVal` in `BodyIr.cs`). The walk
+  keeps them free of C++ spelling (the payload rule); at print they become
+  nodes over their frame slots and their split operands, so a decomposed
+  expression groups by the same rule as a folded one.
+
+An operator with no translation never reaches a node: `>>>`, `>>>=` and
+`^1` have no C++ spelling, `is` and `as` need the RTTI minuteOS lacks. The
+translator and the await walk refuse them by one check (`RequireOperator`).
+`a ?? b` is a node only where the translator builds it (GNU `?:`); over an
+await it would need branch states like `||`, and is refused (a debt).
 
 **Still text** (a debt: each is an escape the form exists to close). What a
 translator renders whole enters the tree as `CppText`: text labelled with
@@ -349,9 +361,8 @@ the level its outermost operator binds at.
   `P(P() op v)` - it wraps by hand.
 - `TacIr.Val(..., operand: true)` serves the same callers: it wraps anything
   looser than a postfix expression, since it cannot see the operator.
-- The await decomposition's values (`BinVal`, `PreVal`, `CastVal`, `WrapVal`
-  in `BodyIr.cs`) are spelled by the back end's part expansion, with their
-  own grouping rule.
+- The lines a decomposed value lands in are templates with parentheses of
+  their own: the result-word cast `(intptr_t)(...)`, a branch's `if (...)`.
 - A value-initializing `new()` and the `default` literal are recognized by
   their rendered `{}`.
 

@@ -199,9 +199,10 @@ class CppCodeGenerator
     protected string SplitExpr(ExpressionSyntax e) => TacIr.Val(SplitVal(e, operand: false), TacIr.NoDefs, operand: false);
 
     /// <summary>Operand-position TAC lowering: the returned atom re-embeds into a
-    /// parent operator, so an opaque leaf is parenthesized unless primary. Used by the
-    /// async decomposition for its pure sub-lowerings.</summary>
+    /// parent operator, so an opaque leaf is parenthesized unless primary.</summary>
     protected string SplitOperand(ExpressionSyntax e) => TacIr.Val(SplitVal(e, operand: true), TacIr.NoDefs, operand: true);
+    /// <summary>The same lowering as the node a parent operator embeds.</summary>
+    protected CppExpr SplitOperandExpr(ExpressionSyntax e) => TacIr.Expr(SplitVal(e, operand: true), TacIr.NoDefs);
 
     // While building a diamond arm, steps are captured here instead of printing -
     // they run conditionally, so they must not print at statement scope.
@@ -715,21 +716,13 @@ class CppCodeGenerator
     protected CppExpr Expr(ExpressionSyntax expr)
     {
         if (_anchored.TryGetValue(expr, out var temp)) return new CppText(temp, CppPrec.Postfix);
+        RequireOperator(expr);
         switch (expr)
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
             // Parenthesized whole: a translator may embed this text under an operator of its own.
             case BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression):
                 return new CppParen(new CppCond(Expr(coalesce.Left), null, Expr(coalesce.Right)));
-            // `is`/`as` are RTTI type tests with no minuteOS equivalent - fail loud.
-            case BinaryExpressionSyntax typeTest when typeTest.IsKind(SyntaxKind.IsExpression) || typeTest.IsKind(SyntaxKind.AsExpression):
-                throw new TranspileException(
-                    $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI");
-            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.UnsignedRightShiftExpression }
-                or AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.UnsignedRightShiftAssignmentExpression }
-                or PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression }:
-                throw new TranspileException(
-                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not supported - C++ has no such operator");
             case BinaryExpressionSyntax bin:
                 RequireOrder(bin);
                 return new CppBinary(Expr(bin.Left), bin.OperatorToken.Text, Expr(bin.Right));
@@ -765,6 +758,19 @@ class CppCodeGenerator
             AwaitExpressionSyntax => CppPrec.Unary,
             _ => CppPrec.Assignment,
         });
+    }
+
+    // An operator with no translation must not reach a node, whoever builds it.
+    internal static void RequireOperator(ExpressionSyntax expr)
+    {
+        // `is`/`as` are RTTI type tests with no minuteOS equivalent
+        if (expr.Kind() is SyntaxKind.IsExpression or SyntaxKind.AsExpression)
+            throw new TranspileException(
+                $"'{((BinaryExpressionSyntax)expr).OperatorToken.Text}' type tests are not supported at {expr.GetLocation().GetLineSpan()} - minuteOS has no RTTI");
+        if (expr.Kind() is SyntaxKind.UnsignedRightShiftExpression or SyntaxKind.UnsignedRightShiftAssignmentExpression
+                or SyntaxKind.IndexExpression)
+            throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not supported - C++ has no such operator");
     }
 
     // What `++`/`--` steps: the operand, or a get-only auto-property's backing field.
