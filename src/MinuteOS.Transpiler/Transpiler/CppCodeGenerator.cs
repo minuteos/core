@@ -214,7 +214,7 @@ class CppCodeGenerator
         after ??= Evaluation.Nothing;
         // A compile-time-constant subexpression has no runtime step to observe, and
         // splitting it only perturbs the backend - fold it whole.
-        if (_model.GetConstantValue(e).HasValue) return Leaf(e, TranslateExpression(e));
+        if (_model.GetConstantValue(e).HasValue) return new TacLeaf(Expr(e));
         TacVal v;
         // evaluated by a step of its own, into a value nothing later can change
         bool settled = true;
@@ -225,10 +225,10 @@ class CppCodeGenerator
         {
             var save = _stmtSplit;
             _stmtSplit = e is InvocationExpressionSyntax;
-            var rendered = TranslateExpression(e);
+            var whole = Expr(e);
             _stmtSplit = save;
             settled = false;
-            return Leaf(e, rendered);
+            return new TacLeaf(whole);
         }
         switch (e)
         {
@@ -316,7 +316,7 @@ class CppCodeGenerator
                     string? pin = sym != null && ai < sym.Parameters.Length
                         && sym.Parameters[ai].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
                         ? MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) : null;
-                    callArgs.Add(new TacArg(SplitArgument(arguments[ai], Following(arguments, ai)), pin));
+                    callArgs.Add(new TacArg(CallArgument(arguments[ai], Following(arguments, ai)), pin));
                 }
                 v = EmitStep(new TacCall(_tempN++, callee, callArgs, hi));
                 // a ref it hands out is storage, not a value
@@ -334,10 +334,10 @@ class CppCodeGenerator
                 if (ahead) RejectKeptThis(oc);
                 var (save, outer) = (_stmtSplit, _splitCreation);
                 (_stmtSplit, _splitCreation) = (false, oc);
-                var built = ahead ? ConstructedValue(oc) : TranslateExpression(oc);
+                var built = ahead ? new CppText(ConstructedValue(oc), CppPrec.Postfix) : Expr(oc);
                 (_stmtSplit, _splitCreation) = (save, outer);
-                if (ahead) return new TacLeaf("&" + Taken(built, place: false, oc), Primary: true);
-                v = Leaf(e, built);
+                if (ahead) return new TacLeaf(new CppUnary("&", new CppText(Taken(built.Print(), place: false, oc), CppPrec.Postfix)));
+                v = new TacLeaf(built);
                 settled = false;
                 break;
             }
@@ -368,15 +368,24 @@ class CppCodeGenerator
     private bool IsObject(ExpressionSyntax e) => e is not BaseObjectCreationExpressionSyntax && HeldByValue(e) == TypeKind.Class;
 
     private string Taken(string rendered, bool place, ExpressionSyntax source)
-        => TacIr.Val(EmitStep(new TacTake(_tempN++, new TacLeaf(rendered, Primary: true), place, source)), TacIr.NoDefs, operand: true);
+        => TacIr.Val(EmitStep(new TacTake(_tempN++, new TacLeaf(new CppText(rendered, CppPrec.Postfix)), place, source)), TacIr.NoDefs, operand: true);
 
     // Only a by-value argument may split - ref/out needs the lvalue, with its path anchored.
     private TacVal SplitArgument(ArgumentSyntax a, Evaluation after)
     {
         if (a.RefKindKeyword.IsKind(SyntaxKind.None)) return SplitVal(a.Expression, operand: true, after);
         using var anchors = Anchor(a.Expression, after);
-        return Leaf(a.Expression, TranslateExpression(a.Expression));
+        return new TacLeaf(Expr(a.Expression));
     }
+
+    // A brace list as an argument compiles and means something else: a span parameter takes
+    // `{ 0, 2 }` for pointer and length (docs/tac-ir.md, residue 7).
+    private TacVal CallArgument(ArgumentSyntax a, Evaluation after)
+        => a.Expression is CollectionExpressionSyntax or ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax
+            ? throw new TranspileException(
+                $"`{a}` at {a.GetLocation().GetLineSpan()} is not supported - a list of values as a call's argument "
+                + "has no C++ spelling that means the same (docs/tac-ir.md)")
+            : SplitArgument(a, after);
 
     // ===== Evaluation order (docs/tac-ir.md) =====
 
@@ -560,16 +569,6 @@ class CppCodeGenerator
         return anchors;
     }
 
-    // A rendered leaf atom; Primary mirrors the C++ grammar (re-embedding a
-    // primary expression under an operator can't change precedence).
-    private static TacVal Leaf(ExpressionSyntax e, string rendered)
-        => new TacLeaf(rendered, e is IdentifierNameSyntax or LiteralExpressionSyntax
-            or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax
-            or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
-            or ThisExpressionSyntax or ParenthesizedExpressionSyntax
-            // `{}`: parenthesized, it would be a GNU statement expression
-            or DefaultExpressionSyntax);
-
     private TacVal EmitStep(TacInstr i)
     {
         if (_tacCapture != null) _tacCapture.Add(i);
@@ -580,7 +579,7 @@ class CppCodeGenerator
     private TacVal EmitCond(TacCond c)
     {
         if (_tacCapture != null) { _tacCapture.Add(c); return new TacTemp(c.Dst); }
-        if (TacIr.Foldable(c)) return new TacLeaf(TacIr.Fold(c, TacIr.NoDefs), Primary: false);
+        if (TacIr.Foldable(c)) return new TacLeaf(TacIr.Fold(c, TacIr.NoDefs));
         PrintCondBranches(c, TacIr.NoDefs);
         return new TacTemp(c.Dst);
     }
@@ -619,7 +618,7 @@ class CppCodeGenerator
     private void PrintCondBranches(TacCond c, IReadOnlyDictionary<int, TacInstr> outer)
     {
         var defs = PrintSteps(c.Pre, outer);
-        var cond = TacIr.Val(c.Cond, defs, operand: true);
+        var cond = TacIr.Val(c.Cond, defs, operand: false);
         EmitLineDirective(c.Source, force: true);
         int col = c.Source.GetLocation().GetLineSpan().StartLinePosition.Character;
         var init = c.Shape == TacShape.Conditional ? "" : $" = {cond}";
@@ -662,7 +661,7 @@ class CppCodeGenerator
         WriteLine("{");
         _indent++;
         var defs = PrintSteps(a.Steps, outer);
-        WriteLine($"__t{dst} = {TacIr.Val(a.Value, defs, operand: true)};");
+        WriteLine($"__t{dst} = {TacIr.Val(a.Value, defs, operand: false)};");
         _indent--;
         WriteLine("}");
     }
@@ -710,28 +709,76 @@ class CppCodeGenerator
     // this into the current state's sink.
     protected virtual void WriteRaw(string line) => _sb.AppendLine(line);
 
-    protected string TranslateExpression(ExpressionSyntax expr)
+    protected string TranslateExpression(ExpressionSyntax expr) => Expr(expr).Print();
+
+    // The C++ expression for a C# one: a node, or the text a translator still renders whole.
+    protected CppExpr Expr(ExpressionSyntax expr)
     {
-        if (_anchored.TryGetValue(expr, out var temp)) return temp;
+        if (_anchored.TryGetValue(expr, out var temp)) return new CppText(temp, CppPrec.Postfix);
+        switch (expr)
+        {
+            // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
+            // Parenthesized whole: a translator may embed this text under an operator of its own.
+            case BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression):
+                return new CppParen(new CppCond(Expr(coalesce.Left), null, Expr(coalesce.Right)));
+            // `is`/`as` are RTTI type tests with no minuteOS equivalent - fail loud.
+            case BinaryExpressionSyntax typeTest when typeTest.IsKind(SyntaxKind.IsExpression) || typeTest.IsKind(SyntaxKind.AsExpression):
+                throw new TranspileException(
+                    $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI");
+            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.UnsignedRightShiftExpression }
+                or AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.UnsignedRightShiftAssignmentExpression }
+                or PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.IndexExpression }:
+                throw new TranspileException(
+                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not supported - C++ has no such operator");
+            case BinaryExpressionSyntax bin:
+                RequireOrder(bin);
+                return new CppBinary(Expr(bin.Left), bin.OperatorToken.Text, Expr(bin.Right));
+            case PrefixUnaryExpressionSyntax pre:
+                return new CppUnary(pre.OperatorToken.Text, Stepped(pre, pre.Operand, pre.OperatorToken));
+            // the null-suppression operator is a C#-side annotation only
+            case PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                return Expr(post.Operand);
+            case PostfixUnaryExpressionSyntax post:
+                return new CppPostfix(Stepped(post, post.Operand, post.OperatorToken), post.OperatorToken.Text);
+            case ParenthesizedExpressionSyntax paren:
+                return new CppParen(Expr(paren.Expression));
+            case CastExpressionSyntax cast:
+                return new CppCast(MapType(cast.Type), Expr(cast.Expression));
+            case ConditionalExpressionSyntax cond:
+                return new CppCond(Expr(cond.Condition), Expr(cond.WhenTrue), Expr(cond.WhenFalse));
+            // `ref x` (ref returns/locals) - C++ references need no marker
+            case RefExpressionSyntax re:
+                return Expr(re.Expression);
+            case DefaultExpressionSyntax:
+                return new CppBraces();
+        }
+        var text = Rendered(expr);
+        // a `new()` with no arguments and the `default` literal value-initialize: the same `{}`
+        return text == "{}" ? new CppBraces() : new CppText(text, expr switch
+        {
+            // a register view built from its fields is their `|`
+            BaseObjectCreationExpressionSyntax view
+                when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(view).Type) != null => CppPrec.BitOr,
+            IdentifierNameSyntax or GenericNameSyntax or LiteralExpressionSyntax or ThisExpressionSyntax or BaseExpressionSyntax
+                or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax or InvocationExpressionSyntax
+                or BaseObjectCreationExpressionSyntax or SizeOfExpressionSyntax => CppPrec.Postfix,
+            AwaitExpressionSyntax => CppPrec.Unary,
+            _ => CppPrec.Assignment,
+        });
+    }
+
+    // What `++`/`--` steps: the operand, or a get-only auto-property's backing field.
+    private CppExpr Stepped(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
+    {
+        RejectRegisterFieldMutation(operand, op);
+        return PropertyStep(step, operand, op) is { } backing ? new CppText(backing, CppPrec.Postfix) : Expr(operand);
+    }
+
+    private string Rendered(ExpressionSyntax expr)
+    {
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
-            // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
-            // `is`/`as` are RTTI type tests with no minuteOS equivalent - fail loud.
-            BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression)
-                => $"({TranslateExpression(coalesce.Left)} ?: {TranslateExpression(coalesce.Right)})",
-            BinaryExpressionSyntax typeTest when typeTest.IsKind(SyntaxKind.IsExpression) || typeTest.IsKind(SyntaxKind.AsExpression)
-                => throw new TranspileException(
-                    $"'{typeTest.OperatorToken.Text}' type tests are not supported at {typeTest.GetLocation().GetLineSpan()} - minuteOS has no RTTI"),
-            BinaryExpressionSyntax bin => TranslateBinary(bin),
-            PrefixUnaryExpressionSyntax pre => RejectRegisterFieldMutation(pre.Operand, pre.OperatorToken)
-                + (PropertyStep(pre, pre.Operand, pre.OperatorToken) ?? pre.OperatorToken.Text + TranslateExpression(pre.Operand)),
-            // the null-suppression operator is a C#-side annotation only
-            PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression)
-                => TranslateExpression(post.Operand),
-            PostfixUnaryExpressionSyntax post => RejectRegisterFieldMutation(post.Operand, post.OperatorToken)
-                + (PropertyStep(post, post.Operand, post.OperatorToken) ?? TranslateExpression(post.Operand) + post.OperatorToken.Text),
-            ParenthesizedExpressionSyntax paren => $"({TranslateExpression(paren.Expression)})",
             MemberAccessExpressionSyntax access => InlineRead(access, TranslateMemberAccess(access)),
             InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
             ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
@@ -772,7 +819,6 @@ class CppCodeGenerator
             WithExpressionSyntax w
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(w.Expression).Type) is string pfx
                 => TranslateRegisterWith(w, pfx),
-            CastExpressionSyntax cast => $"({MapType(cast.Type)}){TranslateExpression(cast.Expression)}",
             IdentifierNameSyntax id => InlineRead(id, TranslateIdentifier(id)),
             // Standalone `this` is the object (*this) - except where the declared
             // target is a nullable class type, i.e. a pointer per the T? = T*
@@ -780,14 +826,10 @@ class CppCodeGenerator
             ThisExpressionSyntax t => TargetIsPointer(t)
                 ? (_asyncSelf ?? "this")
                 : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
-            ConditionalExpressionSyntax cond => $"{TranslateExpression(cond.Condition)} ? {TranslateExpression(cond.WhenTrue)} : {TranslateExpression(cond.WhenFalse)}",
             AssignmentExpressionSyntax assign => TranslateAssignment(assign),
             ElementAccessExpressionSyntax elem => TranslateElementAccess(elem),
             AwaitExpressionSyntax awaitExpr => TranslateAwait(awaitExpr),
-            DefaultExpressionSyntax => "{}",
             SizeOfExpressionSyntax so => $"sizeof({MapType(so.Type)})",
-            // `ref x` (ref returns/locals) - C++ references need no marker
-            RefExpressionSyntax re => TranslateExpression(re.Expression),
             InitializerExpressionSyntax init => $"{{ {string.Join(", ", init.Expressions.Select(TranslateExpression))} }}",
             ArrayCreationExpressionSyntax ac when ac.Initializer != null => TranslateExpression(ac.Initializer),
             ImplicitArrayCreationExpressionSyntax iac => TranslateExpression(iac.Initializer),
@@ -1027,12 +1069,6 @@ class CppCodeGenerator
         return $"{id.Identifier.Text}{call}";
     }
 
-    private string TranslateBinary(BinaryExpressionSyntax bin)
-    {
-        RequireOrder(bin);
-        return $"{TranslateExpression(bin.Left)} {bin.OperatorToken.Text} {TranslateExpression(bin.Right)}";
-    }
-
     // C# property writes/compound-assignments become setter/getter calls; everything
     // else is a plain C++ assignment.
     protected virtual string TranslateAssignment(AssignmentExpressionSyntax assign)
@@ -1135,8 +1171,7 @@ class CppCodeGenerator
 
     // ++/-- on a register field would translate through the masked-read path to an
     // increment of an rvalue; the register RMW must be explicit (reg = reg with {...}).
-    // Returns "" for anything else (so it composes into the operator rendering).
-    private string RejectRegisterFieldMutation(ExpressionSyntax operand, SyntaxToken op)
+    private void RejectRegisterFieldMutation(ExpressionSyntax operand, SyntaxToken op)
     {
         if ((op.IsKind(SyntaxKind.PlusPlusToken) || op.IsKind(SyntaxKind.MinusMinusToken))
             && operand is MemberAccessExpressionSyntax ma
@@ -1144,11 +1179,10 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"'{op.Text}' on register field '{ma.Name}' at {operand.GetLocation().GetLineSpan()}"
                 + " - RMW the whole register explicitly: reg = reg with { ... }");
-        return "";
     }
 
     // `++`/`--` on a property would step the getter's result: only a get-only auto-property in
-    // its constructor has storage to step. Null for any other operand.
+    // its constructor has storage to step - its backing field. Null for any other operand.
     private string? PropertyStep(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
     {
         if (!(op.IsKind(SyntaxKind.PlusPlusToken) || op.IsKind(SyntaxKind.MinusMinusToken))
@@ -1159,8 +1193,7 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"`{step}` at {step.GetLocation().GetLineSpan()} is not supported - a property is read and written "
                 + $"through its accessors: write `{operand} {op.Text[0]}= 1`");
-        var backing = CppHeaderGenerator.GetOnlyBacking(prop)!;
-        return step is PrefixUnaryExpressionSyntax ? op.Text + backing : backing + op.Text;
+        return CppHeaderGenerator.GetOnlyBacking(prop)!;
     }
 
     // An expression that may print more than once: nothing in it runs code or changes state.
@@ -1345,9 +1378,9 @@ class CppCodeGenerator
         {
             // operand position: a call argument that is itself a call hoists
             // into its own instruction (calls are instructions - docs/tac-ir.md)
-            var text = split
-                ? TacIr.Val(SplitArgument(a, Following(invocation.ArgumentList.Arguments, i)), TacIr.NoDefs, operand: true)
-                : TranslateExpression(a.Expression);
+            var value = split
+                ? TacIr.Expr(CallArgument(a, Following(invocation.ArgumentList.Arguments, i)), TacIr.NoDefs)
+                : Expr(a.Expression);
             // A pointer (T?) argument to a by-value user-class parameter (T) would
             // pass a pointer where a value is required; the dialect inserts no
             // deref/copy, so fail loud rather than emit broken `f(n)` (docs/dialect.md).
@@ -1366,8 +1399,8 @@ class CppCodeGenerator
                 && i < callee.Parameters.Length
                 && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
                 && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
-                return TacIr.Pinned(pinned, text);
-            return text;
+                value = TacIr.Pinned(pinned, value);
+            return value.Print();
         });
     }
 

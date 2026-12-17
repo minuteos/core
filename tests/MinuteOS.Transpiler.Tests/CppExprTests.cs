@@ -1,0 +1,103 @@
+using MinuteOS.Transpiler;
+
+namespace MinuteOS.Transpiler.Tests;
+
+// The C++ expression form decides parentheses by precedence (docs/transpiler-architecture.md).
+public class CppExprTests
+{
+    private static CppExpr N(string name) => new CppText(name, CppPrec.Postfix);
+    private static CppExpr Bin(CppExpr l, string op, CppExpr r) => new CppBinary(l, op, r);
+
+    [Fact]
+    public void Binary_GroupsOnlyWhatThePrecedenceWouldRegroup()
+    {
+        Assert.Equal("a + b * c", Bin(N("a"), "+", Bin(N("b"), "*", N("c"))).Print());
+        Assert.Equal("(a + b) * c", Bin(Bin(N("a"), "+", N("b")), "*", N("c")).Print());
+        Assert.Equal("a < b && c < d", Bin(Bin(N("a"), "<", N("b")), "&&", Bin(N("c"), "<", N("d"))).Print());
+        Assert.Equal("a | b | c", Bin(Bin(N("a"), "|", N("b")), "|", N("c")).Print());
+    }
+
+    [Fact]
+    public void Binary_IsLeftAssociative()
+    {
+        Assert.Equal("a - b - c", Bin(Bin(N("a"), "-", N("b")), "-", N("c")).Print());
+        Assert.Equal("a - (b - c)", Bin(N("a"), "-", Bin(N("b"), "-", N("c"))).Print());
+    }
+
+    [Theory]
+    [InlineData("|", "<<", "a | (b << c)")]
+    [InlineData("<<", "+", "a << (b + c)")]
+    [InlineData("||", "&&", "a || (b && c)")]
+    [InlineData("!=", "==", "a != (b == c)")]
+    [InlineData("&&", "==", "a && b == c")]
+    public void Binary_GroupsTheMixesACompilerWarnsAbout(string outer, string inner, string printed)
+        => Assert.Equal(printed, Bin(N("a"), outer, Bin(N("b"), inner, N("c"))).Print());
+
+    [Fact]
+    public void ComparisonInAComparison_IsGroupedOnEitherSide()
+        => Assert.Equal("(a == b) != c", Bin(Bin(N("a"), "==", N("b")), "!=", N("c")).Print());
+
+    [Fact]
+    public void Unary_AndCast_WrapWhatBindsLooser()
+    {
+        Assert.Equal("-a", new CppUnary("-", N("a")).Print());
+        Assert.Equal("-(a + b)", new CppUnary("-", Bin(N("a"), "+", N("b"))).Print());
+        Assert.Equal("(int)a", new CppCast("int", N("a")).Print());
+        Assert.Equal("(int)(a + b)", new CppCast("int", Bin(N("a"), "+", N("b"))).Print());
+        Assert.Equal("(int)-a", new CppCast("int", new CppUnary("-", N("a"))).Print());
+        Assert.Equal("-a * b", Bin(new CppUnary("-", N("a")), "*", N("b")).Print());
+    }
+
+    [Fact]
+    public void Unary_OverTheSameSign_DoesNotBecomeAStep()
+    {
+        Assert.Equal("-(-a)", new CppUnary("-", new CppUnary("-", N("a"))).Print());
+        Assert.Equal("-(--a)", new CppUnary("-", new CppUnary("--", N("a"))).Print());
+        Assert.Equal("+(+a)", new CppUnary("+", new CppUnary("+", N("a"))).Print());
+        Assert.Equal("!!a", new CppUnary("!", new CppUnary("!", N("a"))).Print());
+    }
+
+    [Fact]
+    public void Postfix_BindsTighterThanUnary()
+    {
+        Assert.Equal("a++", new CppPostfix(N("a"), "++").Print());
+        Assert.Equal("(-a)++", new CppPostfix(new CppUnary("-", N("a")), "++").Print());
+    }
+
+    [Fact]
+    public void Choice_GroupsItsConditionAndAChoiceInItsMiddle()
+    {
+        var pick = new CppCond(N("a"), N("b"), N("c"));
+        Assert.Equal("a ? b : c", pick.Print());
+        Assert.Equal("(a ? b : c) + d", Bin(pick, "+", N("d")).Print());
+        Assert.Equal("(a ? b : c) ? d : e", new CppCond(pick, N("d"), N("e")).Print());
+        Assert.Equal("d ? (a ? b : c) : e", new CppCond(N("d"), pick, N("e")).Print());
+        Assert.Equal("d ? e : a ? b : c", new CppCond(N("d"), N("e"), pick).Print());
+        Assert.Equal("a ?: b", new CppCond(N("a"), null, N("b")).Print());
+    }
+
+    [Fact]
+    public void Call_TakesItsArgumentsBare()
+        => Assert.Equal("f(a = b, c ? d : e)", new CppCall("f",
+            [new CppText("a = b", CppPrec.Assignment), new CppCond(N("c"), N("d"), N("e"))]).Print());
+
+    [Fact]
+    public void Text_IsWrappedByTheLevelItClaims()
+    {
+        Assert.Equal("(a = b) + c", Bin(new CppText("a = b", CppPrec.Assignment), "+", N("c")).Print());
+        Assert.Equal("(a = b)", new CppText("a = b", CppPrec.Assignment).Under(CppPrec.Postfix));
+        Assert.Equal("a", N("a").Under(CppPrec.Postfix));
+    }
+
+    [Fact]
+    public void SourceParentheses_AreKept()
+        => Assert.Equal("(a) + b", Bin(new CppParen(N("a")), "+", N("b")).Print());
+
+    [Fact]
+    public void Braces_TakeNoCastAndNoParentheses()
+    {
+        Assert.Equal("{}", TacIr.Pinned("size_t", new CppBraces()).Print());
+        Assert.Equal("(size_t)n", TacIr.Pinned("size_t", N("n")).Print());
+        Assert.Equal("{}", new CppBraces().Under(CppPrec.Postfix));
+    }
+}
