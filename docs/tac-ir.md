@@ -90,7 +90,10 @@ calls only quiet methods (an auto-property's getter is quiet). A quiet call
 only reads. The summary is inferred over the call graph like the escape
 summary, cycles broken the same way. A native, virtual, interface or async
 target is never quiet, and neither is a constructor: there is no annotation
-to say otherwise yet.
+to say otherwise yet. The exception is a native *getter* - an `extern`
+property or indexer - which only reads: that is its contract
+(`dialect.md`), and without it `a.Length != b.Length` over a native span
+would be two calls that run code.
 
 **Taking an operand** (`TacTake`). An operand in conflict with what follows
 it is taken by value, `auto __tN = v;` - a step's `auto&&` would bind the
@@ -128,12 +131,26 @@ way, and a diamond whose source expression relies on an order C++ leaves
 open (`TacCond.Ordered`) prints as branches: folded back into that
 expression, its steps would be siblings again.
 
-**Where nothing can take an operand** the transpiler fails loud rather than
-emit an order C++ does not promise: the arguments of a native callee, which
-may be a macro; a creation in an arm, whose arguments stay folded, and a
-temporary there that would have to be built ahead - a local of the arm's
-block dies before the statement that borrowed it ends; any other leaf the
-splitter renders whole.
+**Where nothing can take an operand.** What the splitter does not lower
+prints as one C++ expression, and each node of it is checked as it prints
+(`RequireOrder`): a call's or a creation's arguments among themselves, an
+arithmetic or comparison operator's operands, an assignment's target
+against its value. A node that relies on an order C++ leaves open fails
+loud; nothing prints in an unpromised order. That covers:
+
+- the arguments of a native callee, which may be a macro, and an extension
+  call's receiver, which prints as its first argument;
+- a creation in an arm, whose arguments stay folded, and a temporary there
+  that would have to be built ahead - a local of the arm's block dies
+  before the statement that borrowed it ends;
+- a `for` incrementor and a `switch` expression;
+- a declaration in a jump scope (residue 4);
+- a lambda body, a field initializer, a constructor initializer;
+- an arrow-bodied property, operator, conversion or indexer;
+- a `[Packed]` return, and the `return` of a worker or a frameless async
+  body;
+- a one-line method body the header inlines: an arrow body, or a single
+  `return`.
 
 ## The folded residue (deliberate, with analysis contracts)
 
@@ -186,20 +203,17 @@ splitter renders whole.
    semantics (it prints as a plain `T&` local of that state function, the
    same emission as a sync body).
 
-6. **Evaluation order outside the split set** - the order above holds in
-   the statements the splitter lowers. Still in C++'s order, with no
-   diagnostic:
-   - a statement that never splits: a header-inlined single `return` or
-     expression body, a declaration in a jump scope, a Tier 0 backing's
-     initializer, a lambda body, a field or constructor initializer;
-   - a statement that awaits: the async decomposition spills the operands
-     ahead of the await, but `n += await G()` reads `n` after it.
+6. **Evaluation order across an await** - the async decomposition spills
+   the operands ahead of an await, and an awaited call's arguments that
+   need an order are refused like any folded print. Still in the wrong
+   order, with no diagnostic: `n += await G()` reads `n` after the await,
+   and the target of an awaited store is reached when the value lands
+   (`head.next = await F()` reads `head` after it).
 
    And the summary is coarse where it could know more: every constructor
-   and every native counts as running code, so `a.Length != b.Length` over
-   a native span takes one length into a temp, and a native call beside a
-   field read as arguments of a native is refused until one is named in a
-   local.
+   and every native method counts as running code, so a native call beside
+   a field read as arguments of a native is refused until one is named in
+   a local.
 
 7. **Brace lists in operand position** - an operand that is not a primary
    expression is parenthesized, and a parenthesized brace list is a GNU

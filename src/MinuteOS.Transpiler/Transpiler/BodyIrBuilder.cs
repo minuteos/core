@@ -826,7 +826,7 @@ sealed class BodyIrBuilder
         // pointer keeps the declared type (a Derived* upcasts to the base pointer).
         // The target-typed `new()` creates the declared element type.
         var backingType = oc is ObjectCreationExpressionSyntax { Type: var created } ? created : (TypeSyntax)nt.ElementType;
-        EmitParts(P(new OwnedBackingLine(backing, backingType, P(new ExprPart(oc, PartMode.Plain)))), src: ld);
+        EmitParts(P(new OwnedBackingLine(backing, backingType, P(new ExprPart(oc, _jumpScope ? PartMode.Plain : PartMode.Root)))), src: ld);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(owned, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new AddrOfPart(backing)))), src: ld);
 

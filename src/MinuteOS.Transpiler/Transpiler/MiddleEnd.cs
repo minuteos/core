@@ -290,7 +290,8 @@ sealed class MiddleEnd
             || m.ContainingType?.TypeKind == TypeKind.Interface || MemberMarkers.CppName(m) != null)
             return false;
         if (CalleeBody(m) is not { } cb)
-            return m.MethodKind == MethodKind.PropertyGet && IsAutoAccessor(m);
+            // a native getter (a span's length, its indexer) only reads: the contract of docs/dialect.md
+            return m.MethodKind == MethodKind.PropertyGet && (IsAutoAccessor(m) || m.IsExtern);
         var model = Model(cb.Body.SyntaxTree);
         return !cb.Body.DescendantNodesAndSelf().Any(n => n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax
             || Stored(n) is { } target && !IsOwnLocal(model.GetSymbolInfo(target).Symbol)

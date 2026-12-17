@@ -43,9 +43,12 @@ drove every rule, and `ports/README.md` for validation workflow).
   what the call after it writes, a receiver is reached before its
   arguments, an assignment's target before its value (`tac-ir.md`,
   "Evaluation order"). Where no temp can hold an operand - the arguments of
-  a native callee - an order C++ does not promise fails loud: name the
-  operand in a local. The statements this does not cover yet are listed
-  there as residue 6.
+  a native callee, a lambda body, a field initializer, an arrow property -
+  an order C++ does not promise fails loud: name the operand in a local,
+  or give the member a block body. **A native getter only reads**: an
+  `extern` property or indexer is taken for a read of storage, never for
+  code that changes any, so one that does belongs in a method. What is
+  still open across an await is residue 6 there.
 - **`readonly T? f` given a `new` is an inline member** (`byref.md`,
   mechanism A): the object is embedded in the container as the created
   type and constructed in place - by the field's initializer, or by one

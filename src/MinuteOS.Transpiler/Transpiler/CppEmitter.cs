@@ -87,6 +87,7 @@ sealed partial class CppEmitter
             ShapeOf = MiddleEnd.ShapeOf,
             OwnsReturnOracle = MiddleEnd.OwnsReturn,
             EscapesOracle = MiddleEnd.Escapes,
+            QuietOracle = MiddleEnd.Quiet,
         };
         result.OutputFiles.Add(new OutputFile
         {

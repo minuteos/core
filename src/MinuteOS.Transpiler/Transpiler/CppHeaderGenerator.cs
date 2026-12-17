@@ -71,6 +71,7 @@ class CppHeaderGenerator
     /// (docs/memory.md Tier 1 slice 5).</summary>
     public Func<IMethodSymbol, bool>? OwnsReturnOracle { get; init; }
     public Func<IMethodSymbol, int, bool>? EscapesOracle { get; init; }
+    public Func<IMethodSymbol, bool>? QuietOracle { get; init; }
 
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
@@ -547,7 +548,7 @@ class CppHeaderGenerator
         if (method.ExpressionBody != null)
         {
             var g = new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
-                { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle };
+                { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle };
             var expr = g.RenderExpression(method.ExpressionBody.Expression, receiver: receiver);
             WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
         }
@@ -1293,7 +1294,7 @@ class CppHeaderGenerator
                 $"only expression-bodied conversion operators are supported at {conv.GetLocation().GetLineSpan()}");
         var target = MapType(conv.Type);
         var body = new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives)
-            { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle }
+            { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle }
             .RenderExpression(expr, param, "(*this)");
         var constexprKw = MemberMarkers.IsConstexpr(conv, _model) ? "constexpr " : "";
         var explicitKw = conv.ImplicitOrExplicitKeyword.IsKind(SyntaxKind.ExplicitKeyword) ? "explicit " : "";
@@ -1395,6 +1396,7 @@ class CppHeaderGenerator
     // the base class for base(...), the class itself (a delegating ctor) for this(...).
     private string GenerateConstructorInitializer(ConstructorInitializerSyntax init, string className)
     {
+        ExprGen.RequireOrder(init);
         var args = string.Join(", ", init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
         var target = init.IsKind(SyntaxKind.ThisConstructorInitializer)
             ? SimpleName(className)
@@ -1475,7 +1477,7 @@ class CppHeaderGenerator
     // assignments, property calls, [CppName]).
     private CppCodeGenerator? _expr;
     private CppCodeGenerator ExprGen
-        => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false) { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle };
+        => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false) { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle };
 
     private string TranslateExpression(ExpressionSyntax expr) => ExprGen.RenderExpression(expr);
 
