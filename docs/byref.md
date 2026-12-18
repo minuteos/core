@@ -224,13 +224,13 @@ pointer field that is never given a `new` is untouched (it is B's borrow
 field in waiting), and a non-`readonly` one fails loud as before.
 
 - *Emission.* An initializer-born member is a plain member of the created
-  type with that initializer (`Engine e = Engine(7);`), read as `(&e)`. A
+  type with that initializer (`Engine e = Engine(7);`), read as `&e`. A
   constructor-born one is raw storage - bytes
   (`alignas(Engine) char e[sizeof(Engine)];`), which nothing constructs
   implicitly - placement-constructed by the statement that assigns it
   (`new (e) Engine(r);`): in the body, not the member-init list, so its
   arguments may read what earlier statements wrote, and its class needs no
-  default constructor. It reads as `((Engine*)e)`. Either read is cast to
+  default constructor. It reads as `(Engine*)e`. Either read is cast to
   the declared type when the created one differs: C# bound the members
   that follow against the declared type, and a derived class that hides
   one must not capture the access.

@@ -1594,14 +1594,18 @@ public class TranspilerTests
     // a register view built from its fields is their `|`
     [InlineData("return Pin(new Bits { Lo = 1, Hi = 2 }, 3);",
         "Pin((uint8_t)(((1) << REG_Lo_Pos & REG_Lo_Msk) | ((2) << REG_Hi_Pos & REG_Hi_Msk)), 3)")]
+    // a compound property write puts its value under the operator
+    [InlineData("for (int i = 0; i < 1; i++, a.P -= n - 1) { } return 0;", "a->P(a->P() - (n - 1))")]
+    [InlineData("for (int i = 0; i < 1; i++, a.U *= reg.Lo) { } return 0;", "a->U(a->U() * ((reg & REG_Lo_Msk) >> REG_Lo_Pos))")]
     public void Transpile_OperandsKeepTheirGrouping(string statements, string emitted)
     {
         var result = _transpiler.Transpile($$"""
             using MinuteOS.Attributes;
-            public class Item { public int v; public int P { get { return v; } set { v = value; } } }
+            public class Item { public int v; public int P { get { return v; } set { v = value; } } public uint U { get { return 0; } set { } } }
             [RegisterFields("REG")] public struct Bits { public uint Lo { get; set; } public uint Hi { get; set; } }
             public class W
             {
+                static Bits reg;
                 static int n;
                 static int Next() { return ++n; }
                 static int Pin([CppType("uint8_t")] Bits s, int x) { return x; }
@@ -1610,6 +1614,17 @@ public class TranspilerTests
             """, "W.cs");
         var text = string.Concat(result.OutputFiles.Select(f => f.Content));
         Assert.Contains(emitted, text);
+    }
+
+    [Fact]
+    public void Transpile_NativeNamedMember_ThroughACSharpPointer_UsesArrow()
+    {
+        var result = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public struct Reg { [CppName("fld")] public uint Fld; }
+            public static unsafe class W { public static uint Read(Reg* p) { return p->Fld; } }
+            """, "W.cs");
+        Assert.Contains("return p->fld;", string.Concat(result.OutputFiles.Select(f => f.Content)));
     }
 
     [Fact]
@@ -3623,6 +3638,7 @@ public class TranspilerTests
                 public static void Rmw(TIM_TypeDef? t) { t.CCMR1 = t.CCMR1 with { OC1M = 6 }; }
                 public static void One(TIM_TypeDef? t) { t.CCMR1.OC1PE = 1; }
                 public static uint Read(TIM_TypeDef? t) { return t.CCMR1.OC1M; }
+                public static bool Is(TIM_TypeDef? t) { return t.CCMR1.OC1M + 1 == 7; }
             }
             """, "Probe.cs");
 
@@ -3634,7 +3650,9 @@ public class TranspilerTests
         // single-field write: single-field MODMASK
         Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1PE_Msk, (1) << TIM_CCMR1_OC1PE_Pos & TIM_CCMR1_OC1PE_Msk)", all);
         // read: masked extract
-        Assert.Contains("((t->CCMR1) & TIM_CCMR1_OC1M_Msk) >> TIM_CCMR1_OC1M_Pos", all);
+        Assert.Contains("return (t->CCMR1 & TIM_CCMR1_OC1M_Msk) >> TIM_CCMR1_OC1M_Pos;", all);
+        // the extract is a shift: it is grouped where an operator around it binds tighter
+        Assert.Contains("return ((t->CCMR1 & TIM_CCMR1_OC1M_Msk) >> TIM_CCMR1_OC1M_Pos) + 1 == 7;", all);
         // the raw alias stays a duck-typed access to the same register
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("#include <base/bitfields.h>", header);   // [Include] rides the viewed field

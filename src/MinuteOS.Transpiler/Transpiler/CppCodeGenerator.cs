@@ -198,10 +198,7 @@ class CppCodeGenerator
     // slot, where parens would be pure churn against the folded form).
     protected string SplitExpr(ExpressionSyntax e) => TacIr.Val(SplitVal(e, operand: false), TacIr.NoDefs, operand: false);
 
-    /// <summary>Operand-position TAC lowering: the returned atom re-embeds into a
-    /// parent operator, so an opaque leaf is parenthesized unless primary.</summary>
-    protected string SplitOperand(ExpressionSyntax e) => TacIr.Val(SplitVal(e, operand: true), TacIr.NoDefs, operand: true);
-    /// <summary>The same lowering as the node a parent operator embeds.</summary>
+    /// <summary>Operand-position TAC lowering, as the node the parent operator embeds.</summary>
     protected CppExpr SplitOperandExpr(ExpressionSyntax e) => TacIr.Expr(SplitVal(e, operand: true), TacIr.NoDefs);
 
     // While building a diamond arm, steps are captured here instead of printing -
@@ -307,7 +304,7 @@ class CppCodeGenerator
                 {
                     var save = _stmtSplit;
                     _stmtSplit = false;
-                    callee = TranslateExpression(hi.Expression);
+                    callee = Expr(hi.Expression).Under(CppPrec.Postfix);
                     _stmtSplit = save;
                 }
                 var callArgs = new List<TacArg>();
@@ -335,9 +332,9 @@ class CppCodeGenerator
                 if (ahead) RejectKeptThis(oc);
                 var (save, outer) = (_stmtSplit, _splitCreation);
                 (_stmtSplit, _splitCreation) = (false, oc);
-                var built = ahead ? new CppText(ConstructedValue(oc), CppPrec.Postfix) : Expr(oc);
+                var built = ahead ? Atom(ConstructedValue(oc)) : Expr(oc);
                 (_stmtSplit, _splitCreation) = (save, outer);
-                if (ahead) return new TacLeaf(new CppUnary("&", new CppText(Taken(built.Print(), place: false, oc), CppPrec.Postfix)));
+                if (ahead) return new TacLeaf(new CppUnary("&", Atom(Taken(built.Print(), place: false, oc))));
                 v = new TacLeaf(built);
                 settled = false;
                 break;
@@ -369,7 +366,7 @@ class CppCodeGenerator
     private bool IsObject(ExpressionSyntax e) => e is not BaseObjectCreationExpressionSyntax && HeldByValue(e) == TypeKind.Class;
 
     private string Taken(string rendered, bool place, ExpressionSyntax source)
-        => TacIr.Val(EmitStep(new TacTake(_tempN++, new TacLeaf(new CppText(rendered, CppPrec.Postfix)), place, source)), TacIr.NoDefs, operand: true);
+        => TacIr.Val(EmitStep(new TacTake(_tempN++, new TacLeaf(Atom(rendered)), place, source)), TacIr.NoDefs, operand: true);
 
     // Only a by-value argument may split - ref/out needs the lvalue, with its path anchored.
     private TacVal SplitArgument(ArgumentSyntax a, Evaluation after)
@@ -712,10 +709,12 @@ class CppCodeGenerator
 
     protected string TranslateExpression(ExpressionSyntax expr) => Expr(expr).Print();
 
+    private static CppText Atom(string text) => new(text, CppPrec.Postfix);
+
     // The C++ expression for a C# one: a node, or the text a translator still renders whole.
     protected CppExpr Expr(ExpressionSyntax expr)
     {
-        if (_anchored.TryGetValue(expr, out var temp)) return new CppText(temp, CppPrec.Postfix);
+        if (_anchored.TryGetValue(expr, out var temp)) return Atom(temp);
         RequireOperator(expr);
         switch (expr)
         {
@@ -744,6 +743,12 @@ class CppCodeGenerator
                 return Expr(re.Expression);
             case DefaultExpressionSyntax:
                 return new CppBraces();
+            case MemberAccessExpressionSyntax access:
+                return InlineRead(access, Member(access));
+            case IdentifierNameSyntax id:
+                return InlineRead(id, Atom(TranslateIdentifier(id)));
+            case ElementAccessExpressionSyntax elem:
+                return Element(elem);
         }
         var text = Rendered(expr);
         // a `new()` with no arguments and the `default` literal value-initialize: the same `{}`
@@ -752,9 +757,8 @@ class CppCodeGenerator
             // a register view built from its fields is their `|`
             BaseObjectCreationExpressionSyntax view
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(view).Type) != null => CppPrec.BitOr,
-            IdentifierNameSyntax or GenericNameSyntax or LiteralExpressionSyntax or ThisExpressionSyntax or BaseExpressionSyntax
-                or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax or InvocationExpressionSyntax
-                or BaseObjectCreationExpressionSyntax or SizeOfExpressionSyntax => CppPrec.Postfix,
+            GenericNameSyntax or LiteralExpressionSyntax or ThisExpressionSyntax or BaseExpressionSyntax
+                or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or SizeOfExpressionSyntax => CppPrec.Postfix,
             AwaitExpressionSyntax => CppPrec.Unary,
             _ => CppPrec.Assignment,
         });
@@ -777,7 +781,7 @@ class CppCodeGenerator
     private CppExpr Stepped(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
     {
         RejectRegisterFieldMutation(operand, op);
-        return PropertyStep(step, operand, op) is { } backing ? new CppText(backing, CppPrec.Postfix) : Expr(operand);
+        return PropertyStep(step, operand, op) is { } backing ? Atom(backing) : Expr(operand);
     }
 
     private string Rendered(ExpressionSyntax expr)
@@ -785,7 +789,6 @@ class CppCodeGenerator
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
-            MemberAccessExpressionSyntax access => InlineRead(access, TranslateMemberAccess(access)),
             InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
             ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
             // A register view built from scratch (reg = new() { F = v, ... }): the
@@ -825,15 +828,13 @@ class CppCodeGenerator
             WithExpressionSyntax w
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(w.Expression).Type) is string pfx
                 => TranslateRegisterWith(w, pfx),
-            IdentifierNameSyntax id => InlineRead(id, TranslateIdentifier(id)),
             // Standalone `this` is the object (*this) - except where the declared
             // target is a nullable class type, i.e. a pointer per the T? = T*
-            // contract. `this.x` never reaches here (handled in TranslateMemberAccess).
+            // contract. `this.x` never reaches here (handled in Member).
             ThisExpressionSyntax t => TargetIsPointer(t)
                 ? (_asyncSelf ?? "this")
                 : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
             AssignmentExpressionSyntax assign => TranslateAssignment(assign),
-            ElementAccessExpressionSyntax elem => TranslateElementAccess(elem),
             AwaitExpressionSyntax awaitExpr => TranslateAwait(awaitExpr),
             SizeOfExpressionSyntax so => $"sizeof({MapType(so.Type)})",
             InitializerExpressionSyntax init => $"{{ {string.Join(", ", init.Expressions.Select(TranslateExpression))} }}",
@@ -1038,7 +1039,7 @@ class CppCodeGenerator
     // operator, so the receiver is dereferenced - the same pointer discipline
     // member access applies with `->`. A raw pointer/array/Span subscript has no
     // indexer symbol and is emitted unchanged.
-    private string TranslateElementAccess(ElementAccessExpressionSyntax elem)
+    private CppExpr Element(ElementAccessExpressionSyntax elem)
     {
         var indexer = _model.GetSymbolInfo(elem).Symbol as IPropertySymbol;
         // only the getter is emitted (operator[]): a write needs the ref it hands out
@@ -1049,9 +1050,9 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"write to `{elem}` at {elem.GetLocation().GetLineSpan()} is not supported - an indexer has no "
                 + "setter here: return a `ref` from its getter");
-        var recv = TranslateExpression(elem.Expression);
-        var args = string.Join(", ", elem.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
-        return indexer != null && IsPointerReceiver(elem.Expression) ? $"(*{recv})[{args}]" : $"{recv}[{args}]";
+        var recv = Expr(elem.Expression);
+        return new CppIndex(indexer != null && IsPointerReceiver(elem.Expression) ? new CppUnary("*", recv) : recv,
+            elem.ArgumentList.Arguments.Select(a => Expr(a.Expression)).ToList());
     }
 
     protected virtual string TranslateIdentifier(IdentifierNameSyntax id)
@@ -1094,7 +1095,7 @@ class CppCodeGenerator
         if (assign.Right is BaseObjectCreationExpressionSyntax born && InlineMembers.IsBirth(born, _model))
         {
             var storage = assign.Left is MemberAccessExpressionSyntax ma
-                ? TranslateMemberAccess(ma) : TranslateIdentifier((IdentifierNameSyntax)assign.Left);
+                ? Member(ma).Print() : TranslateIdentifier((IdentifierNameSyntax)assign.Left);
             return $"new ({storage}) {ConstructedValue(born)}";
         }
 
@@ -1153,8 +1154,9 @@ class CppCodeGenerator
                     + "property reads it through the getter and writes it through the setter, so its receiver would "
                     + "be evaluated twice: bind the receiver to a local first");
             var old = ReadsFirst(assign, split) ? Taken($"{target}()", place: false, assign.Left) : $"{target}()";
-            var rhs = split ? SplitOperand(assign.Right) : TranslateExpression(assign.Right);
-            return $"{target}({old} {assign.OperatorToken.Text.TrimEnd('=')} {rhs})";
+            var value = new CppBinary(Atom(old), assign.OperatorToken.Text.TrimEnd('='),
+                split ? SplitOperandExpr(assign.Right) : Expr(assign.Right));
+            return $"{target}({value.Print()})";
         }
         // The LHS must render before the RHS: the async lowering's write-suppression
         // is consumed by the LHS identifier render (see TranslateIdentifier).
@@ -1172,7 +1174,7 @@ class CppCodeGenerator
         // a target that would not read the same twice is reached once, and held
         if (!IsRepeatableRead(assign.Left)) target = Taken(target, place: true, assign.Left);
         var old = Taken(target, place: false, assign.Left);
-        return $"{target} = {old} {assign.OperatorToken.Text.TrimEnd('=')} {SplitOperand(assign.Right)}";
+        return $"{target} = {new CppBinary(Atom(old), assign.OperatorToken.Text.TrimEnd('='), SplitOperandExpr(assign.Right)).Print()}";
     }
 
     // ++/-- on a register field would translate through the masked-read path to an
@@ -1225,13 +1227,7 @@ class CppCodeGenerator
         {
             if (ma.Expression is ThisExpressionSyntax || IsReceiver(ma.Expression))
                 return (_asyncSelf != null ? _asyncSelf + "->" : "") + ma.Name.Identifier.Text;
-            // Match TranslateMemberAccess: static/type uses ::, a pointer receiver
-            // (T? contract or a C# pointer) uses ->, value access uses . — the write
-            // path must not diverge from the read path.
-            var op = _model.GetSymbolInfo(ma.Expression).Symbol is INamespaceOrTypeSymbol ? "::"
-                : ma.IsKind(SyntaxKind.PointerMemberAccessExpression) || IsPointerReceiver(ma.Expression) ? "->"
-                : ".";
-            return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
+            return Access(ma, ma.Name.Identifier.Text).Print();
         }
         if (target is IdentifierNameSyntax id)
             return _asyncSelf != null && _model.GetSymbolInfo(id).Symbol is { IsStatic: false } and IPropertySymbol
@@ -1264,12 +1260,7 @@ class CppCodeGenerator
         {
             if (ma.Expression is ThisExpressionSyntax)
                 return (_asyncSelf != null ? _asyncSelf + "->" : "") + ma.Name.Identifier.Text;
-            // Static access through a type/namespace uses ::, a pointer receiver
-            // (T? contract) uses ->, instance access uses .
-            var op = _model.GetSymbolInfo(ma.Expression).Symbol is INamespaceOrTypeSymbol ? "::"
-                : IsPointerReceiver(ma.Expression) ? "->"
-                : ".";
-            return $"{TranslateExpression(ma.Expression)}{op}{ma.Name.Identifier.Text}";
+            return Access(ma, ma.Name.Identifier.Text).Print();
         }
         if (callee is IdentifierNameSyntax cid)
         {
@@ -1286,7 +1277,16 @@ class CppCodeGenerator
         return TranslateExpression(callee);
     }
 
-    protected string TranslateMemberAccess(MemberAccessExpressionSyntax access)
+    private CppExpr Access(MemberAccessExpressionSyntax access, string name)
+    {
+        var through = Expr(access.Expression);
+        return _model.GetSymbolInfo(access.Expression).Symbol is INamespaceOrTypeSymbol
+            ? Atom($"{through.Print()}::{name}")
+            : new CppMember(through,
+                access.IsKind(SyntaxKind.PointerMemberAccessExpression) || IsPointerReceiver(access.Expression) ? "->" : ".", name);
+    }
+
+    private CppExpr Member(MemberAccessExpressionSyntax access)
     {
         // [CppName] pins an exact native name. On a static/type member the C#
         // receiver is dropped (a global macro/typedef); on an instance member it
@@ -1295,29 +1295,25 @@ class CppCodeGenerator
         var symbol = _model.GetSymbolInfo(access).Symbol;
         if (MemberMarkers.CppName(symbol) is string cpp)
         {
-            if (symbol!.IsStatic || symbol is INamespaceOrTypeSymbol) return cpp;
-            var recv = TranslateExpression(access.Expression);
-            var accessOp = IsPointerReceiver(access.Expression) ? "->" : ".";
-            return $"{recv}{accessOp}{cpp}";
+            return symbol!.IsStatic || symbol is INamespaceOrTypeSymbol ? Atom(cpp) : Access(access, cpp);
         }
 
         // An [ExternC] callee is the flat C symbol - the class qualifier dropped.
         if (MemberMarkers.ExternCName(symbol) is string flat)
-            return flat;
+            return Atom(flat);
 
         // A C# 14 extension property read `recv.P` lowers to the holder's static
         // getter `Holder::P(recv)` (the receiver is the getter's parameter).
         if (symbol is IPropertySymbol { ContainingType: { TypeKind: TypeKind.Extension } extProp })
-            return $"{extProp.ContainingType.ToDisplayString().Replace(".", "::")}::{access.Name.Identifier.Text}"
-                + $"({TranslateExpression(access.Expression)})";
+            return new CppCall($"{extProp.ContainingType.ToDisplayString().Replace(".", "::")}::{access.Name.Identifier.Text}",
+                [Expr(access.Expression)]);
 
         // Register-field read (E.F on a [RegisterFields] view): masked extract.
-        // Fully parenthesized - `>>` binds looser than arithmetic around it.
         if (symbol is IPropertySymbol
             && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(access.Expression).Type) is string rpfx)
         {
             var f = $"{rpfx}_{access.Name.Identifier.Text}";
-            return $"((({TranslateExpression(access.Expression)}) & {f}_Msk) >> {f}_Pos)";
+            return new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
         }
 
         // `.Length` on an array: countof() for a C-style array (a const/constexpr
@@ -1326,8 +1322,8 @@ class CppCodeGenerator
         if (access.Name.Identifier.Text == "Length"
             && _model.GetTypeInfo(access.Expression).Type is IArrayTypeSymbol)
             return IsCArrayField(_model.GetSymbolInfo(access.Expression).Symbol)
-                ? $"countof({TranslateExpression(access.Expression)})"
-                : $"{TranslateExpression(access.Expression)}.Count()";
+                ? new CppCall("countof", [Expr(access.Expression)])
+                : new CppMember(Expr(access.Expression), ".", "Count()");
 
         var right = access.Name.Identifier.Text;
         // A property read is a getter call.
@@ -1338,25 +1334,17 @@ class CppCodeGenerator
         if (access.Expression is BaseExpressionSyntax)
         {
             var qualified = $"{_model.GetTypeInfo(access.Expression).Type?.Name}::{right}{call}";
-            return _asyncSelf != null && symbol is { IsStatic: false }
-                ? $"{_asyncSelf}->{qualified}" : qualified;
+            return Atom(_asyncSelf != null && symbol is { IsStatic: false }
+                ? $"{_asyncSelf}->{qualified}" : qualified);
         }
-
-        var left = TranslateExpression(access.Expression);
 
         // `this.x` is always emitted as `this->x` - dropping the qualifier breaks
         // whenever a parameter OR local shadows the member. An extension receiver
         // (`self.x`) is `this`, so it takes the same path.
         if (access.Expression is ThisExpressionSyntax || IsReceiver(access.Expression))
-            return (_asyncSelf != null ? _asyncSelf + "->" : "this->") + right + call;
+            return Atom((_asyncSelf != null ? _asyncSelf + "->" : "this->") + right + call);
 
-        // Static/type/namespace access uses :: ; a pointer receiver (C# pointer
-        // member access, or a nullable class per the T? = T* contract) uses -> ;
-        // value access uses .
-        var op = _model.GetSymbolInfo(access.Expression).Symbol is INamespaceOrTypeSymbol ? "::"
-            : access.IsKind(SyntaxKind.PointerMemberAccessExpression) || IsPointerReceiver(access.Expression) ? "->"
-            : ".";
-        return $"{left}{op}{right}{call}";
+        return Access(access, right + call);
     }
 
     /// <summary>Translates an invocation's arguments; an argument to a
@@ -1439,7 +1427,7 @@ class CppCodeGenerator
         _stmtSplit = false;
         var unsafeExpr = TranslateUnsafeIntrinsic(invocation);
         if (unsafeExpr != null) { _stmtSplit = save; return unsafeExpr; }
-        var expr = TranslateExpression(invocation.Expression);
+        var expr = Expr(invocation.Expression).Under(CppPrec.Postfix);
         _stmtSplit = save;
         return $"{expr}({string.Join(", ", args)})";
     }
@@ -1568,18 +1556,18 @@ class CppCodeGenerator
     }
 
     // A read of an inline member (docs/byref.md) is the embedded object's address, as the field's declared type.
-    private string InlineRead(ExpressionSyntax e, string lvalue)
+    private CppExpr InlineRead(ExpressionSyntax e, CppExpr lvalue)
     {
         if (_model.GetSymbolInfo(e).Symbol is not IFieldSymbol f || InlineMembers.CreatedType(f) is not { } created)
             return lvalue;
         // `&Base::e` alone would be a pointer to member
         if (e is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } && _asyncSelf == null)
-            lvalue = "this->" + lvalue;
-        var address = InlineMembers.IsRaw(f) ? $"({_typeMapper.MapType(created)}*){lvalue}" : $"&{lvalue}";
+            lvalue = Atom("this->" + lvalue.Print());
+        CppExpr address = InlineMembers.IsRaw(f) ? new CppCast($"{_typeMapper.MapType(created)}*", lvalue) : new CppUnary("&", lvalue);
         // C# bound the members that follow against the declared type, not the created one
         return SymbolEqualityComparer.Default.Equals(created, f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
-            ? $"({address})"
-            : $"static_cast<{_typeMapper.MapType(f.Type)}>({address})";
+            ? address
+            : new CppCall($"static_cast<{_typeMapper.MapType(f.Type)}>", [address]);
     }
 
     /// <summary>The value a `new` constructs where it is not a heap

@@ -38,6 +38,34 @@ public class InlineMemberTests
     }
 
     [Fact]
+    public void Read_IsGroupedOnlyWhereSomethingIsReachedThroughIt()
+    {
+        var cpp = Cpp("""
+            public class Gear
+            {
+                int n;
+                public int Teeth { get { return n; } set { n = value; } }
+                public static int Count(Gear? g, int x) { return x; }
+                public async System.Threading.Tasks.Task Run() { await MinuteOS.Async.DelayTicks(1); }
+            }
+            public class Box
+            {
+                readonly Gear? g = new Gear();
+                public bool None() { return g == null; }
+                public int Pass() { return Gear.Count(g, 1); }
+                public void Set() { g.Teeth = 3; g.Teeth += 2; }
+                public async System.Threading.Tasks.Task Go() { await g.Run(); n = 1; }
+                int n;
+            }
+            """);
+        Assert.Contains("return &g == NULL;", cpp);
+        Assert.Contains("return Gear::Count(&g, 1);", cpp);
+        Assert.Contains("(&g)->Teeth(3);", cpp);
+        Assert.Contains("(&g)->Teeth((&g)->Teeth() + 2);", cpp);
+        Assert.Contains("(&__self->g)->Run(&s1, __base)", cpp);
+    }
+
+    [Fact]
     public void Getter_IsAConstMemberFunction_AndStillReadsThePointer()
     {
         // the field was declared a pointer: constness of the container does
@@ -119,7 +147,7 @@ public class InlineMemberTests
                 public static Engine? Main() { return main; }
             }
             """);
-        Assert.Contains("return ((Engine*)main);", cpp);
+        Assert.Contains("return (Engine*)main;", cpp);
     }
 
     [Fact]
