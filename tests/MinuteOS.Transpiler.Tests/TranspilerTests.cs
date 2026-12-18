@@ -2676,17 +2676,35 @@ public class TranspilerTests
                     return Ptr.Of(res);
                 }
                 public nuint* Watch() => (nuint*)Unsafe.AsPointer(ref free);
+                public Entry? Second(void* mem, nuint* at)
+                {
+                    nuint n = Unsafe.Read<nuint>(at + 1) + 1;
+                    return n == 0 ? null : Ptr.Cast<Entry>(mem).next;
+                }
+                public Entry? Reached(void* mem, bool c)
+                {
+                    Entry? a = Unsafe.As<Entry?, Pool?>(ref free)!.free;
+                    Entry? b = Unsafe.Read<Pool>(mem).free;
+                    Entry? made = Ptr.Construct<Entry>(mem).next;
+                    return (byte*)Ptr.Of(c ? a : b) == null ? made : a;
+                }
             }
             """, "Pool.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("*(Entry**)(mem) = free;", cpp);
-        Assert.Contains("free = ((Entry*)(mem));", cpp);
+        Assert.Contains("*(Entry**)mem = free;", cpp);
+        Assert.Contains("free = (Entry*)mem;", cpp);
         // union punning through Unsafe.As, with `this` staying a pointer
-        Assert.Contains("((Pool*&)(res->next)) = this;", cpp);
-        Assert.Contains("return (res);", cpp);
-        Assert.Contains("(size_t*)(&(free))", header);
+        Assert.Contains("(Pool*&)res->next = this;", cpp);
+        Assert.Contains("return res;", cpp);
+        Assert.Contains("(size_t*)&free", header);
+        Assert.Contains("= *(size_t*)(at + 1) + 1;", cpp);
+        Assert.Contains("((Entry*)mem)->next", cpp);
+        Assert.Contains("Entry* a = ((Pool*&)free)->free;", cpp);
+        Assert.Contains("Entry* b = (*(Pool*)mem).free;", cpp);
+        Assert.Contains("Entry* made = (new(mem) Entry())->next;", cpp);
+        Assert.Contains("(uint8_t*)(c ? a : b) == NULL", cpp);
     }
 
     [Fact]
@@ -2935,11 +2953,16 @@ public class TranspilerTests
             {
                 public async Task Pump(uint n) { await Async.DelayMs(n); }
                 public void Start(uint n) { KernelTask.Run(this, Pump, n); }
+                static uint Twice(uint n) { return n * 2; }
+                public void Later(uint n) { KernelTask.Run(this, Pump, Twice(Twice(n))); }
             }
             """, "T.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("_drTaskRun(this, Pump, n)", cpp);
+        // the macro evaluates its arguments where it puts them: nothing is hoisted ahead of it
+        Assert.Contains("_drTaskRun(this, Pump, Twice(Twice(n)));", cpp);
+        Assert.DoesNotContain("__t0", cpp);
         Assert.DoesNotContain("&T::Pump", cpp);       // no method-pointer form
         Assert.DoesNotContain("_drTaskBridge", cpp);
     }

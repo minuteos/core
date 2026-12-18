@@ -1378,7 +1378,7 @@ class CppHeaderGenerator
             if (p.Type == null) continue;
             // In a [Peripheral] subclass view the `this T self` receiver becomes C++
             // `this` and is dropped; a general extension keeps it as a real first
-            // parameter (call sites pass the receiver - see TranslateInvocation).
+            // parameter (call sites pass the receiver - see Call).
             if (_peripheralView && p.Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))) continue;
             var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
             if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;

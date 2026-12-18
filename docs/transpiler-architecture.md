@@ -329,10 +329,12 @@ would otherwise print as a step (`- -x`).
 Who builds nodes today:
 
 - `CppCodeGenerator.Expr`: binary and unary operators, `++`/`--`, casts,
-  choices, `??`, `default(T)` and source parentheses; and the access paths -
+  choices, `??`, `default(T)` and source parentheses; the access paths -
   member access, element access, the read of an inline member - so what a
   member is reached through is grouped by the printer: `(&e)->Start()`,
   `(*p)[0]`, a register field's masked extract under the operator around it;
+  and calls - a callee over its arguments, a getter, and the casts the
+  `Unsafe`/`Ptr` intrinsics stand for (`((Entry*)mem)->next`);
 - the TAC printer (`TacIr.Expr`): a step's defining expression, a folded
   diamond, a hoisted call and its pinned arguments. A leaf is the node the
   translator built, so its precedence is known, not guessed;
@@ -352,19 +354,19 @@ await it would need branch states like `||`, and is refused (a debt).
 translator renders whole enters the tree as `CppText`: text labelled with
 the level its outermost operator binds at.
 
-- Invocation, assignment, creation, lambdas, and a register view's
-  composition, merge and field write are rendered by string-returning
-  translators. The label comes from the C# node, so a translator that
+- Assignment, creation, lambdas, a register view's composition, merge and
+  field write, and two intrinsics (`Unsafe.Write`, an assignment, and
+  `Ptr.Construct`, a `new`) are rendered by string-returning translators. The label comes from the C# node, so a translator that
   renders looser than its node needs a label of its own: a register view
   built from its fields is their `|`. A rendering nobody labelled would
   embed ungrouped.
 - Those translators embed their operands by interpolation, and rely on the
   parentheses the source wrote. That is why `CppParen` keeps them, and why
-  `a ?? b`, though a node, is wrapped whole. A callee is embedded under its
-  call as a postfix operand; an argument or a stored value takes anything.
+  `a ?? b`, though a node, is wrapped whole. An argument or a stored value
+  takes anything.
 - Inside the access paths: a name is text (an identifier, `this->x`,
-  `Base::x`, a `[CppName]`), a scope's `A::b` is text, a getter's `()` rides
-  on the member's name, and a call's callee is a string.
+  `Base::x`, a `[CppName]`), a scope's `A::b` is text, and so is a getter
+  named alone or reached through `this` or `base` (`P()`, `this->P()`).
 - `TacIr.Val(..., operand: true)` serves the same callers: it wraps anything
   looser than a postfix expression, since it cannot see the operator.
 - The lines a decomposed value lands in are templates with parentheses of

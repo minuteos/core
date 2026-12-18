@@ -78,7 +78,7 @@ public class CppExprTests
 
     [Fact]
     public void Call_TakesItsArgumentsBare()
-        => Assert.Equal("f(a = b, c ? d : e)", new CppCall("f",
+        => Assert.Equal("f(a = b, c ? d : e)", new CppCall(N("f"),
             [new CppText("a = b", CppPrec.Assignment), new CppCond(N("c"), N("d"), N("e"))]).Print());
 
     [Fact]
@@ -90,6 +90,10 @@ public class CppExprTests
         Assert.Equal("(*a)[i + 1, j]", new CppIndex(new CppUnary("*", N("a")), [Bin(N("i"), "+", N("1")), N("j")]).Print());
         Assert.Equal("-a.b[i]", new CppUnary("-", new CppIndex(new CppMember(N("a"), ".", "b"), [N("i")])).Print());
     }
+
+    [Fact]
+    public void Call_GroupsItsCallee()
+        => Assert.Equal("((F*)p)()", new CppCall(new CppCast("F*", N("p")), []).Print());
 
     [Fact]
     public void Text_IsWrappedByTheLevelItClaims()
