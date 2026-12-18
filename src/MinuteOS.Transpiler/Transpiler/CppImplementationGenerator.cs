@@ -1280,7 +1280,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private string RenderPart(ExprPart ep) => ep.Mode switch
     {
         PartMode.Operand => SplitOperandExpr((ExpressionSyntax)ep.Node).Print(),
-        PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node),
+        PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node).Print(),
         PartMode.Stmt => StmtExpr((ExpressionSyntax)ep.Node),
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
         PartMode.AwaitCallee => AwaitCallee((ExpressionSyntax)ep.Node),
@@ -1289,7 +1289,7 @@ class CppImplementationGenerator : CppCodeGenerator
             : "",
         PartMode.CallArgs => string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node)),
         PartMode.Result => _workerType != null || _framelessAsync
-            ? TranslateExpression((ExpressionSyntax)ep.Node) : SplitExpr((ExpressionSyntax)ep.Node),
+            ? TranslateExpression((ExpressionSyntax)ep.Node) : SplitExpr((ExpressionSyntax)ep.Node).Print(),
         _ => throw new InvalidOperationException(),
     };
 
@@ -1999,7 +1999,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // A simple `x = ...` assignment to a framed local: its target is a definite write
     // (a kill). Compound and non-identifier targets stay reads via the base path.
-    protected override string TranslateAssignment(AssignmentExpressionSyntax assign)
+    protected override CppExpr Assignment(AssignmentExpressionSyntax assign)
     {
         if (_recording && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken)
             && assign.Left is IdentifierNameSyntax
@@ -2008,11 +2008,11 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             var prev = _suppressRead;
             _suppressRead = lsym;
-            var s = base.TranslateAssignment(assign);   // LHS render records the write
+            var s = base.Assignment(assign);   // LHS render records the write
             _suppressRead = prev;
             return s;
         }
-        return base.TranslateAssignment(assign);
+        return base.Assignment(assign);
     }
 
     // break/continue that bind to a *state-lowered* loop must jump between

@@ -306,7 +306,7 @@ records; the middle end answers it from the callee's derived realization
 
 Both generators extend `CppCodeGenerator`, which owns the expression translation
 every body shares: `Expr` (and `TranslateExpression`, its printed text), and
-`SplitExpr` (= `TacIr.Val` over the split of an expression). So expression-level
+`SplitExpr` (= `TacIr.Expr` over the split of an expression). So expression-level
 TAC splitting is common to all bodies; the per-body **structural** IR
 (instruction stream + CFG) is the layer `CppImplementationGenerator` adds on top.
 
@@ -314,17 +314,18 @@ TAC splitting is common to all bodies; the per-body **structural** IR
 
 An expression is built as a tree (`CppExpr.cs`) and printed once. A node says
 what it is - a binary, a unary, a cast, a choice, a call, a member, a
-subscript, a placement `new` - and the printer
+subscript, a placement `new`, an assignment - and the printer
 decides the parentheses between nodes, from C++ precedence. So a builder
 never needs to know where its value will stand, and a node embedded under an
 operator cannot lose its grouping: the class of bug where one renderer
 returned bare `l op r` text and another dropped the parentheses around it.
 
-Beyond what the grammar needs, the printer wraps three things, for the
+Beyond what the grammar needs, the printer wraps four things, for the
 reader and for `-Wparentheses`: another operator inside a shift or a bitwise
 one, `&&` inside `||`, a comparison inside a comparison; anything looser
-than `||` in the middle of a choice; and a sign over the same sign, which
-would otherwise print as a step (`- -x`).
+than `||` in the middle of a choice; an assignment in a choice's last arm
+(`a ? a : (a = b)`); and a sign over the same sign, which would otherwise
+print as a step (`- -x`).
 
 Who builds nodes today:
 
@@ -338,7 +339,10 @@ Who builds nodes today:
   `Unsafe`/`Ptr` intrinsics stand for (`((Entry*)mem)->next`); and
   creations - `T(args)`, a placement `new` into a pool block, a birth site
   or `Ptr.Construct`'s memory, a `_temporary`, and `{}` for a `new()` with
-  no arguments;
+  no arguments; and stores - an assignment, a setter call, `??=` as a
+  choice, and a register view's composition, merge and `MODMASK` writes,
+  positioned and masked as `(v << F_Pos) & F_Msk` (a `_Pos`/`_Msk` define
+  is an atom: CMSIS parenthesizes them);
 - the TAC printer (`TacIr.Expr`): a step's defining expression, a folded
   diamond, a hoisted call and its pinned arguments. A leaf is the node the
   translator built, so its precedence is known, not guessed;
@@ -358,21 +362,16 @@ await it would need branch states like `||`, and is refused (a debt).
 translator renders whole enters the tree as `CppText`: text labelled with
 the level its outermost operator binds at.
 
-- Assignment, lambdas, a register view's composition, merge and field
-  write, and `Unsafe.Write` (an assignment) are rendered by string-returning
-  translators. The label comes from the C# node, so a translator that
-  renders looser than its node needs a label of its own: a register view
-  built from its fields is their `|`. A rendering nobody labelled would
-  embed ungrouped.
-- Those translators embed their operands by interpolation, and rely on the
-  parentheses the source wrote. That is why `CppParen` keeps them, and why
-  `a ?? b`, though a node, is wrapped whole. An argument or a stored value
-  takes anything.
+- A lambda, a literal, an initializer list, `(*this)`, `sizeof(T)`, a
+  generic name and the `await(...)` macro are rendered whole by
+  string-returning translators. None of them embeds an operand under an
+  operator of its own, so the label is all the tree needs from them.
+- Source parentheses are still kept (`CppParen`) and `a ?? b`, though a
+  node, is still wrapped whole. Both were there for translators that
+  embedded operands by interpolation; none is left, so both can go.
 - Inside the access paths: a name is text (an identifier, `this->x`,
   `Base::x`, a `[CppName]`), a scope's `A::b` is text, and so is a getter
   named alone or reached through `this` or `base` (`P()`, `this->P()`).
-- `TacIr.Val(..., operand: true)` serves the same callers: it wraps anything
-  looser than a postfix expression, since it cannot see the operator.
 - The lines a decomposed value lands in are templates with parentheses of
   their own: the result-word cast `(intptr_t)(...)`, a branch's `if (...)`.
 

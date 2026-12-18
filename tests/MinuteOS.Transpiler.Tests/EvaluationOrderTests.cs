@@ -185,7 +185,7 @@ public class EvaluationOrderTests
     [InlineData("Find(Next()).v = Next();", "auto&& __t0 = Next(); auto&& __t1 = Find(__t0); __t1->v = Next();")]
     [InlineData("p.next.v = Next();", "auto __t0 = p->next; __t0->v = Next();")]
     [InlineData("cells[Next()] = Next();", "auto __t0 = cells; auto&& __t1 = Next(); __t0[__t1] = Next();")]
-    [InlineData("head.next ??= Fresh(1);", "auto __t0 = head; (__t0->next ? __t0->next : (__t0->next = Fresh(1)));")]
+    [InlineData("head.next ??= Fresh(1);", "auto __t0 = head; __t0->next ? __t0->next : (__t0->next = Fresh(1));")]
     // a place handed out by `ref` is held, not copied
     [InlineData("holder.At(Next()).v = Next();", "auto __t0 = holder; auto&& __t1 = Next(); auto&& __t2 = __t0->At(__t1); __t2.v = Next();")]
     // a compound assignment reads its target first
@@ -262,7 +262,7 @@ public class EvaluationOrderTests
 
     [Fact]
     public void CoalescingStore_ReachesItsTargetLikeAStore()
-        => Assert.Contains("(p->next ? p->next : (p->next = Fresh(1)))", Body("for (int i = 0; i < 1; i++, p.next ??= Fresh(1)) { }"));
+        => Assert.Contains("i++, p->next ? p->next : (p->next = Fresh(1))", Body("for (int i = 0; i < 1; i++, p.next ??= Fresh(1)) { }"));
 
     [Fact]
     public void Place_ThroughObjectsHeldByValue_ReadsNothing()

@@ -36,7 +36,7 @@ drove every rule, and `ports/README.md` for validation workflow).
   like any lvalue (`p->R() = v`, `(*p)[i]++`); an indexer has a getter only,
   so a write to one that returns no `ref` fails loud.
 - **`a ??= b`** tests and assigns pointer (`T?`) storage whose read runs no
-  code (`(a ? a : (a = b))`: the target prints three
+  code (`a ? a : (a = b)`: the target prints three
   times); any other target fails loud. **`a ?? b`** is GNU `a ?: b`, which
   reads `a` once.
 - **Operands evaluate left to right**, as C# says: a read is not shown

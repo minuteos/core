@@ -105,6 +105,19 @@ public class CppExprTests
     }
 
     [Fact]
+    public void Assignment_GroupsItsTargetAndStandsAloneInAChoice()
+    {
+        var store = new CppAssign(N("a"), "=", N("b"));
+        Assert.Equal("a = b = c", new CppAssign(N("a"), "=", new CppAssign(N("b"), "=", N("c"))).Print());
+        Assert.Equal("(c ? a : b) += d", new CppAssign(new CppCond(N("c"), N("a"), N("b")), "+=", N("d")).Print());
+        Assert.Equal("*(T*)p = c ? a : b", new CppAssign(new CppUnary("*", new CppCast("T*", N("p"))), "=", new CppCond(N("c"), N("a"), N("b"))).Print());
+        Assert.Equal("(a = b) + c", Bin(store, "+", N("c")).Print());
+        Assert.Equal("a ? a : (a = b)", new CppCond(N("a"), N("a"), store).Print());
+        Assert.Equal("a ?: (a = b)", new CppCond(N("a"), null, store).Print());
+        Assert.Equal("f(a = b)", new CppCall(N("f"), [store]).Print());
+    }
+
+    [Fact]
     public void Text_IsWrappedByTheLevelItClaims()
     {
         Assert.Equal("(a = b) + c", Bin(new CppText("a = b", CppPrec.Assignment), "+", N("c")).Print());
