@@ -26,9 +26,9 @@ sealed record TacBin(int Dst, string Op, TacVal L, TacVal R, ExpressionSyntax So
 sealed record TacUn(int Dst, string Op, TacVal V, ExpressionSyntax Source) : TacInstr(Dst, Source);
 sealed record TacCast(int Dst, string Type, TacVal V, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>A hoisted invocation - every call a distinct step, the ownership
-/// transfer point. Args carries the argument values (Text is the callee), so
+/// transfer point. Args carries the argument values, so
 /// argument steps stay visible to the fold.</summary>
-sealed record TacCall(int Dst, string Text, IReadOnlyList<TacArg> Args, ExpressionSyntax Source) : TacInstr(Dst, Source);
+sealed record TacCall(int Dst, CppExpr Callee, IReadOnlyList<TacArg> Args, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>An operand taken now, ahead of what is evaluated after it: its value,
 /// `auto __tN = v;`, where a step's `auto&&` would bind the storage it was read
 /// from - or, when it names a Place, exactly that binding.</summary>
@@ -157,7 +157,7 @@ static class TacIr
         TacUn u => new CppUnary(u.Op, Expr(u.V, defs)),
         TacCast c => new CppCast(c.Type, Expr(c.V, defs)),
         TacTake t => Expr(t.V, defs),
-        TacCall c => new CppCall(c.Text,
+        TacCall c => new CppCall(c.Callee,
             c.Args.Select(a => a.PinType != null ? Pinned(a.PinType, Expr(a.V, defs)) : Expr(a.V, defs)).ToList()),
         TacCond c => Fold(c, defs),
         _ => throw new InvalidOperationException(),

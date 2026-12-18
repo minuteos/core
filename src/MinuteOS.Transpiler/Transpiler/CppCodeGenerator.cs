@@ -287,7 +287,7 @@ class CppCodeGenerator
                 break;
             // An operand-position call is its own instruction (a potential
             // ownership-transfer point - docs/tac-ir.md), built structured -
-            // callee text plus typed argument values - so its argument steps stay
+            // a callee plus typed argument values - so its argument steps stay
             // visible to the printer's fold. Only a transpiled callee: a
             // native-mapped one may be a macro whose argument/evaluation
             // semantics hoisting changes, and the intrinsic surfaces (Ptr/Va/
@@ -299,12 +299,12 @@ class CppCodeGenerator
             {
                 CheckOwnedReceipt(hi);
                 var arguments = hi.ArgumentList.Arguments;
-                string callee;
+                CppExpr callee;
                 using (AnchorCallee(hi))
                 {
                     var save = _stmtSplit;
                     _stmtSplit = false;
-                    callee = Expr(hi.Expression).Under(CppPrec.Postfix);
+                    callee = Expr(hi.Expression);
                     _stmtSplit = save;
                 }
                 var callArgs = new List<TacArg>();
@@ -666,7 +666,7 @@ class CppCodeGenerator
 
     // Statement-level splitting is active for the expression being rendered: set around
     // an expression-statement's root render, consumed by TranslateAssignment (simple-`=`
-    // RHS) and TranslateArguments (by-value args), and switched off wherever rendering
+    // RHS) and Arguments (by-value args), and switched off wherever rendering
     // descends into a context that must stay folded (lambda bodies, callees, register
     // RMWs, unsafe intrinsics).
     protected bool _stmtSplit;
@@ -749,6 +749,8 @@ class CppCodeGenerator
                 return InlineRead(id, Atom(TranslateIdentifier(id)));
             case ElementAccessExpressionSyntax elem:
                 return Element(elem);
+            case InvocationExpressionSyntax invocation:
+                return Call(invocation);
         }
         var text = Rendered(expr);
         // a `new()` with no arguments and the `default` literal value-initialize: the same `{}`
@@ -758,7 +760,7 @@ class CppCodeGenerator
             BaseObjectCreationExpressionSyntax view
                 when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(view).Type) != null => CppPrec.BitOr,
             GenericNameSyntax or LiteralExpressionSyntax or ThisExpressionSyntax or BaseExpressionSyntax
-                or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or SizeOfExpressionSyntax => CppPrec.Postfix,
+                or BaseObjectCreationExpressionSyntax or SizeOfExpressionSyntax => CppPrec.Postfix,
             AwaitExpressionSyntax => CppPrec.Unary,
             _ => CppPrec.Assignment,
         });
@@ -789,7 +791,6 @@ class CppCodeGenerator
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
-            InvocationExpressionSyntax invocation => TranslateInvocation(invocation),
             ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
             // A register view built from scratch (reg = new() { F = v, ... }): the
             // listed fields compose into one value, unlisted fields are zero.
@@ -1305,7 +1306,7 @@ class CppCodeGenerator
         // A C# 14 extension property read `recv.P` lowers to the holder's static
         // getter `Holder::P(recv)` (the receiver is the getter's parameter).
         if (symbol is IPropertySymbol { ContainingType: { TypeKind: TypeKind.Extension } extProp })
-            return new CppCall($"{extProp.ContainingType.ToDisplayString().Replace(".", "::")}::{access.Name.Identifier.Text}",
+            return new CppCall(Atom($"{extProp.ContainingType.ToDisplayString().Replace(".", "::")}::{access.Name.Identifier.Text}"),
                 [Expr(access.Expression)]);
 
         // Register-field read (E.F on a [RegisterFields] view): masked extract.
@@ -1322,12 +1323,12 @@ class CppCodeGenerator
         if (access.Name.Identifier.Text == "Length"
             && _model.GetTypeInfo(access.Expression).Type is IArrayTypeSymbol)
             return IsCArrayField(_model.GetSymbolInfo(access.Expression).Symbol)
-                ? new CppCall("countof", [Expr(access.Expression)])
-                : new CppMember(Expr(access.Expression), ".", "Count()");
+                ? new CppCall(Atom("countof"), [Expr(access.Expression)])
+                : new CppCall(new CppMember(Expr(access.Expression), ".", "Count"), []);
 
         var right = access.Name.Identifier.Text;
         // A property read is a getter call.
-        var call = _model.GetSymbolInfo(access).Symbol is IPropertySymbol ? "()" : "";
+        var call = symbol is IPropertySymbol ? "()" : "";
 
         // base.Member is a qualified access on the base class (property read keeps
         // its getter parentheses); a split-state body reaches the object via __self.
@@ -1344,7 +1345,8 @@ class CppCodeGenerator
         if (access.Expression is ThisExpressionSyntax || IsReceiver(access.Expression))
             return Atom((_asyncSelf != null ? _asyncSelf + "->" : "this->") + right + call);
 
-        return Access(access, right + call);
+        var reached = Access(access, right);
+        return symbol is IPropertySymbol ? new CppCall(reached, []) : reached;
     }
 
     /// <summary>Translates an invocation's arguments; an argument to a
@@ -1363,6 +1365,9 @@ class CppCodeGenerator
             && MappedFunction(invocation) == null;
 
     protected IEnumerable<string> TranslateArguments(InvocationExpressionSyntax invocation)
+        => Arguments(invocation).Select(a => a.Print());
+
+    private IEnumerable<CppExpr> Arguments(InvocationExpressionSyntax invocation)
     {
         // Captured eagerly: the Select is lazy and the ambient flag may have been
         // switched (e.g. around the callee render) by the time the args materialize.
@@ -1394,22 +1399,23 @@ class CppCodeGenerator
                 && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
                 && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
                 value = TacIr.Pinned(pinned, value);
-            return value.Print();
+            return value;
         });
     }
 
-    protected string TranslateInvocation(InvocationExpressionSyntax invocation)
+    private CppExpr Call(InvocationExpressionSyntax invocation)
     {
         // nameof(x) is a compile-time constant string, not a call.
         if (invocation.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" }
             && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
-            return $"\"{nm}\"";
+            return Atom($"\"{nm}\"");
         CheckOwnedReceipt(invocation);
         using var anchors = _stmtSplit && IsHoistableCall(invocation) ? AnchorCallee(invocation) : null;
-        var args = TranslateArguments(invocation);
+        // lazy: the callee renders first, and an intrinsic renders its own arguments
+        var args = Arguments(invocation);
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)
-            return $"{fn}({string.Join(", ", args)})";
+            return new CppCall(Atom(fn), args.ToList());
         // An extension call `recv.M(a)` lowers to the holder's static `M(recv, a)` -
         // the receiver is a real first parameter (see GenerateParameterList). Covers
         // both classic `this`-parameter extensions and C# 14 extension blocks.
@@ -1418,38 +1424,38 @@ class CppCodeGenerator
             && invocation.Expression is MemberAccessExpressionSyntax ema)
         {
             var qn = holder.ToDisplayString().Replace(".", "::");
-            return $"{qn}::{im.Name}({string.Join(", ", args.Prepend(TranslateExpression(ema.Expression)))})";
+            return new CppCall(Atom($"{qn}::{im.Name}"), args.Prepend(Expr(ema.Expression)).ToList());
         }
         // The unsafe intrinsics and the callee render with splitting off - they build
         // their own sub-renders (method groups, punning casts, possibly lambdas) that
         // must not hoist temps to statement scope.
         var save = _stmtSplit;
         _stmtSplit = false;
-        var unsafeExpr = TranslateUnsafeIntrinsic(invocation);
-        if (unsafeExpr != null) { _stmtSplit = save; return unsafeExpr; }
-        var expr = Expr(invocation.Expression).Under(CppPrec.Postfix);
+        if (UnsafeIntrinsic(invocation) is { } intrinsic) { _stmtSplit = save; return intrinsic; }
+        var callee = Expr(invocation.Expression);
         _stmtSplit = save;
-        return $"{expr}({string.Join(", ", args)})";
+        return new CppCall(callee, args.ToList());
     }
 
     // System.Runtime.CompilerServices.Unsafe (plus the injected MinuteOS.Ptr) is
     // the C# surface for the reinterpretation C++ writes as casts (union punning,
     // header backrefs, untyped-memory <-> class-pointer conversions).
-    private string? TranslateUnsafeIntrinsic(InvocationExpressionSyntax invocation)
+    private CppExpr? UnsafeIntrinsic(InvocationExpressionSyntax invocation)
     {
         if (_model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol m)
             return null;
 
-        string Arg(int i) => TranslateExpression(invocation.ArgumentList.Arguments[i].Expression);
+        CppExpr Arg(int i) => Expr(invocation.ArgumentList.Arguments[i].Expression);
+        IEnumerable<CppExpr> From(int i) => invocation.ArgumentList.Arguments.Skip(i).Select(a => Expr(a.Expression));
         string T(int i) => _typeMapper.MapType(m.TypeArguments[i]);
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.Ptr")
             return m.Name switch
             {
-                "Cast" => $"(({T(0)}*)({Arg(0)}))",
-                "Of" => $"({Arg(0)})",
-                "Construct" => $"new({Arg(0)}) {T(0)}({string.Join(", ",
-                    invocation.ArgumentList.Arguments.Skip(1).Select(a => TranslateExpression(a.Expression)))})",
+                "Cast" => new CppCast($"{T(0)}*", Arg(0)),
+                "Of" => Arg(0),
+                "Construct" => new CppText(
+                    $"new({Arg(0).Print()}) {T(0)}({string.Join(", ", From(1).Select(a => a.Print()))})", CppPrec.Unary),
                 _ => null,
             };
 
@@ -1460,37 +1466,35 @@ class CppCodeGenerator
             if (_model.GetSymbolInfo(methodArg).Symbol is not IMethodSymbol target)
                 throw new TranspileException(
                     $"KernelTask.Run requires a method group at {invocation.GetLocation().GetLineSpan()}");
-            var extra = string.Join("", invocation.ArgumentList.Arguments.Skip(2)
-                .Select(a => ", " + TranslateExpression(a.Expression)));
             // _drTaskRun binds the call synchronously: it names the member directly
             // (obj->method(Root(), args...)) rather than passing a method pointer.
-            return $"_drTaskRun({Arg(0)}, {target.Name}{extra})";
+            return new CppCall(Atom("_drTaskRun"), [Arg(0), Atom(target.Name), .. From(2)]);
         }
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.Va")
             return m.Name switch
             {
-                "Arg" => $"va_arg({Arg(0)}, {T(0)})",
-                "Ptr" => $"va_arg({Arg(0)}, {T(0)}*)",
-                "Copy" => $"va_copy({Arg(0)}, {Arg(1)})",
-                "End" => $"va_end({Arg(0)})",
+                "Arg" => new CppCall(Atom("va_arg"), [Arg(0), Atom(T(0))]),
+                "Ptr" => new CppCall(Atom("va_arg"), [Arg(0), Atom($"{T(0)}*")]),
+                "Copy" => new CppCall(Atom("va_copy"), [Arg(0), Arg(1)]),
+                "End" => new CppCall(Atom("va_end"), [Arg(0)]),
                 _ => null,
             };
 
         if (m.ContainingType.ToDisplayString() != "System.Runtime.CompilerServices.Unsafe")
             return null;
 
+        CppExpr At() => new CppUnary("*", new CppCast($"{T(0)}*", Arg(0)));
         return m.Name switch
         {
-            // As<TFrom, TTo>(ref x): the same storage viewed as TTo (assignable);
-            // outer parens so member access binds to the cast, not through it
-            "As" when m.TypeArguments.Length == 2 => $"(({T(1)}&)({Arg(0)}))",
+            // As<TFrom, TTo>(ref x): the same storage viewed as TTo (assignable)
+            "As" when m.TypeArguments.Length == 2 => new CppCast($"{T(1)}&", Arg(0)),
             // Read<T>(p) / Write<T>(p, v): typed access through an untyped pointer
-            "Read" => $"(*({T(0)}*)({Arg(0)}))",
-            "Write" => $"*({T(0)}*)({Arg(0)}) = {Arg(1)}",
+            "Read" => At(),
+            "Write" => new CppText($"{At().Print()} = {Arg(1).Print()}", CppPrec.Assignment),
             // AsPointer<T>(ref x): the address of an lvalue
-            "AsPointer" => $"(&({Arg(0)}))",
-            "SizeOf" => $"sizeof({T(0)})",
+            "AsPointer" => new CppUnary("&", Arg(0)),
+            "SizeOf" => Atom($"sizeof({T(0)})"),
             _ => throw new TranspileException(
                 $"Unsupported Unsafe.{m.Name} at {invocation.GetLocation().GetLineSpan()}"),
         };
@@ -1567,7 +1571,7 @@ class CppCodeGenerator
         // C# bound the members that follow against the declared type, not the created one
         return SymbolEqualityComparer.Default.Equals(created, f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
             ? address
-            : new CppCall($"static_cast<{_typeMapper.MapType(f.Type)}>", [address]);
+            : new CppCall(Atom($"static_cast<{_typeMapper.MapType(f.Type)}>"), [address]);
     }
 
     /// <summary>The value a `new` constructs where it is not a heap

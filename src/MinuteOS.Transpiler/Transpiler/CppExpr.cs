@@ -44,7 +44,7 @@ abstract record CppExpr
         CppCond { Then: null } c => $"{c.If.Under(CppPrec.Or)} ?: {c.Else.Under(CppPrec.Assignment)}",
         // the grammar takes anything in the middle of a choice; a reader does not
         CppCond c => $"{c.If.Under(CppPrec.Or)} ? {c.Then.Under(CppPrec.Or)} : {c.Else.Under(CppPrec.Assignment)}",
-        CppCall c => $"{c.Callee}({string.Join(", ", c.Args.Select(a => a.Print()))})",
+        CppCall c => $"{c.Callee.Under(CppPrec.Postfix)}({string.Join(", ", c.Args.Select(a => a.Print()))})",
         CppMember m => m.Object.Under(CppPrec.Postfix) + m.Op + m.Name,
         CppIndex i => $"{i.Object.Under(CppPrec.Postfix)}[{string.Join(", ", i.Args.Select(a => a.Print()))}]",
         _ => throw new InvalidOperationException(),
@@ -84,7 +84,7 @@ sealed record CppBinary(CppExpr L, string Op, CppExpr R) : CppExpr;
 /// <summary>`a ? b : c`, or GNU `a ?: c` (Then null), which reads `a` once.</summary>
 sealed record CppCond(CppExpr If, CppExpr? Then, CppExpr Else) : CppExpr;
 
-sealed record CppCall(string Callee, IReadOnlyList<CppExpr> Args) : CppExpr;
+sealed record CppCall(CppExpr Callee, IReadOnlyList<CppExpr> Args) : CppExpr;
 
 sealed record CppMember(CppExpr Object, string Op, string Name) : CppExpr;
 
