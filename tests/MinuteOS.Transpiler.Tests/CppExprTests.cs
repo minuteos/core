@@ -96,6 +96,15 @@ public class CppExprTests
         => Assert.Equal("((F*)p)()", new CppCall(new CppCast("F*", N("p")), []).Print());
 
     [Fact]
+    public void PlacementNew_IsAUnaryExpression()
+    {
+        var made = new CppNew(new CppUnary("&", N("s")), new CppCall(N("T"), [N("a")]));
+        Assert.Equal("new (&s) T(a)", made.Print());
+        Assert.Equal("(new (&s) T(a))->x", new CppMember(made, "->", "x").Print());
+        Assert.Equal("(U*)new (&s) T(a)", new CppCast("U*", made).Print());
+    }
+
+    [Fact]
     public void Text_IsWrappedByTheLevelItClaims()
     {
         Assert.Equal("(a = b) + c", Bin(new CppText("a = b", CppPrec.Assignment), "+", N("c")).Print());
