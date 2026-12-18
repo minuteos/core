@@ -132,11 +132,8 @@ static class TacIr
         }
     }
 
-    /// <summary>A value as text; defs maps temps whose defining step folds inline instead of
-    /// printing. `operand`: the caller embeds the text under an operator of its own, so anything
-    /// looser than a postfix expression is wrapped.</summary>
-    public static string Val(TacVal v, IReadOnlyDictionary<int, TacInstr> defs, bool operand)
-        => operand ? Expr(v, defs).Under(CppPrec.Postfix) : Expr(v, defs).Print();
+    /// <summary>A value as text; defs maps temps whose defining step folds inline instead of printing.</summary>
+    public static string Val(TacVal v, IReadOnlyDictionary<int, TacInstr> defs) => Expr(v, defs).Print();
 
     /// <summary>An argument cast to its parameter's pinned type - but `({})` is a GNU statement expression.</summary>
     public static CppExpr Pinned(string pin, CppExpr value) => value is CppBraces ? value : new CppCast(pin, value);

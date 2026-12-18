@@ -25,7 +25,7 @@ abstract record CppExpr
             "||" => CppPrec.Or,
             _ => throw new InvalidOperationException($"no C++ binary operator `{b.Op}`"),
         },
-        CppCond => CppPrec.Assignment,
+        CppCond or CppAssign => CppPrec.Assignment,
         _ => CppPrec.Postfix,
     };
 
@@ -41,15 +41,19 @@ abstract record CppExpr
         CppCast c => $"({c.Type}){c.Operand.Under(CppPrec.Unary)}",
         // left-associative: the right operand must bind tighter
         CppBinary b => $"{Operand(b, b.L, b.Prec)} {b.Op} {Operand(b, b.R, b.Prec - 1)}",
-        CppCond { Then: null } c => $"{c.If.Under(CppPrec.Or)} ?: {c.Else.Under(CppPrec.Assignment)}",
+        CppCond { Then: null } c => $"{c.If.Under(CppPrec.Or)} ?: {Else(c.Else)}",
         // the grammar takes anything in the middle of a choice; a reader does not
-        CppCond c => $"{c.If.Under(CppPrec.Or)} ? {c.Then.Under(CppPrec.Or)} : {c.Else.Under(CppPrec.Assignment)}",
+        CppCond c => $"{c.If.Under(CppPrec.Or)} ? {c.Then.Under(CppPrec.Or)} : {Else(c.Else)}",
+        CppAssign a => $"{a.Target.Under(CppPrec.Or)} {a.Op} {a.Value.Print()}",
         CppCall c => $"{c.Callee.Under(CppPrec.Postfix)}({string.Join(", ", c.Args.Select(a => a.Print()))})",
         CppNew n => $"new ({n.Place.Print()}) {n.Value.Print()}",
         CppMember m => m.Object.Under(CppPrec.Postfix) + m.Op + m.Name,
         CppIndex i => $"{i.Object.Under(CppPrec.Postfix)}[{string.Join(", ", i.Args.Select(a => a.Print()))}]",
         _ => throw new InvalidOperationException(),
     };
+
+    // `a ? b : c = d` assigns in the last arm only; a reader takes it for an assignment to the choice
+    private static string Else(CppExpr e) => e is CppAssign ? $"({e.Print()})" : e.Print();
 
     /// <summary>Printed as an operand of an operator that binds at `level`.</summary>
     public string Under(CppPrec level) => Prec <= level ? Print() : $"({Print()})";
@@ -70,8 +74,7 @@ sealed record CppText(string Text, CppPrec Level) : CppExpr;
 /// <summary>`{}`: value-initialization. Parenthesized, it would be a GNU statement expression.</summary>
 sealed record CppBraces : CppExpr;
 
-/// <summary>Parentheses the source wrote. The translators that embed an operand
-/// by text rely on them, so they are kept wherever the source has them.</summary>
+/// <summary>Parentheses the source wrote, kept as written.</summary>
 sealed record CppParen(CppExpr Inner) : CppExpr;
 
 sealed record CppUnary(string Op, CppExpr Operand) : CppExpr;
@@ -84,6 +87,8 @@ sealed record CppBinary(CppExpr L, string Op, CppExpr R) : CppExpr;
 
 /// <summary>`a ? b : c`, or GNU `a ?: c` (Then null), which reads `a` once.</summary>
 sealed record CppCond(CppExpr If, CppExpr? Then, CppExpr Else) : CppExpr;
+
+sealed record CppAssign(CppExpr Target, string Op, CppExpr Value) : CppExpr;
 
 sealed record CppCall(CppExpr Callee, IReadOnlyList<CppExpr> Args) : CppExpr;
 

@@ -1398,10 +1398,10 @@ public class TranspilerTests
     }
 
     [Theory]
-    [InlineData("p.next ??= q;", "(p->next ? p->next : (p->next = q));")]
-    [InlineData("p!.next ??= q;", "(p->next ? p->next : (p->next = q));")]
-    [InlineData("N.head ??= q;", "(N::head ? N::head : (N::head = q));")]
-    [InlineData("N? l = null; l ??= q; p.next = l;", "(l ? l : (l = q));")]
+    [InlineData("p.next ??= q;", "p->next ? p->next : (p->next = q);")]
+    [InlineData("p!.next ??= q;", "p->next ? p->next : (p->next = q);")]
+    [InlineData("N.head ??= q;", "N::head ? N::head : (N::head = q);")]
+    [InlineData("N? l = null; l ??= q; p.next = l;", "l ? l : (l = q);")]
     public void Transpile_CoalesceAssignment_TestsThenAssigns(string statement, string emitted)
     {
         var cpp = PropsCpp("static void M(N? p, N? q) { " + statement + " }");
@@ -1594,7 +1594,7 @@ public class TranspilerTests
     [InlineData("return sizeof(int) * n;", "return sizeof(int) * n;")]
     // a register view built from its fields is their `|`
     [InlineData("return Pin(new Bits { Lo = 1, Hi = 2 }, 3);",
-        "Pin((uint8_t)(((1) << REG_Lo_Pos & REG_Lo_Msk) | ((2) << REG_Hi_Pos & REG_Hi_Msk)), 3)")]
+        "Pin((uint8_t)(((1 << REG_Lo_Pos) & REG_Lo_Msk) | ((2 << REG_Hi_Pos) & REG_Hi_Msk)), 3)")]
     [InlineData("return Pin(new Bits(), 3);", "Pin((uint8_t)0, 3)")]
     // a compound property write puts its value under the operator
     [InlineData("for (int i = 0; i < 1; i++, a.P -= n - 1) { } return 0;", "a->P(a->P() - (n - 1))")]
@@ -3665,6 +3665,11 @@ public class TranspilerTests
             {
                 public static void Compose(TIM_TypeDef? t) { t.CCMR1 = new() { OC1M = 6, OC1PE = 1 }; }
                 public static void Rmw(TIM_TypeDef? t) { t.CCMR1 = t.CCMR1 with { OC1M = 6 }; }
+                public static void Rmw2(TIM_TypeDef? t) { t.CCMR1 = t.CCMR1 with { OC1M = 6, OC1PE = 1 }; }
+                public static uint With(TIM_TypeDef? t) { return t.CCMR1 with { OC1M = 5 }; }
+                public static uint With2(TIM_TypeDef? t, uint x) { return t.CCMR1 with { OC1M = x + 1, OC1PE = 1 }; }
+                public static uint With0(TIM_TypeDef? t) { return t.CCMR1 with { }; }
+                public static bool WithUnder(TIM_TypeDef? t) { return (uint)(t.CCMR1 with { OC1PE = 1 }) == 2; }
                 public static void One(TIM_TypeDef? t) { t.CCMR1.OC1PE = 1; }
                 public static uint Read(TIM_TypeDef? t) { return t.CCMR1.OC1M; }
                 public static bool Is(TIM_TypeDef? t) { return t.CCMR1.OC1M + 1 == 7; }
@@ -3673,11 +3678,19 @@ public class TranspilerTests
 
         var all = string.Join("\n", result.OutputFiles.Select(f => f.Content));
         // composed store: both fields positioned+masked, OR'd into one assignment
-        Assert.Contains("t->CCMR1 = ((6) << TIM_CCMR1_OC1M_Pos & TIM_CCMR1_OC1M_Msk) | ((1) << TIM_CCMR1_OC1PE_Pos & TIM_CCMR1_OC1PE_Msk)", all);
+        Assert.Contains("t->CCMR1 = ((6 << TIM_CCMR1_OC1M_Pos) & TIM_CCMR1_OC1M_Msk) | ((1 << TIM_CCMR1_OC1PE_Pos) & TIM_CCMR1_OC1PE_Msk);", all);
         // whole-register RMW: the idiomatic single MODMASK
-        Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1M_Msk, ((6) << TIM_CCMR1_OC1M_Pos & TIM_CCMR1_OC1M_Msk))", all);
+        Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1M_Msk, (6 << TIM_CCMR1_OC1M_Pos) & TIM_CCMR1_OC1M_Msk);", all);
+        Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1M_Msk | TIM_CCMR1_OC1PE_Msk, "
+            + "((6 << TIM_CCMR1_OC1M_Pos) & TIM_CCMR1_OC1M_Msk) | ((1 << TIM_CCMR1_OC1PE_Pos) & TIM_CCMR1_OC1PE_Msk));", all);
+        // a view derived from another: the listed fields cleared, then set
+        Assert.Contains("return (t->CCMR1 & ~TIM_CCMR1_OC1M_Msk) | ((5 << TIM_CCMR1_OC1M_Pos) & TIM_CCMR1_OC1M_Msk);", all);
+        Assert.Contains("return (t->CCMR1 & ~(TIM_CCMR1_OC1M_Msk | TIM_CCMR1_OC1PE_Msk)) | (((x + 1) << TIM_CCMR1_OC1M_Pos) & TIM_CCMR1_OC1M_Msk)"
+            + " | ((1 << TIM_CCMR1_OC1PE_Pos) & TIM_CCMR1_OC1PE_Msk);", all);
+        Assert.Contains("With0(TIM_TypeDef* t) { return t->CCMR1; }", all);
+        Assert.Contains("return (unsigned)((t->CCMR1 & ~TIM_CCMR1_OC1PE_Msk) | ((1 << TIM_CCMR1_OC1PE_Pos) & TIM_CCMR1_OC1PE_Msk)) == 2;", all);
         // single-field write: single-field MODMASK
-        Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1PE_Msk, (1) << TIM_CCMR1_OC1PE_Pos & TIM_CCMR1_OC1PE_Msk)", all);
+        Assert.Contains("MODMASK(t->CCMR1, TIM_CCMR1_OC1PE_Msk, (1 << TIM_CCMR1_OC1PE_Pos) & TIM_CCMR1_OC1PE_Msk);", all);
         // read: masked extract
         Assert.Contains("return (t->CCMR1 & TIM_CCMR1_OC1M_Msk) >> TIM_CCMR1_OC1M_Pos;", all);
         // the extract is a shift: it is grouped where an operator around it binds tighter
