@@ -28,14 +28,17 @@ class CppImplementationGenerator : CppCodeGenerator
     private IReadOnlyDictionary<SyntaxNode, (string Storage, ITypeSymbol Declared)> _birthSites
         = new Dictionary<SyntaxNode, (string, ITypeSymbol)>();
 
-    protected override string? SiteNew(BaseObjectCreationExpressionSyntax creation)
+    protected override CppExpr? SiteNew(BaseObjectCreationExpressionSyntax creation)
     {
         if (!_birthSites.TryGetValue(creation, out var site)) return null;
-        var built = $"new ({(_framedOwned.Contains(site.Storage) ? "&f." : "")}{site.Storage}) {ConstructedValue(creation)}";
+        var built = new CppNew(
+            _framedOwned.Contains(site.Storage) ? new CppUnary("&", Atom("f." + site.Storage)) : Atom(site.Storage),
+            Constructed(creation));
         // the arms of a choice need one type, and siblings have none in common but the declared one
         return SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(creation).Type,
                 site.Declared.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
-            ? built : $"static_cast<{_typeMapper.MapType(site.Declared)}>({built})";
+            ? built
+            : new CppCall(Atom($"static_cast<{_typeMapper.MapType(site.Declared)}>"), [built]);
     }
 
     // The frame field a framed variable lives in (a shared slot after coloring, or
@@ -247,8 +250,8 @@ class CppImplementationGenerator : CppCodeGenerator
                     {
                         var obj = _typeMapper.MapType(created);
                         _sb.AppendLine($"{placement}alignas({obj}) char {className}::{v.Identifier.Text}[sizeof({obj})];");
-                        cctors.Add((className, $"new ({v.Identifier.Text}) "
-                            + $"{ConstructedValue((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)};"));
+                        cctors.Add((className, new CppNew(Atom(v.Identifier.Text),
+                            Constructed((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)).Print() + ";"));
                         continue;
                     }
                     var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";

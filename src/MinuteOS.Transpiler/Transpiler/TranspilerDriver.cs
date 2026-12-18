@@ -263,7 +263,7 @@ public partial class TranspilerDriver
             public static T? Cast<T>(void* p) where T : class => default;
             //! The raw address a T? holds (emits the pointer expression itself)
             public static void* Of<T>(T? r) where T : class => default;
-            //! Placement construction: emits new(mem) T(args...)
+            //! Placement construction: emits new (mem) T(args...)
             public static T? Construct<T>(void* mem) where T : class => default;
             public static T? Construct<T, A>(void* mem, A a) where T : class => default;
             public static T? Construct<T, A, B>(void* mem, A a, B b) where T : class => default;

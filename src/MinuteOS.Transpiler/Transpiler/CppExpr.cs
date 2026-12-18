@@ -10,7 +10,7 @@ abstract record CppExpr
     public CppPrec Prec => this switch
     {
         CppText t => t.Level,
-        CppUnary or CppCast => CppPrec.Unary,
+        CppUnary or CppCast or CppNew => CppPrec.Unary,
         CppBinary b => b.Op switch
         {
             "*" or "/" or "%" => CppPrec.Multiplicative,
@@ -45,6 +45,7 @@ abstract record CppExpr
         // the grammar takes anything in the middle of a choice; a reader does not
         CppCond c => $"{c.If.Under(CppPrec.Or)} ? {c.Then.Under(CppPrec.Or)} : {c.Else.Under(CppPrec.Assignment)}",
         CppCall c => $"{c.Callee.Under(CppPrec.Postfix)}({string.Join(", ", c.Args.Select(a => a.Print()))})",
+        CppNew n => $"new ({n.Place.Print()}) {n.Value.Print()}",
         CppMember m => m.Object.Under(CppPrec.Postfix) + m.Op + m.Name,
         CppIndex i => $"{i.Object.Under(CppPrec.Postfix)}[{string.Join(", ", i.Args.Select(a => a.Print()))}]",
         _ => throw new InvalidOperationException(),
@@ -85,6 +86,8 @@ sealed record CppBinary(CppExpr L, string Op, CppExpr R) : CppExpr;
 sealed record CppCond(CppExpr If, CppExpr? Then, CppExpr Else) : CppExpr;
 
 sealed record CppCall(CppExpr Callee, IReadOnlyList<CppExpr> Args) : CppExpr;
+
+sealed record CppNew(CppExpr Place, CppCall Value) : CppExpr;
 
 sealed record CppMember(CppExpr Object, string Op, string Name) : CppExpr;
 

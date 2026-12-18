@@ -314,7 +314,7 @@ TAC splitting is common to all bodies; the per-body **structural** IR
 
 An expression is built as a tree (`CppExpr.cs`) and printed once. A node says
 what it is - a binary, a unary, a cast, a choice, a call, a member, a
-subscript - and the printer
+subscript, a placement `new` - and the printer
 decides the parentheses between nodes, from C++ precedence. So a builder
 never needs to know where its value will stand, and a node embedded under an
 operator cannot lose its grouping: the class of bug where one renderer
@@ -329,12 +329,16 @@ would otherwise print as a step (`- -x`).
 Who builds nodes today:
 
 - `CppCodeGenerator.Expr`: binary and unary operators, `++`/`--`, casts,
-  choices, `??`, `default(T)` and source parentheses; the access paths -
-  member access, element access, the read of an inline member - so what a
+  choices, `??`, `default` and `default(T)`, and source parentheses; the
+  access paths - member access, element access, the read of an inline
+  member - so what a
   member is reached through is grouped by the printer: `(&e)->Start()`,
   `(*p)[0]`, a register field's masked extract under the operator around it;
-  and calls - a callee over its arguments, a getter, and the casts the
-  `Unsafe`/`Ptr` intrinsics stand for (`((Entry*)mem)->next`);
+  calls - a callee over its arguments, a getter, and the casts the
+  `Unsafe`/`Ptr` intrinsics stand for (`((Entry*)mem)->next`); and
+  creations - `T(args)`, a placement `new` into a pool block, a birth site
+  or `Ptr.Construct`'s memory, a `_temporary`, and `{}` for a `new()` with
+  no arguments;
 - the TAC printer (`TacIr.Expr`): a step's defining expression, a folded
   diamond, a hoisted call and its pinned arguments. A leaf is the node the
   translator built, so its precedence is known, not guessed;
@@ -354,9 +358,9 @@ await it would need branch states like `||`, and is refused (a debt).
 translator renders whole enters the tree as `CppText`: text labelled with
 the level its outermost operator binds at.
 
-- Assignment, creation, lambdas, a register view's composition, merge and
-  field write, and two intrinsics (`Unsafe.Write`, an assignment, and
-  `Ptr.Construct`, a `new`) are rendered by string-returning translators. The label comes from the C# node, so a translator that
+- Assignment, lambdas, a register view's composition, merge and field
+  write, and `Unsafe.Write` (an assignment) are rendered by string-returning
+  translators. The label comes from the C# node, so a translator that
   renders looser than its node needs a label of its own: a register view
   built from its fields is their `|`. A rendering nobody labelled would
   embed ungrouped.
@@ -371,8 +375,6 @@ the level its outermost operator binds at.
   looser than a postfix expression, since it cannot see the operator.
 - The lines a decomposed value lands in are templates with parentheses of
   their own: the result-word cast `(intptr_t)(...)`, a branch's `if (...)`.
-- A value-initializing `new()` and the `default` literal are recognized by
-  their rendered `{}`.
 
 ## Key files
 

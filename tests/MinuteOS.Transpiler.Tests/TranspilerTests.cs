@@ -1525,6 +1525,7 @@ public class TranspilerTests
 
     [Theory]
     [InlineData("n = Pin(default(S), n);", "n = Pin({}, n);")]
+    [InlineData("n = Pin(default, n);", "n = Pin({}, n);")]
     [InlineData("n = Id(Pin(default(S), n));", "= Pin({}, n);")]
     [InlineData("int k = 1; n = Pin(new(), k);", "n = Pin({}, k);")]
     [InlineData("int k = 1; n = Id(Pin(new(), k));", "= Pin({}, k);")]
@@ -1594,6 +1595,7 @@ public class TranspilerTests
     // a register view built from its fields is their `|`
     [InlineData("return Pin(new Bits { Lo = 1, Hi = 2 }, 3);",
         "Pin((uint8_t)(((1) << REG_Lo_Pos & REG_Lo_Msk) | ((2) << REG_Hi_Pos & REG_Hi_Msk)), 3)")]
+    [InlineData("return Pin(new Bits(), 3);", "Pin((uint8_t)0, 3)")]
     // a compound property write puts its value under the operator
     [InlineData("for (int i = 0; i < 1; i++, a.P -= n - 1) { } return 0;", "a->P(a->P() - (n - 1))")]
     [InlineData("for (int i = 0; i < 1; i++, a.U *= reg.Lo) { } return 0;", "a->U(a->U() * ((reg & REG_Lo_Msk) >> REG_Lo_Pos))")]
@@ -2681,6 +2683,9 @@ public class TranspilerTests
                     nuint n = Unsafe.Read<nuint>(at + 1) + 1;
                     return n == 0 ? null : Ptr.Cast<Entry>(mem).next;
                 }
+                public Pool? Built(void* mem, int a, int b) { return Ptr.Construct<Pool, int, int>(mem, a, b); }
+                public Pool(int a, int b) { }
+                public Pool() { }
                 public Entry? Reached(void* mem, bool c)
                 {
                     Entry? a = Unsafe.As<Entry?, Pool?>(ref free)!.free;
@@ -2703,7 +2708,8 @@ public class TranspilerTests
         Assert.Contains("((Entry*)mem)->next", cpp);
         Assert.Contains("Entry* a = ((Pool*&)free)->free;", cpp);
         Assert.Contains("Entry* b = (*(Pool*)mem).free;", cpp);
-        Assert.Contains("Entry* made = (new(mem) Entry())->next;", cpp);
+        Assert.Contains("Entry* made = (new (mem) Entry())->next;", cpp);
+        Assert.Contains("return new (mem) Pool(a, b);", header);
         Assert.Contains("(uint8_t*)(c ? a : b) == NULL", cpp);
     }
 
@@ -4136,6 +4142,15 @@ public class TranspilerTests
             public class C
             {
                 public void M() { var c = new Config { Timeout = 5 }; }
+            }
+            """, "C.cs"));
+        Assert.Contains("initializer", ex.Message);
+        // a target-typed `new()` takes no arguments either, but it is not a value-initialization
+        ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public class Config { public int Timeout; }
+            public class C
+            {
+                public void M() { Config c = new() { Timeout = 5 }; }
             }
             """, "C.cs"));
         Assert.Contains("initializer", ex.Message);

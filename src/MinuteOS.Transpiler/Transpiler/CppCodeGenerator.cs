@@ -332,7 +332,7 @@ class CppCodeGenerator
                 if (ahead) RejectKeptThis(oc);
                 var (save, outer) = (_stmtSplit, _splitCreation);
                 (_stmtSplit, _splitCreation) = (false, oc);
-                var built = ahead ? Atom(ConstructedValue(oc)) : Expr(oc);
+                var built = ahead ? Constructed(oc) : Expr(oc);
                 (_stmtSplit, _splitCreation) = (save, outer);
                 if (ahead) return new TacLeaf(new CppUnary("&", Atom(Taken(built.Print(), place: false, oc))));
                 v = new TacLeaf(built);
@@ -709,7 +709,7 @@ class CppCodeGenerator
 
     protected string TranslateExpression(ExpressionSyntax expr) => Expr(expr).Print();
 
-    private static CppText Atom(string text) => new(text, CppPrec.Postfix);
+    protected static CppText Atom(string text) => new(text, CppPrec.Postfix);
 
     // The C++ expression for a C# one: a node, or the text a translator still renders whole.
     protected CppExpr Expr(ExpressionSyntax expr)
@@ -741,7 +741,7 @@ class CppCodeGenerator
             // `ref x` (ref returns/locals) - C++ references need no marker
             case RefExpressionSyntax re:
                 return Expr(re.Expression);
-            case DefaultExpressionSyntax:
+            case DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }:
                 return new CppBraces();
             case MemberAccessExpressionSyntax access:
                 return InlineRead(access, Member(access));
@@ -751,16 +751,13 @@ class CppCodeGenerator
                 return Element(elem);
             case InvocationExpressionSyntax invocation:
                 return Call(invocation);
+            case BaseObjectCreationExpressionSyntax creation:
+                return Creation(creation);
         }
-        var text = Rendered(expr);
-        // a `new()` with no arguments and the `default` literal value-initialize: the same `{}`
-        return text == "{}" ? new CppBraces() : new CppText(text, expr switch
+        return new CppText(Rendered(expr), expr switch
         {
-            // a register view built from its fields is their `|`
-            BaseObjectCreationExpressionSyntax view
-                when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(view).Type) != null => CppPrec.BitOr,
             GenericNameSyntax or LiteralExpressionSyntax or ThisExpressionSyntax or BaseExpressionSyntax
-                or BaseObjectCreationExpressionSyntax or SizeOfExpressionSyntax => CppPrec.Postfix,
+                or SizeOfExpressionSyntax => CppPrec.Postfix,
             AwaitExpressionSyntax => CppPrec.Unary,
             _ => CppPrec.Assignment,
         });
@@ -791,39 +788,6 @@ class CppCodeGenerator
         return expr switch
         {
             LiteralExpressionSyntax lit => TranslateLiteral(lit),
-            ObjectCreationExpressionSyntax creation => TranslateObjectCreation(creation),
-            // A register view built from scratch (reg = new() { F = v, ... }): the
-            // listed fields compose into one value, unlisted fields are zero.
-            ImplicitObjectCreationExpressionSyntax ioc when MemberMarkers.IsCollected(_model.GetTypeInfo(ioc).Type)
-                => throw CollectedNewUnlowered(ioc),
-            ImplicitObjectCreationExpressionSyntax ioc
-                when MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(ioc).Type) is string pfx
-                => ComposeRegisterInit(ioc.Initializer, pfx).Values is { Length: > 0 } v ? v : "0",
-            ImplicitObjectCreationExpressionSyntax { Initializer: not null } ioc
-                => throw new TranspileException(
-                    $"Object initializer at {ioc.GetLocation().GetLineSpan()} is not supported - assign the members after construction"),
-            ImplicitObjectCreationExpressionSyntax ioc when InlineMembers.IsBirth(ioc, _model)
-                => ConstructedValue(ioc),
-            ImplicitObjectCreationExpressionSyntax ioc when SiteNew(ioc) is { } site => site,
-            // A `new()` used as a pointer (T?) is an owned heap allocation; the
-            // materialized local shape renders its backing value here (excluded), so
-            // any other pointer target escapes and needs Tier 1 (docs/memory.md).
-            ImplicitObjectCreationExpressionSyntax ioc
-                when ioc.Parent is not EqualsValueClauseSyntax
-                        { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax, Parent: LocalDeclarationStatementSyntax } } }
-                    && TargetIsPointer(ioc)
-                => IsOwnedReturnContext(ioc) || IsOwnedFieldCtorAssign(ioc) || IsOwnedParamArg(ioc)
-                    ? EmitOwnedPoolNew(_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!), ioc.ArgumentList, ioc)
-                    : IsBorrowedTemporary(ioc) ? Temporary(ioc)
-                    : throw new TranspileException(
-                        $"heap `new()` at {ioc.GetLocation().GetLineSpan()} flows into a pointer (T?) target that "
-                        + "carries no ownership - make every return of the enclosing method an owned source so it "
-                        + "is inferred as a producer, pin it [Owned], or hand the value to an [Owned] "
-                        + "parameter/field (docs/memory.md)"),
-            // `new()`: value-init for no args, else a constructor call on the target type
-            ImplicitObjectCreationExpressionSyntax ioc => ioc.ArgumentList.Arguments.Count == 0
-                ? "{}"
-                : $"{_typeMapper.MapType(_model.GetTypeInfo(ioc).Type!)}({CreationArguments(ioc.ArgumentList)})",
             // A register view derived from another value (v with { F = x }): general
             // masked merge; the self-assigned form is caught in TranslateAssignment.
             WithExpressionSyntax w
@@ -898,7 +862,6 @@ class CppCodeGenerator
             SyntaxKind.TrueLiteralExpression => "true",
             SyntaxKind.FalseLiteralExpression => "false",
             SyntaxKind.NullLiteralExpression => "NULL",
-            SyntaxKind.DefaultLiteralExpression => "{}",
             SyntaxKind.NumericLiteralExpression => TranslateNumericLiteral(lit.Token),
             _ => lit.Token.Text,
         };
@@ -1097,7 +1060,7 @@ class CppCodeGenerator
         {
             var storage = assign.Left is MemberAccessExpressionSyntax ma
                 ? Member(ma).Print() : TranslateIdentifier((IdentifierNameSyntax)assign.Left);
-            return $"new ({storage}) {ConstructedValue(born)}";
+            return new CppNew(Atom(storage), Constructed(born)).Print();
         }
 
         // Register-field write (X.R.F = v): one MODMASK over the field's Pos/Msk.
@@ -1454,8 +1417,7 @@ class CppCodeGenerator
             {
                 "Cast" => new CppCast($"{T(0)}*", Arg(0)),
                 "Of" => Arg(0),
-                "Construct" => new CppText(
-                    $"new({Arg(0).Print()}) {T(0)}({string.Join(", ", From(1).Select(a => a.Print()))})", CppPrec.Unary),
+                "Construct" => new CppNew(Arg(0), new CppCall(Atom(T(0)), [.. From(1)])),
                 _ => null,
             };
 
@@ -1515,15 +1477,16 @@ class CppCodeGenerator
             + "a local function, a field initializer or a sync method), in a statement the frame lowering splits "
             + "(docs/gc.md)");
 
-    protected string TranslateObjectCreation(ObjectCreationExpressionSyntax creation)
+    private CppExpr Creation(BaseObjectCreationExpressionSyntax creation)
     {
-        if (MemberMarkers.IsCollected(_model.GetTypeInfo(creation).Type))
+        var type = _model.GetTypeInfo(creation).Type;
+        if (MemberMarkers.IsCollected(type))
             throw CollectedNewUnlowered(creation);
-        // An explicit register-view creation composes like the target-typed form.
-        if (MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(creation).Type) is string pfx)
-            return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? v : "0";
+        // a register view built from its fields is their `|`; unlisted fields are zero
+        if (MemberMarkers.RegisterFieldsPrefix(type) is string pfx)
+            return ComposeRegisterInit(creation.Initializer, pfx).Values is { Length: > 0 } v ? new CppText(v, CppPrec.BitOr) : Atom("0");
         if (InlineMembers.IsBirth(creation, _model))
-            return ConstructedValue(creation);
+            return Constructed(creation);
         if (SiteNew(creation) is { } site)
             return site;
         // A `new` used as a pointer (T?) is an owned heap allocation. The
@@ -1542,21 +1505,18 @@ class CppCodeGenerator
             // an owner onward. Any other pointer target still needs a release
             // placement Tier 1 does not yet emit - fail loud.
             if (IsOwnedReturnContext(creation) || IsOwnedFieldCtorAssign(creation) || IsOwnedParamArg(creation))
-                return EmitOwnedPoolNew(MapType(creation.Type), creation.ArgumentList, creation);
+                return PoolNew(creation);
             if (IsBorrowedTemporary(creation))
                 return Temporary(creation);
             throw new TranspileException(
-                $"heap `new {creation.Type}` at {creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
+                $"heap `{(creation is ObjectCreationExpressionSyntax named ? $"new {named.Type}" : "new()")}` at "
+                + $"{creation.GetLocation().GetLineSpan()} flows into a pointer (T?) "
                 + "target that carries no ownership - make every return of the enclosing method an owned source "
                 + "so it is inferred as a producer, pin it [Owned], or hand the value to an [Owned] "
                 + "parameter/field (docs/memory.md)");
         }
-        // No C++ equivalent in expression position - dropping the member
-        // assignments would compile and run with default-valued members.
-        if (creation.Initializer != null)
-            throw new TranspileException(
-                $"Object initializer at {creation.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        return $"{MapType(creation.Type)}({CreationArguments(creation.ArgumentList)})";
+        var value = Constructed(creation);
+        return creation is ImplicitObjectCreationExpressionSyntax && value.Args.Count == 0 ? new CppBraces() : value;
     }
 
     // A read of an inline member (docs/byref.md) is the embedded object's address, as the field's declared type.
@@ -1574,40 +1534,37 @@ class CppCodeGenerator
             : new CppCall(Atom($"static_cast<{_typeMapper.MapType(f.Type)}>"), [address]);
     }
 
-    /// <summary>The value a `new` constructs where it is not a heap
-    /// allocation - an inline member in place, a temporary: `T(args)` of the
-    /// created type.</summary>
-    protected string ConstructedValue(BaseObjectCreationExpressionSyntax born)
+    /// <summary>The value a `new` constructs: `T(args)` of the created type.</summary>
+    protected CppCall Constructed(BaseObjectCreationExpressionSyntax born)
     {
+        // No C++ equivalent in expression position - dropping the member
+        // assignments would compile and run with default-valued members.
         if (born.Initializer != null)
             throw new TranspileException(
                 $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        return $"{_typeMapper.MapType(_model.GetTypeInfo(born).Type!)}({CreationArguments(born.ArgumentList)})";
+        return new CppCall(Atom(_typeMapper.MapType(_model.GetTypeInfo(born).Type!)), CreationArguments(born.ArgumentList));
     }
 
     // The creation whose arguments split: the one the splitter is rendering, never one nested in a folded operand.
     private BaseObjectCreationExpressionSyntax? _splitCreation;
 
-    private string CreationArguments(BaseArgumentListSyntax? list)
+    private List<CppExpr> CreationArguments(BaseArgumentListSyntax? list)
     {
         bool split = list != null && list.Parent == _splitCreation;
         if (!split && list?.Parent is { } printed) RequireOrder(printed);
-        return string.Join(", ", list?.Arguments.Select((a, i) => split
-            ? TacIr.Val(SplitArgument(a, Following(list.Arguments, i)), TacIr.NoDefs, operand: false)
-            : TranslateExpression(a.Expression)) ?? []);
+        return list?.Arguments.Select((a, i) => split
+            ? TacIr.Expr(SplitArgument(a, Following(list.Arguments, i)), TacIr.NoDefs)
+            : Expr(a.Expression)).ToList() ?? [];
     }
 
     // A pool-allocated owner (docs/memory.md Tier 1): raw memory from the type's
     // size-class pool, placement-constructed in place, yielding a `T*` the caller
     // owns. `MemPoolGet<T>()` is the same allocator async frames already use.
-    private string EmitOwnedPoolNew(string type, BaseArgumentListSyntax? argList, BaseObjectCreationExpressionSyntax at)
+    private CppExpr PoolNew(BaseObjectCreationExpressionSyntax creation)
     {
-        if (at is ObjectCreationExpressionSyntax { Initializer: not null }
-            or ImplicitObjectCreationExpressionSyntax { Initializer: not null })
-            throw new TranspileException(
-                $"Object initializer at {at.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        RejectKeptThis(at);
-        return $"new (MemPoolGet<{type}>()->Alloc()) {type}({CreationArguments(argList)})";
+        RejectKeptThis(creation);
+        return new CppNew(Atom($"MemPoolGet<{_typeMapper.MapType(_model.GetTypeInfo(creation).Type!)}>()->Alloc()"),
+            Constructed(creation));
     }
 
     // Receipt invocations the middle end sanctioned with a placed release (the
@@ -1674,7 +1631,7 @@ class CppCodeGenerator
 
     /// <summary>A birth site's placement construction, or null for any other
     /// `new`: only a built body knows its sites (docs/byref.md).</summary>
-    protected virtual string? SiteNew(BaseObjectCreationExpressionSyntax creation) => null;
+    protected virtual CppExpr? SiteNew(BaseObjectCreationExpressionSyntax creation) => null;
 
     /// <summary>Whether emitted text needs the ABI floor's header. The text is
     /// the witness: bodies render through generators that share no flag.</summary>
@@ -1700,10 +1657,10 @@ class CppCodeGenerator
         && (creation.FirstAncestorOrSelf<StatementSyntax>() ?? (SyntaxNode?)creation.FirstAncestorOrSelf<ArrowExpressionClauseSyntax>())
             ?.DescendantNodes().OfType<AwaitExpressionSyntax>().Any() != true;
 
-    private string Temporary(BaseObjectCreationExpressionSyntax creation)
+    private CppExpr Temporary(BaseObjectCreationExpressionSyntax creation)
     {
         RejectKeptThis(creation);
-        return $"_temporary({ConstructedValue(creation)})";
+        return new CppCall(Atom("_temporary"), [Constructed(creation)]);
     }
 
     private void RejectKeptThis(BaseObjectCreationExpressionSyntax creation)

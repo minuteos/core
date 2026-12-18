@@ -55,7 +55,7 @@ of a class type (`dialect.md`, `CppTypeMapper.MapType`):
   alone.
 - **`T?` = `T*`.** A pointer. `new T(args)` bound to a `T?` is the only shape
   that needs an allocator, and today there is none — the value lowering
-  (`CppCodeGenerator.TranslateObjectCreation`) emits `T(args)`, which does not
+  (`CppCodeGenerator.Creation`) emits `T(args)`, which does not
   type-match a `T*` target. So heap `new` is *unimplemented*, exactly as the
   question frames it, and every tier below is about giving `new … → T?` a
   statically-owned backing.
@@ -231,7 +231,7 @@ hands out a `ref` into its parameter's object lets that parameter escape.
   (`byref.md`, mechanism C). A `new`/`new()`
   flowing into any other pointer (`T?`) target — a return, a field/assignment, an
   argument the callee keeps — is escaping-by-construction (Tier 1) and **fails loud** (via
-  `TargetIsPointer`, on both the explicit and implicit translation) rather than
+  `TargetIsPointer`, for `new T(...)` and `new(...)` alike) rather than
   emit a value where a pointer is required. A later `x = new T(...)` of a
   non-escaping local, or a choice of `new`s, is not such a target: it is a
   birth site with storage of its own (`byref.md`, per-site storage).
