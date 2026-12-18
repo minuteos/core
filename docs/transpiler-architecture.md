@@ -313,7 +313,8 @@ TAC splitting is common to all bodies; the per-body **structural** IR
 ## The C++ expression form
 
 An expression is built as a tree (`CppExpr.cs`) and printed once. A node says
-what it is - a binary, a unary, a cast, a choice, a call - and the printer
+what it is - a binary, a unary, a cast, a choice, a call, a member, a
+subscript - and the printer
 decides the parentheses between nodes, from C++ precedence. So a builder
 never needs to know where its value will stand, and a node embedded under an
 operator cannot lose its grouping: the class of bug where one renderer
@@ -328,7 +329,10 @@ would otherwise print as a step (`- -x`).
 Who builds nodes today:
 
 - `CppCodeGenerator.Expr`: binary and unary operators, `++`/`--`, casts,
-  choices, `??`, `default(T)` and source parentheses;
+  choices, `??`, `default(T)` and source parentheses; and the access paths -
+  member access, element access, the read of an inline member - so what a
+  member is reached through is grouped by the printer: `(&e)->Start()`,
+  `(*p)[0]`, a register field's masked extract under the operator around it;
 - the TAC printer (`TacIr.Expr`): a step's defining expression, a folded
   diamond, a hoisted call and its pinned arguments. A leaf is the node the
   translator built, so its precedence is known, not guessed;
@@ -348,17 +352,19 @@ await it would need branch states like `||`, and is refused (a debt).
 translator renders whole enters the tree as `CppText`: text labelled with
 the level its outermost operator binds at.
 
-- Member access, element access, invocation, assignment, creation,
-  identifiers, lambdas and the register forms are rendered by
-  string-returning translators. The label comes from the C# node, so a
-  translator that renders looser than its node needs a label of its own:
-  a register view built from its fields is their `|`. A rendering nobody
-  labelled would embed ungrouped.
+- Invocation, assignment, creation, lambdas, and a register view's
+  composition, merge and field write are rendered by string-returning
+  translators. The label comes from the C# node, so a translator that
+  renders looser than its node needs a label of its own: a register view
+  built from its fields is their `|`. A rendering nobody labelled would
+  embed ungrouped.
 - Those translators embed their operands by interpolation, and rely on the
   parentheses the source wrote. That is why `CppParen` keeps them, and why
-  `a ?? b`, though a node, is wrapped whole. Where a translator builds a
-  shape the source did not have - a compound property write's
-  `P(P() op v)` - it wraps by hand.
+  `a ?? b`, though a node, is wrapped whole. A callee is embedded under its
+  call as a postfix operand; an argument or a stored value takes anything.
+- Inside the access paths: a name is text (an identifier, `this->x`,
+  `Base::x`, a `[CppName]`), a scope's `A::b` is text, a getter's `()` rides
+  on the member's name, and a call's callee is a string.
 - `TacIr.Val(..., operand: true)` serves the same callers: it wraps anything
   looser than a postfix expression, since it cannot see the operator.
 - The lines a decomposed value lands in are templates with parentheses of

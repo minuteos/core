@@ -1267,7 +1267,7 @@ class CppImplementationGenerator : CppCodeGenerator
         PreVal pv => new CppUnary(pv.Op, ValueExpr(pv.Operand, slot)),
         BinVal bv => new CppBinary(ValueExpr(bv.L, slot), bv.Op, ValueExpr(bv.R, slot)),
         CastVal cv => new CppCast(MapType(cv.Type), ValueExpr(cv.Operand, slot)),
-        CallVal cl => new CppCall(TranslateExpression(cl.Callee), cl.Args.Select(a => ValueExpr(a, slot)).ToList()),
+        CallVal cl => new CppCall(Expr(cl.Callee).Under(CppPrec.Postfix), cl.Args.Select(a => ValueExpr(a, slot)).ToList()),
         _ => throw new InvalidOperationException(),
     };
 

@@ -82,6 +82,16 @@ public class CppExprTests
             [new CppText("a = b", CppPrec.Assignment), new CppCond(N("c"), N("d"), N("e"))]).Print());
 
     [Fact]
+    public void Member_AndIndex_GroupWhatTheyReachThrough()
+    {
+        Assert.Equal("a.b->c", new CppMember(new CppMember(N("a"), ".", "b"), "->", "c").Print());
+        Assert.Equal("(&a)->b", new CppMember(new CppUnary("&", N("a")), "->", "b").Print());
+        Assert.Equal("((T*)a)->b", new CppMember(new CppCast("T*", N("a")), "->", "b").Print());
+        Assert.Equal("(*a)[i + 1, j]", new CppIndex(new CppUnary("*", N("a")), [Bin(N("i"), "+", N("1")), N("j")]).Print());
+        Assert.Equal("-a.b[i]", new CppUnary("-", new CppIndex(new CppMember(N("a"), ".", "b"), [N("i")])).Print());
+    }
+
+    [Fact]
     public void Text_IsWrappedByTheLevelItClaims()
     {
         Assert.Equal("(a = b) + c", Bin(new CppText("a = b", CppPrec.Assignment), "+", N("c")).Print());

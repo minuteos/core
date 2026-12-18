@@ -103,7 +103,7 @@ public class BorrowFlowTests
     {
         var cpp = Cpp(Cars + "public class W { static int F() { Car? c = Cars.Make(); return c.Owned.Rpm() + c.Fitted().Rpm(); } }");
         Assert.Contains("Engine* Owned() const { return owned; }", cpp);
-        Assert.Contains("Engine* Fitted() { return (&fitted); }", cpp);
+        Assert.Contains("Engine* Fitted() { return &fitted; }", cpp);
         // the value is read before the owner is released
         Assert.Matches(@"int __ret = [^;]*;\s+Car::__release\(c\);\s+return __ret;", cpp);
     }
@@ -347,7 +347,7 @@ public class BorrowFlowTests
         var cpp = Cpp(Engines + """
             public class Car { readonly Engine? e = new Engine(); public int Go() { Engine? g = e; g.Start(); return g.Rpm(); } }
             """);
-        Assert.Contains("Engine* g = (&e);", cpp);
+        Assert.Contains("Engine* g = &e;", cpp);
     }
 
     [Fact]
