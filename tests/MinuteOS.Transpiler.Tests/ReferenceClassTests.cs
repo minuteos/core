@@ -127,7 +127,7 @@ public class ReferenceClassTests
     [InlineData("public static implicit operator int(W w) => 1;", "operator at W.cs: (", "declared on `W`, a reference class")]
     [InlineData("public Engine P { get; } = new Engine();", "heap `new Engine` at W.cs: (", "flows into a pointer")]
     [InlineData("static Engine[] all; static void F() { all[0] = new Engine(); }", "heap `new Engine` at W.cs: (", "flows into a pointer")]
-    [InlineData("static Engine kept; static void F() { var e = new Engine(); kept = e; }", "heap `new Engine` at W.cs: (", "escapes via `e`")]
+    [InlineData("static int F() { var e = new Engine(); object o = e; return o == null ? 1 : 0; }", "heap `new Engine` at W.cs: (", "escapes via `e`")]
     public void ReferenceClass_IsRefused_WhatTheModelForbids(string member, string named, string said)
     {
         var message = Rejected(Engine + "public class W { " + member + " }");

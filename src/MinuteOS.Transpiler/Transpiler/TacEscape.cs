@@ -199,7 +199,7 @@ static class TacEscape
             // A callee that hands out a held field returns a borrow of its
             // receiver: the result's own use is a use of the receiver.
             IMethodSymbol m when node.Parent is InvocationExpressionSyntax inv && inv.Expression == node
-                => escapes(m, -1) || (OwnedContract.ReturnsHeldField(m) && PointerUseEscapes(inv, model, escapes)),
+                => RunsOn(inv, m) || escapes(m, -1) || (OwnedContract.ReturnsHeldField(m) && PointerUseEscapes(inv, model, escapes)),
             IPropertySymbol prop => PropertyReceiverEscapes(prop, node, escapes)
                 || (prop.GetMethod is { } getter && OwnedContract.ReturnsHeldField(getter)
                     && AccessMode(node).Read && PointerUseEscapes(node, model, escapes)),
@@ -270,6 +270,7 @@ static class TacEscape
         // frame unconditionally (the callee will free it); the sanctioned
         // transfer shapes re-legitimize specific sites (OwnedContract).
         if (MemberMarkers.IsOwnedParam(p)) return true;
+        if (RunsOn(call, callee)) return true;
         return escapes(callee, index, held: Holder(call, model) is { } holder && FirstEscape(holder, model, escapes) == null);
     }
 
@@ -285,6 +286,16 @@ static class TacEscape
                 } d
             }
         } && ObjectModel.IsPointer(holder.Type, model) ? model.GetDeclaredSymbol(d) as ILocalSymbol : null;
+
+    // A task nobody awaits may still run when the scope of what it was given ends: its frame keeps that.
+    static bool RunsOn(SyntaxNode call, IMethodSymbol callee)
+    {
+        if (callee.ReturnType is not { Name: "Task" or "ValueTask", ContainingNamespace: var ns } || ns?.ToDisplayString() != "System.Threading.Tasks")
+            return false;
+        var whole = call;
+        while (whole.Parent is ParenthesizedExpressionSyntax) whole = whole.Parent;
+        return whole.Parent is not AwaitExpressionSyntax;
+    }
 
     /// <summary>Whether a constructor only borrows its parameter or keeps it, by `f = p;`, in fields of its own object that `borrowField` accepts.</summary>
     public static bool ParameterHeld(IParameterSymbol parameter, SyntaxNode body, SemanticModel model, EscapeOracle escapes,
@@ -313,8 +324,8 @@ static class TacEscape
         if (MiddleEnd.CalleeBody(callee.ReducedFrom ?? callee) is not { } cb || index < 0 || index >= cb.Params.Count)
             return "";
         var inner = model.Compilation.GetSemanticModel(cb.Body.SyntaxTree);
-        var store = Uses(inner.GetDeclaredSymbol(cb.Params[index])!, cb.Body, inner).Select(id => id.Parent)
-            .OfType<AssignmentExpressionSyntax>().FirstOrDefault(a => inner.GetSymbolInfo(a.Left).Symbol is IFieldSymbol);
+        var store = Uses(inner.GetDeclaredSymbol(cb.Params[index])!, cb.Body, inner)
+            .Select(id => id.Parent as AssignmentExpressionSyntax).FirstOrDefault(a => a?.Right is IdentifierNameSyntax kept && a.Left != kept);
         return store == null ? ""
             : $", which `{callee.ContainingType.Name}` keeps in `{store.Left}` at {store.GetLocation().GetLineSpan()} "
             + "(docs/byref.md, stored borrows)";
