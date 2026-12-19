@@ -851,7 +851,7 @@ sealed class BodyIrBuilder
         if (TacEscape.FirstEscape(owned, _model, _middleEnd.Escapes) is { } escape)
             throw new TranspileException(
                 $"heap `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
-                + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "
+                + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
         TacEscape.RejectKeptThis(oc, _model, _middleEnd.Escapes);
 
@@ -904,7 +904,7 @@ sealed class BodyIrBuilder
         if (TacEscape.FirstEscape(local, _model, _middleEnd.Escapes) is { } escape)
             throw new TranspileException(
                 $"heap `new {nt.ElementType}` for local {at} escapes via `{escape}` at "
-                + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - owned/shared allocation is a Tier-1 "
+                + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
         var names = TacEscape.Names(local, _model);
         int n = 0;
@@ -976,7 +976,7 @@ sealed class BodyIrBuilder
             && !TryRecordTransfer(escape, recv))
             throw new TranspileException(
                 $"owned local `{v.Identifier.Text}` {at} escapes via `{escape}` at "
-                + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - an escaping owner needs a later "
+                + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - an escaping owner needs a later "
                 + "Tier-1 slice, not yet supported (docs/memory.md)");
         _ownedReceipts.Add(inv);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(recv, ld.Declaration.Type, v.Identifier.Text, Declare: true),
@@ -1026,7 +1026,7 @@ sealed class BodyIrBuilder
                 && !TryRecordTransfer(escape, p))
                 throw new TranspileException(
                     $"[Owned] parameter {at} escapes via `{escape}` at "
-                    + $"{escape.GetLocation().GetLineSpan().StartLinePosition} - an escaping owner needs a "
+                    + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - an escaping owner needs a "
                     + "later Tier-1 slice, not yet supported (docs/memory.md)");
             var elem = p.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
             _ownedConsumers.Add((p, TacEscape.Names(p, _model), OwnedFrees(elem, p, Slot(p))));

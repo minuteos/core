@@ -184,16 +184,16 @@ sealed class MiddleEnd
     // consults this so an owned object can flow through the calls that only borrow
     // it - used through its own methods, or passed to a function that keeps it
     // caged - instead of being rejected the moment a call touches it.
-    private static readonly IEqualityComparer<(IMethodSymbol, int)> s_keyCmp = new EscapeKeyComparer();
-    private readonly Dictionary<(IMethodSymbol, int), bool> _escapes = new(s_keyCmp);
+    private static readonly IEqualityComparer<(IMethodSymbol, int, bool)> s_keyCmp = new EscapeKeyComparer();
+    private readonly Dictionary<(IMethodSymbol, int, bool), bool> _escapes = new(s_keyCmp);
 
-    public bool Escapes(IMethodSymbol method, int position)
+    public bool Escapes(IMethodSymbol method, int position, bool held = false)
     {
         (method, position) = Unreduce(method, position);
-        var key = ((IMethodSymbol)method.OriginalDefinition, position);
+        var key = ((IMethodSymbol)method.OriginalDefinition, position, held);
         return _escapes.TryGetValue(key, out var hit)
             ? hit
-            : _escapes[key] = Escapes(method, position, new HashSet<(IMethodSymbol, int)>(s_keyCmp));
+            : _escapes[key] = Escapes(method, position, held, new HashSet<(IMethodSymbol, int, bool)>(s_keyCmp));
     }
 
     // A reduced extension call (`x.Ext(a)`) presents the receiver as `this` and
@@ -208,11 +208,11 @@ sealed class MiddleEnd
     // The chain set breaks call cycles: a cycle reaching no real escape does not
     // escape (the least fixpoint), and only the top-level answer - a property of
     // the whole call graph - is memoized, never an in-progress optimistic false.
-    private bool Escapes(IMethodSymbol method, int position, HashSet<(IMethodSymbol, int)> chain)
+    private bool Escapes(IMethodSymbol method, int position, bool held, HashSet<(IMethodSymbol, int, bool)> chain)
     {
         (method, position) = Unreduce(method, position);
         var m = (IMethodSymbol)method.OriginalDefinition;
-        if (_escapes.TryGetValue((m, position), out var hit)) return hit;
+        if (_escapes.TryGetValue((m, position, held), out var hit)) return hit;
         if (position < 0 && m.IsStatic) return false;
         if (m.ContainingType?.TypeKind == TypeKind.Interface) return true;
         // a virtual call may run any implementation of its slot: the join over them (docs/byref.md)
@@ -220,22 +220,24 @@ sealed class MiddleEnd
         {
             _overriders ??= InterruptContract.Overriders(_compilation);
             var slot = InterruptContract.Slot(m);
-            return BodyEscapes(slot, position, chain)
-                || (_overriders.TryGetValue(slot, out var all) && all.Any(o => BodyEscapes(o, position, chain)));
+            return BodyEscapes(slot, position, held, chain)
+                || (_overriders.TryGetValue(slot, out var all) && all.Any(o => BodyEscapes(o, position, held, chain)));
         }
-        return BodyEscapes(m, position, chain);
+        return BodyEscapes(m, position, held, chain);
     }
 
     private Dictionary<IMethodSymbol, List<IMethodSymbol>>? _overriders;
 
-    private bool BodyEscapes(IMethodSymbol m, int position, HashSet<(IMethodSymbol, int)> chain)
+    private bool BodyEscapes(IMethodSymbol m, int position, bool held, HashSet<(IMethodSymbol, int, bool)> chain)
     {
-        if (!chain.Add((m, position)) || m.IsAbstract) return false;
+        if (!chain.Add((m, position, held)) || m.IsAbstract) return false;
+        EscapeOracle escapes = (c, p, h) => Escapes(c, p, h, chain);
         if (m.MethodKind == MethodKind.Constructor)
         {
-            // an argument can leave through `: base(p)`, outside the body the parameter walk reads
-            if (position >= 0 || MemberMarkers.CppName(m.ContainingType) != null || ChainedCtorKeepsThis(m, chain))
-                return true;
+            if (MemberMarkers.CppName(m.ContainingType) != null) return true;
+            if (position >= 0)
+                return !held || !Holds(m, position, escapes);
+            if (ChainedCtorKeepsThis(m, chain)) return true;
             if (m.IsImplicitlyDeclared) return false;
         }
         // A native or unresolved target could stash the value behind an unseen
@@ -247,21 +249,45 @@ sealed class MiddleEnd
             return position >= 0 || !IsAutoAccessor(m);
         var model = Model(cb.Body.SyntaxTree);
         if (position < 0)
-            return TacEscape.ReceiverEscapesBody(cb.Body, model, (c, p) => Escapes(c, p, chain));
+            return TacEscape.ReceiverEscapesBody(cb.Body, model, escapes);
         if (position >= cb.Params.Count || model.GetDeclaredSymbol(cb.Params[position]) is not { } param)
             return true;
-        return TacEscape.ParameterEscapesBody(param, cb.Body, model, (c, p) => Escapes(c, p, chain));
+        return TacEscape.ParameterEscapesBody(param, cb.Body, model, escapes);
     }
 
-    private bool ChainedCtorKeepsThis(IMethodSymbol ctor, HashSet<(IMethodSymbol, int)> chain)
+    private bool ChainedCtorKeepsThis(IMethodSymbol ctor, HashSet<(IMethodSymbol, int, bool)> chain)
     {
         if (ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ConstructorDeclarationSyntax { Initializer: { } init })
-            return Model(init.SyntaxTree).GetSymbolInfo(init).Symbol is not IMethodSymbol next || Escapes(next, -1, chain);
+            return Model(init.SyntaxTree).GetSymbolInfo(init).Symbol is not IMethodSymbol next || Escapes(next, -1, false, chain);
         // no initializer: the base constructor that takes no argument - the join over those that can
         return ctor.ContainingType.BaseType is { SpecialType: SpecialType.None } b
             && b.InstanceConstructors.Where(c => c.Parameters.All(p => p.IsOptional || p.IsParams))
-                .Any(c => Escapes(c, -1, chain));
+                .Any(c => Escapes(c, -1, false, chain));
     }
+
+    // Whether a constructor only borrows the parameter or keeps it in borrow fields of the object it builds.
+    private bool Holds(IMethodSymbol ctor, int position, EscapeOracle escapes)
+    {
+        // a struct is copied whole, and what it keeps with it
+        if (!ctor.ContainingType.IsReferenceType
+            || ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not ConstructorDeclarationSyntax decl
+            || (decl.Body ?? (SyntaxNode?)decl.ExpressionBody) is not { } body || position >= decl.ParameterList.Parameters.Count)
+            return false;
+        var model = Model(decl.SyntaxTree);
+        var param = model.GetDeclaredSymbol(decl.ParameterList.Parameters[position])!;
+        // an argument can leave through `: base(p)`, outside the body the parameter walk reads
+        if (decl.Initializer?.DescendantNodes().OfType<IdentifierNameSyntax>()
+                .Any(id => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, param)) == true)
+            return false;
+        return TacEscape.ParameterHeld(param, body, model, escapes, f => BorrowField(f, escapes));
+    }
+
+    // A field whose value never leaves through it, so what a holder keeps there dies with the holder.
+    private bool BorrowField(IFieldSymbol field, EscapeOracle escapes)
+        => field.DeclaredAccessibility == Accessibility.Private
+            && field.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+            && field.ContainingType.DeclaringSyntaxReferences.All(r =>
+                TacEscape.FieldOnlyBorrowed(field, r.GetSyntax(), Model(r.SyntaxTree), escapes));
 
     // A bodiless accessor of a transpiled auto-property only reads or writes its backing field.
     private static bool IsAutoAccessor(IMethodSymbol m)
@@ -420,12 +446,12 @@ sealed class MiddleEnd
     }
     private static readonly IReadOnlyList<ParameterSyntax> s_noParams = System.Array.Empty<ParameterSyntax>();
 
-    private sealed class EscapeKeyComparer : IEqualityComparer<(IMethodSymbol Method, int Position)>
+    private sealed class EscapeKeyComparer : IEqualityComparer<(IMethodSymbol Method, int Position, bool Held)>
     {
-        public bool Equals((IMethodSymbol Method, int Position) a, (IMethodSymbol Method, int Position) b)
-            => a.Position == b.Position && SymbolEqualityComparer.Default.Equals(a.Method, b.Method);
-        public int GetHashCode((IMethodSymbol Method, int Position) k)
-            => SymbolEqualityComparer.Default.GetHashCode(k.Method) * 397 ^ k.Position;
+        public bool Equals((IMethodSymbol Method, int Position, bool Held) a, (IMethodSymbol Method, int Position, bool Held) b)
+            => a.Position == b.Position && a.Held == b.Held && SymbolEqualityComparer.Default.Equals(a.Method, b.Method);
+        public int GetHashCode((IMethodSymbol Method, int Position, bool Held) k)
+            => SymbolEqualityComparer.Default.GetHashCode(k.Method) * 397 ^ k.Position ^ (k.Held ? 1 << 30 : 0);
     }
 
     // The declaration carrying the body: for a partial method that is the

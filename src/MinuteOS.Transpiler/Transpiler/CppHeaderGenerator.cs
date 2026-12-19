@@ -70,7 +70,7 @@ class CppHeaderGenerator
     /// inline expression renders consult the same inference the .cpp bodies do
     /// (docs/memory.md Tier 1 slice 5).</summary>
     public Func<IMethodSymbol, bool>? OwnsReturnOracle { get; init; }
-    public Func<IMethodSymbol, int, bool>? EscapesOracle { get; init; }
+    public EscapeOracle? EscapesOracle { get; init; }
     public Func<IMethodSymbol, bool>? QuietOracle { get; init; }
 
     // Partial declarations from other files that merged into a class emitted here;

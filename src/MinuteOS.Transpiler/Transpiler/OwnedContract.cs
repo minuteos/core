@@ -100,7 +100,7 @@ static class OwnedContract
     /// instance member alike (docs/byref.md): its object dies with the
     /// container too.</summary>
     public static void ValidateOwnedFields(SemanticModel model, SyntaxNode root,
-        Func<IMethodSymbol, int, bool> escapes, Func<IMethodSymbol, bool> owns)
+        EscapeOracle escapes, Func<IMethodSymbol, bool> owns)
     {
         foreach (var cls in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
@@ -240,7 +240,7 @@ static class OwnedContract
     /// type: by its initializer alone, or by one top-level `f = new T(...)` in
     /// every constructor (the definite-assignment contract of [Owned] fields -
     /// the storage is raw until then). A static one has only its initializer.</summary>
-    public static void ValidateInlineMembers(SemanticModel model, SyntaxNode root, Func<IMethodSymbol, int, bool> escapes)
+    public static void ValidateInlineMembers(SemanticModel model, SyntaxNode root, EscapeOracle escapes)
     {
         foreach (var cls in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
@@ -378,7 +378,7 @@ static class OwnedContract
     }
 
     static void ValidateOwnedFieldUses(SemanticModel model, SyntaxNode root,
-        Func<IMethodSymbol, int, bool> escapes, Func<IMethodSymbol, bool> owns)
+        EscapeOracle escapes, Func<IMethodSymbol, bool> owns)
     {
         foreach (var node in root.DescendantNodes())
         {

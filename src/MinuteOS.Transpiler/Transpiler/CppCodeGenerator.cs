@@ -1688,7 +1688,7 @@ class CppCodeGenerator
 
     /// <summary>The escape summary (MiddleEnd.Escapes); a bare generator has
     /// none and treats every callee as keeping what it is passed.</summary>
-    internal Func<IMethodSymbol, int, bool>? EscapesOracle { get; set; }
+    internal EscapeOracle? EscapesOracle { get; set; }
 
     /// <summary>The quiet-callee summary (MiddleEnd.Quiet); a bare generator has
     /// none and takes every call for one that may change what an operand reads.</summary>
@@ -1712,7 +1712,7 @@ class CppCodeGenerator
     }
 
     private void RejectKeptThis(BaseObjectCreationExpressionSyntax creation)
-        => TacEscape.RejectKeptThis(creation, _model, EscapesOracle ?? ((_, _) => true));
+        => TacEscape.RejectKeptThis(creation, _model, EscapesOracle ?? ((_, _, _) => true));
 
     // Whether an expression is the return value of an enclosing [Owned] member -
     // the one context where an owned pointer flows out without a local release
