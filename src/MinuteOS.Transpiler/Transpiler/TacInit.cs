@@ -146,6 +146,7 @@ static class TacInit
         if (decl == null || (decl.Body ?? (SyntaxNode?)decl.ExpressionBody) is not { } body)
             // a trivial implicit constructor assigns nothing but is fully visible
             return m.MethodKind == MethodKind.Constructor && m.IsImplicitlyDeclared;
+        if (body.SyntaxTree != model.SyntaxTree) model = model.Compilation.GetSemanticModel(body.SyntaxTree);
         foreach (var a in body.DescendantNodes().OfType<AssignmentExpressionSyntax>())
             if (AssignedField(a.Left, model) is { } f)
                 init.Add(f);

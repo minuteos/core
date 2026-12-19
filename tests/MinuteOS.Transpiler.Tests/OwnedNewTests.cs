@@ -376,4 +376,15 @@ public class OwnedNewTests
         Assert.DoesNotContain("_k_j", cpp);
         Assert.DoesNotContain("_j_k", cpp);
     }
+
+    [Fact]
+    public void UninitializedRead_SeesAConstructorInAnotherFile()
+    {
+        var made = new SourceFile("Made.cs", "public class Made { public int set; public int raw; public Made(int v) { set = v; } }");
+        string Use(string field) => "public class W { static int F() { Made m = new Made(1); return m." + field + "; } }";
+        new TranspilerDriver(new TranspilerOptions()).Transpile([made, new SourceFile("W.cs", Use("set"))]);
+        var ex = Assert.Throws<TranspileException>(() =>
+            new TranspilerDriver(new TranspilerOptions()).Transpile([made, new SourceFile("W.cs", Use("raw"))]));
+        Assert.Contains("never initialized", ex.Message);
+    }
 }
