@@ -1195,7 +1195,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 WriteLine(Trans(j.Target));
                 break;
             case DrBranch b:
-                RenderLine(P("if (", b.Cond, $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray(), src);
+                RenderLine(P("if (", Condition(b), $") {{ {_options.Backend.MustTail} return s{b.True}(__base, __in); }} else {{ {_options.Backend.MustTail} return s{b.False}(__base, __in); }}").ToArray(), src);
                 break;
             case DrForward f:
                 // the forward realization spells the whole statement (child
@@ -1283,6 +1283,7 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node).Print(),
         PartMode.Stmt => StmtExpr((ExpressionSyntax)ep.Node),
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
+        PartMode.Target => Expr((ExpressionSyntax)ep.Node).Under(CppPrec.Or),
         PartMode.AwaitCallee => AwaitCallee((ExpressionSyntax)ep.Node),
         PartMode.AwaitArgs => ((InvocationExpressionSyntax)ep.Node).ArgumentList.Arguments.Count > 0
             ? ", " + StmtArguments((InvocationExpressionSyntax)ep.Node)
@@ -1461,11 +1462,19 @@ class CppImplementationGenerator : CppCodeGenerator
     // scope, flushed condition temps wrap the whole construct - a goto passes
     // over a complete block; C# label scoping keeps any goto to an arm label
     // inside the arm, so the wrap can never separate a goto from its target.
+    // An assignment as a whole condition is meant as a truth value: a pair of its own says so to -Wparentheses.
+    private static List<object> Condition(DrBranch b)
+    {
+        var whole = b.Cond is [ExprPart { Node: ExpressionSyntax e }] ? e : null;
+        while (whole is ParenthesizedExpressionSyntax p) whole = p.Expression;
+        return whole.IsKind(SyntaxKind.SimpleAssignmentExpression) ? P("(", b.Cond, ")") : b.Cond;
+    }
+
     private void PrintFoldedIf(Instr instr, DrBranch b, int join)
     {
         if (instr.Src != null) EmitLineDirective(instr.Src);
         int mark = _sb.Length, n0 = _tempN;
-        var cond = ComposeParts(b.Cond.ToArray());
+        var cond = ComposeParts(Condition(b).ToArray());
         if (instr.Src != null && _tempN != n0) EmitLineDirective(instr.Src, force: true);
         WriteLine($"if ({cond})");
         WriteLine("{");
@@ -1515,7 +1524,7 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         else
         {
-            WriteLine($"while ({ComposeParts(b.Cond.ToArray())})");
+            WriteLine($"while ({ComposeParts(Condition(b).ToArray())})");
             WriteLine("{");
             _indent++;
             PrintChain(b.True, stop: header);
@@ -1618,7 +1627,7 @@ class CppImplementationGenerator : CppCodeGenerator
             _continueRewrite.Pop();
             _indent--;
             WriteLine("}");
-            WriteLine($"while ({ComposeParts(fb.Cond.ToArray())});");
+            WriteLine($"while ({ComposeParts(Condition(fb).ToArray())});");
         }
         else
         {

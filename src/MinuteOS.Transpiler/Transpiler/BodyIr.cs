@@ -141,9 +141,10 @@ readonly record struct AwaitCheckPart(AwaitCheck Check, int Resume, IReadOnlyLis
 enum PartMode
 {
     Operand,      // TAC-lowered in operand position: a call is a step of its own
-    Root,         // SplitExpr: TAC-lowered, unparenthesized root
+    Root,         // SplitExpr: TAC-lowered root
     Stmt,         // statement-position expression: the statement-level split set applies
     Plain,        // TranslateExpression as-is
+    Target,       // the left side of a store line: grouped as an assignment's target
     AwaitCallee,  // TranslateAwaitCallee
     AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
     CallArgs,     // joined TranslateArguments, no leading comma (frameless call)

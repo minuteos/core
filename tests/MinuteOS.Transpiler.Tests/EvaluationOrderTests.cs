@@ -331,6 +331,11 @@ public class EvaluationOrderTests
     public void AwaitedOperand_KeepsItsGrouping(string statement, string emitted)
         => Assert.Matches(emitted, Async("public async Task M() { " + statement + " }"));
 
+    [Fact]
+    public void AwaitedStore_GroupsItsTarget()
+        => Assert.Contains("(f.c ? f.a : f.b) = (unsigned)__r.u.value;",
+            Async("public async Task M() { uint a = 0, b = 0; bool c = n > 0; (c ? ref a : ref b) = await R(); n = a + b; }"));
+
     [Theory]
     [InlineData("n = n >>> (int)await R();", "C++ has no such operator")]
     [InlineData("total >>>= (int)await R();", "C++ has no such operator")]

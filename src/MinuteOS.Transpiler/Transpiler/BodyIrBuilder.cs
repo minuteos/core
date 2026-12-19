@@ -1619,7 +1619,7 @@ sealed class BodyIrBuilder
         if (kind == AwaitKind.Assign)
             store = storeTemp != null ? (P(new SlotPart(storeTemp, true)), storeOp)
                 : declLocal != null ? (P(new SlotPart(Slot(declLocal), true)), storeOp)
-                : (P(new ExprPart(lhs!, PartMode.Plain)), storeOp);
+                : (P(new ExprPart(lhs!, PartMode.Target)), storeOp);
 
         EmitParts(P(new GcAllocPart(_middleEnd.CollectedTypeIndex(type), type)), src: oc);
         EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendRegister, resume)), new[] { resume });
@@ -1677,7 +1677,7 @@ sealed class BodyIrBuilder
         if (kind == AwaitKind.Assign)
             store = storeTemp != null ? (P(new SlotPart(storeTemp, true)), storeOp)
                 : declLocal != null ? (P(new SlotPart(Slot(declLocal), true)), storeOp)
-                : (P(new ExprPart(lhs!, PartMode.Plain)), storeOp);
+                : (P(new ExprPart(lhs!, PartMode.Target)), storeOp);
 
         if (asyncOnce)
             EmitAsyncOnceAwait(inv, store, kind, resume, cont, branch);
@@ -1974,7 +1974,7 @@ sealed class BodyIrBuilder
                     RecordRefs(asg.Left, _curState);
                     // The lhs's role comes from the walk: a framed identifier under a
                     // simple `=` is the write (kill), anything else reads its parts.
-                    EmitParts(P(new AssignLine(P(new ExprPart(asg.Left, PartMode.Plain)), "=", P(v))));
+                    EmitParts(P(new AssignLine(P(new ExprPart(asg.Left, PartMode.Target)), "=", P(v))));
                 }
                 return true;
 

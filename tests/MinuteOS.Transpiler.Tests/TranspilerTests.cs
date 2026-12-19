@@ -1585,11 +1585,24 @@ public class TranspilerTests
     }
 
     [Theory]
-    // source parentheses are what a translator that embeds its operand by text relies on
+    [InlineData("return (n + 1) * (2);", "return (n + 1) * 2;")]
+    [InlineData("return (int)(-n) + (a).v;", "return (int)-n + a->v;")]
+    [InlineData("return (c) ? (n) : (1);", "return c ? n : 1;")]
+    [InlineData("return Pin((reg), (n));", "return Pin((uint8_t)reg, n);")]
+    [InlineData("return ((c ? a : b) ?? a).v;", "return ((c ? a : b) ?: a)->v;")]
+    [InlineData("return (int)(a ?? b).v;", "return (int)(a ?: b)->v;")]
+    // an assignment as a whole condition keeps a pair of its own
+    [InlineData("bool d = false; while (d = c) { c = false; } return d ? 1 : 0;", "while ((d = c))")]
+    [InlineData("bool d = false; if ((d = c)) { return 1; } return d ? 1 : 0;", "if ((d = c))")]
+    // a macro would end its argument at a template's comma; a string's or a list's is no end
+    [InlineData("Check(Pick<int, uint>(n, 1u) == 0); return 0;", "ASSERT((Pick<int, unsigned>(n, 1u) == 0));")]
+    [InlineData("Say(\"a, b\"); return 0;", "SAY(\"a, b\");")]
+    [InlineData("return ((n)) - (n - 1);", "return n - (n - 1);")]
     [InlineData("return (c ? a : b).v;", "return (c ? a : b)->v;")]
-    // a translator that builds a shape of its own wraps what it embeds
+    [InlineData("return (a ?? b).v;", "return (a ?: b)->v;")]
+    [InlineData("return (a ?? b ?? a).v;", "return (a ?: b ?: a)->v;")]
+    [InlineData("return (a ?? b) == a ? 1 : 2;", "return (a ?: b) == a ? 1 : 2;")]
     [InlineData("a.P += c ? 1 : 2; return 0;", "a->P(a->P() + (c ? 1 : 2));")]
-    // text is wrapped by the level its node claims
     [InlineData("int x = 0; n = (x = 5) + Next(); return x;", "= (x = 5) + __t0;")]
     [InlineData("return sizeof(int) * n;", "return sizeof(int) * n;")]
     // a register view built from its fields is their `|`
@@ -1611,6 +1624,9 @@ public class TranspilerTests
                 static int n;
                 static int Next() { return ++n; }
                 static int Pin([CppType("uint8_t")] Bits s, int x) { return x; }
+                static T Pick<T, U>(T a, U b) { return a; }
+                [CppName("ASSERT")] static void Check(bool b) { }
+                [CppName("SAY")] static void Say(string s) { }
                 static unsafe int M(bool c, Item? a, Item? b) { {{statements}} }
             }
             """, "W.cs");
@@ -5525,7 +5541,7 @@ public class TranspilerTests
             public class Node { public Node? next; public Node? M(Node? fallback) => next ?? fallback; }
             """, "Node.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("return (next ?: fallback);", header);
+        Assert.Contains("return next ?: fallback;", header);
     }
 
     [Fact]

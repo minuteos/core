@@ -717,7 +717,7 @@ class CppCodeGenerator
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
             case BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression):
-                return new CppParen(new CppCond(Expr(coalesce.Left), null, Expr(coalesce.Right)));
+                return new CppCond(Expr(coalesce.Left), null, Expr(coalesce.Right));
             case BinaryExpressionSyntax bin:
                 RequireOrder(bin);
                 return new CppBinary(Expr(bin.Left), bin.OperatorToken.Text, Expr(bin.Right));
@@ -729,7 +729,7 @@ class CppCodeGenerator
             case PostfixUnaryExpressionSyntax post:
                 return new CppPostfix(Stepped(post, post.Operand, post.OperatorToken), post.OperatorToken.Text);
             case ParenthesizedExpressionSyntax paren:
-                return new CppParen(Expr(paren.Expression));
+                return Expr(paren.Expression);
             case CastExpressionSyntax cast:
                 return new CppCast(MapType(cast.Type), Expr(cast.Expression));
             case ConditionalExpressionSyntax cond:
@@ -1327,7 +1327,8 @@ class CppCodeGenerator
     {
         // Captured eagerly: the Select is lazy and the ambient flag may have been
         // switched (e.g. around the callee render) by the time the args materialize.
-        var split = _stmtSplit && IsHoistableCall(invocation);
+        bool native = !IsHoistableCall(invocation);
+        var split = _stmtSplit && !native;
         if (!split) RequireOrder(invocation);
         return invocation.ArgumentList.Arguments.Select((a, i) =>
         {
@@ -1355,8 +1356,26 @@ class CppCodeGenerator
                 && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
                 && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
                 value = TacIr.Pinned(pinned, value);
-            return value;
+            return native ? MacroArgument(value) : value;
         });
+    }
+
+    // A native callee may be a macro, which ends an argument at a comma no bracket holds: a template's.
+    private static CppExpr MacroArgument(CppExpr value)
+    {
+        var text = value.Print();
+        int depth = 0;
+        char quote = '\0';
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (quote != '\0') { if (ch == '\\') i++; else if (ch == quote) quote = '\0'; }
+            else if (ch is '"' or '\'') quote = ch;
+            else if (ch is '(' or '[' or '{') depth++;
+            else if (ch is ')' or ']' or '}') depth--;
+            else if (ch == ',' && depth == 0) return Atom($"({text})");
+        }
+        return value;
     }
 
     private CppExpr Call(InvocationExpressionSyntax invocation)
@@ -1423,7 +1442,7 @@ class CppCodeGenerator
                     $"KernelTask.Run requires a method group at {invocation.GetLocation().GetLineSpan()}");
             // _drTaskRun binds the call synchronously: it names the member directly
             // (obj->method(Root(), args...)) rather than passing a method pointer.
-            return new CppCall(Atom("_drTaskRun"), [Arg(0), Atom(target.Name), .. From(2)]);
+            return new CppCall(Atom("_drTaskRun"), [MacroArgument(Arg(0)), Atom(target.Name), .. From(2).Select(MacroArgument)]);
         }
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.Va")
