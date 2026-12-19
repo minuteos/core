@@ -9,9 +9,9 @@ using System.Runtime.CompilerServices;
 using MinuteOS;
 using MinuteOS.Attributes;
 
-[ByVal] public class KernelTest
+public class KernelTest
 {
-    public static KernelTest inst = new KernelTest();
+    public static readonly KernelTest inst = new KernelTest();
     public static uint verdict;
     public static uint doneCount;
 
@@ -224,27 +224,27 @@ using MinuteOS.Attributes;
 
     static uint TierRound(uint i)
     {
-        Part? local = new Part(i);              // Tier 0: lives on this stack
-        Part? made = Parts.Make(i + 1);         // Tier 1: pool block, freed at every exit
-        Pair? pair = Parts.MakePair(i);         // its members free through Pair's own release
+        Part local = new Part(i);              // Tier 0: lives on this stack
+        Part made = Parts.Make(i + 1);         // Tier 1: pool block, freed at every exit
+        Pair pair = Parts.MakePair(i);         // its members free through Pair's own release
         uint sunk = Parts.Sink(new Part(i + 2));   // the callee owns - and frees - the argument
-        Twin? twin = new Twin(i);               // Tier 0 with embedded parts: one stack object
-        Rig? rig = Parts.MakeRig(i);            // one pool block; its release reaches the embedded Pair's parts
+        Twin twin = new Twin(i);               // Tier 0 with embedded parts: one stack object
+        Rig rig = Parts.MakeRig(i);            // one pool block; its release reaches the embedded Pair's parts
         return local.v + made.v + pair.Sum() + sunk + twin.Sum() + rig.Sum();   // 9i + 9
     }
 
     async Task<uint> TierRoundAsync(uint i)
     {
-        Part? local = new Part(i);              // Tier 0: a frame-resident backing
-        Part? made = Parts.Make(i + 1);         // Tier 1: freed when the frame completes
-        Part? again = local;                    // the only name live across the await: the backing follows it
-        Part? swap = new Part(i + 3);
-        Part? lent = new Part(i + 5);
-        Probe? watch = new Probe(lent);         // a holder: it keeps a borrow of lent, and both sit in the frame
+        Part local = new Part(i);              // Tier 0: a frame-resident backing
+        Part made = Parts.Make(i + 1);         // Tier 1: freed when the frame completes
+        Part again = local;                    // the only name live across the await: the backing follows it
+        Part swap = new Part(i + 3);
+        Part lent = new Part(i + 5);
+        Probe watch = new Probe(lent);         // a holder: it keeps a borrow of lent, and both sit in the frame
         uint late = await PeekLater(lent);      // lent to a callee that parks: the object is in this frame, not on its stack
         uint inner;
         {
-            Part? scoped = Parts.Make(i + 2);   // received in a block: released at its end, past the await inside it
+            Part scoped = Parts.Make(i + 2);   // received in a block: released at its end, past the await inside it
             await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
             inner = scoped.v;
         }
@@ -255,24 +255,24 @@ using MinuteOS.Attributes;
     //! Everyday borrow flow (docs/byref.md, mechanism C), in the same rounds.
     static uint FlowRound(uint i)
     {
-        Gauge? g = new Dial(i);                 // a virtual call borrows: no override keeps its receiver
-        Rig? rig = Parts.MakeRig(i);
+        Gauge g = new Dial(i);                 // a virtual call borrows: no override keeps its receiver
+        Rig rig = Parts.MakeRig(i);
         uint first = rig.First.v;               // an accessor hands out part of the rig: a borrow of the rig
-        Part? spare = Parts.Make(i);
-        Part? same = spare;                     // a borrow local: a second name, read before the owner's release
+        Part spare = Parts.Make(i);
+        Part same = spare;                     // a borrow local: a second name, read before the owner's release
         uint seen = Parts.Peek(new Part(i));    // a temporary: the callee only borrows it
         uint scoped = 0;
         for (uint k = 0; k < 3; k++)
         {
-            Part? p = Parts.Make(i + k);        // received in the loop body: released at continue, at break, at its end
+            Part p = Parts.Make(i + k);        // received in the loop body: released at continue, at break, at its end
             if (k == 0) continue;
             scoped += p.v;                      // k = 1: i + 1
             if (k == 1) break;
         }
-        Gauge? pick = (i & 1) == 0 ? new Gauge(i) : new Dial(i);   // a choice: each arm in storage of its own
+        Gauge pick = (i & 1) == 0 ? new Gauge(i) : new Dial(i);   // a choice: each arm in storage of its own
         uint chosen = pick.Read();              // i + 1, or i + 2 when odd
         pick = new Dial(i);                     // rebound: a third site, the first object abandoned
-        Probe? probe = new Probe(spare);        // a holder: what it keeps is in scope where it is declared, so outlives it
+        Probe probe = new Probe(spare);        // a holder: what it keeps is in scope where it is declared, so outlives it
         spare.v += 1;                           // seen through the holder: it kept the object, not a copy
         return g.Read() + first + same.v + seen + scoped + chosen + pick.Read() + probe.Read();   // 8i + 8 (+1 when odd)
     }
@@ -287,13 +287,13 @@ using MinuteOS.Attributes;
         uint held = Parts.Mix(Parts.Hold(Parts.Step()).v, Parts.Step()) - 17 * (s + 3);   // 18: so does a call inside a member access
         uint stamped = Parts.Weigh(new Stamp(), Parts.Step()) - 17 * (s + 5);       // 1: and a constructor's own body
         uint inlined = Parts.Both() - 17 * (s + 6);                                // 1: and a one-line body the header inlines
-        Part? spare = Parts.Make(i + weighed);
+        Part spare = Parts.Make(i + weighed);
         spare.v += Parts.Shift(spare);          // the old value is read before the call that changes it: + 1, not + 101
         ref uint r = ref spare.v;               // a ref into an owner is one more name: read before the release
         return r + read + held + stamped + inlined;   // i + 40
     }
 
-    async Task<uint> PeekLater(Part? p)
+    async Task<uint> PeekLater(Part p)
     {
         await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
         return p.v;
@@ -338,15 +338,15 @@ using MinuteOS.Attributes;
         doneCount += 1;
     }
 
-    async Task<KernelTest?> Same(KernelTest? t, uint ticks) { if (ticks != 0) await Async.DelayTicks(ticks); return t; }
+    async Task<KernelTest> Same(KernelTest t, uint ticks) { if (ticks != 0) await Async.DelayTicks(ticks); return t; }
     async Task<Grade> Rate(uint ticks) { if (ticks != 0) await Async.DelayTicks(ticks); return Grade.High; }
 
     //! A pointer and an enum come back through the result word: with no ticks inline, else across a suspension.
     public async Task TaskResults()
     {
-        KernelTest? me = this;
-        KernelTest? here = await Same(me, 0);
-        KernelTest? there = await Same(me, 1);
+        KernelTest me = this;
+        KernelTest here = await Same(me, 0);
+        KernelTest there = await Same(me, 1);
         Grade now = await Rate(0);
         Grade later = await Rate(1);
         if (here == me && there == me && now == Grade.High && later == Grade.High) verdict |= 4096;
@@ -354,9 +354,9 @@ using MinuteOS.Attributes;
     }
 
     //! Spawns the tasks and runs the kernel until they all complete.
-    public static unsafe bool RunAll()
+    public static bool RunAll()
     {
-        var p = Ptr.Cast<KernelTest>(Unsafe.AsPointer(ref inst));
+        var p = inst;
         KernelTask.Run(p, p.TaskA);
         KernelTask.Run(p, p.TaskB);
         KernelTask.Run(p, p.TaskTick);
@@ -375,46 +375,46 @@ using MinuteOS.Attributes;
 public enum Grade : byte { Low, High }
 
 //! The owned objects the kernel test's tier rounds allocate (docs/memory.md).
-[ByVal] public class Part
+public class Part
 {
     public uint v;
     public Part(uint v) { this.v = v; }
 }
 
 //! A part whose construction reads the step counter where it stands.
-[ByVal] public class Stamp : Part
+public class Stamp : Part
 {
     public Stamp() : base(0) { v = Parts.Seen; }
 }
 
 //! A holder: it keeps a part it does not own, in a field its type only
 //! borrows (docs/byref.md, stored borrows).
-[ByVal] public class Probe
+public class Probe
 {
-    Part? seen;
-    public Probe(Part? p) { seen = p; }
+    Part seen;
+    public Probe(Part p) { seen = p; }
     public uint Read() { return seen.v; }
 }
 
 //! A container that owns two parts: its fields are private, so only its own
 //! release can free them.
-[ByVal] public class Pair
+public class Pair
 {
-    [Owned] Part? a;
-    [Owned] Part? b;
+    [Owned] Part a;
+    [Owned] Part b;
     public Pair(uint x) { a = new Part(x); b = new Part(x + 1); }
     public uint Sum() { return a.v + b.v; }
 }
 
 //! A virtual slot with two implementations, neither of which keeps `this`.
-[ByVal] public class Gauge
+public class Gauge
 {
     public uint v;
     public Gauge(uint v) { this.v = v; }
     public virtual uint Read() { return v + 1; }
 }
 
-[ByVal] public class Dial : Gauge
+public class Dial : Gauge
 {
     public Dial(uint v) : base(v) { }
     public override uint Read() { return v + 2; }
@@ -422,29 +422,29 @@ public enum Grade : byte { Low, High }
 
 //! Two embedded parts (docs/byref.md): one built by the constructor from its
 //! argument, one by its initializer. No pool block, no pointer, no release.
-[ByVal] public class Twin
+public class Twin
 {
-    readonly Part? a;
-    readonly Part? b = new Part(1);
+    readonly Part a;
+    readonly Part b = new Part(1);
     public Twin(uint x) { a = new Part(x); }
     public uint Sum() { return a.v + b.v; }
 }
 
 //! An embedded container that owns pool blocks: the rig's release must reach
 //! them through the embedded Pair.
-[ByVal] public class Rig
+public class Rig
 {
-    readonly Part? first;
-    readonly Pair? fixedPair = new Pair(1);
-    readonly Pair? pair;
+    readonly Part first;
+    readonly Pair fixedPair = new Pair(1);
+    readonly Pair pair;
     public Rig(uint x) { first = new Part(x); pair = new Pair(x); }
-    public Part? First => first;
+    public Part First => first;
     public uint Sum() { return first.v + fixedPair.Sum() + pair.Sum(); }
 }
 
 //! A class whose constructor and field initializer both do work: as a static
 //! it cannot be a C++ static with an initializer (the image runs none).
-[ByVal] public class Tally
+public class Tally
 {
     uint n = 50;
     public Tally(uint by) { n += by; }
@@ -453,21 +453,22 @@ public enum Grade : byte { Low, High }
 
 public static class Parts
 {
-    static readonly Tally? tally = new Tally(50);
+    static readonly Tally tally = new Tally(50);
     static uint step;
-    public static Part? Make(uint v) { return new Part(v); }
-    public static Pair? MakePair(uint x) { return new Pair(x); }
-    public static Rig? MakeRig(uint x) { return new Rig(x); }
-    public static uint Sink([Owned] Part? p) { return p.v; }
-    public static uint Peek(Part? p) { return p.v; }
+    public static Part Make(uint v) { return new Part(v); }
+    public static Pair MakePair(uint x) { return new Pair(x); }
+    public static Rig MakeRig(uint x) { return new Rig(x); }
+    public static uint Sink([Owned] Part p) { return p.v; }
+    public static uint Peek(Part p) { return p.v; }
     public static uint Tick() { return tally.Next(); }
     public static uint Step() { step += 1; return step; }
     public static uint Seen => step;
-    public static uint Weigh(Part? p, uint x) { return p.v * 16 + x; }
+    public static uint Weigh(Part p, uint x) { return p.v * 16 + x; }
     public static uint Mix(uint a, uint b) { return a * 16 + b; }
     public static uint Both() => Mix(Seen, Step());
-    public static Part Hold(uint v) { return new Part(v); }
-    public static uint Shift(Part? p) { p.v += 100; return 1; }
+    static readonly Part kept = new Part(0);
+    public static Part Hold(uint v) { kept.v = v; return kept; }   // hands out a static object: a reference, not a copy
+    public static uint Shift(Part p) { p.v += 100; return 1; }
 }
 
 //! The collected node the kernel test churns (docs/gc.md).
