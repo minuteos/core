@@ -20,9 +20,9 @@ public class OwnedNewCoverageTests
         // the pointer inside a closure must escape (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using System;
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { public static void Use(Func<int> f) {} }
-            public class W { static void F() { Node? n = new Node(); Func<int> f = () => n.V; H.Use(f); } }
+            [ByVal] public class W { static void F() { Node? n = new Node(); Func<int> f = () => n.V; H.Use(f); } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -32,9 +32,9 @@ public class OwnedNewCoverageTests
     {
         // `ref n` hands the callee the caller's pointer variable to rebind - an escape.
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { public static void U(ref Node? x) {} }
-            public class W { static int F() { Node? n = new Node(); H.U(ref n); return n.V; } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); H.U(ref n); return n.V; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -45,8 +45,8 @@ public class OwnedNewCoverageTests
         // A method that passes `this` to a function that only borrows it does not
         // let the receiver escape, so an object using that method materializes.
         var cpp = Cpp("""
-            public class Node { public int V = 0; static void Sink(Node? x) {} public int Get() { Sink(this); return V; } }
-            public class W { static int F() { Node? n = new Node(); return n.Get(); } }
+            [ByVal] public class Node { public int V = 0; static void Sink(Node? x) {} public int Get() { Sink(this); return V; } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n.Get(); } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
         Assert.Contains("return n->Get();", cpp);
@@ -59,9 +59,9 @@ public class OwnedNewCoverageTests
         // a value is required; the dialect inserts no deref, so rather than emit
         // broken `U(n)` it fails loud (docs/dialect.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { public static void U(Node x) {} }
-            public class W { static void F(Node? n) { H.U(n); } }
+            [ByVal] public class W { static void F(Node? n) { H.U(n); } }
             """));
         Assert.Contains("by-value parameter", ex.Message);
     }
@@ -74,9 +74,9 @@ public class OwnedNewCoverageTests
         // The guard fires only for a by-value user-class parameter - a pointer or
         // an object (void*) target takes the pointer as-is.
         var cpp = Cpp($$"""
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { {{helper}} }
-            public class W { static void F(Node? n) { H.U(n); } }
+            [ByVal] public class W { static void F(Node? n) { H.U(n); } }
             """);
         Assert.Contains("H::U(n)", cpp);
     }
@@ -88,9 +88,9 @@ public class OwnedNewCoverageTests
         // `Node __own_n = Derived()` slices to the base subobject. The pointer keeps
         // the declared type (a Derived* upcasts to Node*).
         var cpp = Cpp("""
-            public class Node { public int V = 0; }
-            public class Derived : Node { }
-            public class W { static int F() { Node? n = new Derived(); n.V = 3; return n.V; } }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class Derived : Node { }
+            [ByVal] public class W { static int F() { Node? n = new Derived(); n.V = 3; return n.V; } }
             """);
         Assert.Contains("Derived __own_n = Derived();", cpp);
         Assert.Contains("Node* n = &__own_n;", cpp);
@@ -102,9 +102,9 @@ public class OwnedNewCoverageTests
         // An abstract base can't be a value local, so a backing typed as the base
         // would not compile; the concrete created type does.
         var cpp = Cpp("""
-            public abstract class Node { public int V = 0; }
-            public class Derived : Node { }
-            public class W { static int F() { Node? n = new Derived(); n.V = 3; return n.V; } }
+            [ByVal] public abstract class Node { public int V = 0; }
+            [ByVal] public class Derived : Node { }
+            [ByVal] public class W { static int F() { Node? n = new Derived(); n.V = 3; return n.V; } }
             """);
         Assert.Contains("Derived __own_n = Derived();", cpp);
     }
@@ -117,8 +117,8 @@ public class OwnedNewCoverageTests
         // backing collides (a duplicate field that would not compile).
         var cpp = Cpp("""
             using System.Threading.Tasks;
-            public class Node { public int V = 0; }
-            public class W { async Task<int> X() { return 1; }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { async Task<int> X() { return 1; }
                 public async Task<int> M() { int r = 0;
                     { Node? n = new Node(); n.V = 1; await X(); r += n.V; }
                     { Node? n = new Node(); n.V = 2; await X(); r += n.V; }
@@ -134,8 +134,8 @@ public class OwnedNewCoverageTests
         // `nameof(n)` is a compile-time string; it never reads the pointer, so it
         // must not count as an escape.
         var cpp = Cpp("""
-            public class Node { public int V = 0; }
-            public class W { static string F() { Node? n = new Node(); n.V = 1; return nameof(n); } }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { static string F() { Node? n = new Node(); n.V = 1; return nameof(n); } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
         Assert.Contains("\"n\"", cpp);
@@ -145,8 +145,8 @@ public class OwnedNewCoverageTests
     public void MultipleOwnedLocals_EachMaterialize()
     {
         var cpp = Cpp("""
-            public class Node { public int V; }
-            public class W { static int F() { Node? a = new Node(); a.V = 1; Node? b = new Node(); b.V = 2; return a.V + b.V; } }
+            [ByVal] public class Node { public int V; }
+            [ByVal] public class W { static int F() { Node? a = new Node(); a.V = 1; Node? b = new Node(); b.V = 2; return a.V + b.V; } }
             """);
         Assert.Contains("Node __own_a = Node();", cpp);
         Assert.Contains("Node* a = &__own_a;", cpp);
@@ -160,10 +160,10 @@ public class OwnedNewCoverageTests
         // `n.V` is a borrow of n, but V is embedded by value: a method on it
         // that hands out `this` hands out an interior pointer into the backing.
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Inner { public int X = 0; public Inner? Self() { return this; } }
-            public class Node { public Inner V = new Inner(); }
+            [ByVal] public class Inner { public int X = 0; public Inner? Self() { return this; } }
+            [ByVal] public class Node { public Inner V = new Inner(); }
             public static class G { public static Inner? S; }
-            public class W { static void F() { Node? n = new Node(); G.S = n.V.Self(); } }
+            [ByVal] public class W { static void F() { Node? n = new Node(); G.S = n.V.Self(); } }
             """));
         Assert.Contains("escapes", ex.Message);
     }
@@ -174,10 +174,10 @@ public class OwnedNewCoverageTests
         // Reading through, writing, copying out and passing by value never take
         // the embedded object's address - all borrows.
         var cpp = Cpp("""
-            public class Inner { public int X = 0; public int Get() { return X; } }
-            public class Node { public Inner V = new Inner(); }
+            [ByVal] public class Inner { public int X = 0; public int Get() { return X; } }
+            [ByVal] public class Node { public Inner V = new Inner(); }
             public static class H { public static void Take(Inner v) {} }
-            public class W { static int F() { Node? n = new Node(); n.V.X = 2; Inner c = n.V; H.Take(n.V); return n.V.Get() + n.V.X; } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); n.V.X = 2; Inner c = n.V; H.Take(n.V); return n.V.Get() + n.V.X; } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
     }
@@ -189,9 +189,9 @@ public class OwnedNewCoverageTests
         // not `this`: the summary must analyze that parameter, or a body that
         // stores the receiver reads as a borrow and the backing dangles.
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class Ext { public static Node? S; public static void Stash(this Node? x) { S = x; } }
-            public class W { static int F() { Node? n = new Node(); n.Stash(); return n.V; } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); n.Stash(); return n.V; } }
             """));
         Assert.Contains("escapes", ex.Message);
     }
@@ -200,9 +200,9 @@ public class OwnedNewCoverageTests
     public void ExtensionMethod_BorrowingReceiver_Materializes()
     {
         var cpp = Cpp("""
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class Ext { public static int Get(this Node? x) { return x.V; } }
-            public class W { static int F() { Node? n = new Node(); return n.Get(); } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n.Get(); } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
     }
@@ -213,10 +213,10 @@ public class OwnedNewCoverageTests
         // The reduced symbol's parameter list excludes the receiver while the
         // declaration's includes it; the summary must not analyze the wrong one.
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V = 0; }
-            public class Other { public int Z = 0; }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class Other { public int Z = 0; }
             public static class Ext { public static Node? S; public static void Keep(this Other? o, Node? n) { S = n; } }
-            public class W { static int F(Other? o) { Node? n = new Node(); o.Keep(n); return n.V; } }
+            [ByVal] public class W { static int F(Other? o) { Node? n = new Node(); o.Keep(n); return n.V; } }
             """));
         Assert.Contains("escapes", ex.Message);
     }

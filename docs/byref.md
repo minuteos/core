@@ -575,9 +575,12 @@ accepted.
    model instead of its `?`; raw-address fences for reference classes;
    existing classes marked. *Exit: every existing test byte-identical; the
    probe rewritten without `?` still 22 of 22.*
-   Begun: the decisions that read a type's symbol now ask one predicate
-   (`ObjectModel.IsPointer`, `IsByValueObject`, `Pointee`), so the class's
-   model has one place to answer from. Still reading the `?` themselves:
+   Begun: `[ByVal]` exists and every class of the tests, the shapes
+   corpus and the boot tree that is not static, `[Collected]` or a native
+   stub carries it, with no effect yet (`idioms.py` is left unmarked: it
+   is the reference-style probe). The decisions that read a type's symbol
+   ask one predicate (`ObjectModel.IsPointer`, `IsByValueObject`,
+   `Pointee`), so the class's model has one place to answer from. Still reading the `?` themselves:
    the type mapper, the decisions keyed on type *syntax*
    (`NullableTypeSyntax`: the local-declaration gates, `TargetIsPointer`,
    the collected and owned position checks) and three that test more than

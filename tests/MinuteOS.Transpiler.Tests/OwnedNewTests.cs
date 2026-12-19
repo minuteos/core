@@ -20,8 +20,8 @@ public class OwnedNewTests
         // allocation - it is its own backing value with the pointer bound to its
         // address, so every `x->` use stays valid at zero cost.
         var cpp = Cpp("""
-            public class Node { public int V; }
-            public class W { static int Local() { Node? n = new Node(); n.V = 3; return n.V; } }
+            [ByVal] public class Node { public int V; }
+            [ByVal] public class W { static int Local() { Node? n = new Node(); n.V = 3; return n.V; } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
         Assert.Contains("Node* n = &__own_n;", cpp);
@@ -34,8 +34,8 @@ public class OwnedNewTests
     public void PointerNew_WithCtorArgs_MaterializesWithArgs()
     {
         var cpp = Cpp("""
-            public class Node { public Node(int a) { V = a; } public int V; }
-            public class W { static int Args() { Node? n = new Node(5); return n.V; } }
+            [ByVal] public class Node { public Node(int a) { V = a; } public int V; }
+            [ByVal] public class W { static int Args() { Node? n = new Node(5); return n.V; } }
             """);
         Assert.Contains("Node __own_n = Node(5);", cpp);
         Assert.Contains("Node* n = &__own_n;", cpp);
@@ -47,8 +47,8 @@ public class OwnedNewTests
         // A `!= null` guard reads the pointer without retaining it - a borrow - so
         // the object still materializes.
         var cpp = Cpp("""
-            public class Node { public int V; }
-            public class W { static int G() { Node? n = new Node(); if (n != null) n.V = 1; return n.V; } }
+            [ByVal] public class Node { public int V; }
+            [ByVal] public class W { static int G() { Node? n = new Node(); if (n != null) n.V = 1; return n.V; } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
         Assert.Contains("Node* n = &__own_n;", cpp);
@@ -61,8 +61,8 @@ public class OwnedNewTests
         // An escape needs the Tier-1 owner machinery; Tier 0 rejects it with the
         // source location rather than emit a dangling `&backing`.
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
-            public class Node { public int V; public int Get() { return V; } }
-            public class W { {{body}} }
+            [ByVal] public class Node { public int V; public int Get() { return V; } }
+            [ByVal] public class W { {{body}} }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -74,8 +74,8 @@ public class OwnedNewTests
         // borrow when the callee keeps its own receiver caged - so an object can
         // be used through its methods, not just its fields.
         var cpp = Cpp("""
-            public class Node { public int V; int Inner() { return V; } public int Get() { return Inner(); } }
-            public class W { static int F() { Node? n = new Node(); return n.Get(); } }
+            [ByVal] public class Node { public int V; int Inner() { return V; } public int Get() { return Inner(); } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n.Get(); } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
         Assert.Contains("return n->Get();", cpp);
@@ -87,8 +87,8 @@ public class OwnedNewTests
         // A call cycle that reaches no real escape does not escape (the least
         // fixpoint the summary computes) - the analysis terminates and borrows.
         var cpp = Cpp("""
-            public class Node { public int V; public int A() { return V > 0 ? B() : V; } public int B() { return A(); } }
-            public class W { static int F() { Node? n = new Node(); return n.A(); } }
+            [ByVal] public class Node { public int V; public int A() { return V > 0 ? B() : V; } public int B() { return A(); } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n.A(); } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
     }
@@ -101,8 +101,8 @@ public class OwnedNewTests
         // A callee that lets `this` escape keeps the object off the stack
         // (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
-            public class Node { public int V; {{member}} }
-            public class W { static int F() { Node? n = new Node(); {{call}} return n.V; } }
+            [ByVal] public class Node { public int V; {{member}} }
+            [ByVal] public class W { static int F() { Node? n = new Node(); {{call}} return n.V; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -116,9 +116,9 @@ public class OwnedNewTests
         // Cross-body arguments (docs/memory.md): passing the owned object to a
         // parameter the callee keeps caged is a borrow.
         var cpp = Cpp($$"""
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { {{helper}} }
-            public class W { static int F() { Node? n = new Node(); H.U(n); return n.V; } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); H.U(n); return n.V; } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
     }
@@ -131,9 +131,9 @@ public class OwnedNewTests
     public void Argument_ParameterEscapes_FailsLoud(string helper, string arg = "n")
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
-            public class Node { public int V; }
+            [ByVal] public class Node { public int V; }
             public static class H { {{helper}} }
-            public class W { static int F() { Node? n = new Node(); H.U({{arg}}); return n.V; } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); H.U({{arg}}); return n.V; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -151,8 +151,8 @@ public class OwnedNewTests
         // sound whenever the pointer does not outlive a suspension (docs/memory.md).
         var cpp = Cpp($$"""
             using System.Threading.Tasks;
-            public class Node { public int V = 0; }
-            public class W { async Task<int> Other() { return 1; } {{m}} }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { async Task<int> Other() { return 1; } {{m}} }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
     }
@@ -167,8 +167,8 @@ public class OwnedNewTests
         // any method (docs/memory.md) - so `n.P` behaves like `n.Get()`, not an
         // automatic escape.
         var cpp = Cpp($$"""
-            public class Node { public int V; {{member}} }
-            public class W { static int F() { Node? n = new Node(); {{use}} } }
+            [ByVal] public class Node { public int V; {{member}} }
+            [ByVal] public class W { static int F() { Node? n = new Node(); {{use}} } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
     }
@@ -182,8 +182,8 @@ public class OwnedNewTests
         // A property whose invoked accessor lets the receiver escape is no
         // different from a method that does (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
-            public class Node { public int V; {{member}} }
-            public class W { static int F() { Node? n = new Node(); {{use}} return 0; } }
+            [ByVal] public class Node { public int V; {{member}} }
+            [ByVal] public class W { static int F() { Node? n = new Node(); {{use}} return 0; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -194,8 +194,8 @@ public class OwnedNewTests
         // With the pointer-receiver deref fixed, an indexer read is an accessor
         // call on the receiver like any property - it borrows (docs/memory.md).
         var cpp = Cpp("""
-            public class Node { public int V; public int this[int i] => V + i; }
-            public class W { static int F() { Node? n = new Node(); return n[2]; } }
+            [ByVal] public class Node { public int V; public int this[int i] => V + i; }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n[2]; } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
         Assert.Contains("return (*n)[2];", cpp);
@@ -205,8 +205,8 @@ public class OwnedNewTests
     public void Indexer_AccessorLeaks_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V; public static Node? S; public int this[int i] => (S = this).V; }
-            public class W { static int F() { Node? n = new Node(); return n[0]; } }
+            [ByVal] public class Node { public int V; public static Node? S; public int this[int i] => (S = this).V; }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n[0]; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -220,8 +220,8 @@ public class OwnedNewTests
         // address (docs/memory.md).
         var cpp = Cpp("""
             using System.Threading.Tasks;
-            public class Node { public int V; }
-            public class W { async Task<int> Other() { return 1; }
+            [ByVal] public class Node { public int V; }
+            [ByVal] public class W { async Task<int> Other() { return 1; }
                 public async Task<int> M() { Node? n = new Node(); n.V = 7; await Other(); return n.V; } }
             """);
         Assert.Contains("Node* n; Node __own_n;", cpp);   // both carried in the frame struct
@@ -245,8 +245,8 @@ public class OwnedNewTests
         // reached through a conditional/coalesce/parentheses - must fail loud,
         // not emit a value where a pointer is required (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
-            public class Node { public int V = 0; }
-            public class W { {{body}} }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { {{body}} }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -257,8 +257,8 @@ public class OwnedNewTests
         // `T? x = new()` is the same owned allocation as `new T()`, materialized
         // consistently (docs/memory.md).
         var cpp = Cpp("""
-            public class Node { public int V; }
-            public class W { static int F() { Node? n = new(); n.V = 3; return n.V; } }
+            [ByVal] public class Node { public int V; }
+            [ByVal] public class W { static int F() { Node? n = new(); n.V = 3; return n.V; } }
             """);
         Assert.Contains("Node __own_n = ", cpp);
         Assert.Contains("Node* n = &__own_n;", cpp);
@@ -270,20 +270,20 @@ public class OwnedNewTests
     public void TargetTypedNew_InNonLocalPosition_FailsLoud(string body)
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
-            public class Node { public int V = 0; }
-            public class W { {{body}} }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { {{body}} }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
 
     [Theory]
-    [InlineData("public class Node { public int V; public void Set(int v) { V = v; } }",
+    [InlineData("[ByVal] public class Node { public int V; public void Set(int v) { V = v; } }",
                 "Node? n = new Node(); n.Set(3); return n.V;")]                        // written by a method on the owner
-    [InlineData("public class Node { public int V; public Node() { Init(); } void Init() { V = 0; } }",
+    [InlineData("[ByVal] public class Node { public int V; public Node() { Init(); } void Init() { V = 0; } }",
                 "Node? n = new Node(); return n.V;")]                                   // written by a method the ctor calls
-    [InlineData("public class Inner { public int X = 0; } public class Node { public Inner V; }",
+    [InlineData("[ByVal] public class Inner { public int X = 0; } [ByVal] public class Node { public Inner V; }",
                 "Node? n = new Node(); return n.V.X;")]                                 // a by-value field is constructed
-    [InlineData("public class Node { public int V; } public static class H { public static void Fill(Node? n) { n.V = 1; } }",
+    [InlineData("[ByVal] public class Node { public int V; } public static class H { public static void Fill(Node? n) { n.V = 1; } }",
                 "Node? n = new Node(); H.Fill(n); return n.V;")]                       // written through a callee the owner is passed to
     public void FieldInitializedIndirectly_IsNotFlagged(string types, string body)
     {
@@ -293,7 +293,7 @@ public class OwnedNewTests
         // by-value type's construction, is initialized - never a false positive.
         var cpp = Cpp($$"""
             {{types}}
-            public class W { static int F() { {{body}} } }
+            [ByVal] public class W { static int F() { {{body}} } }
             """);
         Assert.Contains("__own_n", cpp);
     }
@@ -304,21 +304,21 @@ public class OwnedNewTests
         // The dialect leaves fields raw, so reading one that construction never
         // sets and the body never assigns is an uninitialized read (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V; }
-            public class W { static int F() { Node? n = new Node(); return n.V; } }
+            [ByVal] public class Node { public int V; }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n.V; } }
             """));
         Assert.Contains("never initialized", ex.Message);
     }
 
     [Theory]
-    [InlineData("public class Node { public int V = 3; }")]                       // field initializer
-    [InlineData("public class Node { public int V; public Node() { V = 0; } }")]  // constructor
-    [InlineData("public class Node { public int V; public Node() : this(0) {} public Node(int a) { V = a; } }")] // this-chain
+    [InlineData("[ByVal] public class Node { public int V = 3; }")]                       // field initializer
+    [InlineData("[ByVal] public class Node { public int V; public Node() { V = 0; } }")]  // constructor
+    [InlineData("[ByVal] public class Node { public int V; public Node() : this(0) {} public Node(int a) { V = a; } }")] // this-chain
     public void FieldInitializedByConstruction_Materializes(string node)
     {
         var cpp = Cpp($$"""
             {{node}}
-            public class W { static int F() { Node? n = new Node(); return n.V; } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); return n.V; } }
             """);
         Assert.Contains("Node __own_n = ", cpp);
     }
@@ -329,8 +329,8 @@ public class OwnedNewTests
         // A field the body assigns is backed, order-insensitively - the sound,
         // cheap subset (docs/memory.md).
         var cpp = Cpp("""
-            public class Node { public int V; }
-            public class W { static int F() { Node? n = new Node(); n.V = 5; return n.V; } }
+            [ByVal] public class Node { public int V; }
+            [ByVal] public class W { static int F() { Node? n = new Node(); n.V = 5; return n.V; } }
             """);
         Assert.Contains("Node __own_n = Node();", cpp);
     }
@@ -342,8 +342,8 @@ public class OwnedNewTests
         // materialization does not model that, so it fails loud (docs/memory.md).
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using System.Threading.Tasks;
-            public class Node { public Node(int a) { V = a; } public int V; }
-            public class W { async Task<int> Other() { return 3; }
+            [ByVal] public class Node { public Node(int a) { V = a; } public int V; }
+            [ByVal] public class W { async Task<int> Other() { return 3; }
                 public async Task<int> M() { Node? n = new Node(await Other()); return n.V; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
@@ -360,8 +360,8 @@ public class OwnedNewTests
         var cpp = Cpp("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class Part { public int V; public Part(int v) { V = v; } }
-            public class W {
+            [ByVal] public class Part { public int V; public Part(int v) { V = v; } }
+            [ByVal] public class W {
                 public async Task<int> M(int a) {
                     int k = a + 1;
                     await Async.DelayTicks(1);

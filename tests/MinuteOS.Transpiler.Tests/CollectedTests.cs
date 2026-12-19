@@ -23,7 +23,7 @@ public class CollectedTests
         // A collected class, a static root, a frame-slot local and parameter,
         // and a collected field pointing at a collected object: all legal.
         var cpp = Cpp(Scaffold + """
-            public class W {
+            [ByVal] public class W {
                 static Node? head;
                 static int Walk(Node? n) { int s = 0; Node? c = n; while (c != null) { s += c.V; c = c.next; } return s; }
                 static int F() { return Walk(head); } }
@@ -39,7 +39,7 @@ public class CollectedTests
     public void Birth_OutsideAFramedBody_FailsLoud(string member, string message)
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(AsyncScaffold + $$"""
-            public class W { {{member}} }
+            [ByVal] public class W { {{member}} }
             """));
         Assert.Contains(message, ex.Message);
     }
@@ -52,7 +52,7 @@ public class CollectedTests
             using MinuteOS;
             using MinuteOS.Attributes;
             [Collected] public class Node { public int V; public Node(int v) { V = v; } }
-            public class W {
+            [ByVal] public class W {
                 static async Task<int> G() { await Async.DelayTicks(1); return 1; }
                 static async Task<int> F() { Node? n = new Node(await G()); return n.V; } }
             """));
@@ -62,9 +62,9 @@ public class CollectedTests
     [Theory]
     [InlineData("[Collected] public struct S { public int V; }", "did not compile")]   // AttributeUsage(Class)
     [InlineData("[Collected] public static class S { }", "non-static class")]
-    [InlineData("public class Plain { public int P = 0; } [Collected] public class D : Plain { }", "base chain")]
-    [InlineData("public class D : Node { }", "without being [Collected]")]
-    [InlineData("public class Other { public int Q = 0; } [Collected] public class Holder { public Other? o; }", "only reference collected")]
+    [InlineData("[ByVal] public class Plain { public int P = 0; } [Collected] public class D : Plain { }", "base chain")]
+    [InlineData("[ByVal] public class D : Node { }", "without being [Collected]")]
+    [InlineData("[ByVal] public class Other { public int Q = 0; } [Collected] public class Holder { public Other? o; }", "only reference collected")]
     [InlineData("[Collected] public class Holder { [Owned] public Node? n; public Holder() { n = null; } }", "nothing would place")]
     public void Declaration_Fences_FailLoud(string decl, string message)
     {
@@ -75,8 +75,8 @@ public class CollectedTests
     [Theory]
     [InlineData("static void F(Node n) { }", "by value")]                                        // by-value param
     [InlineData("static Node? head; static void F() { Node local = head; }", "by value")]        // by-value local
-    [InlineData("public class Box { public Node? n; }", "non-collected")]                       // untraced instance field
-    [InlineData("public class Box { public Node? N { get; set; } }", "non-collected")]         // untraced property
+    [InlineData("[ByVal] public class Box { public Node? n; }", "non-collected")]                       // untraced instance field
+    [InlineData("[ByVal] public class Box { public Node? N { get; set; } }", "non-collected")]         // untraced property
     [InlineData("static Node?[] table = { null };", "array")]                                   // array element
     [InlineData("static void F(System.Span<Node?> s) { }", "type argument")]                   // span of pointers
     [InlineData("static async System.Threading.Tasks.Task<Node?> M() { return null; }", "type argument")] // in-flight result
@@ -89,7 +89,7 @@ public class CollectedTests
     public void Use_Fences_FailLoud(string member, string message)
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(Scaffold + $$"""
-            public class W { {{member}} }
+            [ByVal] public class W { {{member}} }
             """));
         Assert.Contains(message, ex.Message);
     }
@@ -108,7 +108,7 @@ public class CollectedTests
         // lists its slot, _drEnter gets the map, and a slot no parameter seeds
         // is nulled before the first state runs (a pool frame starts as garbage).
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static Node? head;
                 static async Task<int> M(Node? p) { Node? n = head; await Async.DelayTicks(1); return n.V + p.V; } }
             """);
@@ -132,7 +132,7 @@ public class CollectedTests
             using MinuteOS;
             using MinuteOS.Attributes;
             [Collected] public class Node { public Node? next; public int V; public Node(int v) { V = v; } }
-            public class W {
+            [ByVal] public class W {
                 static Node? head;
                 static async Task<int> M(int k) { Node? n = new Node(k); n.next = head; await Async.DelayTicks(1); return n.V; } }
             """);
@@ -154,8 +154,8 @@ public class CollectedTests
         // check, a throw-free callee's do not - and an owner live at the
         // allocation is released before the frame unwinds.
         var cpp = Cpp(AsyncScaffold + """
-            public class Box { public int B = 0; }
-            public class W {
+            [ByVal] public class Box { public int B = 0; }
+            [ByVal] public class W {
                 static Box? MakeBox() { return new Box(); }
                 static async Task<int> Make() { Node? n = new Node(); await Async.DelayTicks(1); return n.V; }
                 static async Task<int> Quiet() { await Async.DelayTicks(1); return 1; }
@@ -177,7 +177,7 @@ public class CollectedTests
         // allocation (still constructed), and an argument position (hoisted
         // to a framed temp the map lists).
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static Node? head;
                 static int Count(Node? n) { return n != null ? 1 : 0; }
                 static async Task<int> M() {
@@ -202,7 +202,7 @@ public class CollectedTests
         // A loop whose only suspension is the allocation is state-lowered, so
         // its break binds to the lowered loop's exit state.
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static async Task<int> M() { int seen = 0; while (true) { Node? n = new Node(); if (n.V > 2) break; seen++; } return seen; } }
             """);
         Assert.Contains("GcAllocOnce(/* Node */ 0)", cpp);
@@ -213,7 +213,7 @@ public class CollectedTests
     public void New_AsAwaitedCallArgument_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static async Task<int> G(Node? n) { await Async.DelayTicks(1); return n.V; }
                 static async Task<int> M() { return await G(new Node()); } }
             """));
@@ -224,7 +224,7 @@ public class CollectedTests
     public void FrameMap_AbsentWithoutCollectedSlots()
     {
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static async Task<int> M() { int n = 1; await Async.DelayTicks(1); return n; } }
             """);
         Assert.Contains("_drEnter(MemPoolGet<__frame_W_M>(), __ret, __retf);", cpp);
@@ -243,7 +243,7 @@ public class CollectedTests
                 [Collected] public class Leaf { public int X = 0; }
                 """),
             new SourceFile("App.cs", """
-                public class App { static Node? head; static Both? last; static int Count() { return 0; } }
+                [ByVal] public class App { static Node? head; static Both? last; static int Count() { return 0; } }
                 """),
         });
         var gc = results[^1].OutputFiles.Single(f => f.RelativePath.EndsWith("__gc.g.cpp")).Content;
@@ -265,14 +265,14 @@ public class CollectedTests
         var headers = results.SelectMany(r => r.OutputFiles).Where(f => f.RelativePath.EndsWith(".h")).ToDictionary(f => Path.GetFileName(f.RelativePath), f => f.Content);
         Assert.Contains("friend struct GcTables;", headers["Node.h"]);
         Assert.Contains("friend struct GcTables;", headers["App.h"]);
-        var plain = _transpiler.Transpile("public class P { static int n; }", "P.cs").OutputFiles.First(f => f.RelativePath.EndsWith("P.h")).Content;
+        var plain = _transpiler.Transpile("[ByVal] public class P { static int n; }", "P.cs").OutputFiles.First(f => f.RelativePath.EndsWith("P.h")).Content;
         Assert.DoesNotContain("GcTables", plain);
     }
 
     [Fact]
     public void GcUnit_AbsentWithoutCollectedTypes()
     {
-        var results = _transpiler.Transpile("public class W { static int F() { return 1; } }", "W.cs");
+        var results = _transpiler.Transpile("[ByVal] public class W { static int F() { return 1; } }", "W.cs");
         Assert.DoesNotContain(results.OutputFiles, f => f.RelativePath.EndsWith("__gc.g.cpp"));
     }
 
@@ -282,12 +282,12 @@ public class CollectedTests
         // After `n = new Node()` the compiler's flow state reads `n` as non-null
         // `Node`; the fences and the slot typing must still see the pointer.
         var ex = Assert.Throws<TranspileException>(() => Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static async Task<int> F() { Node? n = new Node(); object o = n; await Async.DelayTicks(1); return 1; } }
             """));
         Assert.Contains("fence 1", ex.Message);
         var ex3 = Assert.Throws<TranspileException>(() => Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static async Task<int> F() { Node? n = new Node(); unsafe { void* p = MinuteOS.Ptr.Of(n); } await Async.DelayTicks(1); return 1; } }
             """));
         Assert.Contains("fence 3", ex3.Message);
@@ -300,7 +300,7 @@ public class CollectedTests
         // `Node`) lands in a `Node*` frame slot the map lists, never a by-value
         // object.
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static int Count(Node? a, int b) { return b; }
                 static async Task<int> G() { await Async.DelayTicks(1); return 1; }
                 static async Task<int> F() { Node? n = new Node(); n.next = new Node(); int c = Count(n.next, await G()); return c; } }
@@ -320,7 +320,7 @@ public class CollectedTests
             using MinuteOS;
             using MinuteOS.Attributes;
             [Collected] public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class W {
                 static Node? head;
                 [Worker] public async Task<int> M() { Node? n = head; await Async.DelayTicks(1); return n.V; } }
             """));

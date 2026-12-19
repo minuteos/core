@@ -15,10 +15,10 @@ public class InlineMemberTests
 
     private const string Parts = """
         using MinuteOS.Attributes;
-        public class Engine { public int rpm; public Engine(int r) { rpm = r; } public void Start() { rpm += 1; } }
-        public class Shape { public int id; public virtual int Area() { return 0; } }
-        public class Circle : Shape { public override int Area() { return 3; } }
-        public class Pair
+        [ByVal] public class Engine { public int rpm; public Engine(int r) { rpm = r; } public void Start() { rpm += 1; } }
+        [ByVal] public class Shape { public int id; public virtual int Area() { return 0; } }
+        [ByVal] public class Circle : Shape { public override int Area() { return 3; } }
+        [ByVal] public class Pair
         {
             [Owned] Engine? a;
             public Pair(int x) { a = new Engine(x); }
@@ -30,7 +30,7 @@ public class InlineMemberTests
     public void InitializerBorn_EmbedsTheObject_AndReadsItsAddress()
     {
         var cpp = Cpp("""
-            public class Car { readonly Engine? e = new Engine(7); public void Go() { e.Start(); } }
+            [ByVal] public class Car { readonly Engine? e = new Engine(7); public void Go() { e.Start(); } }
             """);
         Assert.Contains("mutable Engine e = Engine(7);", cpp);
         Assert.Contains("(&e)->Start();", cpp);
@@ -41,14 +41,14 @@ public class InlineMemberTests
     public void Read_IsGroupedOnlyWhereSomethingIsReachedThroughIt()
     {
         var cpp = Cpp("""
-            public class Gear
+            [ByVal] public class Gear
             {
                 int n;
                 public int Teeth { get { return n; } set { n = value; } }
                 public static int Count(Gear? g, int x) { return x; }
                 public async System.Threading.Tasks.Task Run() { await MinuteOS.Async.DelayTicks(1); }
             }
-            public class Box
+            [ByVal] public class Box
             {
                 readonly Gear? g = new Gear();
                 public bool None() { return g == null; }
@@ -71,7 +71,7 @@ public class InlineMemberTests
         // the field was declared a pointer: constness of the container does
         // not reach the object, so the embedded storage is mutable
         var cpp = Cpp("""
-            public class Car { readonly Engine? e = new Engine(7); public int Kick { get { e.Start(); return e.rpm; } } }
+            [ByVal] public class Car { readonly Engine? e = new Engine(7); public int Kick { get { e.Start(); return e.rpm; } } }
             """);
         Assert.Contains("mutable Engine e = Engine(7);", cpp);
     }
@@ -80,7 +80,7 @@ public class InlineMemberTests
     public void ConstructorBorn_IsRawStorage_ConstructedWhereTheAssignmentStands()
     {
         var cpp = Cpp("""
-            public class Car
+            [ByVal] public class Car
             {
                 int scale;
                 readonly Engine? e;
@@ -100,7 +100,7 @@ public class InlineMemberTests
     public void Storage_TakesTheCreatedType()
     {
         var cpp = Cpp("""
-            public class Sign { readonly Shape? s = new Circle(); public int A() { return s.id; } }
+            [ByVal] public class Sign { readonly Shape? s = new Circle(); public int A() { return s.id; } }
             """);
         Assert.Contains("mutable Circle s = Circle();", cpp);
         // C# bound `id` against Shape; a Circle that hides it must not capture the read
@@ -111,7 +111,7 @@ public class InlineMemberTests
     public void TargetTypedNew_Embeds()
     {
         var cpp = Cpp("""
-            public class Sign { readonly Shape? s = new(); public int A() { return s.id; } }
+            [ByVal] public class Sign { readonly Shape? s = new(); public int A() { return s.id; } }
             """);
         Assert.Contains("mutable Shape s = Shape();", cpp);
     }
@@ -120,7 +120,7 @@ public class InlineMemberTests
     public void Static_IsRawStorage_ConstructedByInit_AheadOfInitMethods()
     {
         var results = _transpiler.Transpile(new[] { new SourceFile("W.cs", Parts + """
-            public class Board
+            [ByVal] public class Board
             {
                 static readonly Engine? main = new Engine(5);
                 [Init] public static void Setup() { main.Start(); }
@@ -141,7 +141,7 @@ public class InlineMemberTests
     public void Static_IsImmortal_SoItsAddressMayTravel()
     {
         var cpp = Cpp("""
-            public class Board
+            [ByVal] public class Board
             {
                 static readonly Engine? main = new Engine(5);
                 public static Engine? Main() { return main; }
@@ -156,7 +156,7 @@ public class InlineMemberTests
         // the storage is sized in the .cpp, so the class need not be complete
         // where the member is declared
         var cpp = Cpp("""
-            public class Bus
+            [ByVal] public class Bus
             {
                 static readonly Bus? instance = new Bus();
                 int n;
@@ -171,8 +171,8 @@ public class InlineMemberTests
     public void PartialContainer_IsRejected()
     {
         var msg = Rejected("""
-            public partial class Board { static readonly Engine? main = new Engine(5); }
-            public partial class Board { }
+            [ByVal] public partial class Board { static readonly Engine? main = new Engine(5); }
+            [ByVal] public partial class Board { }
             """);
         Assert.Contains("partial type `Board`", msg);
     }
@@ -180,7 +180,7 @@ public class InlineMemberTests
     [Fact]
     public void Static_InAGenericClass_IsRejected()
     {
-        var msg = Rejected("public class Slot<T> { static readonly Engine? main = new Engine(5); }");
+        var msg = Rejected("[ByVal] public class Slot<T> { static readonly Engine? main = new Engine(5); }");
         Assert.Contains("static inline member `main`", msg);
     }
 
@@ -188,8 +188,8 @@ public class InlineMemberTests
     public void InheritedMember_ReadThroughBase_IsAnAddress_NotAPointerToMember()
     {
         var cpp = Cpp("""
-            public class Chassis { protected readonly Engine? e = new Engine(1); }
-            public class Car : Chassis { public void Go() { base.e.Start(); } }
+            [ByVal] public class Chassis { protected readonly Engine? e = new Engine(1); }
+            [ByVal] public class Car : Chassis { public void Go() { base.e.Start(); } }
             """);
         Assert.Contains("(&this->Chassis::e)->Start();", cpp);
     }
@@ -198,7 +198,7 @@ public class InlineMemberTests
     public void Drop_DescendsIntoAnInlineMember_ThatOwnsPoolBlocks()
     {
         var cpp = Cpp("""
-            public class Rig
+            [ByVal] public class Rig
             {
                 readonly Pair? p;
                 readonly Pair? q = new Pair(2);
@@ -206,7 +206,7 @@ public class InlineMemberTests
                 public Rig(int x) { p = new Pair(x); }
             }
             public static class Rigs { public static Rig? Make() { return new Rig(1); } }
-            public class W { static void F() { Rig? r = Rigs.Make(); } }
+            [ByVal] public class W { static void F() { Rig? r = Rigs.Make(); } }
             """);
         // the embedded Pair has no block of its own: dropped, not released;
         // the embedded Engine holds nothing and is not visited
@@ -217,14 +217,14 @@ public class InlineMemberTests
     [Fact]
     public void VirtualCallOnAMember_Borrows_WhenNoOverrideKeepsTheReceiver()
     {
-        var cpp = Cpp("public class Sign { readonly Shape? s = new Circle(); public int A() { return s.Area(); } }");
+        var cpp = Cpp("[ByVal] public class Sign { readonly Shape? s = new Circle(); public int A() { return s.Area(); } }");
         Assert.Contains("return static_cast<Shape*>(&s)->Area();", cpp);
     }
 
     [Fact]
     public void NonReadonlyField_StaysAHeapNewError()
     {
-        var msg = Rejected("public class Car { Engine? e = new Engine(1); }");
+        var msg = Rejected("[ByVal] public class Car { Engine? e = new Engine(1); }");
         Assert.Contains("carries no ownership", msg);
     }
 
@@ -232,7 +232,7 @@ public class InlineMemberTests
     public void ConstructorThatDoesNotBuildIt_IsRejected()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e;
                 public Car() { e = new Engine(1); }
@@ -246,7 +246,7 @@ public class InlineMemberTests
     public void ConditionalConstruction_IsRejected()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e;
                 public Car(bool c) { e = new Engine(1); if (c) e = new Engine(2); }
@@ -259,7 +259,7 @@ public class InlineMemberTests
     public void InitializerAndConstructor_IsRejected()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e = new Engine(1);
                 public Car() { e = new Engine(2); }
@@ -272,7 +272,7 @@ public class InlineMemberTests
     public void RebindingAnInitializerBornMember_IsRejected()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e = new Engine(1);
                 public Car(Engine? other) { e = other; }
@@ -285,7 +285,7 @@ public class InlineMemberTests
     public void TwoCreatedTypes_AreRejected()
     {
         var msg = Rejected("""
-            public class Sign
+            [ByVal] public class Sign
             {
                 readonly Shape? s;
                 public Sign() { s = new Circle(); }
@@ -299,7 +299,7 @@ public class InlineMemberTests
     public void UseBeforeConstruction_IsRejected()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e;
                 public Car() { e.Start(); e = new Engine(1); }
@@ -312,7 +312,7 @@ public class InlineMemberTests
     public void InstanceMember_MayNotEscapeItsContainer()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e = new Engine(1);
                 static Engine? kept;
@@ -326,8 +326,8 @@ public class InlineMemberTests
     public void SelfEmbedding_IsRejected()
     {
         var msg = Rejected("""
-            public class A { readonly B? b = new B(); }
-            public class B { readonly A? a = new A(); }
+            [ByVal] public class A { readonly B? b = new B(); }
+            [ByVal] public class B { readonly A? a = new A(); }
             """);
         Assert.Contains("cycle", msg);
     }
@@ -345,7 +345,7 @@ public class InlineMemberTests
     public void ReturnBeforeConstruction_IsRejected()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e;
                 public Car(bool c) { if (c) return; e = new Engine(1); }
@@ -358,8 +358,8 @@ public class InlineMemberTests
     public void EmbeddedTypeDeclaredAfterItsContainer_IsRejected()
     {
         var msg = Rejected("""
-            public class Car { readonly Wheel? w = new Wheel(); }
-            public class Wheel { }
+            [ByVal] public class Car { readonly Wheel? w = new Wheel(); }
+            [ByVal] public class Wheel { }
             """);
         Assert.Contains("declare `Wheel` before `Car`", msg);
     }
@@ -368,7 +368,7 @@ public class InlineMemberTests
     public void ConstructorThatAssignsSomethingElse_IsRejected()
     {
         var msg = Rejected("""
-            public class Car
+            [ByVal] public class Car
             {
                 readonly Engine? e;
                 public Car() { e = new Engine(1); }

@@ -15,8 +15,8 @@ public class IndexerEmissionTests
         // with `->`). A value receiver and a raw pointer subscript are unchanged.
         var h = _transpiler.Transpile("""
             using System;
-            public class Node { public int V; public int this[int i] => V; }
-            public class W
+            [ByVal] public class Node { public int V; public int this[int i] => V; }
+            [ByVal] public class W
             {
                 public static int Val(Node x) { return x[0]; }
                 public static int Ptr(Node? n) { return n[0]; }

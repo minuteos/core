@@ -36,7 +36,7 @@ public enum AsyncResult : int
 //! One kernel task: a resume {fn, arg} pair + the incoming result + queue link
 //! + wait bookkeeping. The ONLY kernel-visible activation type - frames are
 //! opaque, their linkage lives inside them (_DrLink) and is never read here.
-public unsafe class TCB
+[ByVal] public unsafe class TCB
 {
     public TCB? next;
     public delegate*<void*, AsyncRes, AsyncRes> fn;   // current resume

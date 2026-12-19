@@ -20,8 +20,8 @@ public class OwnedTransferTests
     {
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class W { [Owned] static Node? Make() { return new Node(); } }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { [Owned] static Node? Make() { return new Node(); } }
             """);
         Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
@@ -31,8 +31,8 @@ public class OwnedTransferTests
     {
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public Node(int v) {} }
-            public class W { [Owned] static Node? Make(int x) { return new Node(x); } }
+            [ByVal] public class Node { public Node(int v) {} }
+            [ByVal] public class W { [Owned] static Node? Make(int x) { return new Node(x); } }
             """);
         Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node(x)", cpp);
     }
@@ -42,8 +42,8 @@ public class OwnedTransferTests
     {
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class W { [Owned] static Node? Make() => new Node(); }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { [Owned] static Node? Make() => new Node(); }
             """);
         Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
@@ -53,8 +53,8 @@ public class OwnedTransferTests
     {
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class W { [Owned] static Node? Make() { return new(); } }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { [Owned] static Node? Make() { return new(); } }
             """);
         Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
@@ -66,8 +66,8 @@ public class OwnedTransferTests
         // local release obligation, so it transfers rather than failing loud.
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 [Owned] static Node? Wrap() { return Make(); } }
             """);
@@ -81,8 +81,8 @@ public class OwnedTransferTests
         // producer - inferred, no [Owned] pin - and its consumer places the
         // release like any other receipt.
         var cpp = Cpp("""
-            public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W {
                 static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); return n.V; } }
             """);
@@ -94,8 +94,8 @@ public class OwnedTransferTests
     public void InferredProducer_ChainsThroughUnpinnedForwarder()
     {
         var cpp = Cpp("""
-            public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W {
                 static Node? Make() { return new Node(); }
                 static Node? Wrap() { return Make(); }
                 static int F() { Node? n = Wrap(); return n.V; } }
@@ -111,14 +111,14 @@ public class OwnedTransferTests
         // pinned one is: [Owned]-param arguments and ctor field assignments.
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H {
                 public static void Push([Owned] Node? n) { n.V = 1; }
                 public static Node? Make() { return new Node(); } }
-            public class Msg {
+            [ByVal] public class Msg {
                 [Owned] public Node? payload;
                 public Msg() { payload = H.Make(); } }
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static void F() { H.Push(H.Make()); } }
             """);
@@ -132,8 +132,8 @@ public class OwnedTransferTests
         // A cycle is pessimistically not a producer - recursion keeps the
         // explicit pin, so inference never guesses ownership into a loop.
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            public class Node { public int V = 0; }
-            public class W { static Node? Make(int n) { if (n == 0) return new Node(); return Make(n - 1); } }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W { static Node? Make(int n) { if (n == 0) return new Node(); return Make(n - 1); } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }
@@ -145,8 +145,8 @@ public class OwnedTransferTests
         // call of the same type, satisfying the producer contract.
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W {
                 [Owned] static Node? Make(int n) { if (n == 0) return new Node(); return Make(n - 1); }
                 static int F() { Node? p = Make(3); return p.V; } }
             """);
@@ -160,8 +160,8 @@ public class OwnedTransferTests
         // `return null` disqualifies inference; the method stays a plain
         // borrow-shaped call - no receipt, no release.
         var cpp = Cpp("""
-            public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W {
                 static Node? Find() { return null; }
                 static int F() { Node? n = Find(); return n == null ? 0 : 1; } }
             """);
@@ -173,9 +173,9 @@ public class OwnedTransferTests
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { public static void U(Node? x) {} }
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static void F() { H.U(Make()); } }
             """));
@@ -186,7 +186,7 @@ public class OwnedTransferTests
 
     private const string MakeNode = """
         using MinuteOS.Attributes;
-        public class Node { public int V = 0; }
+        [ByVal] public class Node { public int V = 0; }
         """;
 
     [Fact]
@@ -195,7 +195,7 @@ public class OwnedTransferTests
         // Free overwrites the block's first word (the freelist link), so the
         // return value must be computed before the release lands.
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); n.V = 1; return n.V; } }
             """);
@@ -210,7 +210,7 @@ public class OwnedTransferTests
     public void Consumer_VoidBody_FreesAtFallOff()
     {
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static void F() { Node? n = Make(); n.V = 1; } }
             """);
@@ -222,7 +222,7 @@ public class OwnedTransferTests
     {
         // An exit before the receipt owns nothing; only the exits after it free.
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { if (c == 0) return 0; Node? n = Make(); return n.V; } }
             """);
@@ -234,7 +234,7 @@ public class OwnedTransferTests
     {
         // A return in an arm and the final return are both exits; each frees.
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { Node? n = Make(); n.V = c; if (c > 0) return n.V; return 0; } }
             """);
@@ -248,7 +248,7 @@ public class OwnedTransferTests
         // over its initialization is ill-formed C++, so the hoist+free+return
         // sequence gets its own braces.
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { Node? n = Make(); switch (c) { case 1: return n.V; case 2: return 7; } return 0; } }
             """);
@@ -259,7 +259,7 @@ public class OwnedTransferTests
     public void Consumer_MultipleOwners_AllFreedAtExit()
     {
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F() { Node? a = Make(); a.V = 1; Node? b = Make(); b.V = 2; return a.V + b.V; } }
             """);
@@ -273,7 +273,7 @@ public class OwnedTransferTests
         // a second name for the owner's object (docs/byref.md): the release
         // still has one owner, and the return's read is hoisted ahead of it
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); Node? m = n; return m.V; } }
             """);
@@ -286,7 +286,7 @@ public class OwnedTransferTests
         // block-scoped owners (docs/byref.md): the return inside the block
         // frees it; the return after the block does not
         var cpp = Cpp(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { if (c > 0) { Node? n = Make(); return n.V; } return 0; } }
             """);
@@ -303,8 +303,8 @@ public class OwnedTransferTests
         var cpp = Cpp("""
             using MinuteOS.Attributes;
             using System.Threading.Tasks;
-            public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 async Task<int> X() { return 1; }
                 public async Task<int> M() { Node? n = Make(); int r = n.V; await X(); return r; } }
@@ -318,8 +318,8 @@ public class OwnedTransferTests
         // The declared type names the release pool; a base-typed local over a
         // derived producer would free through the wrong size class.
         var ex = Assert.Throws<TranspileException>(() => Cpp(MakeNode + """
-            public class Derived : Node { public int W2 = 0; }
-            public class W {
+            [ByVal] public class Derived : Node { public int W2 = 0; }
+            [ByVal] public class W {
                 [Owned] static Derived? Make() { return new Derived(); }
                 static int F() { Node? n = Make(); return n.V; } }
             """));
@@ -332,8 +332,8 @@ public class OwnedTransferTests
         using System.Threading.Tasks;
         using MinuteOS;
         using MinuteOS.Attributes;
-        [Exception] public class Fault : System.Exception { public Fault(int code) { } }
-        public class Node { public int V = 0; }
+        [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
+        [ByVal] public class Node { public int V = 0; }
         """;
 
     [Fact]
@@ -343,7 +343,7 @@ public class OwnedTransferTests
         // return (value hoisted first - Free clobbers the block's first word) AND
         // on both exception-propagate paths of the throwing await.
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
                 public async Task<int> M() { Node? n = Make(); n.V = 1; int v = await Risky(2); return n.V + v; } }
@@ -365,7 +365,7 @@ public class OwnedTransferTests
     public void AsyncConsumer_ThrowAfterReceipt_FreesBeforeDrThrow()
     {
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 public async Task<int> M() { Node? n = Make(); n.V = 1; await Async.DelayTicks(1);
                     if (n.V > 0) throw new Fault(n.V); return 0; } }
@@ -381,7 +381,7 @@ public class OwnedTransferTests
         // The first await precedes the receipt - its propagate exits own nothing;
         // only the second await's paths free.
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
                 public async Task<int> M() { int v = await Risky(1); Node? n = Make(); n.V = v;
@@ -395,7 +395,7 @@ public class OwnedTransferTests
     public void AsyncConsumer_VoidFallOff_FreesBeforeComplete()
     {
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 public async Task M() { Node? n = Make(); n.V = 1; await Async.DelayTicks(1); n.V = 2; } }
             """);
@@ -409,7 +409,7 @@ public class OwnedTransferTests
     {
         // `return await X()` completes inline or on resume; the owner frees on both.
         var cpp = Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
                 public async Task<int> M() { Node? n = Make(); n.V = 1; return await Risky(n.V); } }
@@ -421,7 +421,7 @@ public class OwnedTransferTests
     public void WorkerConsumer_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(AsyncScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Node? Make() { return new Node(); }
                 [Worker] public async Task<int> M() { Node? n = Make(); int v = n.V;
                     await Async.DelayTicks(1); return v; } }
@@ -433,8 +433,8 @@ public class OwnedTransferTests
 
     private const string MsgScaffold = """
         using MinuteOS.Attributes;
-        public class Node { public int V = 0; }
-        public class Msg {
+        [ByVal] public class Node { public int V = 0; }
+        [ByVal] public class Msg {
             [Owned] public Node? payload;
             public int T = 0;
             public Msg() { payload = new Node(); payload.V = 1; } }
@@ -444,7 +444,7 @@ public class OwnedTransferTests
     public void OwnedField_CtorNewAssignment_PoolAllocates()
     {
         var cpp = Cpp(MsgScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); } }
             """);
         Assert.Contains("payload = new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
@@ -455,12 +455,12 @@ public class OwnedTransferTests
     {
         var cpp = Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { [Owned] public static Node? Make() { return new Node(); } }
-            public class Msg {
+            [ByVal] public class Msg {
                 [Owned] public Node? payload;
                 public Msg() { payload = H.Make(); } }
-            public class W { [Owned] static Msg? MakeMsg() { return new Msg(); } }
+            [ByVal] public class W { [Owned] static Msg? MakeMsg() { return new Msg(); } }
             """);
         Assert.Contains("payload = H::Make()", cpp);
     }
@@ -473,7 +473,7 @@ public class OwnedTransferTests
         // members and then returns the container's block - after which
         // p->payload would be unreachable.
         var cpp = Cpp(MsgScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static int F() { Msg? m = MakeMsg(); return m.T; } }
             """);
@@ -493,7 +493,7 @@ public class OwnedTransferTests
         // only its own header - MemPoolGet undeclared. The header gets the ABI
         // include when pool code lands in it, the .cpp when only it has some.
         var files = _transpiler.Transpile(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); n.V = 2; return n.V; } }
             """, "W.cs").OutputFiles;
@@ -503,7 +503,7 @@ public class OwnedTransferTests
         Assert.Contains("MemPoolGet<Node>()->Free(n);", impl);
 
         var implOnly = _transpiler.Transpile(MakeNode + """
-            public class W {
+            [ByVal] public class W {
                 static Node? Make() { Node? n = Other(); return new Node(); }
                 static Node? Other() { return null; }
                 static int F() { return 1; } }
@@ -512,7 +512,7 @@ public class OwnedTransferTests
         Assert.Contains("#include <kernel/async.h>", implOnly.Single(f => f.RelativePath.EndsWith(".cpp")).Content);
 
         // no pool code, no include
-        var plain = _transpiler.Transpile("public class P { static int F() { return 1; } }", "P.cs").OutputFiles;
+        var plain = _transpiler.Transpile("[ByVal] public class P { static int F() { return 1; } }", "P.cs").OutputFiles;
         Assert.DoesNotContain(plain, f => f.Content.Contains("kernel/async.h"));
     }
 
@@ -544,7 +544,7 @@ public class OwnedTransferTests
         var header = _transpiler.Transpile("""
             using MinuteOS.Attributes;
             public static class Nodes { public static Node? Make() { return new Node(); } }
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             """, "W.cs").OutputFiles.Single(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("    static Node* Make();", header);
         int def = header.IndexOf("Node* Nodes::Make()");
@@ -556,11 +556,11 @@ public class OwnedTransferTests
     public void OwnedField_NestedOwnership_FreesDeepestFirst()
     {
         var cpp = Cpp(MsgScaffold + """
-            public class Box {
+            [ByVal] public class Box {
                 [Owned] public Msg? inner;
                 public Box() { inner = MakeMsg(); }
                 [Owned] public static Msg? MakeMsg() { return new Msg(); } }
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Box? MakeBox() { return new Box(); }
                 static void F() { Box? b = MakeBox(); b.inner.T = 2; } }
             """);
@@ -578,13 +578,13 @@ public class OwnedTransferTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
-            public class Node { public int V = 0; }
-            public class Msg {
+            [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class Msg {
                 [Owned] public Node? payload;
                 public int T = 0;
                 public Msg() { payload = new Node(); } }
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
                 public async Task<int> M() { Msg? m = MakeMsg(); int v = await W.Risky(2); return m.T + v; } }
@@ -601,8 +601,8 @@ public class OwnedTransferTests
         // then the base chain's through the base's __drop (the base's fields
         // are private to the derived class too), then the object's own block.
         var cpp = Cpp(MsgScaffold + """
-            public class Big : Msg { [Owned] public Node? extra; public Big() { extra = new Node(); } }
-            public class W {
+            [ByVal] public class Big : Msg { [Owned] public Node? extra; public Big() { extra = new Node(); } }
+            [ByVal] public class W {
                 [Owned] static Big? MakeBig() { return new Big(); }
                 static void F() { Big? b = MakeBig(); b.T = 1; } }
             """);
@@ -617,7 +617,7 @@ public class OwnedTransferTests
         // Passing the field to a caging callee and reading through it are borrows.
         var cpp = Cpp(MsgScaffold + """
             public static class H { public static void Use(Node? n) {} }
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static int F() { Msg? m = MakeMsg(); H.Use(m.payload); return m.payload.V; } }
             """);
@@ -628,7 +628,7 @@ public class OwnedTransferTests
     public void OwnedField_ReassignedOutsideCtor_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static void F() { Msg? m = MakeMsg(); m.payload = new Node(); } }
             """));
@@ -640,7 +640,7 @@ public class OwnedTransferTests
     {
         // a borrow local of a member (docs/byref.md): it names part of `m`
         var cpp = Cpp(MsgScaffold + """
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static int F() { Msg? m = MakeMsg(); Node? p = m.payload; return p.V; } }
             """);
@@ -652,8 +652,8 @@ public class OwnedTransferTests
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class Msg {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class Msg {
                 [Owned] public Node? payload;
                 public Msg(int mode) { if (mode > 0) payload = new Node(); } }
             """));
@@ -665,8 +665,8 @@ public class OwnedTransferTests
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class Msg { [Owned] public Node? payload; }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class Msg { [Owned] public Node? payload; }
             """));
         Assert.Contains("no constructor", ex.Message);
     }
@@ -676,8 +676,8 @@ public class OwnedTransferTests
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class Msg {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class Msg {
                 [Owned] public Node? payload;
                 public int T;
                 public Msg() { T = payload.V; payload = new Node(); } }
@@ -689,7 +689,7 @@ public class OwnedTransferTests
     public void OwnedCarrier_ByValueLocal_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
-            public class W { static void F() { Msg m = new Msg(); } }
+            [ByVal] public class W { static void F() { Msg m = new Msg(); } }
             """));
         Assert.Contains("by value", ex.Message);
     }
@@ -700,7 +700,7 @@ public class OwnedTransferTests
         // A Tier-0 backing dies silently - nothing would free the ctor-allocated
         // fields, so a non-Tier-1 birth is rejected.
         var ex = Assert.Throws<TranspileException>(() => Cpp(MsgScaffold + """
-            public class W { static int F() { Msg? m = new Msg(); return m.T; } }
+            [ByVal] public class W { static int F() { Msg? m = new Msg(); return m.T; } }
             """));
         Assert.Contains("born", ex.Message);
     }
@@ -710,8 +710,8 @@ public class OwnedTransferTests
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using MinuteOS.Attributes;
-            public class A { [Owned] public B? b; public A() { b = B.Make(); } }
-            public class B {
+            [ByVal] public class A { [Owned] public B? b; public A() { b = B.Make(); } }
+            [ByVal] public class B {
                 [Owned] public A? a;
                 public B() { a = A2.Make(); }
                 [Owned] public static B? Make() { return new B(); } }
@@ -727,8 +727,8 @@ public class OwnedTransferTests
         // constructor early would free garbage
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class Box
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class Box
             {
                 [Owned] Node? n;
                 public Box(bool c) { if (c) return; n = new Node(); }
@@ -741,7 +741,7 @@ public class OwnedTransferTests
 
     private const string SinkScaffold = """
         using MinuteOS.Attributes;
-        public class Node { public int V = 0; }
+        [ByVal] public class Node { public int V = 0; }
         public static class H {
             public static void Push([Owned] Node? n) { n.V = 1; }
             [Owned] public static Node? Make() { return new Node(); } }
@@ -752,7 +752,7 @@ public class OwnedTransferTests
     {
         // The sink pattern: the allocation transfers straight into the callee.
         var cpp = Cpp(SinkScaffold + """
-            public class W { static void F() { H.Push(new Node()); } }
+            [ByVal] public class W { static void F() { H.Push(new Node()); } }
             """);
         Assert.Contains("H::Push(new (MemPoolGet<Node>()->Alloc()) Node())", cpp);
     }
@@ -761,7 +761,7 @@ public class OwnedTransferTests
     public void OwnedParam_CalleeFreesOnEveryExit()
     {
         var cpp = Cpp(SinkScaffold + """
-            public class W { static void F() { H.Push(new Node()); } }
+            [ByVal] public class W { static void F() { H.Push(new Node()); } }
             """);
         // Push's body frees its parameter at the fall-off.
         Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
@@ -773,7 +773,7 @@ public class OwnedTransferTests
         // The statement split hoists the call argument (calls are instructions,
         // docs/tac-ir.md); the temp hands straight over - no caller free.
         var cpp = Cpp(SinkScaffold + """
-            public class W { static void F() { H.Push(H.Make()); } }
+            [ByVal] public class W { static void F() { H.Push(H.Make()); } }
             """);
         Assert.Contains("auto&& __t0 = H::Make();", cpp);
         Assert.Contains("H::Push(__t0);", cpp);
@@ -786,7 +786,7 @@ public class OwnedTransferTests
         // The handoff statement moves the obligation: the caller's body must not
         // free `q` anywhere - the only Free of the pointer lives in Push.
         var cpp = Cpp(SinkScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static void F() { Node? q = H.Make(); q.V = 2; H.Push(q); } }
             """);
         Assert.DoesNotContain("Free(q)", cpp);
@@ -800,7 +800,7 @@ public class OwnedTransferTests
         // An exit before the handoff still owns the local; only exits after it
         // must not free.
         var cpp = Cpp(SinkScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static int F(int c) { Node? q = H.Make(); if (c > 0) return c; H.Push(q); return 0; } }
             """);
         Assert.Equal(1, cpp.Split("MemPoolGet<Node>()->Free(q);").Length - 1);
@@ -811,7 +811,7 @@ public class OwnedTransferTests
     {
         // A's parameter hands off to Push; A frees nothing itself.
         var cpp = Cpp(SinkScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static void A([Owned] Node? m) { H.Push(m); }
                 static void F() { A(new Node()); } }
             """);
@@ -823,7 +823,7 @@ public class OwnedTransferTests
     public void OwnedParam_UseAfterTransfer_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static int F() { Node? q = H.Make(); H.Push(q); return q.V; } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
@@ -835,7 +835,7 @@ public class OwnedTransferTests
         // A conditional handoff leaks on the untaken path - not a top-level
         // statement, so it is rejected.
         var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
-            public class W {
+            [ByVal] public class W {
                 static void F(int c) { Node? q = H.Make(); if (c > 0) { H.Push(q); } } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
@@ -847,7 +847,7 @@ public class OwnedTransferTests
         // A plain pointer parameter carries no ownership to hand over - the
         // callee would free what the caller's caller still holds.
         var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
-            public class W { static void F(Node? borrowed) { H.Push(borrowed); } }
+            [ByVal] public class W { static void F(Node? borrowed) { H.Push(borrowed); } }
             """));
         Assert.Contains("carries no ownership", ex.Message);
     }
@@ -857,7 +857,7 @@ public class OwnedTransferTests
     {
         // Free(nullptr) corrupts the freelist - null never carries ownership.
         var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
-            public class W { static void F() { H.Push(null); } }
+            [ByVal] public class W { static void F() { H.Push(null); } }
             """));
         Assert.Contains("carries no ownership", ex.Message);
     }
@@ -868,10 +868,10 @@ public class OwnedTransferTests
         // A field's ownership belongs to its container's teardown; handing it
         // to a callee would double-free.
         var ex = Assert.Throws<TranspileException>(() => Cpp(SinkScaffold + """
-            public class Msg {
+            [ByVal] public class Msg {
                 [Owned] public Node? payload;
                 public Msg() { payload = new Node(); } }
-            public class W {
+            [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); }
                 static void F() { Msg? m = MakeMsg(); H.Push(m.payload); } }
             """));
@@ -888,11 +888,11 @@ public class OwnedTransferTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H {
                 public static void Push([Owned] Node? n, int x) { n.V = x; }
                 [Owned] public static Node? Make() { return new Node(); } }
-            public class W {
+            [ByVal] public class W {
                 static async Task<int> X() { return 1; }
                 public async Task M() { Node? q = H.Make(); H.Push(q, await W.X()); } }
             """));
@@ -907,9 +907,9 @@ public class OwnedTransferTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
+            [ByVal] public class Node { public int V = 0; }
             public static class H { [Owned] public static Node? Make() { return new Node(); } }
-            public class W {
+            [ByVal] public class W {
                 static async Task Send([Owned] Node? n) { n.V = 1; await Async.DelayTicks(1); }
                 public async Task M() { Node? q = H.Make(); await W.Send(q); } }
             """));
@@ -925,8 +925,8 @@ public class OwnedTransferTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public class W {
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public class W {
                 static async Task Send([Owned] Node? n) { n.V = 1; await Async.DelayTicks(1); n.V = 2; }
                 public static async Task M() { await W.Send(new Node()); } }
             """);
@@ -940,8 +940,8 @@ public class OwnedTransferTests
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
             using MinuteOS.Attributes;
-            public class Node { public int V = 0; }
-            public abstract class B { public abstract void Push([Owned] Node? n); }
+            [ByVal] public class Node { public int V = 0; }
+            [ByVal] public abstract class B { public abstract void Push([Owned] Node? n); }
             """));
         Assert.Contains("block body", ex.Message);
     }
@@ -952,7 +952,7 @@ public class OwnedTransferTests
     public void Producer_ReturningNull_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(MakeNode + """
-            public class W { [Owned] static Node? Make() { return null; } }
+            [ByVal] public class W { [Owned] static Node? Make() { return null; } }
             """));
         Assert.Contains("fresh `new Node`", ex.Message);
     }
@@ -963,7 +963,7 @@ public class OwnedTransferTests
         // Handing out a pointer that was never pool-allocated would have the
         // consumer free foreign memory.
         var ex = Assert.Throws<TranspileException>(() => Cpp(MakeNode + """
-            public class W { [Owned] static Node? Id(Node? x) { return x; } }
+            [ByVal] public class W { [Owned] static Node? Id(Node? x) { return x; } }
             """));
         Assert.Contains("fresh `new Node`", ex.Message);
     }
@@ -974,8 +974,8 @@ public class OwnedTransferTests
         // `new Derived()` behind a Node? return allocates the Derived pool but
         // the consumer frees the Node pool - freelist corruption.
         var ex = Assert.Throws<TranspileException>(() => Cpp(MakeNode + """
-            public class Derived : Node { public int W2 = 0; }
-            public class W { [Owned] static Node? Make() { return new Derived(); } }
+            [ByVal] public class Derived : Node { public int W2 = 0; }
+            [ByVal] public class W { [Owned] static Node? Make() { return new Derived(); } }
             """));
         Assert.Contains("fresh `new Node`", ex.Message);
     }
@@ -984,7 +984,7 @@ public class OwnedTransferTests
     public void Producer_NonPointerReturn_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(MakeNode + """
-            public class W { [Owned] static int Make() { return 1; } }
+            [ByVal] public class W { [Owned] static int Make() { return 1; } }
             """));
         Assert.Contains("pointer (T?) return", ex.Message);
     }

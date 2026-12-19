@@ -84,6 +84,10 @@ public partial class TranspilerDriver
             // tracing; the domain-closing fences apply (OwnedContract.ValidateCollected).
             [System.AttributeUsage(System.AttributeTargets.Class)]
             internal sealed class CollectedAttribute : System.Attribute { }
+            // The class keeps the dialect's first object model: `T` is a value and `T?` a raw
+            // pointer the program manages. Unmarked, a class is a reference class (docs/byref.md).
+            [System.AttributeUsage(System.AttributeTargets.Class, AllowMultiple = true)]   // once per partial part
+            internal sealed class ByValAttribute : System.Attribute { }
             // Pins the emitted C++ type of a parameter (async methods cannot take
             // pointer parameters in C#; they travel as nint, emitted as the pointer).
             [System.AttributeUsage(System.AttributeTargets.Parameter)]
