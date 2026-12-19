@@ -485,7 +485,7 @@ from rare to every other line. Each is a row of measurement 3:
 - **Boot tree.** `TCB` and `SysTickRegs` become `[ByVal]` (pointer-only,
   manually managed, hardware). The three native stubs need nothing.
   `GcNode` is a reference class already in every respect that matters.
-  `KernelTest` becomes the first dogfooded reference class: its by-value
+  `KernelTest` becomes the first dogfooded reference class (done, step 5): its by-value
   static instance turns into a `static readonly` inline one, and the
   `Ptr.Cast(Unsafe.AsPointer(ref inst))` that manufactures a pointer to it
   disappears.
@@ -633,6 +633,22 @@ accepted.
    ported in reference style (the pipe: singletons, composed members,
    handles holding a stored borrow, pool-owned segments) as the acceptance
    test of the whole arc. `dialect.md` takes the new contract.
+
+   *`KernelTest`: done.* The boot sample is written in reference style:
+   `KernelTest` and the nine classes of its tier rounds carry no `[ByVal]`
+   and no `?` (44 spellings dropped; only the `[Collected]` `GcNode` keeps
+   its `?`). The instance is a `static readonly` inline member, built by
+   `minuteos_init`, and the `Ptr.Cast(Unsafe.AsPointer(ref inst))` that
+   manufactured a pointer to the by-value one is gone with the `unsafe`
+   around it. One line had to change its meaning: `Parts.Hold` returned a
+   `Part` by value, and a reference class has no such thing - written
+   `return new Part(v);` it became a producer whose result an expression
+   cannot drop, so it now hands out a static part. That is the model
+   working: the copy was the only one in the file, and it was not meant.
+   `RESULT:PASS` on gcc and clang. The image grows 44 bytes of text and 4
+   of bss on gcc: the two `__cctor`s that build `inst` and the static part
+   (20 and 12), `OrderRound` writing through it (8), one more call in
+   `minuteos_init` (4), and the part's own word.
 
 ## Decisions (taken)
 
