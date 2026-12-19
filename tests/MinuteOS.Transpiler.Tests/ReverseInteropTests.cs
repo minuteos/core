@@ -19,7 +19,7 @@ public class ReverseInteropTests
             struct AsyncFrame;
             typedef unsigned async_res_t;
             namespace hw {
-            class Radio {
+            [ByVal] class Radio {
             public:
                 async_res_t ReadReg(AsyncFrame** __pCallee, int reg);   // minuteOS async
                 async_res_t WaitReady(AsyncFrame& __pCallee, int mask); // minuteOS async_once
@@ -61,7 +61,7 @@ public class ReverseInteropTests
         var result = new TranspilerDriver(options).Transpile("""
             using System.Threading.Tasks;
             namespace app;
-            public class Driver
+            [ByVal] public class Driver
             {
                 private hw.Radio radio;
                 public async Task<int> Use()

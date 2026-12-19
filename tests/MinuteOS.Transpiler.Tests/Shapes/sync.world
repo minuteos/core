@@ -1,5 +1,5 @@
 using MinuteOS.Attributes;
-public class Item
+[ByVal] public class Item
 {
     public int v;
     public Item? next;
@@ -8,12 +8,12 @@ public class Item
     public int P { get { return v; } set { v = value; } }
     public void Set(int x) { v = x; }
 }
-public class Probe
+[ByVal] public class Probe
 {
     public int A { get; set; }
 }
 public struct Pt { public int v; public int Bump() { v += 1; return v; } }
-public class Holder
+[ByVal] public class Holder
 {
     public static Pt[] pts;
     public ref Pt At(int i) { return ref pts[i]; }
@@ -47,7 +47,7 @@ public static class Ext
     }
     public static int Tock(this Item i) => i.v + 1;
 }
-public class W
+[ByVal] public class W
 {
     static int n;
     static Item? head;

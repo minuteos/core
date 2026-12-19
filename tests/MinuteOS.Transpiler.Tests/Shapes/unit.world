@@ -1,5 +1,5 @@
 using MinuteOS.Attributes;
-public class Item
+[ByVal] public class Item
 {
     public int v;
     public Item? next;

@@ -26,7 +26,7 @@ public static class Workers
 }
 
 //! The SysTick timer register block (architectural, 0xE000E010 on every part).
-public unsafe class SysTickRegs
+[ByVal] public unsafe class SysTickRegs
 {
     public volatile uint CTRL;
     public volatile uint LOAD;

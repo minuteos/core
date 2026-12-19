@@ -17,7 +17,7 @@ public class InterruptFenceTests
             using MinuteOS.Attributes;
             [Collected] public class Node { public Node? next; public int V = 0; }
             {{extraTypes}}
-            public class W {
+            [ByVal] public class W {
                 [Handler(1)] public static void Reset() { for (;;) { } }
                 static Node? head;
                 static Node? spare;
@@ -86,9 +86,9 @@ public class InterruptFenceTests
             [Handler(15)] public static void Tick() { target.Put(); }
             public static void Park(Node? n) { spare = n; }
             """, """
-            public class Sink { public virtual void Put() { } }
-            public class Quiet : Sink { public override void Put() { } }
-            public class Loud : Sink { public override void Put() { W.Park(null); } }
+            [ByVal] public class Sink { public virtual void Put() { } }
+            [ByVal] public class Quiet : Sink { public override void Put() { } }
+            [ByVal] public class Loud : Sink { public override void Put() { W.Park(null); } }
             """);
         Assert.Contains("-> `Loud.Put` -> `W.Park`", msg);
     }
@@ -122,7 +122,7 @@ public class InterruptFenceTests
         var src = """
             using MinuteOS.Attributes;
             [Collected] public class Node { public Node? next; }
-            public class W {
+            [ByVal] public class W {
                 static Node? head; static Node? spare;
                 static void Swap() { spare = head; }
                 [Handler(1)] public static void Reset() { Swap(); for (;;) { } } }
@@ -137,7 +137,7 @@ public class InterruptFenceTests
         // nobody's business otherwise.
         var src = """
             using MinuteOS.Attributes;
-            public class W {
+            [ByVal] public class W {
                 static unsafe delegate*<void> fp;
                 [Handler(1)] public static void Reset() { for (;;) { } }
                 [Handler(15)] public static unsafe void Tick() { fp(); } }

@@ -17,7 +17,7 @@ public class TranspilerTests
         // the IR but the printer folds it back into the source operator - the
         // right side stays conditionally evaluated by the operator itself.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static int Arith(int a, int b, int c) { int x = a * b + c; return x; }
                 static bool Guard(bool a, bool b) { bool y = a && b; return y; }
@@ -43,7 +43,7 @@ public class TranspilerTests
         // whole-program analyses see real control flow, and the -Os output is
         // size-neutral (the optimizer folds the reshaping back).
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static int Sum(int n)
                 {
@@ -76,7 +76,7 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            public class W
+            [ByVal] public class W
             {
                 [Worker] async Task<uint> Crunch(uint seed)
                 {
@@ -107,7 +107,7 @@ public class TranspilerTests
         // flow dissolves into the IR shapes - no member kind left on the base
         // emitter.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 int v;
                 public W(int n) { for (int i = 0; i < n; i++) v += i; }
@@ -135,7 +135,7 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            public class W
+            [ByVal] public class W
             {
                 [Worker] async Task<uint> Twice(uint x) => x * 2;
             }
@@ -152,7 +152,7 @@ public class TranspilerTests
         // an if/else would print costs real bytes against the folded select
         // (kernel +4 B at M2, recovered here - docs/tac-ir.md M3).
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static uint F(uint v) { return v + 1; }
                 uint x;
@@ -176,7 +176,7 @@ public class TranspilerTests
         // jump crosses no initialization. A nested plain loop's continue binds to
         // that loop and stays plain; a call-free condition stays folded.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static bool Next() { return false; }
                 static void Use(int v) { }
@@ -214,7 +214,7 @@ public class TranspilerTests
         // goto-carrying accessor splits unwrapped - the goto then crosses the
         // temp initializations (ill-formed C++).
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 int x;
                 static int F(int v) { return v + 1; }
@@ -240,8 +240,8 @@ public class TranspilerTests
     {
         // GNU `l ?: r` evaluates the left side once, so a call there folds like any other left side
         var result = _transpiler.Transpile("""
-            public class N { }
-            public class W
+            [ByVal] public class N { }
+            [ByVal] public class W
             {
                 static N? Probe() { return null; }
                 static N? Fallback() { return null; }
@@ -265,7 +265,7 @@ public class TranspilerTests
         // stepping temps. It must never hoist out of a loop condition (re-evaluated
         // per iteration), a lambda body (runs at call time), or a ref argument.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 int x;
                 static void Sink(int a, int b) { }
@@ -302,7 +302,7 @@ public class TranspilerTests
         // the section's splitting statement gets a brace scope of its own, so the jump
         // passes over a complete block instead of crossing the temps.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 int x;
                 public void M(int a, int b)
@@ -335,7 +335,7 @@ public class TranspilerTests
         // its temps, so the goto passes over complete blocks and never crosses an
         // auto&& initialization. The label itself stays outside the wrap.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 int x;
@@ -365,7 +365,7 @@ public class TranspilerTests
         // residue item 4) - while a later non-declaration statement in the same
         // section splits inside its own braces.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 int x;
@@ -397,7 +397,7 @@ public class TranspilerTests
         // the case label - outside any wrap - so the jump lands before the target
         // section's brace-wrapped temps and crosses no initialization.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 int x;
@@ -430,7 +430,7 @@ public class TranspilerTests
         // operand-position call into transpiled source hoists into its own temp -
         // every call is a distinct instruction for flow analysis.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 uint n;
                 static uint F(uint v) { return v + 1; }
@@ -461,9 +461,9 @@ public class TranspilerTests
         var result = _transpiler.Transpile($$"""
             using MinuteOS.Attributes;
             public struct S { public int a; }
-            public class Item { public int v; public Item(int v) { this.v = v; } public Item(S s, int v) { this.v = v; } public int Get() { return v; } }
+            [ByVal] public class Item { public int v; public Item(int v) { this.v = v; } public Item(S s, int v) { this.v = v; } public int Get() { return v; } }
             public static class Native { [CppName("native_take")] public static int Take(Item i) { return 0; } }
-            public class W
+            [ByVal] public class W
             {
                 static int n;
                 static int Next() { return ++n; }
@@ -479,7 +479,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             public struct S { public int a; }
-            public class W
+            [ByVal] public class W
             {
                 static int n;
                 static int Use(S s, int x) { return s.a + x; }
@@ -495,7 +495,7 @@ public class TranspilerTests
     {
         // References a type that exists in no assembly - must fail, not guess.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public SomeUndefinedType Thing;
             }
@@ -512,7 +512,7 @@ public class TranspilerTests
         // cannot share an unsafe context (docs/dialect.md "Async + pointers");
         // C++ is all unsafe, so the wrapper emits as the plain block it wraps.
         var result = _transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public int M()
                 {
@@ -538,7 +538,7 @@ public class TranspilerTests
     {
         // Rendering just the try block would silently drop the handlers.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public int M()
                 {
@@ -557,11 +557,11 @@ public class TranspilerTests
         // A PascalCase *local* must use '.', not '::' - only a real type uses '::'.
         var result = _transpiler.Transpile("""
             public enum State { Idle, Active }
-            public class Widget
+            [ByVal] public class Widget
             {
                 public State Mode;
             }
-            public class Foo
+            [ByVal] public class Foo
             {
                 public State Check(Widget Widget) => Widget.Mode;
             }
@@ -577,7 +577,7 @@ public class TranspilerTests
     public void Transpile_SimpleClass_GeneratesHeader()
     {
         var result = _transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public int Bar;
             }
@@ -646,7 +646,7 @@ public class TranspilerTests
     public void Transpile_Property_GeneratesAccessors()
     {
         var result = _transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public int Value { get; set; }
             }
@@ -661,7 +661,7 @@ public class TranspilerTests
     public void Transpile_ConstField_GeneratesConstexpr()
     {
         var result = _transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 private const int MaxSize = 256;
             }
@@ -675,7 +675,7 @@ public class TranspilerTests
     public void Transpile_ByteArray_MapsToWritableSpan()
     {
         var result = _transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public byte[] Data;
             }
@@ -692,7 +692,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             public enum State { Idle, Active }
-            public class Foo
+            [ByVal] public class Foo
             {
                 public bool IsIdle => _state == State.Idle;
                 private State _state;
@@ -708,7 +708,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class Foo
+            [ByVal] public class Foo
             {
                 public async Task<int> Leaf() { return 1; }
                 public async Task<int> DoWork() { int x = await Leaf(); return x + 41; }  // framed
@@ -733,7 +733,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class Foo
+            [ByVal] public class Foo
             {
                 public async Task<int> Read(int reg, int count) { return reg; }
             }
@@ -748,7 +748,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class Probe
+            [ByVal] public class Probe
             {
                 public async Task<int> ReadRegister(int reg) { return reg; }
                 public async Task WriteByte(int value) { }
@@ -798,7 +798,7 @@ public class TranspilerTests
         // a frameless async method).
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class W
+            [ByVal] public class W
             {
                 public async Task<int> Leaf(int n) { return n; }
                 public async Task<int> Framed(int n)
@@ -837,7 +837,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class T
+            [ByVal] public class T
             {
                 public async Task Wait() => await Async.DelayMs(5);
             }
@@ -860,7 +860,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class T
+            [ByVal] public class T
             {
                 public async Task A() { { await Async.DelayMs(5); } }
                 public async Task B() { await Async.DelayMs(5); return; }
@@ -882,7 +882,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class T
+            [ByVal] public class T
             {
                 int n;
                 public async Task Wait() { n += 1; await Async.DelayMs(5); }
@@ -904,10 +904,10 @@ public class TranspilerTests
     public void Transpile_ExpressionLowering_EdgeCases()
     {
         var result = _transpiler.Transpile("""
-            public class A { public int Count => 1; }
-            public class B : A { public int Get() => base.Count; }
-            public unsafe class Node { public Node? next; public int Value { get => Value; set { } } }
-            public unsafe class C
+            [ByVal] public class A { public int Count => 1; }
+            [ByVal] public class B : A { public int Get() => base.Count; }
+            [ByVal] public unsafe class Node { public Node? next; public int Value { get => Value; set { } } }
+            [ByVal] public unsafe class C
             {
                 public void WriteProp(Node? n) { n.Value = 3; }
                 public int SpanLen(int[] a) => a.Length;
@@ -932,16 +932,16 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             namespace n;
-            public class Base { public int X; }
-            public class Derived : n.Base { }
-            public class Ring<T>
+            [ByVal] public class Base { public int X; }
+            [ByVal] public class Derived : n.Base { }
+            [ByVal] public class Ring<T>
             {
                 private T head = default!;
                 public T Head { get { return head; } set { head = value; } }
                 public static bool operator ==(Ring<T> a, Ring<T> b) { var r = true; return r; }
                 public static bool operator !=(Ring<T> a, Ring<T> b) => !(a == b);
             }
-            public class Box { public static int Count { get => _c; set { _c = value; } } private static int _c; }
+            [ByVal] public class Box { public static int Count { get => _c; set { _c = value; } } private static int _c; }
             """, "N.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
@@ -964,7 +964,7 @@ public class TranspilerTests
         // (incomplete array is legal on a static data member) and defines with its
         // initializer in the .cpp - where [Section]/[Used] placement can land.
         var result = _transpiler.Transpile("""
-            public class T
+            [ByVal] public class T
             {
                 static readonly int[] Table = { 1, 2, 3 };
                 public int F() => Table[0];
@@ -981,7 +981,7 @@ public class TranspilerTests
     {
         // An instance array field with an initializer has no legal C++ lowering.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class T
+            [ByVal] public class T
             {
                 readonly int[] table = { 1, 2, 3 };
                 public int F() => table[0];
@@ -997,7 +997,7 @@ public class TranspilerTests
         // variable declarator), so IsNativeStub used to miss [CppName] fields and
         // emit a bogus member + out-of-line definition for a native global.
         var result = _transpiler.Transpile("""
-            public class R
+            [ByVal] public class R
             {
                 [CppName("::g_reg")] internal static uint Reg;
                 public uint Read() => Reg;
@@ -1016,7 +1016,7 @@ public class TranspilerTests
         // header (inlines into callers) rather than one out-of-line copy in the .cpp.
         // A void expression-statement body stays out-of-line (may use runtime helpers).
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 private int v;
                 public int Get() { return v + 1; }        // single return -> header
@@ -1037,7 +1037,7 @@ public class TranspilerTests
         // A `case ... when` / pattern label has no C++ switch equivalent; silently
         // emitting `default:` would reroute control flow, so it must fail loud.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class P
+            [ByVal] public class P
             {
                 public int F(object o)
                 {
@@ -1053,7 +1053,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class Probe
+            [ByVal] public class Probe
             {
                 public async Task<int> ReadRegister(int reg) { return reg; }
 
@@ -1084,7 +1084,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             namespace probe;
-            public class P
+            [ByVal] public class P
             {
                 public async Task<int> R(int reg) { return reg; }
                 public async Task<int> Seq(int a)
@@ -1113,7 +1113,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class Probe
+            [ByVal] public class Probe
             {
                 public async Task<int> ReadRegister(int reg) { return reg; }
 
@@ -1167,7 +1167,7 @@ public class TranspilerTests
     {
         var transpiler = new TranspilerDriver(new TranspilerOptions { HeaderOnly = true });
         var result = transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public void DoWork() { int x = 1; int y = 2; int z = 3; }
             }
@@ -1185,7 +1185,7 @@ public class TranspilerTests
 
         var transpiler = new TranspilerDriver(new TranspilerOptions { TypeMap = typeMap });
         var result = transpiler.Transpile("""
-            public class Foo
+            [ByVal] public class Foo
             {
                 public string Name;
             }
@@ -1201,7 +1201,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Widget
+                [ByVal] public class Widget
                 {
                     public int Value;
                     public int Compute(int a) { int x = a + 1; x = x + 1; x = x + 2; return x; }
@@ -1226,7 +1226,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace a.b.c
             {
-                public class Thing { public int Get(int n) { int x = n; return x; } }
+                [ByVal] public class Thing { public int Get(int n) { int x = n; return x; } }
             }
             """, "Thing.cs");
 
@@ -1238,8 +1238,8 @@ public class TranspilerTests
     public void Transpile_BaseConstructorInitializer_NamesTheBaseClass()
     {
         var result = _transpiler.Transpile("""
-            public class Base { public Base(int x) { } }
-            public class Derived : Base
+            [ByVal] public class Base { public Base(int x) { } }
+            [ByVal] public class Derived : Base
             {
                 private int _n;
                 public Derived(int x, int n) : base(x) { _n = n; _n = _n + 1; _n = _n + 2; }
@@ -1256,7 +1256,7 @@ public class TranspilerTests
     public void Transpile_DelegatingConstructorInitializer_NamesTheClass()
     {
         var result = _transpiler.Transpile("""
-            public class Widget
+            [ByVal] public class Widget
             {
                 private int _n;
                 public Widget() : this(0) { }
@@ -1274,7 +1274,7 @@ public class TranspilerTests
     public void Transpile_StatementBodies_GoToCppNotInlineComments()
     {
         var result = _transpiler.Transpile("""
-            public class Box
+            [ByVal] public class Box
             {
                 private int _v;
                 public Box() { _v = 0; }                       // statement-body ctor
@@ -1303,7 +1303,7 @@ public class TranspilerTests
     public void Transpile_Operators_EmitFriendFunctions()
     {
         var result = _transpiler.Transpile("""
-            public class Timeout
+            [ByVal] public class Timeout
             {
                 private uint value;
                 public Timeout(uint v) { value = v; }
@@ -1335,7 +1335,7 @@ public class TranspilerTests
     public void Transpile_GetOnlyAutoProperty_WrittenByItsConstructor_StoresToTheBackingField()
     {
         var result = _transpiler.Transpile("""
-            public class Gauge
+            [ByVal] public class Gauge
             {
                 public int Level { get; }
                 public Gauge(int level) { Level = level; this.Level += 1; Level++; }
@@ -1350,8 +1350,8 @@ public class TranspilerTests
     private const string Props = """
         using System;
         using MinuteOS.Attributes;
-        public class Box { public int V; }
-        public class N
+        [ByVal] public class Box { public int V; }
+        [ByVal] public class N
         {
             public int V;
             public N? next;
@@ -1372,7 +1372,7 @@ public class TranspilerTests
         """;
 
     private string PropsCpp(string members)
-        => _transpiler.Transpile(Props + "public class W { " + members + " }", "W.cs")
+        => _transpiler.Transpile(Props + "[ByVal] public class W { " + members + " }", "W.cs")
             .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
 
     [Theory]
@@ -1452,8 +1452,8 @@ public class TranspilerTests
     public void Transpile_Field_AGetterHandsOutByRef_IsMutable()
     {
         var result = _transpiler.Transpile("""
-            public class Box { public int V; }
-            public class N
+            [ByVal] public class Box { public int V; }
+            [ByVal] public class N
             {
                 public int own;
                 public int bodied;
@@ -1482,9 +1482,9 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using MinuteOS.Attributes;
-            public class K { public int raw; public int Value { get; } [Constexpr] public K(int v) { raw = v; Value = v; } }
-            public class Early { public int raw; public int Value { get; } [Constexpr] public Early(int v) { Value = v; raw = v; } }
-            public class Swapped { public int A { get; } public int B { get; } [Constexpr] public Swapped(int v) { B = v; A = B + 1; } }
+            [ByVal] public class K { public int raw; public int Value { get; } [Constexpr] public K(int v) { raw = v; Value = v; } }
+            [ByVal] public class Early { public int raw; public int Value { get; } [Constexpr] public Early(int v) { Value = v; raw = v; } }
+            [ByVal] public class Swapped { public int A { get; } public int B { get; } [Constexpr] public Swapped(int v) { B = v; A = B + 1; } }
             """, "K.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("constexpr K(int v) : raw(v), _prop_Value(v)", header);
@@ -1498,7 +1498,7 @@ public class TranspilerTests
     public void Transpile_InitAccessor_IsASetter()
     {
         var result = _transpiler.Transpile("""
-            public class Gauge
+            [ByVal] public class Gauge
             {
                 int raw;
                 public int Level { get; init; }
@@ -1517,7 +1517,7 @@ public class TranspilerTests
     public void Transpile_StaticConstructor_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class G { static int seed; static G() { seed = 3; } }
+            [ByVal] public class G { static int seed; static G() { seed = 3; } }
             """, "G.cs"));
         Assert.Contains("static constructor", ex.Message);
         Assert.Contains("[Init]", ex.Message);
@@ -1534,7 +1534,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile($$"""
             using MinuteOS.Attributes;
             public struct S { public int a; }
-            public class W
+            [ByVal] public class W
             {
                 static int n;
                 static int Pin([CppType("S")] S s, int x) { return x; }
@@ -1550,7 +1550,7 @@ public class TranspilerTests
         public struct S { public int a; }
         public struct C { public int v; }
         public struct K { public int v; public K(int v) { this.v = v; } public static implicit operator K(C c) => new K(c.v + 273); }
-        public class W
+        [ByVal] public class W
         {
             static int n;
             static W? peer;
@@ -1600,7 +1600,7 @@ public class TranspilerTests
     public void Transpile_OperatorCppLacks_FailsLoud(string statements)
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
-            "public class W { static int F(int x, int[] a) { " + statements + " } }", "W.cs"));
+            "[ByVal] public class W { static int F(int x, int[] a) { " + statements + " } }", "W.cs"));
         Assert.Contains("C++ has no such operator", ex.Message);
     }
 
@@ -1608,7 +1608,7 @@ public class TranspilerTests
     public void Transpile_SignOverTheSameSign_IsNotAStep()
     {
         var header = _transpiler.Transpile("""
-            public class W { static int F(int x) { return - -x; } }
+            [ByVal] public class W { static int F(int x) { return - -x; } }
             """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("return -(-x);", header);
     }
@@ -1620,7 +1620,7 @@ public class TranspilerTests
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile($$"""
             using System;
-            public class W
+            [ByVal] public class W
             {
                 static int n;
                 static int Next() { return ++n; }
@@ -1663,9 +1663,9 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile($$"""
             using MinuteOS.Attributes;
-            public class Item { public int v; public int P { get { return v; } set { v = value; } } public uint U { get { return 0; } set { } } }
+            [ByVal] public class Item { public int v; public int P { get { return v; } set { v = value; } } public uint U { get { return 0; } set { } } }
             [RegisterFields("REG")] public struct Bits { public uint Lo { get; set; } public uint Hi { get; set; } }
-            public class W
+            [ByVal] public class W
             {
                 static Bits reg;
                 static int n;
@@ -1698,7 +1698,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Gauge
+                [ByVal] public class Gauge
                 {
                     public uint Level { get; set; }
                     public int Offset { get; } = 5;
@@ -1724,7 +1724,7 @@ public class TranspilerTests
             namespace kernel
             {
                 public struct InfiniteTimeout { [Constexpr] public InfiniteTimeout() { } }
-                public class Timeout
+                [ByVal] public class Timeout
                 {
                     private uint value;
                     [Constexpr] public Timeout(InfiniteTimeout infinite) { value = 0; }
@@ -1746,7 +1746,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             namespace kernel;
-            public class Device
+            [ByVal] public class Device
             {
                 public async Task<int> ReadImpl(int reg) { return reg; }
                 public Task<int> Read(int reg) => ReadImpl(reg);       // not async - forwards
@@ -1784,7 +1784,7 @@ public class TranspilerTests
         var result = new TranspilerDriver(options).Transpile("""
             using System.Threading.Tasks;
             namespace app;
-            public class Driver
+            [ByVal] public class Driver
             {
                 private hw.Radio radio;
                 public async Task<int> Use() { int v = await radio.WaitReady(0xFF); return v; }
@@ -1817,7 +1817,7 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => new TranspilerDriver(options).Transpile("""
             using System.Threading.Tasks;
             namespace dev;
-            public class Device
+            [ByVal] public class Device
             {
                 private hw.Radio radio;
                 public Task<int> Read(int reg) => radio.ReadAsync(reg);   // forward to native
@@ -1851,7 +1851,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             namespace kernel;
-            public class Foo
+            [ByVal] public class Foo
             {
                 public async Task<int> Echo(int x) { return x; }
             }
@@ -1874,7 +1874,7 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using static MinuteOS.Async;
             namespace kernel;
-            public class Timer
+            [ByVal] public class Timer
             {
                 private uint t;
                 public uint NextTime() { t += 1; return t; }
@@ -1907,7 +1907,7 @@ public class TranspilerTests
         var main = new SourceFile("Wakeup.cs", """
             namespace kernel;
             using static kernel.Mono;
-            public class Wakeup
+            [ByVal] public class Wakeup
             {
                 private MonoT stamp;
                 private uint t;
@@ -1939,7 +1939,7 @@ public class TranspilerTests
             """);
         var main = new SourceFile("Use.cs", """
             using System;
-            public class Use { public ReadOnlySpan<byte> Data; }
+            [ByVal] public class Use { public ReadOnlySpan<byte> Data; }
             """);
         var result = new TranspilerDriver(new TranspilerOptions()).Transpile(new[] { main, deps });
 
@@ -1953,7 +1953,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             namespace kernel;
-            public class Wakeup
+            [ByVal] public class Wakeup
             {
                 private uint fraction, period;
                 public Wakeup(uint fraction, uint period)
@@ -1977,7 +1977,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Timeout
+                [ByVal] public class Timeout
                 {
                     private uint value;
                     public Timeout(uint v) { value = v; }
@@ -2038,7 +2038,7 @@ public class TranspilerTests
     public void Transpile_ExternC_InstanceMethod_Throws()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class Bad
+            [ByVal] public class Bad
             {
                 [ExternC] public void puts() { }
             }
@@ -2052,9 +2052,9 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Scheduler { }
+                [ByVal] public class Scheduler { }
                 [Friend(typeof(Scheduler))]
-                public class Timeout
+                [ByVal] public class Timeout
                 {
                     private uint value;
                     public Timeout(uint v) { value = v; }
@@ -2072,7 +2072,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Util
+                [ByVal] public class Util
                 {
                     public static T Id<T>(T v) => v;
                     public U Pick<T, U>(T cond, U a, U b) { return a; }
@@ -2095,7 +2095,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Box<T>
+                [ByVal] public class Box<T>
                 {
                     private T _value;
                     public Box(T v) { _value = v; }
@@ -2119,7 +2119,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Timeout
+                [ByVal] public class Timeout
                 {
                     private uint value;
                     public Timeout(uint v) { value = v; }
@@ -2148,7 +2148,7 @@ public class TranspilerTests
             using static MinuteOS.Async;
             namespace kernel
             {
-                public class Worker
+                [ByVal] public class Worker
                 {
                     public async Task<int> Run(uint ms)
                     {
@@ -2176,7 +2176,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Gauge
+                [ByVal] public class Gauge
                 {
                     public uint Level { get; set; }
                     public static uint Base => 0;
@@ -2200,7 +2200,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Gauge
+                [ByVal] public class Gauge
                 {
                     public uint Level { get; set; }
                     [Const] public bool IsEmpty() { uint x = Level; return x == 0; }
@@ -2222,7 +2222,7 @@ public class TranspilerTests
             using System.Runtime.CompilerServices;
             namespace kernel
             {
-                public class Timeout
+                [ByVal] public class Timeout
                 {
                     private uint value;
                     [Constexpr] public bool IsInfinite() => value == 0;
@@ -2261,7 +2261,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace kernel
             {
-                public class Timeout
+                [ByVal] public class Timeout
                 {
                     private uint value;
                     [Constexpr] public Timeout(uint v) { value = v; }
@@ -2283,7 +2283,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace app
             {
-                public class Mask
+                [ByVal] public class Mask
                 {
                     private uint mask;
                     private uint bits;
@@ -2308,7 +2308,7 @@ public class TranspilerTests
     {
         var result = new TranspilerDriver(new TranspilerOptions()).Transpile(new[] { new SourceFile("src/Gauge.cs", """
             namespace app;
-            public class Gauge
+            [ByVal] public class Gauge
             {
                 private uint _v;
                 public uint Read(uint a)
@@ -2339,7 +2339,7 @@ public class TranspilerTests
         var options = new TranspilerOptions { LineDirectives = false };
         var result = new TranspilerDriver(options).Transpile("""
             namespace app;
-            public class Gauge
+            [ByVal] public class Gauge
             {
                 private uint _v;
                 public uint Read(uint a) { uint x = a + 1; x = x + 2; return x + _v; }
@@ -2358,7 +2358,7 @@ public class TranspilerTests
         // conversion operators, and forward declarations.
         var result = _transpiler.Transpile("""
             namespace ported;
-            public unsafe class Pool
+            [ByVal] public unsafe class Pool
             {
                 internal byte* data;
                 internal byte* end;
@@ -2373,7 +2373,7 @@ public class TranspilerTests
                     return h;
                 }
             }
-            public unsafe class Handle
+            [ByVal] public unsafe class Handle
             {
                 internal Pool? pool;
                 internal byte* p;
@@ -2405,13 +2405,13 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             namespace ported;
             [Packed]
-            public unsafe class Handle
+            [ByVal] public unsafe class Handle
             {
                 internal Pool? pool;
                 internal byte* p;
                 [Constexpr] internal Handle(Pool? pool, byte* p) { this.pool = pool; this.p = p; }
             }
-            public unsafe class Pool
+            [ByVal] public unsafe class Pool
             {
                 internal byte* data;
                 internal Handle Get(nuint offset)
@@ -2452,13 +2452,13 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             namespace ported;
             [Packed(3)]
-            public unsafe class Wide
+            [ByVal] public unsafe class Wide
             {
                 internal byte* a;
                 internal byte* b;
                 internal byte* c;
             }
-            public unsafe class Pool
+            [ByVal] public unsafe class Pool
             {
                 internal Wide Get() { return default; }
             }
@@ -2513,7 +2513,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             namespace app;
-            public class Blinker
+            [ByVal] public class Blinker
             {
                 public async Task Run()
                 {
@@ -2536,7 +2536,7 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using static MinuteOS.Async;
             namespace app;
-            public class Device
+            [ByVal] public class Device
             {
                 private uint status;
                 public async Task<bool> WaitReady()
@@ -2566,7 +2566,7 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using static MinuteOS.Async;
             namespace app;
-            public class Device
+            [ByVal] public class Device
             {
                 private uint status;
                 public async Task<bool> WaitReady()
@@ -2588,7 +2588,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             namespace app;
-            public class Calc
+            [ByVal] public class Calc
             {
                 public int Fit(int v, int lo, int hi)
                 {
@@ -2609,7 +2609,7 @@ public class TranspilerTests
     public void Transpile_StaticGetter_IsNotConst()
     {
         var result = _transpiler.Transpile("""
-            public class Clock
+            [ByVal] public class Clock
             {
                 public static uint Now => 0;   // static getter: must not be const
                 public uint Value => _v;        // instance getter: const
@@ -2629,7 +2629,7 @@ public class TranspilerTests
     public void Transpile_ArrayFieldWithInitializer_EmitsCStyleArrayAndCountof()
     {
         var result = _transpiler.Transpile("""
-            public class Table
+            [ByVal] public class Table
             {
                 [Constexpr] private static readonly uint[] Data = { 1, 2, 3 };
                 public uint First() => Data[0];
@@ -2646,7 +2646,7 @@ public class TranspilerTests
     public void Transpile_NestedStruct_IsEmitted()
     {
         var result = _transpiler.Transpile("""
-            public class Outer
+            [ByVal] public class Outer
             {
                 public struct Inner
                 {
@@ -2664,7 +2664,7 @@ public class TranspilerTests
     public void Transpile_ConstexprOperator_KeepsConstexprOnFriend()
     {
         var result = _transpiler.Transpile("""
-            public class V
+            [ByVal] public class V
             {
                 private uint raw;
                 [Constexpr] public static bool operator ==(V a, V b) => a.raw == b.raw;
@@ -2680,7 +2680,7 @@ public class TranspilerTests
     public void Transpile_Indexer_BecomesOperatorBrackets()
     {
         var result = _transpiler.Transpile("""
-            public unsafe class Buf
+            [ByVal] public unsafe class Buf
             {
                 private byte* p;
                 [Constexpr] public byte this[nuint index] => p[index];
@@ -2698,11 +2698,11 @@ public class TranspilerTests
     public void Transpile_BaseCallAndStandaloneThis_TranslateToCpp()
     {
         var result = _transpiler.Transpile("""
-            public class A
+            [ByVal] public class A
             {
                 public A Left(uint n) { return this; }
             }
-            public class B : A
+            [ByVal] public class B : A
             {
                 public new B Left(uint n) => From(base.Left(n));
                 private static B From(A a) => new B();
@@ -2722,11 +2722,11 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Runtime.CompilerServices;
             using MinuteOS;
-            public unsafe class Entry
+            [ByVal] public unsafe class Entry
             {
                 internal Entry? next;
             }
-            public unsafe class Pool
+            [ByVal] public unsafe class Pool
             {
                 private Entry? free;
                 public void Free(void* mem)
@@ -2780,7 +2780,7 @@ public class TranspilerTests
     public void Transpile_DoWhile_IsEmitted()
     {
         var result = _transpiler.Transpile("""
-            public unsafe class Zero
+            [ByVal] public unsafe class Zero
             {
                 public static void Run(nint* p, nint* e)
                 {
@@ -2801,7 +2801,7 @@ public class TranspilerTests
     public void Transpile_UnsupportedStatement_FailsHard()
     {
         Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class Bad
+            [ByVal] public class Bad
             {
                 public void Run()
                 {
@@ -2821,7 +2821,7 @@ public class TranspilerTests
             {
                 [CppName("next")] ref T? NextRef { get; }
             }
-            public unsafe class List<T> where T : class, ILinked<T>
+            [ByVal] public unsafe class List<T> where T : class, ILinked<T>
             {
                 private T? first;
                 public T? Push(T? element)
@@ -2856,9 +2856,9 @@ public class TranspilerTests
     public void Transpile_NestedTypeInGenericClass_UsesPlainName()
     {
         var result = _transpiler.Transpile("""
-            public unsafe class List<T>
+            [ByVal] public unsafe class List<T>
             {
-                internal class Node
+                [ByVal] internal class Node
                 {
                     internal Node? next;
                     internal T element;
@@ -2889,7 +2889,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             namespace k;
-            public class Table
+            [ByVal] public class Table
             {
                 internal static Table? active;
                 public void Touch() { active = this; }
@@ -2976,8 +2976,8 @@ public class TranspilerTests
     {
         var results = _transpiler.Transpile(new[]
         {
-            new SourceFile("base/A.cs", "namespace p; public class A { public const int X = 1; }"),
-            new SourceFile("base/B.cs", "namespace p; public class B { public int Y() => A.X; }"),
+            new SourceFile("base/A.cs", "namespace p; [ByVal] public class A { public const int X = 1; }"),
+            new SourceFile("base/B.cs", "namespace p; [ByVal] public class B { public int Y() => A.X; }"),
         });
 
         var headerB = results[1].OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
@@ -2990,10 +2990,10 @@ public class TranspilerTests
         var transpiler = new TranspilerDriver(new TranspilerOptions { RootNamespace = "ported" });
         var results = transpiler.Transpile(new[]
         {
-            new SourceFile("base/A.cs", "namespace p; public class A { public const int X = 1; }"),
+            new SourceFile("base/A.cs", "namespace p; [ByVal] public class A { public const int X = 1; }"),
             new SourceFile("base/B.cs", """
                 namespace p;
-                public class B
+                [ByVal] public class B
                 {
                     public int Y() { int r = A.X; return r; }
                 }
@@ -3018,7 +3018,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class T
+            [ByVal] public class T
             {
                 public async Task Pump(uint n) { await Async.DelayMs(n); }
                 public void Start(uint n) { KernelTask.Run(this, Pump, n); }
@@ -3047,7 +3047,7 @@ public class TranspilerTests
             [CppName("RTC_TypeDef")]
             public class RtcRegs { public uint WPR; }
             [Peripheral("RTC", "RTC_BASE")]
-            public class _RTC : RtcRegs
+            [ByVal] public class _RTC : RtcRegs
             {
                 [Inline] public void Unlock() { WPR = 0xCA; WPR = 0x53; }
             }
@@ -3124,7 +3124,7 @@ public class TranspilerTests
             [CppName("TIM_TypeDef")] public class TIM_TypeDef { public uint CR1; }
             [Peripheral("TIM1", "TIM1_BASE")]
             [Peripheral("TIM2", "TIM2_BASE")]
-            public class TIM : TIM_TypeDef
+            [ByVal] public class TIM : TIM_TypeDef
             {
                 [Inline] public void Enable() { CR1 |= 1; }
             }
@@ -3146,9 +3146,9 @@ public class TranspilerTests
             [CppName("TIM_TypeDef")] public class TIM_TypeDef { public uint CR1; public uint CNT; }
             // "generated" partial: the reference type + accessor + generated method
             [Peripheral("TIM1", "TIM1_BASE")]
-            public partial class TIM : TIM_TypeDef { [Inline] public void EnableClock() { CR1 |= 1; } }
+            [ByVal] public partial class TIM : TIM_TypeDef { [Inline] public void EnableClock() { CR1 |= 1; } }
             // hand-written partial: behaviour
-            public partial class TIM { [Inline] public uint Count() { return CNT; } }
+            [ByVal] public partial class TIM { [Inline] public uint Count() { return CNT; } }
             """, "TIM.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
@@ -3182,7 +3182,7 @@ public class TranspilerTests
                         switch (n) { case 1: regs.CCR1 = v; break; default: regs.CCR2 = v; break; }
                     }
                 }
-                public unsafe partial class TIM
+                [ByVal] public unsafe partial class TIM
                 {
                     [Inline] public TimChannel CH(uint n) { return new TimChannel(this, n); }
                     [Inline] public TimChannel CH1() { return CH(1); }
@@ -3191,7 +3191,7 @@ public class TranspilerTests
             new SourceFile("TIM.driver.g.cs", """
                 using MinuteOS.Attributes;
                 [Peripheral("TIM1", "TIM1_BASE")]
-                public unsafe partial class TIM : TIM_TypeDef { }
+                [ByVal] public unsafe partial class TIM : TIM_TypeDef { }
                 """),
         });
 
@@ -3222,7 +3222,7 @@ public class TranspilerTests
             [CppName("TIM_TypeDef")] public class TIM_TypeDef { public uint CCR1; }
             [CppName("DMAChannel")] public class DMAChannel { }
             public static class D { [CppName("DMA::ClaimChannel")] public static DMAChannel? ClaimChannel(byte[] s) => null; }
-            public unsafe partial class TimChannel
+            [ByVal] public unsafe partial class TimChannel
             {
                 readonly TIM_TypeDef? regs; readonly uint n;
                 [CppName("TIM1_BASE")] static nuint TIM1_BASE => 0;
@@ -3276,7 +3276,7 @@ public class TranspilerTests
             results[^1].OutputFiles.First(f => f.RelativePath.EndsWith("__init.g.h")).Content);
 
         // no [Init] anywhere -> no generated unit (single-file transpiles unaffected)
-        var none = _transpiler.Transpile("public class P { }", "P.cs");
+        var none = _transpiler.Transpile("[ByVal] public class P { }", "P.cs");
         Assert.DoesNotContain(none.OutputFiles, f => f.RelativePath.Contains("__init"));
     }
 
@@ -3289,7 +3289,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 uint sig; uint n;
                 public async Task M()
@@ -3318,7 +3318,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 uint n;
                 async Task<uint> X() { await Async.DelayTicks(1); return 1; }
@@ -3359,7 +3359,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 async Task<uint> A() { await Async.DelayTicks(1); return 1; }
                 async Task<uint> B() { await Async.DelayTicks(1); return 2; }
@@ -3389,7 +3389,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 async Task<int> A() { await Async.DelayTicks(1); return 1; }
                 static void Use(int v) { }
@@ -3413,7 +3413,7 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 async Task<int> Next(int i) { await Async.DelayTicks(1); return i + 1; }
                 static void Use(int i) { }
@@ -3430,9 +3430,9 @@ public class TranspilerTests
         using System.Threading.Tasks;
         using MinuteOS;
         public enum Mode : byte { Off, On }
-        public class Base { public uint a; }
-        public class Derived : Base { public virtual uint V() { return 1; } }
-        public class W
+        [ByVal] public class Base { public uint a; }
+        [ByVal] public class Derived : Base { public virtual uint V() { return 1; } }
+        [ByVal] public class W
         {
             static uint n;
             W? peer; Derived? derived; Mode mode; object? any;
@@ -3503,7 +3503,7 @@ public class TranspilerTests
             public struct Pair { public int a; public int b; }
             public enum Big : long { A }
             [CppName("Radio")] public class Radio { [AsyncOnce] public extern Task<long> Wait(int ms); }
-            [Exception] public class Fault : System.Exception { public Fault(long code) { } }
+            [Exception] [ByVal] public class Fault : System.Exception { public Fault(long code) { } }
             """, "W.cs")).Message;
         Assert.Contains("through the async result word", message);
         Assert.Contains(named, message);
@@ -3538,7 +3538,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 Task<int> Gsync() => Task.FromResult(41);
                 static void Use(int v) { }
@@ -3564,7 +3564,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 int[] arr;
                 async Task<int> F() { await Async.DelayTicks(1); return 5; }
@@ -3598,7 +3598,7 @@ public class TranspilerTests
         var result = transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 uint sig; uint total;
                 uint Step() { return 2; }
@@ -3639,7 +3639,7 @@ public class TranspilerTests
         var result = transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 public async Task M() { await Async.DelayTicks(5); }
             }
@@ -3689,7 +3689,7 @@ public class TranspilerTests
         // C# volatile carries MMIO/ISR-shared access semantics straight to C++ -
         // on instance fields (C#-defined register blocks) and static definitions.
         var result = _transpiler.Transpile("""
-            public class Regs { public volatile uint CTRL; }
+            [ByVal] public class Regs { public volatile uint CTRL; }
             public static class P { static volatile uint ticks; public static uint T() { return ticks; } }
             """, "V.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
@@ -3837,7 +3837,7 @@ public class TranspilerTests
             using MinuteOS.Attributes;
             [CppName("GPIO_TypeDef")] public class Regs { public uint BSRR; }
             [Peripheral("GPIO_P(n)", "GPIOA_BASE + (GPIOB_BASE - GPIOA_BASE) * (n)")]
-            public class GPIOPort : Regs { public void Set(uint m) { BSRR = m; } }
+            [ByVal] public class GPIOPort : Regs { public void Set(uint m) { BSRR = m; } }
             """, "GPIOPort.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
@@ -3855,7 +3855,7 @@ public class TranspilerTests
             using MinuteOS;
             using MinuteOS.Attributes;
             [CppName("GPIO_TypeDef")] public unsafe class Regs { public uint BSRR; }
-            public unsafe class Pin
+            [ByVal] public unsafe class Pin
             {
                 Port? port; uint mask;
                 [Constexpr] public Pin(Port? p, uint m) { port = p; mask = m; }
@@ -3863,7 +3863,7 @@ public class TranspilerTests
             }
             [Peripheral("GPIO_P(n)", "B + n")]
             [CppMacro("PA", "GPIOPort::A", "GPIOA_BASE")]
-            public unsafe class Port : Regs
+            [ByVal] public unsafe class Port : Regs
             {
                 [IfDefined("GPIOA_BASE")] public static Pin A(int n) => new Pin(null, (uint)n);
             }
@@ -3889,7 +3889,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using MinuteOS.Attributes;
             [Union]
-            public class PinId
+            [ByVal] public class PinId
             {
                 public ushort id;
                 public byte raw;
@@ -3946,7 +3946,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 async Task<uint> R() { await Async.DelayTicks(1); return 1; }
                 public async Task M()
@@ -3971,7 +3971,7 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 public uint Speed { get; set; }
                 async Task<uint> R() { await Async.DelayTicks(1); return 1; }
@@ -3986,8 +3986,8 @@ public class TranspilerTests
     {
         // The dialect has no dispose semantics - silence would leak.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class Res : System.IDisposable { public void Dispose() { } }
-            public class C
+            [ByVal] public class Res : System.IDisposable { public void Dispose() { } }
+            [ByVal] public class C
             {
                 Res Open() => new Res();
                 public void M() { using var r = Open(); }
@@ -4004,7 +4004,7 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 Task<int> stash = default!;
                 public async Task<int> M()
@@ -4025,8 +4025,8 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C2 { public void Push(int x) { } }
-            public class C
+            [ByVal] public class C2 { public void Push(int x) { } }
+            [ByVal] public class C
             {
                 C2? Get() => null;
                 async Task<int> F() { await Async.DelayTicks(1); return 1; }
@@ -4049,8 +4049,8 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C2 { public void Push(int x) { } }
-            public class C
+            [ByVal] public class C2 { public void Push(int x) { } }
+            [ByVal] public class C
             {
                 async Task<C2?> GetAsync() { await Async.DelayTicks(1); return null; }
                 public async Task M() { (await GetAsync()).Push(1); }
@@ -4069,7 +4069,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 void Use(nint x) { }
                 public async Task M()
@@ -4094,7 +4094,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 void Log(string s) { }
                 void Use(int x) { }
@@ -4125,7 +4125,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 bool Cond() => false;
                 void Use(int v) { }
@@ -4157,7 +4157,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 async Task<uint> R() { await Async.DelayTicks(1); return 1; }
                 public async Task A()
@@ -4201,7 +4201,7 @@ public class TranspilerTests
         var result = SplitTranspiler().Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 bool Cond() => false;
                 public async Task M()
@@ -4234,7 +4234,7 @@ public class TranspilerTests
         var result = SplitTranspiler().Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 void Log(string s) { }
                 public async Task M()
@@ -4257,8 +4257,8 @@ public class TranspilerTests
         var result = SplitTranspiler().Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class B0 { protected void Configure(int x) { } }
-            public class C : B0
+            [ByVal] public class B0 { protected void Configure(int x) { } }
+            [ByVal] public class C : B0
             {
                 public async Task M()
                 {
@@ -4278,8 +4278,8 @@ public class TranspilerTests
     {
         // Dropping the member assignments compiles clean and runs with defaults.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class Config { public int Timeout; }
-            public class C
+            [ByVal] public class Config { public int Timeout; }
+            [ByVal] public class C
             {
                 public void M() { var c = new Config { Timeout = 5 }; }
             }
@@ -4287,8 +4287,8 @@ public class TranspilerTests
         Assert.Contains("initializer", ex.Message);
         // a target-typed `new()` takes no arguments either, but it is not a value-initialization
         ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class Config { public int Timeout; }
-            public class C
+            [ByVal] public class Config { public int Timeout; }
+            [ByVal] public class C
             {
                 public void M() { Config c = new() { Timeout = 5 }; }
             }
@@ -4302,7 +4302,7 @@ public class TranspilerTests
         // An explicitly-instantiated generic call used to fall into the expression
         // comment fallback - valid C++ that silently discarded the call.
         var result = _transpiler.Transpile("""
-            public class C
+            [ByVal] public class C
             {
                 static T Get<T>() => default!;
                 public int M() { return Get<int>(); }
@@ -4319,7 +4319,7 @@ public class TranspilerTests
         // A class template gets no .cpp definitions; a plain static declaration
         // would silently drop the initializer and never link.
         var result = _transpiler.Transpile("""
-            public class Pool<T>
+            [ByVal] public class Pool<T>
             {
                 static int _count = 5;
                 public int Count() { return _count; }
@@ -4349,7 +4349,7 @@ public class TranspilerTests
         // be dead weight that changes the class layout.
         var result = _transpiler.Transpile("""
             using MinuteOS.Attributes;
-            public class C
+            [ByVal] public class C
             {
                 [CppName("CNT")] public uint Count { get; set; }
                 public uint x;
@@ -4416,7 +4416,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 bool Cond() => false;
                 int Seed() => 1;
@@ -4452,7 +4452,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 int Seed() => 1;
                 void Use(int v) { }
@@ -4485,7 +4485,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 int Seed() => 1;
                 void Use(int v) { }
@@ -4514,7 +4514,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 int Seed() => 1;
                 void Use(int v) { }
@@ -4545,8 +4545,8 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public unsafe class Buf { int* p; public ref int this[int i] => ref p[i]; }
-            public class C
+            [ByVal] public unsafe class Buf { int* p; public ref int this[int i] => ref p[i]; }
+            [ByVal] public class C
             {
                 Buf buf;
                 async Task<int> F() { await Async.DelayTicks(1); return 1; }
@@ -4573,7 +4573,7 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 async Task<int> Inner() { await Async.DelayTicks(1); return 1; }
                 async Task<int> Outer(int x) { await Async.DelayTicks(1); return x; }
@@ -4591,7 +4591,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 async Task Child() { await Async.DelayTicks(1); }
                 bool Cond() => false;
@@ -4610,7 +4610,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 async Task Child() => await Async.DelayTicks(10);
                 void Work() { }
@@ -4632,7 +4632,7 @@ public class TranspilerTests
             new SourceFile("Parent.cs", """
                 using System.Threading.Tasks;
                 using MinuteOS;
-                public class P
+                [ByVal] public class P
                 {
                     void Work() { }
                     public async Task Run() { await C.Child(); Work(); }
@@ -4641,7 +4641,7 @@ public class TranspilerTests
             new SourceFile("Child.cs", """
                 using System.Threading.Tasks;
                 using MinuteOS;
-                public class C
+                [ByVal] public class C
                 {
                     public static async Task Child() => await Async.DelayTicks(10);
                 }
@@ -4659,7 +4659,7 @@ public class TranspilerTests
         // mid-build on the chain of a transpiled await, so provably Framed.
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class R
+            [ByVal] public class R
             {
                 public async Task Ping(int n) { if (n > 0) { await Pong(n - 1); } }
                 public async Task Pong(int n) { if (n > 0) { await Ping(n - 1); } }
@@ -4681,7 +4681,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 Task F0() => F1();
                 Task F1() => F2();
@@ -4705,7 +4705,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 uint gate;
                 async Task<uint> Child() { await Async.DelayTicks(1); return 5; }
@@ -4751,8 +4751,8 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
-            public class W
+            [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
+            [ByVal] public class W
             {
                 async Task<int> Risky() { await Async.DelayTicks(1); throw new Fault(3); }
                 [Worker] async Task<int> M()
@@ -4777,7 +4777,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static async Task<int> Pure(int x) { await Async.DelayTicks(1); return x; }
                 public async Task M() { int v = await Pure(1); Use(v); await Async.DelayTicks((uint)v); }
@@ -4798,7 +4798,7 @@ public class TranspilerTests
         // shape (C# 13 ref-in-async), so the lowering must reject it itself.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class W {
+            [ByVal] public class W {
                 static int _v;
                 static async Task<int> X() { return 1; }
                 public static async Task<int> M() { ref int r = ref _v; await X(); return r; }
@@ -4814,7 +4814,7 @@ public class TranspilerTests
         // one state function and keeps real reference semantics, like sync.
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class W {
+            [ByVal] public class W {
                 static int _v;
                 static async Task<int> X() { return 1; }
                 public static async Task<int> M() { ref int r = ref _v; r = 5; await X(); return _v; }
@@ -4828,7 +4828,7 @@ public class TranspilerTests
     public void Transpile_RefLocalInSyncBody_EmitsReference()
     {
         var result = _transpiler.Transpile("""
-            public class W {
+            [ByVal] public class W {
                 static int _v;
                 static int F() { ref int r = ref _v; r = 5; return _v; }
             }
@@ -4847,7 +4847,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 async Task<int> Pure() { await Async.DelayTicks(1); return 1; }
                 public async Task M() { int v = await Pure(); Use(v); }
@@ -4867,8 +4867,8 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            [Exception] public class BusError : System.Exception { public BusError(int code) { } }
-            public class W
+            [Exception] [ByVal] public class BusError : System.Exception { public BusError(int code) { } }
+            [ByVal] public class W
             {
                 async Task<int> Risky(int x)
                 {
@@ -4897,8 +4897,8 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
-            public class W
+            [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
+            [ByVal] public class W
             {
                 async Task<int> M(int x)
                 {
@@ -4925,7 +4925,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 async Task<int> M(int a)
@@ -4958,7 +4958,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 async Task<int> M(int a)
@@ -4995,12 +4995,12 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class R : System.IDisposable
+            [ByVal] public class R : System.IDisposable
             {
                 public void Dispose() { }
                 public static R Open() { return null!; }
             }
-            public class W
+            [ByVal] public class W
             {
                 async Task M()
                 {
@@ -5023,7 +5023,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static void Use(int v) { }
                 async Task<int> N(int a)
@@ -5055,7 +5055,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static void Use(int v) { }
                 async Task<int> M(int a)
@@ -5096,7 +5096,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static void Use(int v) { }
                 static bool P(int v) { return v > 0; }
@@ -5143,7 +5143,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static void Use(int v) { }
                 static bool P(int v) { return v > 0; }
@@ -5187,7 +5187,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static void Use(int v) { }
                 static readonly int[] table = { 1, 2, 3 };
@@ -5220,7 +5220,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 async Task<int> M(int a)
@@ -5255,7 +5255,7 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 async Task<int> M(int a)
                 {
@@ -5281,7 +5281,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 static void Use(int v) { }
@@ -5320,7 +5320,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 static void Use(int v) { }
@@ -5364,7 +5364,7 @@ public class TranspilerTests
         // section label and the goto target must agree rather than diverging into
         // __case_0x0A vs __case_10 (an undefined-label compile error).
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static void Use(int v) { }
                 public static int M(int a)
@@ -5397,7 +5397,7 @@ public class TranspilerTests
         // __case_1 label - both dissolve into one function, so a duplicate label
         // would be a g++ compile error.
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static void A() { }
                 static void B() { }
@@ -5437,7 +5437,7 @@ public class TranspilerTests
         // __case_* labels must be unique per switch, or the two dissolved switches
         // emit the same label in one function (a g++ duplicate-label error).
         var result = _transpiler.Transpile("""
-            public class W
+            [ByVal] public class W
             {
                 static void A() { }
                 static void B() { }
@@ -5468,7 +5468,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 static int F(int v) { return v + 1; }
                 static void Use(int v) { }
@@ -5511,8 +5511,8 @@ public class TranspilerTests
             using System.Threading.Tasks;
             using MinuteOS;
             using MinuteOS.Attributes;
-            [Exception] public class Fault : System.Exception { public Fault(int code) { } }
-            public class W
+            [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
+            [ByVal] public class W
             {
                 async Task<int> Thrower() { await Async.DelayTicks(1); throw new Fault(1); }
                 async Task<int> B() { int v = await Thrower(); return v + 1; }
@@ -5541,7 +5541,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class W
+            [ByVal] public class W
             {
                 public async Task<int> Count(int n)
                 {
@@ -5564,11 +5564,11 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public abstract class Dev
+            [ByVal] public abstract class Dev
             {
                 public abstract Task<int> Read();
             }
-            public class W
+            [ByVal] public class W
             {
                 public async Task M(Dev d) { int v = await d.Read(); Use(v); }
                 static void Use(int v) { }
@@ -5585,7 +5585,7 @@ public class TranspilerTests
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            public class C
+            [ByVal] public class C
             {
                 public Task M(Timeout t) => Async.DelayTimeout(t);
             }
@@ -5598,7 +5598,7 @@ public class TranspilerTests
     public void Transpile_NullableObject_IsSinglePointer()
     {
         var result = _transpiler.Transpile("""
-            public class C { public void M(object? ctx) { } }
+            [ByVal] public class C { public void M(object? ctx) { } }
             """, "C.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("void* ctx", header);
@@ -5610,7 +5610,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System;
-            public class C { public Action<int> cb; }
+            [ByVal] public class C { public Action<int> cb; }
             """, "C.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("Delegate<void, int>", header);
@@ -5622,7 +5622,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System;
-            public class C { public Func<bool> poll; }
+            [ByVal] public class C { public Func<bool> poll; }
             """, "C.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("Delegate<bool>", header);
@@ -5636,7 +5636,7 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using MinuteOS.Attributes;
             [RegisterFields("TIM_CCMR1")] public struct Ccmr1 { public uint OC1M { get; set; } }
-            public class C
+            [ByVal] public class C
             {
                 Ccmr1 r;
                 public void M() { r.OC1M++; }
@@ -5649,7 +5649,7 @@ public class TranspilerTests
     public void Transpile_NullCoalescing_BecomesTheElvisOperator()
     {
         var result = _transpiler.Transpile("""
-            public class Node { public Node? next; public Node? M(Node? fallback) => next ?? fallback; }
+            [ByVal] public class Node { public Node? next; public Node? M(Node? fallback) => next ?? fallback; }
             """, "Node.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("return next ?: fallback;", header);
@@ -5659,8 +5659,8 @@ public class TranspilerTests
     public void Transpile_IsExpression_Throws()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
-            public class T { }
-            public class C { public bool M(object o) => o is T; }
+            [ByVal] public class T { }
+            [ByVal] public class C { public bool M(object o) => o is T; }
             """, "C.cs"));
         Assert.Contains("RTTI", ex.Message);
     }
@@ -5669,7 +5669,7 @@ public class TranspilerTests
     public void Transpile_Nameof_BecomesStringConstant()
     {
         var result = _transpiler.Transpile("""
-            public class C { int state; public void Log(string s) { } public void M() { Log(nameof(state)); } }
+            [ByVal] public class C { int state; public void Log(string s) { } public void M() { Log(nameof(state)); } }
             """, "C.cs");
         var all = string.Concat(result.OutputFiles.Select(f => f.Content));
         Assert.Contains("\"state\"", all);
@@ -5680,7 +5680,7 @@ public class TranspilerTests
     public void Transpile_DigitSeparators_Stripped()
     {
         var result = _transpiler.Transpile("""
-            public class C { public const uint Mask = 0xF0F0_F0F0; public const int Big = 1_000_000; }
+            [ByVal] public class C { public const uint Mask = 0xF0F0_F0F0; public const int Big = 1_000_000; }
             """, "C.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("0xF0F0F0F0", header);
@@ -5693,7 +5693,7 @@ public class TranspilerTests
     {
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
-            public class C
+            [ByVal] public class C
             {
                 void Toggle() { }
                 public async Task Kick() => Toggle();
@@ -5708,7 +5708,7 @@ public class TranspilerTests
     public void Transpile_NestedStructMethod_IsDefinedOutOfLine()
     {
         var result = _transpiler.Transpile("""
-            public class Outer
+            [ByVal] public class Outer
             {
                 public struct Inner { public int Compute(int x) { int y = x + 1; return y; } }
             }
@@ -5724,8 +5724,8 @@ public class TranspilerTests
         // the other half. The initializer must survive (resolved via the symbol).
         var results = _transpiler.Transpile(new[]
         {
-            new SourceFile("Driver.cs", "public class Base { public Base(int ch) { } } public partial class Motor : Base { }"),
-            new SourceFile("Motor.Io.cs", "public partial class Motor { public Motor(int ch) : base(ch) { int x = ch; } }"),
+            new SourceFile("Driver.cs", "[ByVal] public class Base { public Base(int ch) { } } [ByVal] public partial class Motor : Base { }"),
+            new SourceFile("Motor.Io.cs", "[ByVal] public partial class Motor { public Motor(int ch) : base(ch) { int x = ch; } }"),
         });
         var all = string.Concat(results.SelectMany(r => r.OutputFiles).Select(f => f.Content));
         Assert.Contains(": Base(ch)", all);
@@ -5736,7 +5736,7 @@ public class TranspilerTests
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Collections.Generic;
-            public class C { public Dictionary<int, int> map; }
+            [ByVal] public class C { public Dictionary<int, int> map; }
             """, "C.cs"));
         Assert.Contains("Dictionary", ex.Message);    }
 }

@@ -18,12 +18,12 @@ public class StoredBorrowTests
     private string Rejected(string src)
         => Assert.Throws<TranspileException>(() => Cpp(src)).Message;
 
-    private const string Bus = "public class Bus { public int n = 0; public void Send(int v) { n += v; } }\n";
+    private const string Bus = "[ByVal] public class Bus { public int n = 0; public void Send(int v) { n += v; } }\n";
 
     private const string Driver = Bus
-        + "public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { bus.Send(1); } }\n";
+        + "[ByVal] public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { bus.Send(1); } }\n";
 
-    private const string Hold = "public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); d.Tx(); return b.n; } }";
+    private const string Hold = "[ByVal] public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); d.Tx(); return b.n; } }";
 
     [Fact]
     public void Holder_KeepsALocalForItsOwnScope()
@@ -43,7 +43,7 @@ public class StoredBorrowTests
     // a holder its own type builds: the question about `bus` comes back to itself
     [InlineData("Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { Bus? g = bus; Driver? inner = new Driver(g); inner.Tx(); }")]
     public void Holder_IsAccepted_WhenItsTypeOnlyBorrowsWhatItKeeps(string members)
-        => Assert.Contains("Driver __own_d = Driver(b);", Cpp(Bus + "public class Driver { " + members + " }\n" + Hold));
+        => Assert.Contains("Driver __own_d = Driver(b);", Cpp(Bus + "[ByVal] public class Driver { " + members + " }\n" + Hold));
 
     [Theory]
     [InlineData("public Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { }", "keeps in `bus`")]
@@ -65,7 +65,7 @@ public class StoredBorrowTests
     [InlineData("readonly Bus? bus = new Bus(); public Driver(Bus? b) { bus = b; } public void Tx() { }", "`bus`")]
     public void Holder_IsRefused_WhenWhatItKeepsCouldLeave(string members, string said)
     {
-        var message = Rejected(Bus + "public static class Hub { public static Bus? last; }\npublic class Driver { " + members + " }\n" + Hold);
+        var message = Rejected(Bus + "public static class Hub { public static Bus? last; }\n[ByVal] public class Driver { " + members + " }\n" + Hold);
         Assert.Contains(said, message);
     }
 
@@ -81,24 +81,24 @@ public class StoredBorrowTests
     public void Holder_IsRefused_OutsideADeclarationThatDoesNotEscape(string body, string signature, string said)
     {
         var message = Rejected(Bus + """
-            public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Attach(Bus? b) { bus = b; } public void Tx() { bus.Send(1); } }
-            public class W {
+            [ByVal] public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Attach(Bus? b) { bus = b; } public void Tx() { bus.Send(1); } }
+            [ByVal] public class W {
             """ + signature + " { " + body + " } }");
         Assert.Contains(said, message);
     }
 
     [Theory]
-    [InlineData("public class Driver : Base { Bus? bus; public Driver(Bus? b) : base(b) { bus = b; } public void Tx() { } }")]
-    [InlineData("public class Driver { Bus? bus; public Driver(Bus? b) : this(b, 1) { } Driver(Bus? b, int x) { bus = b; } public void Tx() { } }")]
+    [InlineData("[ByVal] public class Driver : Base { Bus? bus; public Driver(Bus? b) : base(b) { bus = b; } public void Tx() { } }")]
+    [InlineData("[ByVal] public class Driver { Bus? bus; public Driver(Bus? b) : this(b, 1) { } Driver(Bus? b, int x) { bus = b; } public void Tx() { } }")]
     public void Holder_IsRefused_WhenTheArgumentGoesToAnotherConstructor(string driver)
         => Assert.Contains("escapes via `b`", Rejected(Bus
-            + "public class Base { public static Bus? last; public Base(Bus? b) { last = b; } }\n" + driver + "\n" + Hold));
+            + "[ByVal] public class Base { public static Bus? last; public Base(Bus? b) { last = b; } }\n" + driver + "\n" + Hold));
 
     [Fact]
     public void Holder_IsRefused_WhenItIsAStruct()
         => Assert.Contains("escapes via `b`", Rejected(Bus + """
             public struct Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { bus.Send(1); } }
-            public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); return b.n; } }
+            [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); return b.n; } }
             """));
 
     [Theory]
@@ -109,17 +109,17 @@ public class StoredBorrowTests
     public void Holder_IsRefused_WhenAGenericTypeReadsItsFieldThroughAnotherConstruction(string leak)
         => Assert.Contains("keeps in `bus`", Rejected(Bus + """
             public static class Hub { public static Bus? last; }
-            public class Driver<T> { Bus? bus; public Driver(Bus? b) { bus = b; }
+            [ByVal] public class Driver<T> { Bus? bus; public Driver(Bus? b) { bus = b; }
             """ + leak + """
             }
-            public class W { static int F() { Bus? b = new Bus(); Driver<int>? d = new Driver<int>(b); return b.n; } }
+            [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver<int>? d = new Driver<int>(b); return b.n; } }
             """));
 
     [Fact]
     public void Holder_IsRefused_WhenItsTypeIsNative()
         => Assert.Contains("escapes via `b`", Rejected(Bus + """
             [CppName("Drv")] public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } }
-            public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); return b.n; } }
+            [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); return b.n; } }
             """));
 
     [Theory]
@@ -127,15 +127,15 @@ public class StoredBorrowTests
     [InlineData("Bus? c = new Bus(); if (c.n > 0) return Use(new Driver(c)); Bus? b = new Bus(); Driver? d = new Driver(b); d.Tx(); return 1;")]
     public void Holder_DoesNotExcuseTheSameConstructorElsewhere(string body)
         => Assert.Contains("escapes via `c`", Rejected(Driver + """
-            public class W { static int Use(Driver? d) { return 1; } static int F() {
+            [ByVal] public class W { static int Use(Driver? d) { return 1; } static int F() {
             """ + body + " } }"));
 
     [Fact]
     public void Holder_OfAHolder_IsAccepted()
     {
         var cpp = Cpp(Driver + """
-            public class Fleet { Driver? lead; public Fleet(Driver? d) { lead = d; } public void Go() { lead.Tx(); } }
-            public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); Fleet? f = new Fleet(d); f.Go(); return b.n; } }
+            [ByVal] public class Fleet { Driver? lead; public Fleet(Driver? d) { lead = d; } public void Go() { lead.Tx(); } }
+            [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); Fleet? f = new Fleet(d); f.Go(); return b.n; } }
             """);
         Assert.Contains("Fleet __own_f = Fleet(d);", cpp);
     }
@@ -144,7 +144,7 @@ public class StoredBorrowTests
     public void Holder_AcrossAnAwait_FramesWhatItKeeps()
     {
         var cpp = Cpp(Driver + """
-            public class W { static async Task<int> F() { Bus? b = new Bus(); Driver? d = new Driver(b); await Async.DelayTicks(1); d.Tx(); return 1; } }
+            [ByVal] public class W { static async Task<int> F() { Bus? b = new Bus(); Driver? d = new Driver(b); await Async.DelayTicks(1); d.Tx(); return 1; } }
             """);
         Assert.Contains("Bus __own_b;", cpp);
         Assert.Contains("Driver __own_d;", cpp);
@@ -155,7 +155,7 @@ public class StoredBorrowTests
     {
         var cpp = Cpp(Driver + """
             public static class Buses { public static Bus? Make() { return new Bus(); } }
-            public class W { static int F() { Bus? b = Buses.Make(); Driver? d = new Driver(b); d.Tx(); return b.n; } }
+            [ByVal] public class W { static int F() { Bus? b = Buses.Make(); Driver? d = new Driver(b); d.Tx(); return b.n; } }
             """);
         Assert.Contains("Driver __own_d = Driver(b);", cpp);
     }
@@ -163,15 +163,15 @@ public class StoredBorrowTests
     [Fact]
     public void Holder_ForbidsRebuildingWhatItKeepsInALoop()
         => Assert.Contains("loop", Rejected(Driver + """
-            public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); for (int i = 0; i < 2; i++) { b = new Bus(); } d.Tx(); return b.n; } }
+            [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); for (int i = 0; i < 2; i++) { b = new Bus(); } d.Tx(); return b.n; } }
             """));
 
     [Fact]
     public void Immortal_MayBeKeptByAnything()
     {
         var cpp = Cpp(Bus + """
-            public class Keeper { public Bus? bus; public static Bus? last; public Keeper(Bus? b) { bus = b; } public static void Keep(Bus? b) { last = b; } }
-            public class W
+            [ByVal] public class Keeper { public Bus? bus; public static Bus? last; public Keeper(Bus? b) { bus = b; } public static void Keep(Bus? b) { last = b; } }
+            [ByVal] public class W
             {
                 static readonly Bus? shared = new Bus();
                 static readonly Keeper? keeper = new Keeper(shared);

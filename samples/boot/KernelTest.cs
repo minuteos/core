@@ -9,7 +9,7 @@ using System.Runtime.CompilerServices;
 using MinuteOS;
 using MinuteOS.Attributes;
 
-public class KernelTest
+[ByVal] public class KernelTest
 {
     public static KernelTest inst = new KernelTest();
     public static uint verdict;
@@ -375,21 +375,21 @@ public class KernelTest
 public enum Grade : byte { Low, High }
 
 //! The owned objects the kernel test's tier rounds allocate (docs/memory.md).
-public class Part
+[ByVal] public class Part
 {
     public uint v;
     public Part(uint v) { this.v = v; }
 }
 
 //! A part whose construction reads the step counter where it stands.
-public class Stamp : Part
+[ByVal] public class Stamp : Part
 {
     public Stamp() : base(0) { v = Parts.Seen; }
 }
 
 //! A holder: it keeps a part it does not own, in a field its type only
 //! borrows (docs/byref.md, stored borrows).
-public class Probe
+[ByVal] public class Probe
 {
     Part? seen;
     public Probe(Part? p) { seen = p; }
@@ -398,7 +398,7 @@ public class Probe
 
 //! A container that owns two parts: its fields are private, so only its own
 //! release can free them.
-public class Pair
+[ByVal] public class Pair
 {
     [Owned] Part? a;
     [Owned] Part? b;
@@ -407,14 +407,14 @@ public class Pair
 }
 
 //! A virtual slot with two implementations, neither of which keeps `this`.
-public class Gauge
+[ByVal] public class Gauge
 {
     public uint v;
     public Gauge(uint v) { this.v = v; }
     public virtual uint Read() { return v + 1; }
 }
 
-public class Dial : Gauge
+[ByVal] public class Dial : Gauge
 {
     public Dial(uint v) : base(v) { }
     public override uint Read() { return v + 2; }
@@ -422,7 +422,7 @@ public class Dial : Gauge
 
 //! Two embedded parts (docs/byref.md): one built by the constructor from its
 //! argument, one by its initializer. No pool block, no pointer, no release.
-public class Twin
+[ByVal] public class Twin
 {
     readonly Part? a;
     readonly Part? b = new Part(1);
@@ -432,7 +432,7 @@ public class Twin
 
 //! An embedded container that owns pool blocks: the rig's release must reach
 //! them through the embedded Pair.
-public class Rig
+[ByVal] public class Rig
 {
     readonly Part? first;
     readonly Pair? fixedPair = new Pair(1);
@@ -444,7 +444,7 @@ public class Rig
 
 //! A class whose constructor and field initializer both do work: as a static
 //! it cannot be a C++ static with an initializer (the image runs none).
-public class Tally
+[ByVal] public class Tally
 {
     uint n = 50;
     public Tally(uint by) { n += by; }

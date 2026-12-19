@@ -10,7 +10,7 @@ public class EvaluationOrderTests
 
     private const string World = """
         using MinuteOS.Attributes;
-        public class Item
+        [ByVal] public class Item
         {
             public int v;
             public Item? next;
@@ -19,7 +19,7 @@ public class EvaluationOrderTests
             public int P { get { return v; } set { v = value; } }
             public void Set(int x) { v = x; }
         }
-        public class Probe
+        [ByVal] public class Probe
         {
             int hits;
             public int A { get; set; }
@@ -40,20 +40,20 @@ public class EvaluationOrderTests
             public static int Tock(this Item i) => W.Mix(i.v, W.Next());
             public static int Still(this Item i) => W.Mix(W.seen, W.Dbl(i.v));
         }
-        public class Holder
+        [ByVal] public class Holder
         {
             public Item kept = new Item(0);
             public static Pt[] pts;
             public ref Pt At(int i) { return ref pts[i]; }
         }
-        public class Counter { public static int made; public int id; public Counter() { made += 1; id = made; } }
+        [ByVal] public class Counter { public static int made; public int id; public Counter() { made += 1; id = made; } }
         [CppName("Box")] public class Box { public extern int Size { get; } }
         public static class Native
         {
             [CppName("native_use")] public static int Use(int a, int b) { return 0; }
             [CppName("native_take")] public static int Take(ref int a, int b) { return 0; }
         }
-        public class W
+        [ByVal] public class W
         {
             static int n;
             static Item? head;
@@ -271,7 +271,7 @@ public class EvaluationOrderTests
     private string Async(string members) => _transpiler.Transpile("""
         using System.Threading.Tasks;
         using MinuteOS;
-        public class C
+        [ByVal] public class C
         {
             static uint n;
             static uint[] cells;

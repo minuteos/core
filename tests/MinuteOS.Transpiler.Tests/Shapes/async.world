@@ -10,10 +10,10 @@ public struct Bits
     public static implicit operator Bits(uint v) => default;
 }
 [CppName("TIM_TypeDef"), Include("natives.h")] public class Tim { public Bits R; }
-public class Node { public int v; public Node? next; public int P { get { return v; } set { v = value; } }
+[ByVal] public class Node { public int v; public Node? next; public int P { get { return v; } set { v = value; } }
     public async Task<int> Work(int a) { await Task.Yield(); return a; }
 }
-public class Foo
+[ByVal] public class Foo
 {
     static Tim? tim;
     static Node? head;
