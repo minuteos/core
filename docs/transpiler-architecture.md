@@ -320,20 +320,21 @@ never needs to know where its value will stand, and a node embedded under an
 operator cannot lose its grouping: the class of bug where one renderer
 returned bare `l op r` text and another dropped the parentheses around it.
 
-Beyond what the grammar needs, the printer wraps four things, for the
-reader and for `-Wparentheses`: another operator inside a shift or a bitwise
-one, `&&` inside `||`, a comparison inside a comparison; anything looser
-than `||` in the middle of a choice; an assignment in a choice's last arm
-(`a ? a : (a = b)`); and a sign over the same sign, which would otherwise
-print as a step (`- -x`).
+Beyond what the grammar needs, the printer wraps what a reader or a
+compiler's `-Wall` questions: another operator inside a shift or a bitwise
+one, `&&` inside `||`, a comparison inside a comparison, `!a` on the left
+of `&` or `|`; a bitwise condition of a choice, anything looser than `||`
+in its middle, and an assignment in its last arm (`a ? a : (a = b)`); and a
+sign over the same sign, which would otherwise print as a step (`- -x`).
+The parentheses the source wrote are not kept: they said how the C# groups,
+which the tree already holds.
 
 Who builds nodes today:
 
 - `CppCodeGenerator.Expr`: binary and unary operators, `++`/`--`, casts,
-  choices, `??`, `default` and `default(T)`, and source parentheses; the
-  access paths - member access, element access, the read of an inline
-  member - so what a
-  member is reached through is grouped by the printer: `(&e)->Start()`,
+  choices, `??`, `default` and `default(T)`; the access paths - member
+  access, element access, the read of an inline member - so what a member
+  is reached through is grouped by the printer: `(&e)->Start()`,
   `(*p)[0]`, a register field's masked extract under the operator around it;
   calls - a callee over its arguments, a getter, and the casts the
   `Unsafe`/`Ptr` intrinsics stand for (`((Entry*)mem)->next`); and
@@ -366,14 +367,17 @@ the level its outermost operator binds at.
   generic name and the `await(...)` macro are rendered whole by
   string-returning translators. None of them embeds an operand under an
   operator of its own, so the label is all the tree needs from them.
-- Source parentheses are still kept (`CppParen`) and `a ?? b`, though a
-  node, is still wrapped whole. Both were there for translators that
-  embedded operands by interpolation; none is left, so both can go.
 - Inside the access paths: a name is text (an identifier, `this->x`,
   `Base::x`, a `[CppName]`), a scope's `A::b` is text, and so is a getter
   named alone or reached through `this` or `base` (`P()`, `this->P()`).
-- The lines a decomposed value lands in are templates with parentheses of
-  their own: the result-word cast `(intptr_t)(...)`, a branch's `if (...)`.
+- The lines an expression lands in are templates, and each owes its slot
+  the grouping a node would give it: the result-word cast `(intptr_t)(...)`
+  and a condition's `if (...)` bring a pair of their own, a store line
+  prints its target as an assignment's (`PartMode.Target`), a condition
+  that is one assignment keeps a pair to say it is meant
+  (`while ((d = c))`), and an argument of a native callee, which may be a
+  macro, is wrapped when it holds a comma no bracket does
+  (`ASSERT((Pick<int, unsigned>(n, 1u) == 0))`).
 
 ## Key files
 

@@ -74,6 +74,19 @@ public class CppExprTests
         Assert.Equal("d ? (a ? b : c) : e", new CppCond(N("d"), pick, N("e")).Print());
         Assert.Equal("d ? e : a ? b : c", new CppCond(N("d"), N("e"), pick).Print());
         Assert.Equal("a ?: b", new CppCond(N("a"), null, N("b")).Print());
+        Assert.Equal("(a ? b : c) ?: d", new CppCond(pick, null, N("d")).Print());
+        Assert.Equal("a ?: b ?: c", new CppCond(N("a"), null, new CppCond(N("b"), null, N("c"))).Print());
+    }
+
+    [Fact]
+    public void WhatCompilersQuestion_IsGrouped()
+    {
+        var not = new CppUnary("!", N("a"));
+        Assert.Equal("(!a) | b", Bin(not, "|", N("b")).Print());
+        Assert.Equal("b & !a", Bin(N("b"), "&", not).Print());
+        Assert.Equal("!a && b", Bin(not, "&&", N("b")).Print());
+        Assert.Equal("(a & b) ? c : d", new CppCond(Bin(N("a"), "&", N("b")), N("c"), N("d")).Print());
+        Assert.Equal("a == b ? c : d", new CppCond(Bin(N("a"), "==", N("b")), N("c"), N("d")).Print());
     }
 
     [Fact]
@@ -124,10 +137,6 @@ public class CppExprTests
         Assert.Equal("(a = b)", new CppText("a = b", CppPrec.Assignment).Under(CppPrec.Postfix));
         Assert.Equal("a", N("a").Under(CppPrec.Postfix));
     }
-
-    [Fact]
-    public void SourceParentheses_AreKept()
-        => Assert.Equal("(a) + b", Bin(new CppParen(N("a")), "+", N("b")).Print());
 
     [Fact]
     public void Braces_TakeNoCastAndNoParentheses()
