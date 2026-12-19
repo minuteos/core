@@ -179,7 +179,7 @@ with those statements skipped (only the leading run may move — an init-list
 entry evaluates before the body). No body, in whole or in part, renders
 from syntax anywhere. Two things are print
 *vocabulary*, not second paths: expression leaves (the shared TacIr
-expression layer) and the deferred-atom render. The `CHECK_REFS` harness is
+expression layer) and the deferred-atom render. The `CHECK_REFS` harness (`TranspilerOptions.CheckRefs`) is
 deliberately cross-layer: it scratch-renders the IR through the back end and
 compares against the refs the walk recorded — validating that the layers
 agree is its job.

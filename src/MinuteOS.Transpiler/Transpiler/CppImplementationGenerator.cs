@@ -625,7 +625,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         // the cross-layer ref-validation harness: scratch-renders the IR's
         // instructions and compares against the refs the walk recorded
-        if (Environment.GetEnvironmentVariable("CHECK_REFS") != null) ValidateRefs();
+        if (_options.CheckRefs) ValidateRefs();
 
         // Analyze: liveness over the recorded refs (filtered to the framed set), then
         // slot coloring - framed variables of the same type whose live ranges never
@@ -1283,7 +1283,7 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node).Print(),
         PartMode.Stmt => StmtExpr((ExpressionSyntax)ep.Node),
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
-        PartMode.Target => Expr((ExpressionSyntax)ep.Node).Under(CppPrec.Or),
+        PartMode.Target => Target((ExpressionSyntax)ep.Node),
         PartMode.AwaitCallee => AwaitCallee((ExpressionSyntax)ep.Node),
         PartMode.AwaitArgs => ((InvocationExpressionSyntax)ep.Node).ArgumentList.Arguments.Count > 0
             ? ", " + StmtArguments((InvocationExpressionSyntax)ep.Node)
@@ -2023,6 +2023,14 @@ class CppImplementationGenerator : CppCodeGenerator
         }
         return base.Assignment(assign);
     }
+
+    // A store's target outside its assignment: the same write the walk records.
+    private string Target(ExpressionSyntax lhs)
+        => _recording && lhs is IdentifierNameSyntax { Parent: AssignmentExpressionSyntax a }
+            && a.Left == lhs && a.OperatorToken.IsKind(SyntaxKind.EqualsToken)
+            && _model.GetSymbolInfo(lhs).Symbol is { } sym && _frameLocals.Contains(sym)
+            ? Ref(Slot(sym), write: true)
+            : Expr(lhs).Under(CppPrec.Or);
 
     // break/continue that bind to a *state-lowered* loop must jump between
     // states - a plain break/continue would bind to the emitted state-machine

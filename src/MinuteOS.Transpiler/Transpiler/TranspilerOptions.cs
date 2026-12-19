@@ -36,4 +36,8 @@ public record TranspilerOptions
     /// <c>T&lt;name&gt;</c>) and profile symbols (<c>DEBUG</c>/<c>TRACE</c>) here, so the same
     /// conditional-compilation vocabulary works in the dialect as in the native floor.</summary>
     public List<string> PreprocessorSymbols { get; set; } = new();
+
+    /// <summary>Scratch-render every async body and compare its frame refs with the ones the
+    /// walk recorded (the <c>CHECK_REFS</c> gate); a mismatch throws.</summary>
+    public bool CheckRefs { get; set; } = Environment.GetEnvironmentVariable("CHECK_REFS") != null;
 }

@@ -413,7 +413,8 @@ sealed class BodyIrBuilder
         {
             if (node is IdentifierNameSyntax id)
             {
-                if (_model.GetSymbolInfo(id).Symbol is not { } sym
+                // a named argument's label binds to the callee's parameter: its name is no slot of this body
+                if (id.Parent is NameColonSyntax || _model.GetSymbolInfo(id).Symbol is not { } sym
                     || sym is not (ILocalSymbol or IParameterSymbol)) continue;
                 bool write = id.Parent is AssignmentExpressionSyntax a && a.Left == id
                     && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
@@ -491,11 +492,7 @@ sealed class BodyIrBuilder
             }
             else if (p is ResultCastPart rc) refs.AddRange(PartsRefs(rc.Inner));
             else if (p is WaitPart { Arg: not null } w) refs.AddRange(WalkRefs(w.Arg));
-            else if (p is AwaitCallPart ac)
-            {
-                refs.AddRange(WalkRefs(ac.Callee));
-                refs.AddRange(WalkRefs(ac.Inv));
-            }
+            else if (p is AwaitCallPart ac) refs.AddRange(WalkRefs(ac.Inv));
         }
         return refs.ToArray();
     }
