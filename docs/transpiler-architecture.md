@@ -329,6 +329,23 @@ sign over the same sign, which would otherwise print as a step (`- -x`).
 The parentheses the source wrote are not kept: they said how the C# groups,
 which the tree already holds.
 
+A `default`, or a `new()` with no arguments, is `{}` where C++ initializes
+from it, because there the target gives the type and nothing has to guess
+it: the initializer of a declaration with a written type, of a parameter or
+a property; the value of a simple assignment; a `return` whose member
+declares its type; an argument; the operand of a cast; an element of an
+initializer. Anywhere else nothing says the type and `({})` is a GNU
+statement expression, so it is written with its type, `(T){}`, a compound
+literal: an operand, a `var`, a condition, a `case`, an enum member, a
+lambda's return, and a `return` in an async method, which goes under the
+cast to the result word. `T` is the C# type of the expression, so a
+user-defined conversion still runs in C++; for a reference type Roslyn's
+annotation of a `default` is flow state, so the declared target decides
+between null and an empty object, as it does for `this` and `new`. Debt:
+an argument C++ cannot deduce from - a generic or overloaded callee, a temp
+the splitter takes the argument into, `Task.FromResult` - still gets `{}`
+(`shapes.md`, `value-init`).
+
 Who builds nodes today:
 
 - `CppCodeGenerator.Expr`: binary and unary operators, `++`/`--`, casts,
@@ -339,7 +356,7 @@ Who builds nodes today:
   calls - a callee over its arguments, a getter, and the casts the
   `Unsafe`/`Ptr` intrinsics stand for (`((Entry*)mem)->next`); and
   creations - `T(args)`, a placement `new` into a pool block, a birth site
-  or `Ptr.Construct`'s memory, a `_temporary`, and `{}` for a `new()` with
+  or `Ptr.Construct`'s memory, a `_temporary`, and `{}` or `(T){}` for a `new()` with
   no arguments; and stores - an assignment, a setter call, `??=` as a
   choice, and a register view's composition, merge and `MODMASK` writes,
   positioned and masked as `(v << F_Pos) & F_Msk` (a `_Pos`/`_Msk` define

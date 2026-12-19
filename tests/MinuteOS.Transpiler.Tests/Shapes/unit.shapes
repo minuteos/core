@@ -9,9 +9,15 @@ ok public static class X { extension(Item i) { public int Sum(int x) => (i.v) + 
 ok public class H { int x; public int Sw(int a) { switch ((a) + 1) { case (1): case (2) + 1: return (a); case -(1): return 0; default: return (x); } } }
 ok public class G<T> { public T v; public G(T v) { this.v = v; } public T Get() => (v); public int Cmp(int a, int b) { return (a < b) ? (a) : (b); } public bool Lt(int a, int b) => (a) < (b) == (true); }
 ok public class H { public Item? a; public Item? b; public int x; public H(Item? p, Item? r, int y) { a = (p ?? r); b = p ?? r; x = (y) + (1); } public Item? Pick => a ?? b; public Item? Pick2 => (a ?? b); public int V => (a ?? b).v; public int W => (x) - (-1); public Item? Prop { get => a ?? b; set => a = (value ?? b); } public int this[int i] => (x + i) * (2); public static H operator +(H l, H r) => (l.x > r.x) ? (l) : (r); public static bool operator ==(H l, H r) => (l.x) == (r.x); public static bool operator !=(H l, H r) => !((l.x) == (r.x)); public static explicit operator int(H h) => (h.x) + 1; public static implicit operator bool(H h) => (h.a ?? h.b) != null; public int M1() => (x) + 1; public void M2() => x = (x + 1); public int M4() { return (x); } }
+ok public enum Z { A = default(int), B } public class H { public H() { } public H? none = default; public int k = default; public const int K = default(int) + 1; public int F(int a = default) { return a + K; } } public class H2 { public H held = default; }
+ok public struct K { public int v; public K(int v) { this.v = v; } } public struct C { public int v; public static implicit operator K(C c) => new K(c.v + 273); } public class H { public static int F(bool c, K k) { return (c ? default(C) : k).v; } }
+ok public class H { public H() { } public static readonly int[] tab = { default, 1 }; static H?[] all = { default, default }; public static H? Prop { get; set; } = default; public static H? F(H? a = default) { all[0] = default; return (H?)default!; } }
+ok public class G<T> where T : class { public async System.Threading.Tasks.Task<T?> Get(T? a) { await System.Threading.Tasks.Task.Yield(); return a; } }
 
 gap(const-getter) public class Tally2 { int hits; public int Counted { get { hits++; return hits; } } }
 
 gap(declaration-order) public struct Early { public static int F() => Late.G(); } public class Late { public static int G() { return 1; } }
 
 gap(pointer) public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
+
+gap(conversion-from) public struct C { public int v; } public struct K { public int v; public K(int v) { this.v = v; } public static implicit operator K(C c) => new K(c.v); }

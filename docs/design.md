@@ -236,9 +236,17 @@ async_res_t in)`, and:
   the completion trampoline. The value is one word, read as the awaited
   type where it is stored (`f.p = (C*)_ASYNC_RES_VALUE(__in);`), and it
   carries a pointer as it is: a `return` that would convert one (a derived
-  class to its base) is refused. Debt: a result that is not one word (a
-  struct, an object by value, a 64-bit or floating value) is not refused -
-  the first two fail in the C++ compiler, the last two lose bits;
+  class to its base) is refused. So is a value that is not one word of the
+  32-bit target: only what the type mapper makes a pointer (`T?` of a class
+  or of a class-constrained type parameter, `object`), or a `bool`, `char`,
+  enum or integer of at most 32 bits (`nint` and `nuint` included, and
+  `int?`, which maps to `int`) is one. A 64-bit or floating value would
+  lose bits unseen; a struct, an object by value, an array or a string would
+  fail in the C++ compiler; a bare type parameter or a struct bound to a
+  native type has a width the transpiler cannot know, so a register view is
+  refused too. The check runs where the word is written and read: an async
+  method's declared result, the result of an awaited `[AsyncOnce]` native
+  (it has no body here), and the value of a `throw`;
 - transitions between states are **tail calls** (verified `b.w` in the image —
   loop backedges grow no stack), and GCC re-inlines states where profitable,
   so the split costs almost nothing: the same test sources compile to 1524 B

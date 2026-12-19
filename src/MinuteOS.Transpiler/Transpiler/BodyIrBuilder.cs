@@ -79,7 +79,10 @@ sealed class BodyIrBuilder
     private BuiltBody? BuildMethod(MethodDeclarationSyntax method)
     {
         if (AsyncClassifier.IsAsync(method, _model))
+        {
+            RequireWord(TaskResult(_model.GetDeclaredSymbol(method)!.ReturnType), method.ReturnType);
             return MemberMarkers.IsWorker(method, _model) ? BuildWorker(method) : BuildAsync(method);
+        }
         // the header prints a one-line body from its built IR when the expression needs statements
         if (method.Body == null)
             return method.ExpressionBody is { } arrow ? BuildSync(method, null, arrow.Expression, packed: false) : null;
@@ -147,6 +150,27 @@ sealed class BodyIrBuilder
         }
         return Finish(method, shape);
     }
+
+    // What an async method hands back rides one register of the 32-bit target: wider, it would lose bits unseen.
+    private static void RequireWord(ITypeSymbol? type, SyntaxNode at)
+    {
+        if (type == null) return;
+        var scalar = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n ? n.TypeArguments[0] : type;
+        if (scalar is INamedTypeSymbol { EnumUnderlyingType: { } underlying }) scalar = underlying;
+        // what the type mapper makes a pointer: an annotated class, or an annotated class-constrained type parameter
+        bool pointer = type is INamedTypeSymbol or ITypeParameterSymbol
+            && type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated, SpecialType: SpecialType.None };
+        if (pointer || scalar.SpecialType is SpecialType.System_Object or SpecialType.System_Boolean or SpecialType.System_Char
+                or SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
+                or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+            return;
+        throw new TranspileException(
+            $"`{at}` at {at.GetLocation().GetLineSpan()} hands a `{type}` through the async result word, which holds a pointer "
+            + "(`T?`), or a bool, char, enum or integer of at most 32 bits - hand it back in an object the caller passes "
+            + "(docs/design.md)");
+    }
+
+    private static ITypeSymbol? TaskResult(ITypeSymbol? task) => task is INamedTypeSymbol { TypeArguments: [var result] } ? result : null;
 
     // The result word carries a pointer as it is: a conversion that moves it (a derived class to its base) would be lost.
     private void RejectConvertedResult(MethodDeclarationSyntax method)
@@ -737,6 +761,7 @@ sealed class BodyIrBuilder
             ?? throw new TranspileException(
                 $"Only `throw new <[Exception] type>(value)` is supported, at {t.GetLocation().GetLineSpan()}");
         RecordRefs(t, _curState);
+        if (parts.Value != null) RequireWord(_model.GetTypeInfo(parts.Value).Type, parts.Value);
         // The DrThrow unwind is a body exit: owed Tier-1 releases land before it,
         // the exception value hoisted first when it reads an owner (docs/memory.md).
         List<object> value = parts.Value != null
@@ -1680,7 +1705,11 @@ sealed class BodyIrBuilder
                 : (P(new ExprPart(lhs!, PartMode.Target)), storeOp);
 
         if (asyncOnce)
+        {
+            // a native callee has no body whose declaration was checked
+            RequireWord(TaskResult((_model.GetSymbolInfo(inv).Symbol as IMethodSymbol)?.ReturnType), inv);
             EmitAsyncOnceAwait(inv, store, kind, resume, cont, branch);
+        }
         else if (transpiled)
         {
             // A transpiled child that suspends without its own frame (TailSuspend /

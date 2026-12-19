@@ -410,6 +410,18 @@ ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r) == nul
 ok static int M(Item? p, Item? r, int x, bool c) { return Borrow((c ? p : r) ?? (p ?? r), x) + Borrow(p ?? (c ? r : p), x); }
 ok static int M(Item? p, Item? r, int x, bool c) { n = Borrow((c ? Find(1) : Find(2)) ?? (Find(3) ?? Fresh(Next())), Next()); return n; }
 ok static unsafe int M(Item? p, int x, bool c, int* q) { return (box.Size) + (box).Size; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (default(int)) + x; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return c ? (default) : x; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x == (default) ? 1 : 2; }
+ok static int M(int x, bool c) { return c ? x : default; }
+ok static bool M(Item? p) { return p == default; }
+ok static int M(int x) { x += default(int); return cells[default] + -default(int); }
+ok static int M() { var s = default(Pt); Pt t = new(); Probe i = default; Item? p = default; return s.v + t.v + i.A + (p == default ? 1 : 0); }
+ok static int M(int x) { if (default(bool)) return 1; switch (x) { case default(int): return 2; } return (int)default + (int)(uint)default; }
+ok static Probe Empty() { return default; } static Item? None() => default; static int M(bool c) { Probe i = c ? default : Empty(); head = c ? default : head; return i.A + Borrow(default, 1); }
+ok static int M(int x) { return Weigh(default, Next()) + Weigh(new(), x) + Weigh((default)!, x); }
+ok static int Sum(System.ReadOnlySpan<int> a) { return a.Length; } static int M() { return Sum([default, 1]); }
+ok static int M() { int[] a = [default, 1]; return a[0]; }
 
 refused static unsafe void M(Item? p, int x, bool c) { Find(1).P += 1; }
 refused static unsafe void M(Item? p, int x, bool c) { while ((p.next ??= head) != head) { n = 1; } }
@@ -443,6 +455,7 @@ gap(list) static unsafe int M(Item? p, int x, bool c, int* q) { return (new[] { 
 gap(list) static unsafe int M(Item? p, int x, bool c, int* q) { return (new[] { 1, 2 })[0]; }
 gap(list) static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static unsafe int M(Item? p, int x, bool c, int* q) { return Sum(c ? (new[] { 1, 2 }) : (new[] { 3 }), 3); }
 gap(list) static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static unsafe int M(Item? p, int x, bool c, int* q) { return Sum((System.ReadOnlySpan<int>)(new[] { 1, 2 }), 3); }
+gap(list) static int M() { Item?[] a = [default, head]; return a[0].v; }
 
 gap(mapped-include) static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(System.Math.Min((x), (n))); }
 
@@ -469,7 +482,9 @@ gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = (p.P += n) 
 gap(setter-value) static unsafe int M2(Item? p, int x) => p.P = 5;
 gap(setter-value) static unsafe void M(Item? p, int x, bool c) { probe.A = x = 1; x = probe.A = 2; }
 
-gap(value-init) static unsafe int M(Item? p, int x, bool c, int* q) { return (default(int)) + x; }
-gap(value-init) static unsafe int M(Item? p, int x, bool c, int* q) { return c ? (default) : x; }
-gap(value-init) static unsafe int M(Item? p, int x, bool c, int* q) { return x == (default) ? 1 : 2; }
+gap(array-null) static int M() { return cells == null ? 1 : 2; }
+gap(array-null) static int M() { return cells == default ? 1 : 2; }
+
 gap(value-init) static int M(int x) { return Weigh(new(), Next()); }
+gap(value-init) static T Any<T>(T a, int b) { return a; } static int M(int x) { return Any(default(int), x); }
+gap(value-init) static int Over(int a) { return a; } static int Over(Item? a) { return 1; } static int M(int x) { return Over(default(int)); }
