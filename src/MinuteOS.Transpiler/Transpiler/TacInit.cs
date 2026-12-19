@@ -40,7 +40,7 @@ static class TacInit
                 && SymbolEqualityComparer.Default.Equals(f.ContainingType, type)
                 // an embedded object is constructed with the owner (its own
                 // initializers/ctor run); only scalars and pointers are raw
-                && !IsByValueObject(f.Type)
+                && !ObjectModel.IsByValueObject(f.Type)
                 && !initialized.Contains(f) && !written.Contains(f))
                 return (ma, f.Name);
         return null;
@@ -99,9 +99,6 @@ static class TacInit
     static IFieldSymbol? Field(MemberAccessExpressionSyntax ma, SemanticModel model)
         => model.GetSymbolInfo(ma).Symbol as IFieldSymbol;
 
-    static bool IsByValueObject(ITypeSymbol t)
-        => t.NullableAnnotation != NullableAnnotation.Annotated && t.SpecialType == SpecialType.None
-        && t.TypeKind is TypeKind.Class or TypeKind.Struct;
 
     // A member access that may store into the field: `n.F = …`, `n.F op= …`,
     // `n.F++`, `&n.F`, or a by-ref/out/in argument (the callee may initialize it).

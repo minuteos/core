@@ -575,6 +575,14 @@ accepted.
    model instead of its `?`; raw-address fences for reference classes;
    existing classes marked. *Exit: every existing test byte-identical; the
    probe rewritten without `?` still 22 of 22.*
+   Begun: the decisions that read a type's symbol now ask one predicate
+   (`ObjectModel.IsPointer`, `IsByValueObject`, `Pointee`), so the class's
+   model has one place to answer from. Still reading the `?` themselves:
+   the type mapper, the decisions keyed on type *syntax*
+   (`NullableTypeSyntax`: the local-declaration gates, `TargetIsPointer`,
+   the collected and owned position checks) and three that test more than
+   pointerness (`InlineMembers.Get`, the by-value receiver of
+   `OwnedContract`, the argument check in `Arguments`).
 5. **Dogfood.** `KernelTest` as a reference class, then one 1.x module
    ported in reference style (the pipe: singletons, composed members,
    handles holding a stored borrow, pool-owned segments) as the acceptance

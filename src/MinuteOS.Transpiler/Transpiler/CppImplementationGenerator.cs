@@ -36,7 +36,7 @@ class CppImplementationGenerator : CppCodeGenerator
             Constructed(creation));
         // the arms of a choice need one type, and siblings have none in common but the declared one
         return SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(creation).Type,
-                site.Declared.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
+                ObjectModel.Pointee(site.Declared))
             ? built
             : new CppCall(Atom($"static_cast<{_typeMapper.MapType(site.Declared)}>"), [built]);
     }
@@ -1962,7 +1962,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // A field that occupies exactly one machine word on every target.
     private static bool IsWordField(IFieldSymbol f)
         => f.Type is IPointerTypeSymbol
-        || f.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+        || ObjectModel.IsPointer(f.Type)
         || f.Type.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
 
     // ===== async-specific overrides of the shared code generator =====

@@ -1174,7 +1174,7 @@ class CppHeaderGenerator
                 frees.Add($"{obj}::__drop({(InlineMembers.IsRaw(f) ? $"({obj}*)" : "&")}p->{f.Name});");
             }
             if (!MemberMarkers.IsOwnedField(f)) continue;
-            var elem = f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+            var elem = ObjectModel.Pointee(f.Type);
             var mapped = _typeMapper.MapType(elem);
             frees.Add(MemberMarkers.NeedsDrop(elem)
                 ? $"{mapped}::__release(p->{f.Name});"
@@ -1423,7 +1423,7 @@ class CppHeaderGenerator
                     && Root(ma.Expression, model) is { } root
                     && model.GetSymbolInfo(ma.Expression).Symbol is IFieldSymbol { Type: var held }
                     && held.TypeKind != TypeKind.Pointer
-                    && !(held.IsReferenceType && held.NullableAnnotation == NullableAnnotation.Annotated) => root,
+                    && !ObjectModel.IsPointer(held) => root,
                 IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol as IFieldSymbol,
                 _ => null,
             };

@@ -194,7 +194,7 @@ static class TacEscape
             // out `this` (an interior pointer into the backing), a ref/in argument
             // or address-of takes its address. A scalar/pointer field's value is
             // unrelated to the backing - reading it is always a borrow.
-            IFieldSymbol f when IsByValueObject(f.Type) => ByValueUseEscapes(node, model, escapes),
+            IFieldSymbol f when ObjectModel.IsByValueObject(f.Type) => ByValueUseEscapes(node, model, escapes),
             IFieldSymbol => false,
             // A callee that hands out a held field returns a borrow of its
             // receiver: the result's own use is a use of the receiver.
@@ -205,12 +205,6 @@ static class TacEscape
                     && AccessMode(node).Read && PointerUseEscapes(node, model, escapes)),
             _ => true,   // a method group captures the receiver; an event, the rest
         };
-
-    // A class or struct held by value (the dialect's value class): not a pointer,
-    // not a scalar, not an enum.
-    static bool IsByValueObject(ITypeSymbol t)
-        => t.NullableAnnotation != NullableAnnotation.Annotated && t.SpecialType == SpecialType.None
-        && t.TypeKind is TypeKind.Class or TypeKind.Struct;
 
     // The uses of an embedded value that never take its address: a further
     // member access recurses (a nested value field, a method's receiver summary,
@@ -271,7 +265,7 @@ static class TacEscape
         // takes a copy (the pointer does not escape through it), but proving that
         // copy emission is Tier-1 work, so a non-pointer param is conservatively an
         // escape. A params array is an aggregate the callee may retain wholesale.
-        if (p.IsParams || !IsPointer(p.Type)) return true;
+        if (p.IsParams || !ObjectModel.IsPointer(p.Type)) return true;
         // An [Owned] parameter takes ownership - the value escapes the caller's
         // frame unconditionally (the callee will free it); the sanctioned
         // transfer shapes re-legitimize specific sites (OwnedContract).
@@ -367,11 +361,6 @@ static class TacEscape
     static bool NullGuard(BinaryExpressionSyntax b)
         => (b.IsKind(SyntaxKind.EqualsExpression) || b.IsKind(SyntaxKind.NotEqualsExpression))
         && (b.Right is LiteralExpressionSyntax || b.Left is LiteralExpressionSyntax);
-
-    // The reference-semantics contract (dialect.md, CppTypeMapper): a nullable
-    // reference type is a pointer.
-    static bool IsPointer(ITypeSymbol t)
-        => t is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated };
 
     /// <summary>Whether an instance method's body lets its receiver (`this`)
     /// escape: a field access on the receiver is a borrow, a method call on the
