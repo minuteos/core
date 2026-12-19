@@ -353,6 +353,53 @@ public class KernelTest
         doneCount += 1;
     }
 
+    //! The pipe (Pipe.cs): two tasks share the static one, each through a holder of its own.
+    static uint piped;
+
+    public async Task TaskPipeWrite()
+    {
+        PipeWriter w = new PipeWriter(Pipes.shared);
+        for (uint i = 0; i < 200; i++) await w.Write((byte)(i * 7 + 3));
+        await Async.WaitMask(ref piped, ~0u, 200u);     // the reader has parked on the empty pipe: the close has to wake it
+        w.Close();
+        doneCount += 1;
+    }
+
+    public async Task TaskPipeRead()
+    {
+        PipeReader r = new PipeReader(Pipes.shared);
+        uint bad = 0;
+        uint ready = await r.Require(1);
+        while (ready != 0)
+        {
+            for (uint k = 0; k < ready; k++) if (r.Peek(k) != (byte)((piped + k) * 7 + 3)) bad += 1;
+            r.Advance(ready);
+            piped += ready;
+            ready = await r.Require(1);
+        }
+        uint warm = await PipeRound(3);        // first use carves the pipe's block and its segments'
+        nuint mark = PoolMark;
+        uint again = await PipeRound(5);
+        if (piped == 200 && bad == 0 && r.IsCompleted && warm == 106 && again == 115 && mark == PoolMark) verdict |= 8192;
+        doneCount += 1;
+    }
+
+    //! A pipe of this scope: a pool block, released with the four segments it owns.
+    async Task<uint> PipeRound(uint n)
+    {
+        Pipe p = Pipes.Make();
+        PipeWriter w = new PipeWriter(p);
+        PipeReader r = new PipeReader(p);
+        for (uint i = 0; i < n; i++) await w.Write((byte)(i + 1));
+        w.Close();
+        bool late = await w.Write(9);
+        uint ready = await r.Require(n + 1);    // closed, so what there is: n
+        uint sum = 0;
+        for (uint k = 0; k < ready; k++) sum += r.Peek(k);
+        r.Advance(ready);
+        return sum + (r.IsCompleted && !late ? 100u : 0u);
+    }
+
     //! Spawns the tasks and runs the kernel until they all complete.
     public static bool RunAll()
     {
@@ -367,8 +414,10 @@ public class KernelTest
         KernelTask.Run(p, p.TaskGc);
         KernelTask.Run(p, p.TaskTiers);
         KernelTask.Run(p, p.TaskResults);
+        KernelTask.Run(p, p.TaskPipeWrite);
+        KernelTask.Run(p, p.TaskPipeRead);
         Kernel.Run();
-        return verdict == 0x1FFF && doneCount == 11;   // Hog never completes: GcExhausted ends it
+        return verdict == 0x3FFF && doneCount == 13;   // Hog never completes: GcExhausted ends it
     }
 }
 

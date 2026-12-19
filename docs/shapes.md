@@ -59,7 +59,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `mapped-include` | a mapped function whose header nothing includes | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
-| `declaration-order` | a one-line body in the header names a class declared after it | |
+| `declaration-order` | a one-line body or a fixed buffer's size in the header names a class declared after it | |
 | `conversion-from` | a conversion operator declared in the type it converts to is emitted as that type's conversion to itself | |
 | `member-named-as-type` | a member named like its own type (`Engine Engine`) changes what the name means in the C++ class | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |

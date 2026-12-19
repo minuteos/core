@@ -650,6 +650,42 @@ accepted.
    (20 and 12), `OrderRound` writing through it (8), one more call in
    `minuteos_init` (4), and the part's own word.
 
+   *The pipe: ported, as far as the model reaches.* `samples/boot/Pipe.cs`
+   is the 1.x pipe's shape in reference style, and `KernelTest` runs it:
+   a writer task and a reader task share the static pipe, each through a
+   holder of its own, the writer parking on the throttle and the reader on
+   an empty pipe until the close wakes it, every byte checked against its
+   position; and a pool-owned pipe lives and dies in one scope with a
+   steady pool watermark. The four forms the step asked for are all in it:
+   a singleton (`static readonly Pipe`, whose constructor allocates from
+   the pools inside `minuteos_init`), a composed member (the segment ring,
+   inline in the pipe), handles holding a stored borrow (`PipeReader`,
+   `PipeWriter`), and pool-owned segments (`[Owned]`, freed when the ring
+   is dropped). `RESULT:PASS` on gcc and clang; a wrong expected byte, no
+   throttle, or a close that wakes nobody each fail the boot.
+
+   What 1.x does and the model cannot say:
+
+   - *A segment the writer allocates and the reader frees.* An owner cannot
+     cross from one task to another through a field: an `[Owned]` field is
+     written once, in its constructor. The port's pipe owns a fixed ring
+     for life and reuses a passed segment. Saying the 1.x design needs an
+     owned slot that can be emptied and refilled, or an owned queue the
+     analysis knows (`memory.md`, "Intrusive collections").
+   - *A linked list of segments, grown on demand.* `[Owned] Segment next`
+     is an ownership cycle, a borrow `next` may only hold an immortal, and
+     there are no owned arrays: hence four named fields and an index.
+   - *Handles copied into tasks and stored in long-lived objects.* A holder
+     lives in a scope, or inline in an object when its pipe is immortal.
+     Each task builds its own from the static pipe; an inline reader of a
+     pipe that is itself an inline member is refused.
+   - *Zero-copy spans into a segment.* There is no borrowed span over an
+     embedded buffer, so the port moves bytes one at a time through the
+     ring.
+   - *Sharing a pipe's lifetime* (`Copy`, `Move`): not ported.
+   - *Timeouts and aborts as exceptions*: the floor has no user exception
+     type; not ported.
+
 ## Decisions (taken)
 
 All five were accepted as recommended.

@@ -21,6 +21,7 @@ refused [ByVal] public class Bus { public int n = 0; public void Send(int v) { n
 gap(const-getter) [ByVal] public class Tally2 { int hits; public int Counted { get { hits++; return hits; } } }
 
 gap(declaration-order) public struct Early { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+gap(declaration-order) public unsafe struct Early { public fixed byte at[Late.N]; } public class Late { public const int N = 4; }
 
 gap(pointer) [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 
