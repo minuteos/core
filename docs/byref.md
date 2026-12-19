@@ -334,19 +334,32 @@ immortal data.
   temporary, declared `var`, by value or in a `for`, or filled later
   (`d = new T(p)`, `d.Attach(p)`). Where the callee stores the argument in
   a field, the message names that store.
-- *Debt, older than this mechanism:* an async call nobody awaits
-  (`b.RunAsync();`) is taken for a borrow, though its frame can outlive the
-  caller's scope. A holder inherits the hole; closing it belongs to the
-  escape summary of an async callee (`memory.md`, Tier 0).
-- *The immortal rule* is not enforced yet and cannot be before the flip:
-  in today's spelling a `T?` that is not a tracked object is a raw pointer,
-  stored wherever the program likes (`Kernel.cs` does). What exists is its
-  two ends. A `static readonly` object is untracked, so it is kept by
-  anything already. A tracked object passed to a callee that keeps it was
-  refused before and is still, and the message now names the store
-  (`TacEscape.Kept`), which is the diagnostic the rule asks for. The
-  *retained* summary over untracked arguments is step 4's, where a
-  reference class makes every argument tracked.
+- *The immortal rule* needs no pass of its own for reference classes: it
+  is what the escape analysis already enforces, once every object is born
+  where the analysis sees it. An object that is not immortal is always one
+  of four things, and each is policed where it is named: a local `new`
+  (Tier 0) or a received owner (Tier 1), whose every use must be a borrow
+  (`TacEscape.FirstEscape`); an `[Owned]` or inline member, borrowed
+  everywhere outside its constructor; and what a scoped holder keeps,
+  which never leaves the holder. Everything else a body can name is a
+  parameter, `this`, or something read out of a field, a static, an
+  element or a call. A parameter or `this` that is kept *escapes* its
+  method (`MiddleEnd.Escapes` is the "retained" summary, a returned
+  parameter included), so each caller's argument is held to the same: a
+  tracked object is refused there, a caller's own parameter escapes in
+  turn. So by induction over the calls nothing mortal reaches a store, and
+  what a field, a static or an element holds is immortal - which is why
+  reading one, or taking a call's result, and keeping it needs no check.
+  `ImmortalRuleTests` holds the rule's cases, stored every way the
+  language offers; the message names the keeping store when the callee
+  itself stores the argument (`TacEscape.Kept`).
+- *Closed with it:* a task nobody awaits may still run when its caller's
+  scope ends, so an argument or receiver of an async call that is not
+  directly awaited now escapes (`TacEscape.RunsOn`). It was taken for a
+  borrow, the one path found by which a local object could dangle.
+- *Not delivered:* "what is inline in an immortal is immortal". An inline
+  member of a `static readonly` object is still a borrow that may not be
+  kept, by the older held-member contract.
 
 ### C. Everyday borrow flow
 
@@ -567,9 +580,10 @@ accepted.
    `KernelTest` executes in `FlowRound` (a holder of a pool-owned part,
    read after the part changes) and in `TierRoundAsync` (a holder and what
    it keeps across two awaits). The order turned round: the immortal rule
-   was to come first, but in today's spelling it has nothing to refuse
-   that is not refused already, so it shipped as the diagnostic only and
-   its enforcement moves into step 4 (mechanism B, "Shipped").
+   was to come first, but in the `T?` spelling it has nothing to refuse
+   that is not refused already, so it shipped as the diagnostic only. For
+   reference classes it turned out to need no pass at all (mechanism B,
+   "Shipped").
 4. **The flip.** `[ByVal]` joins the attribute table; the type mapper and
    every annotation-keyed decision (54 sites in 10 files) ask the class's
    model instead of its `?`; raw-address fences for reference classes;
@@ -610,8 +624,6 @@ accepted.
      its template (`T?` is `T*`); one constrained to a reference class is
      the pointer its argument is;
    - *`[Packed]`* on a method returning one is ignored, as it is for `T?`;
-   - *the immortal rule*: a reference that is not a tracked object (a
-     parameter, a field read) is stored wherever the program likes;
    - *a `[Collected]` class* is a reference class but must still be spelled
      `C?` (`gc.md` fences the bare spelling as "by value");
    - *interfaces and delegates* keep the value model's spelling (`I?`);

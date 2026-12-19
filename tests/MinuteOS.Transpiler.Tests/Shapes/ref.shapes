@@ -42,6 +42,8 @@ ok public class Pool<T> where T : Engine { public T held; public T? spare; publi
 ok public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public int Go() { return e.Rpm(); } } public static class Cars { [Owned] public static Car Make() { return new Car(); } public static int Sink([Owned] Car c) { return c.Go(); } } public class W { static int F() { Car c = Cars.Make(); Car d = Cars.Make(); int got = c.Go(); Cars.Sink(d); return got; } }
 ok public class Twin { readonly Engine a = new Engine(); readonly Engine b; public Twin() { b = new Engine(); } public int Sum() { return a.Rpm() + b.Rpm(); } } public class W { static readonly Twin shared = new Twin(); static int F() { Twin t = new Twin(); return t.Sum() + shared.Sum(); } }
 ok public class W { static async Task<int> F() { Engine e = new Engine(); Bus b = new Bus(); await Task.Yield(); e.Start(); b.Send(e.Rpm()); return b.n; } }
+ok public class W { static readonly Engine main = new Engine(); static Engine cur; static Engine[] all; Engine mine; static void Keep(Engine e) { cur = e; all[0] = e; } public void Take(Engine e) { mine = e ?? cur; } static void F(W w, Engine given) { Keep(main); w.Take(given); Keep(given); } }
+ok public class Node { public static Node head; public Node next; public void Link() { next = head; head = this; } } public class W { static readonly Node first = new Node(); static void F() { first.Link(); } }
 
 refused public interface IRun { int Run(); } public class Runner : IRun { public int Run() { return 1; } } public class W { static int Go(IRun r) { return r.Run(); } static int F() { Runner r = new Runner(); return Go(r); } }
 refused public class W { static int F() { Circle c = new Circle(); Shape up = c; return ((Circle)up).r; } }
@@ -53,5 +55,8 @@ refused public class Vec { public int x; public static implicit operator int(Vec
 refused public class W { public Engine P { get; } = new Engine(); }
 refused public class W { static Engine[] all; static void F() { all[0] = new Engine(); } }
 refused [ByVal] public class Old { } public class New : Old { }
+refused public class W { static Engine cur; static void Keep(Engine e) { cur = e; } static void F() { Engine e = new Engine(); Keep(e); } }
+refused public class Node { public static Node head; public void Link() { head = this; } } public class W { static void F() { Node n = new Node(); n.Link(); } }
+refused public class W { static Engine cur; static void F() { cur = Util.Make(); } }
 
 gap(member-named-as-type) public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public Engine Engine => e; } public static class Cars { public static Car Make() { return new Car(); } } public class W { static int F() { Car c = Cars.Make(); return c.Engine.Rpm(); } }
