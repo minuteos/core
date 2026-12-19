@@ -1,0 +1,57 @@
+ok public class W { static int F() { Engine e = new Engine(); e.Start(); return e.Rpm(); } }
+ok public class W { static int F() { Engine e = new Engine(); return Util.Use(e); } }
+ok public class W { static int F() { Engine e = new Engine(); Engine g = e; g.Start(); return e.Rpm(); } }
+ok public class W { static int F() { return Util.Use(new Engine()); } }
+ok public class W { static int F() { return new Engine().Rpm(); } }
+ok public class W { static int F() { int s = 0; for (int i = 0; i < 3; i++) { Engine e = new Engine(); e.Start(); s += e.Rpm(); } return s; } }
+ok public class W { static int F(bool c) { int s = 0; if (c) { Engine e = new Engine(); s = e.Rpm(); } return s; } }
+ok public class W { static int F() { Engine e = new Engine(); e.Start(); e = new Engine(); return e.Rpm(); } }
+ok public class W { static int F() { Shape s = new Circle(); return s.Area(); } }
+ok public class W { static int F() { Engine e = Util.Make(); return e.Rpm(); } }
+ok public class W { static int F(bool c) { int s = 0; if (c) { Engine e = Util.Make(); s = e.Rpm(); } return s; } }
+ok public class Car { readonly Engine e; public Car() { e = new Engine(); } public int Go() { e.Start(); return e.Rpm(); } } public class W { static int F() { Car c = new Car(); return c.Go(); } }
+ok public class Car { readonly Engine e = new Engine(); public int Go() { e.Start(); return e.Rpm(); } } public class W { static int F() { Car c = new Car(); return c.Go(); } }
+ok public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public int Go() { e.Start(); return e.Rpm(); } } public static class Cars { public static Car Make() { return new Car(); } } public class W { static int F() { Car c = Cars.Make(); return c.Go(); } }
+ok public class W { static readonly Bus bus = new Bus(); static int F() { bus.Send(1); return bus.n; } }
+ok public class Driver { Bus bus; public Driver(Bus b) { bus = b; } public void Tx() { bus.Send(1); } } public class W { static int F() { Bus b = new Bus(); Driver d = new Driver(b); d.Tx(); return b.n; } }
+ok public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public Engine Motor => e; } public static class Cars { public static Car Make() { return new Car(); } } public class W { static int F() { Car c = Cars.Make(); return c.Motor.Rpm(); } }
+ok public class Sender { public int Go() { return Peek(this); } static int Peek(Sender s) { return 1; } } public class W { static int F() { Sender s = new Sender(); return s.Go(); } }
+ok public class W { static async Task<int> F() { Engine e = new Engine(); e.Start(); await Async.DelayTicks(1); return e.Rpm(); } }
+ok public class W { static int F(bool c) { Shape s = c ? new Circle() : new Shape(); return s.Area(); } }
+ok public class W { static int F() { var e = new Engine(); e.Start(); return e.Rpm(); } }
+ok public class W { Engine spare; static Engine last; public W(Engine e) { spare = e; } public int Go() { return spare.Rpm(); } static int F(Engine a, Engine b) { Engine pick = a; pick = b; return pick.Rpm() + (a == b ? 1 : 0) + (pick != null ? 2 : 0); } }
+ok public class W { static readonly Engine main = new Engine(); readonly Engine own = new Engine(); public int Go() { return own.Rpm() + main.Rpm(); } static int F() { W w = new W(); return w.Go(); } }
+ok public class W { static Engine First(Engine a, Engine? b) { return b ?? a; } static int F(Engine a) { Engine? none = null; var same = First(a, none); return same.Rpm(); } }
+ok public class W { public W Self() { return this; } public int Id() { return 1; } static int F(W w) { return w.Self().Id(); } }
+ok public class W { static int Area(Shape s) { return s.Area(); } static int F() { Circle c = new Circle(); Shape up = c; return Area(c) + up.Area() + c.r; } }
+ok public class W { static async Task<Engine?> Find(Engine e) { await Task.Yield(); return e; } static async Task<int> F(Engine e) { Engine got = await Find(e); return got.Rpm(); } }
+ok public class W { static async Task<Engine> Same(Engine e) { await Task.Yield(); return e; } static async Task<int> F(Engine e) { var got = await Same(e); return got.Rpm(); } }
+ok public struct Slot { public Engine held; public int n; } public class W { static int F(Engine e) { Slot s = default; s.held = e; return s.held.Rpm() + s.n; } }
+ok [ByVal] public class Val { public int v; public Engine near; } public class W { static int F(Engine e) { Val a = new Val(); a.near = e; Val b = a; return b.near.Rpm() + b.v; } }
+ok public class W { static Engine[] all; static int F(Engine e) { all[0] = e; return all[0].Rpm(); } }
+ok public class Box<T> { public T item; } public class W { static int F(Engine e) { Box<Engine> b = new Box<Engine>(); b.item = e; return b.item.Rpm(); } }
+ok public class W { static int F() { Engine e = default; Engine? n = default; return (e == null ? 1 : 0) + (n == null ? 1 : 0); } }
+ok public class W { static int F(Engine a) { Engine copy = a; copy.rpm = 5; return a.rpm; } }
+ok public class Node { public Node next; public int v; } public class W { static int F(Node head) { int s = 0; for (Node n = head; n != null; n = n.next) s += n.v; return s; } }
+ok public class W { static Engine Pick(bool c, Engine a, Engine b) { return c ? a : b; } static int F(Engine a, Engine b) { return Pick(true, a, b).Rpm(); } }
+ok public class Base { public int k; public Base(int k) { this.k = k; } } public class Derived : Base { public Derived() : base(2) { } } public class W { static int F() { Derived d = new Derived(); Base b = d; return b.k; } }
+ok public class W { static int F(object o, Engine e) { object any = e; return any == o ? 1 : 0; } }
+ok public class K { public int v; public bool Same(K o) { return this == o; } public bool Live() { return this != null; } static K[] all; public void Join() { all[0] = this; object any = this; K me = this; v = any == null ? 1 : me.v; } }
+ok public class W { static int R<T>(T x) where T : Engine { return x.Rpm(); } static int F(Engine e) { return R(e); } }
+ok public class Pool<T> where T : Engine { public T held; public T? spare; public int Go() { return held.Rpm() + (spare != null ? spare.Rpm() : 0); } } public class W { static int F(Engine e) { Pool<Engine> p = new Pool<Engine>(); p.held = e; return p.Go(); } }
+ok public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public int Go() { return e.Rpm(); } } public static class Cars { [Owned] public static Car Make() { return new Car(); } public static int Sink([Owned] Car c) { return c.Go(); } } public class W { static int F() { Car c = Cars.Make(); Car d = Cars.Make(); int got = c.Go(); Cars.Sink(d); return got; } }
+ok public class Twin { readonly Engine a = new Engine(); readonly Engine b; public Twin() { b = new Engine(); } public int Sum() { return a.Rpm() + b.Rpm(); } } public class W { static readonly Twin shared = new Twin(); static int F() { Twin t = new Twin(); return t.Sum() + shared.Sum(); } }
+ok public class W { static async Task<int> F() { Engine e = new Engine(); Bus b = new Bus(); await Task.Yield(); e.Start(); b.Send(e.Rpm()); return b.n; } }
+
+refused public interface IRun { int Run(); } public class Runner : IRun { public int Run() { return 1; } } public class W { static int Go(IRun r) { return r.Run(); } static int F() { Runner r = new Runner(); return Go(r); } }
+refused public class W { static int F() { Circle c = new Circle(); Shape up = c; return ((Circle)up).r; } }
+refused public class W { static Engine kept; static void F() { Engine e = new Engine(); kept = e; } }
+refused public class W { static unsafe Engine F(void* p) { return Ptr.Cast<Engine>(p); } }
+refused public class W { static int F() { return System.Runtime.CompilerServices.Unsafe.SizeOf<Engine>(); } }
+refused public class Vec { public int x; public static Vec operator +(Vec a, Vec b) { return a; } }
+refused public class Vec { public int x; public static implicit operator int(Vec v) => v.x; }
+refused public class W { public Engine P { get; } = new Engine(); }
+refused public class W { static Engine[] all; static void F() { all[0] = new Engine(); } }
+refused [ByVal] public class Old { } public class New : Old { }
+
+gap(member-named-as-type) public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public Engine Engine => e; } public static class Cars { public static Car Make() { return new Car(); } } public class W { static int F() { Car c = Cars.Make(); return c.Engine.Rpm(); } }

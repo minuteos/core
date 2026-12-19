@@ -59,9 +59,9 @@ static class InlineMembers
         if (f?.OriginalDefinition is not
             {
                 IsReadOnly: true,
-                Type: { TypeKind: TypeKind.Class, SpecialType: SpecialType.None, NullableAnnotation: NullableAnnotation.Annotated },
+                Type: { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } held,
                 ContainingAssembly: ISourceAssemblySymbol { Compilation: var compilation },
-            } def
+            } def || !ObjectModel.IsPointer(held)
             || MemberMarkers.IsOwnedField(def) || MemberMarkers.IsCollected(def.Type) || MemberMarkers.CppName(def) != null)
             return s_none;
         return s_info.GetValue(def, d => Compute(d, compilation));

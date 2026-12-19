@@ -183,12 +183,13 @@ static class OwnedContract
             {
                 // declared types decide: flow analysis strips the annotation from an expression's type
                 ILocalSymbol l => l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
-                    is VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: not NullableTypeSyntax and var t } } d
+                    is VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: var t } } d
+                    && !ObjectModel.IsPointer(t, model)
                     // a `var` is a value when what initializes it is: a `new`, or a call returning one
                     && (!t.IsVar || d.Initializer?.Value is BaseObjectCreationExpressionSyntax
                         || (d.Initializer != null && model.GetSymbolInfo(d.Initializer.Value).Symbol
-                            is IMethodSymbol { ReturnType.NullableAnnotation: not NullableAnnotation.Annotated })),
-                IParameterSymbol { IsThis: false, RefKind: RefKind.None } p => p.Type.NullableAnnotation != NullableAnnotation.Annotated,
+                            is IMethodSymbol called && !ObjectModel.IsPointer(called.ReturnType))),
+                IParameterSymbol { IsThis: false, RefKind: RefKind.None } p => !ObjectModel.IsPointer(p.Type),
                 _ => false,
             };
         return byValue ? access.Expression : null;
@@ -443,7 +444,7 @@ static class OwnedContract
         + "pointer (T?): a value copy would duplicate the ownership and double-free (docs/memory.md)";
 
     static bool ByValueOwnedCarrier(TypeSyntax t, SemanticModel model)
-        => t is not NullableTypeSyntax && !t.IsVar
+        => !ObjectModel.IsPointer(t, model) && !t.IsVar
         && model.GetTypeInfo(t).Type is { TypeKind: TypeKind.Class } sym
         && MemberMarkers.NeedsDrop(sym);
 
@@ -600,8 +601,9 @@ static class OwnedContract
                     is VariableDeclaratorSyntax
                     {
                         Initializer.Value: InvocationExpressionSyntax rcv,
-                        Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax } d
+                        Parent: VariableDeclarationSyntax d
                     }
+                && ObjectModel.IsPointer(d.Type, model)
                 && d.Parent is LocalDeclarationStatementSyntax { Parent: BlockSyntax declBlock }
                 && declBlock == es.Parent
                 && model.GetSymbolInfo(rcv).Symbol is IMethodSymbol prod && owns(prod)

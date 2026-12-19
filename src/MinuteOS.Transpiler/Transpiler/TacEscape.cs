@@ -175,9 +175,9 @@ static class TacEscape
             {
                 Parent: VariableDeclaratorSyntax
                 {
-                    Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax or { IsVar: true }, Parent: LocalDeclarationStatementSyntax }
+                    Parent: VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax } second
                 } d
-            } => model.GetDeclaredSymbol(d) is not ILocalSymbol alias || FirstEscape(alias, model, escapes) != null,
+            } when second.Type.IsVar || ObjectModel.IsPointer(second.Type, model) => model.GetDeclaredSymbol(d) is not ILocalSymbol alias || FirstEscape(alias, model, escapes) != null,
             // A return, an alias store, a cast, a capture - every other shape escapes.
             _ => true,
         };
@@ -281,10 +281,10 @@ static class TacEscape
             {
                 Parent: VariableDeclaratorSyntax
                 {
-                    Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax, Parent: LocalDeclarationStatementSyntax }
+                    Parent: VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax } holder
                 } d
             }
-        } ? model.GetDeclaredSymbol(d) as ILocalSymbol : null;
+        } && ObjectModel.IsPointer(holder.Type, model) ? model.GetDeclaredSymbol(d) as ILocalSymbol : null;
 
     /// <summary>Whether a constructor only borrows its parameter or keeps it, by `f = p;`, in fields of its own object that `borrowField` accepts.</summary>
     public static bool ParameterHeld(IParameterSymbol parameter, SyntaxNode body, SemanticModel model, EscapeOracle escapes,

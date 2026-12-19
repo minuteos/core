@@ -10,7 +10,8 @@ shapes gate keeps them.
 `ShapeTests.Shapes_BehaveAsRecorded` (in `dotnet test`) runs every row of
 `tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes`. A row is a record, a
 space, and one line of C#, placed at `/*SHAPE*/` in the world of the same
-name (`sync.world`, `async.world`, `unit.world`), transpiled on its own, and
+name (`sync.world`, `async.world`, `unit.world`, and `ref.world` for
+reference classes), transpiled on its own, and
 compiled by GNU `g++` (`CXX` names another binary of it) with
 `-fsyntax-only -Wall -Werror` against the real native headers and the
 transpiled kernel. The record says what happens:
@@ -46,7 +47,7 @@ whoever filed the row; the gate checks only that this table names it:
 
 | Key | Root cause | Owed by |
 |---|---|---|
-| `pointer` | a `T?` reached through `!`, a cast to `T` or `??` is taken for a value, `this` for an object, or a `T?` is handed to an extension's by-value receiver | `byref.md` step 4: the class's model decides, not the annotation at each site |
+| `pointer` | in a `[ByVal]` class: a `T?` reached through `!`, a cast to `T` or `??` is taken for a value, `this` for an object, or a `T?` is handed to an extension's by-value receiver | gone for a reference class, whose model decides (`byref.md` step 4); a `[ByVal]` class keeps reading the annotation at each site |
 | `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |
@@ -60,6 +61,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
 | `declaration-order` | a one-line body in the header names a class declared after it | |
 | `conversion-from` | a conversion operator declared in the type it converts to is emitted as that type's conversion to itself | |
+| `member-named-as-type` | a member named like its own type (`Engine Engine`) changes what the name means in the C++ class | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 

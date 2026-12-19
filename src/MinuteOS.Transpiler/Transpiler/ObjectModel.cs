@@ -1,4 +1,7 @@
 using Microsoft.CodeAnalysis;
+using System.Linq;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace MinuteOS.Transpiler;
 
@@ -6,14 +9,53 @@ namespace MinuteOS.Transpiler;
 /// so that the class's own model can decide instead (docs/byref.md, the flip).</summary>
 static class ObjectModel
 {
-    /// <summary>A reference held through a pointer: `T?`.</summary>
+    /// <summary>A reference class (docs/byref.md): every class this program declares, unless [ByVal] or part of a native stub.</summary>
+    public static bool IsReferenceClass(ITypeSymbol? t)
+        => t?.OriginalDefinition is INamedTypeSymbol { TypeKind: TypeKind.Class } c
+        && c.DeclaringSyntaxReferences.Length > 0 && !MemberMarkers.IsByVal(c) && !Native(c);
+
+    static bool Native(INamedTypeSymbol? c) => c != null && (MemberMarkers.CppName(c) != null || Native(c.ContainingType));
+
+    /// <summary>A hierarchy has one model: a derived object is its base, so both copy or neither does.</summary>
+    public static void Validate(SemanticModel model, SyntaxNode root)
+    {
+        foreach (var decl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        {
+            if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol t || Native(t) || MemberMarkers.IsCollected(t)) continue;
+            // the nearest base that has a model of its own; the collected domain closes its hierarchy in its own words
+            var b = t.BaseType;
+            while (b != null && Native(b)) b = b.BaseType;
+            if (b is { DeclaringSyntaxReferences.Length: > 0 } && !MemberMarkers.IsCollected(b) && IsReferenceClass(t) != IsReferenceClass(b))
+                throw new TranspileException(
+                    $"`{t.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} is {Named(t)} and derives from `{b.Name}`, "
+                    + $"{Named(b)} - a hierarchy has one object model: mark both [ByVal] or neither (docs/byref.md)");
+            // `a == b` on a reference is identity, and C++ takes no operator whose operands are all pointers
+            if (IsReferenceClass(t)
+                && decl.Members.FirstOrDefault(m => m is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax) is { } op)
+                throw new TranspileException(
+                    $"operator at {op.GetLocation().GetLineSpan()} is declared on `{t.Name}`, a reference class - a reference "
+                    + "is an identity, not a value to compute with: mark the class [ByVal] (docs/byref.md)");
+        }
+        static string Named(ITypeSymbol t) => IsReferenceClass(t) ? "a reference class" : "a [ByVal] class";
+    }
+
+    /// <summary>A reference held through a pointer: `T?`, a reference class, or a type parameter that can only be one.</summary>
     public static bool IsPointer(ITypeSymbol? t)
-        => t is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated };
+        => t is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated } || IsReferenceClass(t) || IsReference(t);
+
+    /// <summary>A type parameter constrained to a reference class: its argument is already the pointer.</summary>
+    public static bool IsReference(ITypeSymbol? t) => t is ITypeParameterSymbol p && p.ConstraintTypes.Any(IsReferenceClass);
 
     /// <summary>A class or struct held by value: not a pointer, a scalar or an enum.</summary>
     public static bool IsByValueObject(ITypeSymbol t)
         => t.NullableAnnotation != NullableAnnotation.Annotated && t.SpecialType == SpecialType.None
-        && t.TypeKind is TypeKind.Class or TypeKind.Struct;
+        && t.TypeKind is TypeKind.Class or TypeKind.Struct && !IsReferenceClass(t);
+
+    /// <summary>Whether what is declared with this type is a pointer: `T?`, or a reference class however spelled.</summary>
+    public static bool IsPointer(TypeSyntax declared, SemanticModel model)
+        => declared is NullableTypeSyntax || IsReferenceClass(model.GetTypeInfo(declared).Type);
+
+    public static TypeSyntax Pointee(TypeSyntax declared) => declared is NullableTypeSyntax n ? n.ElementType : declared;
 
     /// <summary>The object a pointer points at.</summary>
     public static ITypeSymbol Pointee(ITypeSymbol pointer) => pointer.WithNullableAnnotation(NullableAnnotation.NotAnnotated);

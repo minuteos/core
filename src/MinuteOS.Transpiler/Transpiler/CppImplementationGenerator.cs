@@ -248,7 +248,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     // a static inline member: raw storage, constructed by __cctor below
                     if (InlineMembers.CreatedType(_model.GetDeclaredSymbol(v) as IFieldSymbol) is { } created)
                     {
-                        var obj = _typeMapper.MapType(created);
+                        var obj = _typeMapper.MapObject(created);
                         _sb.AppendLine($"{placement}alignas({obj}) char {className}::{v.Identifier.Text}[sizeof({obj})];");
                         cctors.Add((className, new CppNew(Atom(v.Identifier.Text),
                             Constructed((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)).Print() + ";"));
@@ -955,7 +955,7 @@ class CppImplementationGenerator : CppCodeGenerator
             if (framed)
             {
                 _framedOwned.Add(name);
-                backings.Add($"{MapType(elemType)} {name}");
+                backings.Add($"{MapObject(elemType)} {name}");
             }
         if (vars.Count == 0) return backings;
 
@@ -1084,18 +1084,18 @@ class CppImplementationGenerator : CppCodeGenerator
         // declares a local (docs/memory.md).
         OwnedBackingLine o => _framedOwned.Contains(o.Name)
             ? P($"f.{o.Name} = ", o.Init, ";")
-            : P($"{MapType(o.Type)} {o.Name} = ", o.Init, ";"),
+            : P($"{MapObject(o.Type)} {o.Name} = ", o.Init, ";"),
         // The owner reads through its frame slot when framed (it crossed a
         // suspension), else by its raw name - a SlotPart carries the CHECK_REFS
         // role either way. A type carrying [Owned] fields releases through its
         // own class (docs/memory.md).
         OwnedFreeLine fr => P(MemberMarkers.NeedsDrop(fr.Type)
-                ? $"{_typeMapper.MapType(fr.Type)}::__release("
-                : $"MemPoolGet<{_typeMapper.MapType(fr.Type)}>()->Free(",
+                ? $"{_typeMapper.MapObject(fr.Type)}::__release("
+                : $"MemPoolGet<{_typeMapper.MapObject(fr.Type)}>()->Free(",
             _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         SiteStorageLine s => P(_framedOwned.Contains(s.Name) ? ""
-            : $"alignas({MapType(s.Type)}) char {s.Name}[sizeof({MapType(s.Type)})];"),
+            : $"alignas({MapObject(s.Type)}) char {s.Name}[sizeof({MapObject(s.Type)})];"),
         TruePart => P("true"),
         BraceClose => P("}"),
         ResultCastPart rc => P("(intptr_t)(", rc.Inner, ")"),
@@ -1121,7 +1121,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private List<object> ExpandGcNew(GcNewPart n)
     {
-        var parts = P("new ((void*)", new ResPart(n.V), $") {_typeMapper.MapType(n.Type)}(");
+        var parts = P("new ((void*)", new ResPart(n.V), $") {_typeMapper.MapObject(n.Type)}(");
         var args = n.Creation.ArgumentList?.Arguments;
         for (int i = 0; args != null && i < args.Value.Count; i++)
         {
@@ -1216,10 +1216,10 @@ class CppImplementationGenerator : CppCodeGenerator
                 RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
                 break;
             case DrThrow t when _workerType != null || _framelessAsync:
-                RenderLine(P("return _ASYNC_RES(", t.Value, $", (AsyncResult)::kernel::ExceptionType({MapType(t.Type)}));").ToArray(), src);
+                RenderLine(P("return _ASYNC_RES(", t.Value, $", (AsyncResult)::kernel::ExceptionType({MapObject(t.Type)}));").ToArray(), src);
                 break;
             case DrThrow t:
-                RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({MapType(t.Type)}));").ToArray(), src);
+                RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({MapObject(t.Type)}));").ToArray(), src);
                 break;
             case DrSuspend s when _framelessAsync:
                 // the tail-only realization: nothing runs after this suspend, so
@@ -1860,7 +1860,7 @@ class CppImplementationGenerator : CppCodeGenerator
             || _model.GetDeclaredSymbol(ctor) is not IMethodSymbol m)
             return null;
         return m.ContainingType.BaseType is { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } bt
-            ? _typeMapper.MapType(bt) : null;
+            ? _typeMapper.MapObject(bt) : null;
     }
 
     private void GeneratePropertyImpl(string className, PropertyDeclarationSyntax prop)

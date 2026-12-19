@@ -575,17 +575,48 @@ accepted.
    model instead of its `?`; raw-address fences for reference classes;
    existing classes marked. *Exit: every existing test byte-identical; the
    probe rewritten without `?` still 22 of 22.*
-   Begun: `[ByVal]` exists and every class of the tests, the shapes
-   corpus and the boot tree that is not static, `[Collected]` or a native
-   stub carries it, with no effect yet (`idioms.py` is left unmarked: it
-   is the reference-style probe). The decisions that read a type's symbol
-   ask one predicate (`ObjectModel.IsPointer`, `IsByValueObject`,
-   `Pointee`), so the class's model has one place to answer from. Still reading the `?` themselves:
-   the type mapper, the decisions keyed on type *syntax*
-   (`NullableTypeSyntax`: the local-declaration gates, `TargetIsPointer`,
-   the collected and owned position checks) and three that test more than
-   pointerness (`InlineMembers.Get`, the by-value receiver of
-   `OwnedContract`, the argument check in `Arguments`).
+   **The default is flipped.** Every class of the tests, the shapes corpus
+   and the boot tree that is not static, `[Collected]` or a native stub
+   carries `[ByVal]`, and an unmarked class is a reference class
+   (`ObjectModel.IsReferenceClass`). The decisions ask one predicate -
+   `ObjectModel.IsPointer` for a type's symbol or its syntax, `Pointee` for
+   the object, `CppTypeMapper.MapObject` for the class where `MapType` gives
+   the type of a variable naming it - and the predicate answers "pointer"
+   for a reference class however it is spelled. Exit met: the 838 tests
+   that predate it are byte-identical, and `idioms.py`, rewritten without a
+   single `?`, reports 22 of 22. `Shapes/ref.shapes` compiles the same
+   programs with a host C++ compiler: 20 of the 21 that must pass do, and
+   the getter idiom names its property like its type (`Engine Engine`),
+   which C++ refuses in either model (`shapes.md`, `member-named-as-type`).
+
+   Decided with it, and refused loud: a hierarchy of two models; an
+   operator or a conversion declared on a reference class (its operands
+   would all be pointers, and `==` is identity); a `Ptr` or `Unsafe` call
+   naming one as its type argument, which would size or cast the pointer;
+   a `new` of one into a target that places nothing (an auto-property's
+   initializer, an array element).
+
+   What a reference class is still owed, each a debt until its slice
+   ships. A `T?` checks none of these either, so a reference class is no
+   less safe than the spelling it replaces; all are needed before "the
+   analysis is total" is true:
+
+   - *the other fences* of "What a reference class may not do": `&` into
+     one and a `[CppType]` parameter still take one;
+   - *no copies*: the emitted class does not delete its copy operations;
+   - *values hold only borrows*: a `[ByVal]` class may still own or embed
+     one (a struct already may not);
+   - *a type parameter* constrained only to `class` has no model inside
+     its template (`T?` is `T*`); one constrained to a reference class is
+     the pointer its argument is;
+   - *`[Packed]`* on a method returning one is ignored, as it is for `T?`;
+   - *the immortal rule*: a reference that is not a tracked object (a
+     parameter, a field read) is stored wherever the program likes;
+   - *a `[Collected]` class* is a reference class but must still be spelled
+     `C?` (`gc.md` fences the bare spelling as "by value");
+   - *interfaces and delegates* keep the value model's spelling (`I?`);
+   - *a type argument* (`Box<C>`, `C[]`) is the pointer `C*`, which a
+     template written for `T?` would point at again.
 5. **Dogfood.** `KernelTest` as a reference class, then one 1.x module
    ported in reference style (the pipe: singletons, composed members,
    handles holding a stored borrow, pool-owned segments) as the acceptance
