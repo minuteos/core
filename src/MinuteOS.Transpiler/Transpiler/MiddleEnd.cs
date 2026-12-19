@@ -285,7 +285,7 @@ sealed class MiddleEnd
     // A field whose value never leaves through it, so what a holder keeps there dies with the holder.
     private bool BorrowField(IFieldSymbol field, EscapeOracle escapes)
         => field.DeclaredAccessibility == Accessibility.Private
-            && field.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+            && ObjectModel.IsPointer(field.Type)
             && field.ContainingType.DeclaringSyntaxReferences.All(r =>
                 TacEscape.FieldOnlyBorrowed(field, r.GetSyntax(), Model(r.SyntaxTree), escapes));
 
@@ -381,7 +381,7 @@ sealed class MiddleEnd
         if (!chain.Add(m)) return false;
         if (m.IsAsync || m.MethodKind is not (MethodKind.Ordinary or MethodKind.LocalFunction)
             || m.IsVirtual || m.IsAbstract || m.IsOverride
-            || m.ReturnType is not { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+            || !ObjectModel.IsPointer(m.ReturnType)
             || MemberMarkers.CppName(m) != null || MemberMarkers.ExternCName(m) != null)
             return false;
         var (body, arrow) = ProducerBody(m);

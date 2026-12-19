@@ -27,7 +27,7 @@ static class OwnedContract
                 continue;
             if (model.GetDeclaredSymbol(node) is not IMethodSymbol m || !MemberMarkers.IsOwnedReturn(m))
                 continue;
-            if (m.ReturnType is not { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated })
+            if (!ObjectModel.IsPointer(m.ReturnType))
                 throw new TranspileException(
                     $"[Owned] on `{m.Name}` at {node.GetLocation().GetLineSpan()} requires a pointer (T?) return "
                     + $"type - `{m.ReturnType.ToDisplayString()}` carries no ownership (docs/memory.md)");
@@ -69,7 +69,7 @@ static class OwnedContract
             return;
         throw new TranspileException(
             $"[Owned] `{m.Name}` returns `{e}` at {e.GetLocation().GetLineSpan()} - an [Owned] member must "
-            + $"return a fresh `new {m.ReturnType.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString()}` "
+            + $"return a fresh `new {ObjectModel.Pointee(m.ReturnType).ToDisplayString()}` "
             + "or forward an [Owned] call of the same return type; the caller's release names the pool by this "
             + "type (docs/memory.md)");
     }
@@ -119,7 +119,7 @@ static class OwnedContract
                 if (f.IsStatic)
                     throw new TranspileException(
                         $"[Owned] static field `{f.Name}` {at} - static ownership is not yet supported (docs/memory.md)");
-                if (f.Type is not { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated })
+                if (!ObjectModel.IsPointer(f.Type))
                     throw new TranspileException(
                         $"[Owned] field `{f.Name}` {at} must be a pointer (T?) - "
                         + $"`{f.Type.ToDisplayString()}` carries no ownership (docs/memory.md)");
@@ -139,7 +139,7 @@ static class OwnedContract
     // [Owned] field's pointee, an instance inline member's embedded object - or
     // null. A read of either is a borrow that dies with the container.
     static ITypeSymbol? HeldType(IFieldSymbol f)
-        => MemberMarkers.IsOwnedField(f) ? f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated)
+        => MemberMarkers.IsOwnedField(f) ? ObjectModel.Pointee(f.Type)
             : f.IsStatic ? null : InlineMembers.CreatedType(f);
 
     // The held field of the receiver an expression names (`f` / `this.f`), or null.
@@ -373,7 +373,7 @@ static class OwnedContract
         }
         throw new TranspileException(
             $"[Owned] field `{f.Name}` is assigned `{rhs}` at {rhs.GetLocation().GetLineSpan()} - the source "
-            + $"must be a fresh `new {f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString()}` "
+            + $"must be a fresh `new {ObjectModel.Pointee(f.Type).ToDisplayString()}` "
             + "or an [Owned] call of the exact field type (docs/memory.md)");
     }
 
@@ -513,7 +513,7 @@ static class OwnedContract
     static void ValidateOwnedParamDecl(ParameterSyntax ps, IParameterSymbol p)
     {
         var at = $"at {ps.GetLocation().GetLineSpan()}";
-        if (p.Type is not { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated })
+        if (!ObjectModel.IsPointer(p.Type))
             throw new TranspileException(
                 $"[Owned] parameter `{p.Name}` {at} must be a pointer (T?) - "
                 + $"`{p.Type.ToDisplayString()}` carries no ownership (docs/memory.md)");
@@ -722,7 +722,7 @@ static class OwnedContract
                 throw new TranspileException(
                     $"[Owned] field `{f.Name}` in [Collected] `{t.Name}` {at} - nothing would place its release "
                     + "(docs/gc.md fence 4)");
-            if (!f.IsStatic && f.Type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated }
+            if (!f.IsStatic && ObjectModel.IsPointer(f.Type)
                 && !MemberMarkers.IsCollected(f.Type))
                 throw new TranspileException(
                     $"field `{f.Name}` of [Collected] `{t.Name}` {at} points at non-collected `{f.Type.Name}` - a "

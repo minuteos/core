@@ -158,8 +158,7 @@ sealed class BodyIrBuilder
         var scalar = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n ? n.TypeArguments[0] : type;
         if (scalar is INamedTypeSymbol { EnumUnderlyingType: { } underlying }) scalar = underlying;
         // what the type mapper makes a pointer: an annotated class, or an annotated class-constrained type parameter
-        bool pointer = type is INamedTypeSymbol or ITypeParameterSymbol
-            && type is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated, SpecialType: SpecialType.None };
+        bool pointer = type is INamedTypeSymbol or ITypeParameterSymbol && ObjectModel.IsPointer(type) && type.SpecialType == SpecialType.None;
         if (pointer || scalar.SpecialType is SpecialType.System_Object or SpecialType.System_Boolean or SpecialType.System_Char
                 or SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
                 or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
@@ -1028,7 +1027,7 @@ sealed class BodyIrBuilder
                     $"[Owned] parameter {at} escapes via `{escape}` at "
                     + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - an escaping owner needs a "
                     + "later Tier-1 slice, not yet supported (docs/memory.md)");
-            var elem = p.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+            var elem = ObjectModel.Pointee(p.Type);
             _ownedConsumers.Add((p, TacEscape.Names(p, _model), OwnedFrees(elem, p, Slot(p))));
         }
     }

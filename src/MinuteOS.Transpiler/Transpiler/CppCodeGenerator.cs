@@ -926,17 +926,14 @@ class CppCodeGenerator
     {
         switch (_model.GetSymbolInfo(receiver).Symbol)
         {
-            case IParameterSymbol p: return IsPointerType(p.Type);
-            case IFieldSymbol f: return IsPointerType(f.Type);
-            case IPropertySymbol pr: return IsPointerType(pr.Type);
-            case IMethodSymbol m: return IsPointerType(m.ReturnType);
+            case IParameterSymbol p: return ObjectModel.IsPointer(p.Type);
+            case IFieldSymbol f: return ObjectModel.IsPointer(f.Type);
+            case IPropertySymbol pr: return ObjectModel.IsPointer(pr.Type);
+            case IMethodSymbol m: return ObjectModel.IsPointer(m.ReturnType);
             case ILocalSymbol l: return IsPointerLocal(l);
-            default: return IsPointerType(_model.GetTypeInfo(receiver).Type);
+            default: return ObjectModel.IsPointer(_model.GetTypeInfo(receiver).Type);
         }
     }
-
-    private static bool IsPointerType(ITypeSymbol? t)
-        => t is { IsReferenceType: true, NullableAnnotation: NullableAnnotation.Annotated };
 
     // Whether an expression flows into a declared T? (= pointer) target. Used for
     // `this` (Roslyn flow-types it non-null, so the conversion target's annotation
@@ -961,11 +958,11 @@ class CppCodeGenerator
             case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
                 && _model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol m:
                 int idx = list.Arguments.IndexOf(arg);
-                return idx >= 0 && idx < m.Parameters.Length && IsPointerType(m.Parameters[idx].Type);
+                return idx >= 0 && idx < m.Parameters.Length && ObjectModel.IsPointer(m.Parameters[idx].Type);
 
             // assignment: the declared type of the left-hand side
             case AssignmentExpressionSyntax a when a.Right == e:
-                return IsPointerType(_model.GetSymbolInfo(a.Left).Symbol switch
+                return ObjectModel.IsPointer(_model.GetSymbolInfo(a.Left).Symbol switch
                 {
                     IFieldSymbol f => f.Type,
                     IPropertySymbol p => p.Type,
@@ -980,7 +977,7 @@ class CppCodeGenerator
             case ReturnStatementSyntax:
             case ArrowExpressionClauseSyntax:
                 var returned = EnclosingReturnType(e);
-                return AsyncResult(returned?.Parent, out var result) ? IsPointerType(result) : returned is NullableTypeSyntax;
+                return AsyncResult(returned?.Parent, out var result) ? ObjectModel.IsPointer(result) : returned is NullableTypeSyntax;
 
             // initializer: the declared type of the local
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
@@ -1023,7 +1020,7 @@ class CppCodeGenerator
         if (!local.Type.IsReferenceType) return false;
         if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax d
             || d.Parent is not VariableDeclarationSyntax decl)
-            return IsPointerType(local.Type);
+            return ObjectModel.IsPointer(local.Type);
         if (!decl.Type.IsVar)
             return decl.Type is NullableTypeSyntax;
         return d.Initializer != null && IsPointerReceiver(d.Initializer.Value);
@@ -1577,7 +1574,7 @@ class CppCodeGenerator
             lvalue = Atom("this->" + lvalue.Print());
         CppExpr address = InlineMembers.IsRaw(f) ? new CppCast($"{_typeMapper.MapType(created)}*", lvalue) : new CppUnary("&", lvalue);
         // C# bound the members that follow against the declared type, not the created one
-        return SymbolEqualityComparer.Default.Equals(created, f.Type.WithNullableAnnotation(NullableAnnotation.NotAnnotated))
+        return SymbolEqualityComparer.Default.Equals(created, ObjectModel.Pointee(f.Type))
             ? address
             : new CppCall(Atom($"static_cast<{_typeMapper.MapType(f.Type)}>"), [address]);
     }
