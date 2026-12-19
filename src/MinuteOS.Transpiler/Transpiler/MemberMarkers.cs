@@ -51,6 +51,10 @@ static class MemberMarkers
         => p != null && p.GetAttributes().Any(a =>
                a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
 
+    public static bool IsByVal(ITypeSymbol? t)
+        => t is INamedTypeSymbol n && n.GetAttributes().Any(a =>
+               a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ByValAttribute");
+
     /// <summary>Whether a class is [Collected] - its instances live in the
     /// collector's arena (docs/gc.md, memory.md Tier 2).</summary>
     public static bool IsCollected(ITypeSymbol? t)
@@ -297,7 +301,7 @@ static class MemberMarkers
     /// place the width is validated - three emission sites share it.</summary>
     public static int? ValidatedPackedWords(MethodDeclarationSyntax method, SemanticModel model)
     {
-        if (method.ReturnType is NullableTypeSyntax) return null;
+        if (ObjectModel.IsPointer(method.ReturnType, model)) return null;
         var words = PackedWords(model.GetTypeInfo(method.ReturnType).Type);
         if (words is int and not 2)
             throw new TranspileException(

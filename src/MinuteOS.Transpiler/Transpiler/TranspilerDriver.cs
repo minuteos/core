@@ -360,6 +360,8 @@ public partial class TranspilerDriver
         // enabled, so no code reachable from a [Handler] may move a collected
         // pointer (docs/gc.md).
         if (collected) InterruptContract.Validate(compilation);
+        foreach (var tree in trees)
+            ObjectModel.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());
         for (int i = 0; i < files.Count; i++)
             OwnedContract.ValidateInlineMembers(compilation.GetSemanticModel(trees[i]), trees[i].GetCompilationUnitRoot(), middleEnd.Escapes);
         for (int i = 0; i < files.Count; i++)

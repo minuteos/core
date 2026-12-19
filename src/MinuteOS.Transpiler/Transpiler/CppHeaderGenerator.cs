@@ -159,14 +159,13 @@ class CppHeaderGenerator
         }
     }
 
-    /// <summary>Resolves a type syntax to its symbol and maps it to C++.
-    /// A nullable class type (T?) maps to a pointer (T*).</summary>
+    /// <summary>Resolves a type syntax to its symbol and maps it to C++.</summary>
     private string MapType(TypeSyntax syntax)
     {
         // T? on a user class is a pointer (T*); object/string carry their own null
         // representation (void*/Span), so the annotation adds no extra pointer.
-        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None })
-            return MapType(n.ElementType) + "*";
+        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None } pointee)
+            return ObjectModel.IsPointer(pointee) ? MapType(n.ElementType) : MapType(n.ElementType) + "*";
         if (syntax is RefTypeSyntax r)
             return MapType(r.Type) + "&";
         var symbol = _model.GetTypeInfo(syntax).Type;
@@ -328,7 +327,7 @@ class CppHeaderGenerator
 
         // Base names go through the type mapper - a raw C# name would leak dotted
         // namespaces, generic arguments, and [CppName] remaps into the base clause.
-        var baseTypes = cls.BaseList?.Types.Select(t => MapType(t.Type)).ToList() ?? new();
+        var baseTypes = cls.BaseList?.Types.Select(t => _typeMapper.MapObject(_model.GetTypeInfo(t.Type).Type!)).ToList() ?? new();
         var baseClause = baseTypes.Count > 0
             ? " : " + string.Join(", ", baseTypes.Select(b => $"public {b}"))
             : "";
@@ -873,7 +872,7 @@ class CppHeaderGenerator
             var symbol = _model.GetDeclaredSymbol(variable) as IFieldSymbol;
             if (InlineMembers.CreatedType(symbol) is { } created)
             {
-                var obj = _typeMapper.MapType(created);
+                var obj = _typeMapper.MapObject(created);
                 TrackInclude(obj);
                 var name = variable.Identifier.Text;
                 if (InlineMembers.IsRaw(symbol)) _includes.Add("new");   // placement new
@@ -1170,18 +1169,18 @@ class CppHeaderGenerator
         {
             if (MemberMarkers.InlineNeedsDrop(f))
             {
-                var obj = _typeMapper.MapType(InlineMembers.CreatedType(f)!);
+                var obj = _typeMapper.MapObject(InlineMembers.CreatedType(f)!);
                 frees.Add($"{obj}::__drop({(InlineMembers.IsRaw(f) ? $"({obj}*)" : "&")}p->{f.Name});");
             }
             if (!MemberMarkers.IsOwnedField(f)) continue;
             var elem = ObjectModel.Pointee(f.Type);
-            var mapped = _typeMapper.MapType(elem);
+            var mapped = _typeMapper.MapObject(elem);
             frees.Add(MemberMarkers.NeedsDrop(elem)
                 ? $"{mapped}::__release(p->{f.Name});"
                 : $"MemPoolGet<{mapped}>()->Free(p->{f.Name});");
         }
         if (MemberMarkers.NeedsDrop(type.BaseType))
-            frees.Add($"{_typeMapper.MapType(type.BaseType!)}::__drop(p);");
+            frees.Add($"{_typeMapper.MapObject(type.BaseType!)}::__drop(p);");
         _deferredInline.Add($"inline void {qualifiedName}::__drop({name}* p) {{ {string.Join(" ", frees)} }}");
     }
 
@@ -1473,7 +1472,7 @@ class CppHeaderGenerator
             || _model.GetDeclaredSymbol(ctor) is not IMethodSymbol m)
             return null;
         return m.ContainingType.BaseType is { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } bt
-            ? _typeMapper.MapType(bt) : null;
+            ? _typeMapper.MapObject(bt) : null;
     }
 
     // All expression translation delegates to the shared renderer - the header used

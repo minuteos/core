@@ -791,31 +791,31 @@ sealed class BodyIrBuilder
         foreach (var v in ld.Declaration.Variables)
         {
             RecordRefs(v, _curState);
-            if (ld.Declaration.Type is NullableTypeSyntax snt
-                && _model.GetDeclaredSymbol(v) is ILocalSymbol { Type.IsReferenceType: true } rebound)
-                EmitSiteStorage(ld, v, snt, rebound);
+            bool pointer = ObjectModel.IsPointer(ld.Declaration.Type, _model);
+            if (pointer && _model.GetDeclaredSymbol(v) is ILocalSymbol { Type.IsReferenceType: true } rebound)
+                EmitSiteStorage(ld, v, ld.Declaration.Type, rebound);
             // Tier-0 heap `new`: a pointer-typed local (`T? x = new T(...)` or the
             // target-typed `T? x = new()`) is an owned allocation. Escape analysis
             // proving it never leaves this body materializes it in place - a backing
             // value plus an address bind, zero heap; an escape needs the Tier-1
             // owner machinery (docs/memory.md).
-            if (ld.Declaration.Type is NullableTypeSyntax nt
+            if (pointer
                 && v.Initializer?.Value is BaseObjectCreationExpressionSyntax oc
                 && _model.GetDeclaredSymbol(v) is ILocalSymbol { Type.IsReferenceType: true } owned)
             {
-                EmitOwnedNew(ld, v, nt, oc, owned);
+                EmitOwnedNew(ld, v, ld.Declaration.Type, oc, owned);
                 continue;
             }
             // Tier-1 receipt (docs/memory.md slice 1b): a pointer local bound from
             // an [Owned] call takes the callee's release obligation - the local
             // becomes the single owner, freed on every exit of its block.
-            if (ld.Declaration.Type is NullableTypeSyntax cnt
+            if (pointer
                 && v.Initializer?.Value is InvocationExpressionSyntax cInv
                 && _model.GetSymbolInfo(cInv).Symbol is IMethodSymbol producer
                 && _middleEnd.OwnsReturn(producer)
                 && _model.GetDeclaredSymbol(v) is ILocalSymbol recv)
             {
-                EmitOwnedConsumer(ld, v, cnt, cInv, producer, recv);
+                EmitOwnedConsumer(ld, v, ld.Declaration.Type, cInv, producer, recv);
                 continue;
             }
             // `byte* buf = stackalloc byte[16]` is a local array; the C# variable
@@ -844,12 +844,16 @@ sealed class BodyIrBuilder
     // both the backing store and the address-of render accordingly. Every use was
     // proven a borrow, so `&backing` outlives them all; an escaping site is Tier 1
     // and fails loud.
+    // for a message: `var` names nothing
+    private string Created(TypeSyntax declared)
+        => declared.IsVar ? _model.GetTypeInfo(declared).Type!.Name : ObjectModel.Pointee(declared).ToString();
+
     private void EmitOwnedNew(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
-        NullableTypeSyntax nt, BaseObjectCreationExpressionSyntax oc, ILocalSymbol owned)
+        TypeSyntax declared, BaseObjectCreationExpressionSyntax oc, ILocalSymbol owned)
     {
         if (TacEscape.FirstEscape(owned, _model, _middleEnd.Escapes) is { } escape)
             throw new TranspileException(
-                $"heap `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
+                $"heap `new {Created(declared)}` at {oc.GetLocation().GetLineSpan()} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
         TacEscape.RejectKeptThis(oc, _model, _middleEnd.Escapes);
@@ -863,7 +867,7 @@ sealed class BodyIrBuilder
         if (names.Count == 1 && !TacEscape.Rebirths(owned, _model).Any()
             && TacInit.FirstUninitRead(owned, oc, _model) is { } uninit)
             throw new TranspileException(
-                $"field `{uninit.Field}` of `new {nt.ElementType}` at {oc.GetLocation().GetLineSpan()} is read at "
+                $"field `{uninit.Field}` of `new {Created(declared)}` at {oc.GetLocation().GetLineSpan()} is read at "
                 + $"{uninit.Read.GetLocation().GetLineSpan().StartLinePosition} but never initialized - the dialect "
                 + "does not zero-init fields (docs/dialect.md, docs/memory.md)");
 
@@ -875,7 +879,7 @@ sealed class BodyIrBuilder
         // (`Node?`) - else it slices, and won't compile for an abstract base; the
         // pointer keeps the declared type (a Derived* upcasts to the base pointer).
         // The target-typed `new()` creates the declared element type.
-        var backingType = oc is ObjectCreationExpressionSyntax { Type: var created } ? created : (TypeSyntax)nt.ElementType;
+        var backingType = oc is ObjectCreationExpressionSyntax { Type: var created } ? created : ObjectModel.Pointee(declared);
         EmitParts(P(new OwnedBackingLine(backing, backingType, P(new ExprPart(oc, _jumpScope ? PartMode.Plain : PartMode.Root)))), src: ld);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(owned, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new AddrOfPart(backing)))), src: ld);
@@ -891,7 +895,7 @@ sealed class BodyIrBuilder
     // Per-site storage (docs/byref.md): declared with the local, so each site's
     // object lives as long as the local can name it.
     private void EmitSiteStorage(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
-        NullableTypeSyntax nt, ILocalSymbol local)
+        TypeSyntax declared, ILocalSymbol local)
     {
         var sites = TacEscape.BirthSites(local, v, _model);
         if (sites.Count == 0) return;
@@ -902,7 +906,7 @@ sealed class BodyIrBuilder
                 + "can run a site again while its last object is in use, not yet supported (docs/byref.md)");
         if (TacEscape.FirstEscape(local, _model, _middleEnd.Escapes) is { } escape)
             throw new TranspileException(
-                $"heap `new {nt.ElementType}` for local {at} escapes via `{escape}` at "
+                $"heap `new {Created(declared)}` for local {at} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - owned/shared allocation is a Tier-1 "
                 + "feature, not yet supported (docs/memory.md)");
         var names = TacEscape.Names(local, _model);
@@ -920,7 +924,7 @@ sealed class BodyIrBuilder
                     $"`{site}` at {site.GetLocation().GetLineSpan()} rebuilds local {at} inside a loop while a "
                     + "borrow local may still name the object it replaces - not yet supported (docs/byref.md)");
             var storage = $"__own_{Slot(local)}__{++n}";
-            var created = site is ObjectCreationExpressionSyntax { Type: var t } ? t : nt.ElementType;
+            var created = site is ObjectCreationExpressionSyntax { Type: var t } ? t : ObjectModel.Pointee(declared);
             EmitParts(P(new SiteStorageLine(storage, created)), src: ld);
             _birthSites[site] = (storage, local.Type);
             if (!_syncBody && !_worker)
@@ -945,7 +949,7 @@ sealed class BodyIrBuilder
     // down. Everything outside that placement - worker/forwarder/packed
     // bodies, goto scopes, an escaping owner - fails loud rather than leak.
     private void EmitOwnedConsumer(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v,
-        NullableTypeSyntax nt, InvocationExpressionSyntax inv, IMethodSymbol producer, ILocalSymbol recv)
+        TypeSyntax declared, InvocationExpressionSyntax inv, IMethodSymbol producer, ILocalSymbol recv)
     {
         var at = $"at {inv.GetLocation().GetLineSpan()}";
         if (_worker || _forwardAsync || _packed)
@@ -964,10 +968,10 @@ sealed class BodyIrBuilder
         // The release names the pool by the local's declared type, so it must be
         // the producer's exact return type - pools are per-type size classes, and
         // freeing a Derived block through the Node pool corrupts both freelists.
-        var elem = _model.GetTypeInfo(nt.ElementType).Type;
+        var elem = _model.GetTypeInfo(ObjectModel.Pointee(declared)).Type;
         if (!SymbolEqualityComparer.Default.Equals(elem, producer.ReturnType))
             throw new TranspileException(
-                $"owned local `{v.Identifier.Text}` {at} is declared `{nt}` but the producer returns "
+                $"owned local `{v.Identifier.Text}` {at} is declared `{declared}` but the producer returns "
                 + $"`{producer.ReturnType.ToDisplayString()}` - the declared type names the release pool and must "
                 + "match exactly (docs/memory.md)");
         RejectRebirth(recv);
@@ -2020,10 +2024,10 @@ sealed class BodyIrBuilder
                 // await-free form, framed or not, is EmitSyncDecl): the object's
                 // construction would span a suspension, which materialization does
                 // not model, so fail loud (docs/memory.md).
-                if (ld.Declaration.Type is NullableTypeSyntax cnt && init.Value is BaseObjectCreationExpressionSyntax nc
+                if (ObjectModel.IsPointer(ld.Declaration.Type, _model) && init.Value is BaseObjectCreationExpressionSyntax nc
                     && _model.GetDeclaredSymbol(vd) is ILocalSymbol { Type.IsReferenceType: true })
                     throw new TranspileException(
-                        $"heap `new {cnt.ElementType}` at {nc.GetLocation().GetLineSpan()} has an awaited constructor "
+                        $"heap `new {Created(ld.Declaration.Type)}` at {nc.GetLocation().GetLineSpan()} has an awaited constructor "
                         + "argument - an allocation whose construction spans a suspension is not supported (docs/memory.md)");
                 var v = DecomposeTop(init.Value);
                 var sym = _model.GetDeclaredSymbol(vd);

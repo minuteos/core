@@ -112,14 +112,13 @@ class CppCodeGenerator
     protected string DefaultGotoLabel() => $"__case_{CurrentSwitchId}_default";
     private static string Sanitize(string s) => new(s.Where(char.IsLetterOrDigit).ToArray());
 
-    /// <summary>Resolves a type syntax to its symbol and maps it to C++.
-    /// A nullable class type (T?) maps to a pointer (T*).</summary>
+    /// <summary>Resolves a type syntax to its symbol and maps it to C++.</summary>
     protected string MapType(TypeSyntax syntax)
     {
         // T? on a user class is a pointer (T*); object/string carry their own null
         // representation (void*/Span), so the annotation adds no extra pointer.
-        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None })
-            return MapType(n.ElementType) + "*";
+        if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None } pointee)
+            return ObjectModel.IsPointer(pointee) ? MapType(n.ElementType) : MapType(n.ElementType) + "*";
         if (syntax is RefTypeSyntax r)
             return MapType(r.Type) + "&";
         var symbol = _model.GetTypeInfo(syntax).Type;
@@ -128,6 +127,8 @@ class CppCodeGenerator
                 $"Could not resolve type '{syntax}' at {syntax.GetLocation().GetLineSpan()}");
         return _typeMapper.MapType(symbol);
     }
+
+    protected string MapObject(TypeSyntax syntax) => _typeMapper.MapObject(_model.GetTypeInfo(syntax).Type!);
 
     // ===== statements =====
 
@@ -826,7 +827,7 @@ class CppCodeGenerator
             // Standalone `this` is the object (*this) - except where the declared
             // target is a nullable class type, i.e. a pointer per the T? = T*
             // contract. `this.x` never reaches here (handled in Member).
-            ThisExpressionSyntax t => TargetIsPointer(t)
+            ThisExpressionSyntax t => ObjectModel.IsReferenceClass(_model.GetTypeInfo(t).Type) || TargetIsPointer(t)
                 ? (_asyncSelf ?? "this")
                 : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
             AwaitExpressionSyntax awaitExpr => TranslateAwait(awaitExpr),
@@ -952,7 +953,7 @@ class CppCodeGenerator
         {
             // cast: the cast's own type
             case CastExpressionSyntax cast:
-                return cast.Type is NullableTypeSyntax;
+                return ObjectModel.IsPointer(cast.Type, _model);
 
             // argument: the corresponding parameter's declared type
             case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
@@ -969,7 +970,7 @@ class CppCodeGenerator
                     IParameterSymbol p => p.Type,
                     ILocalSymbol l => l.Type,
                     IMethodSymbol m => m.ReturnType,   // ref-returning target (Unsafe.As)
-                    _ => null,
+                    _ => _model.GetTypeInfo(a.Left).Type,   // an element
                 });
 
             // return: the enclosing member's declared return type (a method, a
@@ -977,11 +978,13 @@ class CppCodeGenerator
             case ReturnStatementSyntax:
             case ArrowExpressionClauseSyntax:
                 var returned = EnclosingReturnType(e);
-                return AsyncResult(returned?.Parent, out var result) ? ObjectModel.IsPointer(result) : returned is NullableTypeSyntax;
+                return AsyncResult(returned?.Parent, out var result) ? ObjectModel.IsPointer(result) : returned != null && ObjectModel.IsPointer(returned, _model);
 
             // initializer: the declared type of the local
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
-                return decl.Type is NullableTypeSyntax;
+                return ObjectModel.IsPointer(decl.Type, _model);
+            case EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax property }:
+                return ObjectModel.IsPointer(property.Type, _model);
 
             default:
                 return false;
@@ -1018,6 +1021,7 @@ class CppCodeGenerator
     private bool IsPointerLocal(ILocalSymbol local)
     {
         if (!local.Type.IsReferenceType) return false;
+        if (ObjectModel.IsReferenceClass(local.Type)) return true;
         if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax d
             || d.Parent is not VariableDeclarationSyntax decl)
             return ObjectModel.IsPointer(local.Type);
@@ -1376,9 +1380,8 @@ class CppCodeGenerator
             if (a.RefKindKeyword.IsKind(SyntaxKind.None)
                 && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol byVal && i < byVal.Parameters.Length
                 && !byVal.Parameters[i].IsParams
-                && byVal.Parameters[i].Type is
-                    { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None,
-                      NullableAnnotation: not NullableAnnotation.Annotated }
+                && byVal.Parameters[i].Type is { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None } taken
+                && !ObjectModel.IsPointer(taken)
                 && IsPointerReceiver(a.Expression))
                 throw new TranspileException(
                     $"pointer (T?) argument at {a.GetLocation().GetLineSpan()} passed to by-value parameter "
@@ -1456,6 +1459,11 @@ class CppCodeGenerator
         CppExpr Arg(int i) => Expr(invocation.ArgumentList.Arguments[i].Expression);
         IEnumerable<CppExpr> From(int i) => invocation.ArgumentList.Arguments.Skip(i).Select(a => Expr(a.Expression));
         string T(int i) => _typeMapper.MapType(m.TypeArguments[i]);
+        if (m.ContainingType.ToDisplayString() is "MinuteOS.Ptr" or "System.Runtime.CompilerServices.Unsafe"
+            && m.TypeArguments.FirstOrDefault(ObjectModel.IsReferenceClass) is { } fenced && !MemberMarkers.IsCollected(fenced))
+            throw new TranspileException(
+                $"`{invocation.Expression}` at {invocation.GetLocation().GetLineSpan()} on `{fenced.Name}`, a reference class - the Ptr "
+                + "and Unsafe surfaces make or erase addresses the ownership analysis cannot see: mark the class [ByVal] (docs/byref.md)");
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.Ptr")
             return m.Name switch
@@ -1540,8 +1548,9 @@ class CppCodeGenerator
         // pointer target - a return, a field/assignment, an argument - escapes its
         // scope and needs Tier 1, so fail loud rather than emit a value where a
         // pointer is required (docs/memory.md).
-        if (creation.Parent is not EqualsValueClauseSyntax
-                { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax, Parent: LocalDeclarationStatementSyntax } } }
+        if (!(creation.Parent is EqualsValueClauseSyntax
+                { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax } local } }
+                && ObjectModel.IsPointer(local.Type, _model))
             && TargetIsPointer(creation))
         {
             // The producer half of Tier-1 return-transfer (docs/memory.md): a `new`
@@ -1572,7 +1581,7 @@ class CppCodeGenerator
         // `&Base::e` alone would be a pointer to member
         if (e is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } && _asyncSelf == null)
             lvalue = Atom("this->" + lvalue.Print());
-        CppExpr address = InlineMembers.IsRaw(f) ? new CppCast($"{_typeMapper.MapType(created)}*", lvalue) : new CppUnary("&", lvalue);
+        CppExpr address = InlineMembers.IsRaw(f) ? new CppCast($"{_typeMapper.MapObject(created)}*", lvalue) : new CppUnary("&", lvalue);
         // C# bound the members that follow against the declared type, not the created one
         return SymbolEqualityComparer.Default.Equals(created, ObjectModel.Pointee(f.Type))
             ? address
@@ -1587,7 +1596,7 @@ class CppCodeGenerator
         if (born.Initializer != null)
             throw new TranspileException(
                 $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        return new CppCall(Atom(_typeMapper.MapType(_model.GetTypeInfo(born).Type!)), CreationArguments(born.ArgumentList));
+        return new CppCall(Atom(_typeMapper.MapObject(_model.GetTypeInfo(born).Type!)), CreationArguments(born.ArgumentList));
     }
 
     // The creation whose arguments split: the one the splitter is rendering, never one nested in a folded operand.
@@ -1608,7 +1617,7 @@ class CppCodeGenerator
     private CppExpr PoolNew(BaseObjectCreationExpressionSyntax creation)
     {
         RejectKeptThis(creation);
-        return new CppNew(Atom($"MemPoolGet<{_typeMapper.MapType(_model.GetTypeInfo(creation).Type!)}>()->Alloc()"),
+        return new CppNew(Atom($"MemPoolGet<{_typeMapper.MapObject(_model.GetTypeInfo(creation).Type!)}>()->Alloc()"),
             Constructed(creation));
     }
 

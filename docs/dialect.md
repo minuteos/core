@@ -5,9 +5,18 @@ drove every rule, and `ports/README.md` for validation workflow).
 
 ## Core contracts
 
-- C# `class` = C++ **value class** (inheritance included); C# `struct` = value
+- **Two object models** (docs/byref.md). A class is a **reference class**
+  unless it says otherwise: an identity, never copied, and a pointer however
+  its type is spelled - `T` and `T?` are both `T*`, `?` means only that it may
+  be null, `a = b` rebinds, an argument is a borrow, `a == b` is identity. A
+  `new` of one is an object the ownership tiers place (docs/memory.md), or an
+  error. A class marked **`[ByVal]`** has the model the rest of this section
+  describes, as does a `struct`; a native stub (`[CppName]`) is a C++ type and
+  needs no mark, a static class has no instances. A class and its base have
+  one model.
+- A `[ByVal]` `class` = C++ **value class** (inheritance included); C# `struct` = value
   struct; `internal` = `public` (no assembly visibility in C++).
-- **`T?` = `T*`**: a nullable class type is a pointer (fields, params, locals);
+- **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
   = by value. Declared types decide, not flow state. Passing a `T?` argument to a
@@ -64,19 +73,15 @@ drove every rule, and `ports/README.md` for validation workflow).
 
 ### Value vs reference — a recorded direction, not the current contract
 
-Today `class` = by value, and the `?` annotation carries **two** things at once:
+In a `[ByVal]` class the `?` annotation carries **two** things at once:
 nullability *and* the value/pointer choice (`T` = value, `T?` = pointer). Those
 are orthogonal axes, and overloading them is the root of the `T?`/`T` interop
-friction (the rejected `T?`→`T` by-value argument above is one symptom). The
-intended end state inverts the default and separates the axes: a class is **by
-reference** — a pool/stack object under static ownership — unless marked
-`[ByVal]` (a value class: registers, packed/hardware types, small PODs), and `?`
-returns to meaning only nullability. This is C#'s own reference model delivered
-without a GC. It is **not yet in effect**: value stays the default until static
-ownership (`memory.md`) can keep by-reference deterministic and heap-free, at
-which point `[ByVal]` joins the attribute table. Rationale and sequencing live
-in `memory.md` ("The larger arc"); the design study, with what the flip still
-needs before it can happen, is `byref.md`.
+friction (the rejected `T?`→`T` by-value argument above is one symptom). A
+reference class, the default, separates them: it is **by reference** - a
+pool, stack or inline object under static ownership (`memory.md`) - and `?`
+means only nullability. This is C#'s own reference model delivered without a
+GC. What it may not do yet, and what it is still owed, is `byref.md`
+(Sequence, step 4).
 
 ## Attributes
 
@@ -90,7 +95,7 @@ needs before it can happen, is `byref.md`.
 | `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back) |
 | `[ConstPointer]` | parameter is `const T*` |
 | `[Owned]` | static ownership pin (docs/memory.md Tier 1). On a `T?` **return**: the method hands the caller an owner — its `return new T()` pool-allocates (`new (MemPoolGet<T>()->Alloc()) T()`), the receiving local gets `MemPoolGet<T>()->Free` placed on every exit; inferred without the pin when every return is an exact-type `new` or producer call. On a `T?` **parameter**: the callee assumes the release; the argument must carry ownership (fresh `new`, producer call, or a top-level non-awaited handoff of an owner). On a `T?` **field**: the container's teardown frees it; every ctor assigns it exactly once, it is borrow-only elsewhere, and the carrying type cannot travel by value |
-| `[ByVal]` | the class keeps the object model this document describes: `T` is a value, `T?` a raw pointer the program manages. Every class has that model today, so the mark changes nothing yet; it is what stays when an unmarked class becomes a reference class (docs/byref.md, step 4). A static class, a `[Collected]` class and a native stub (`[CppName]`) carry none. On a partial class it may be repeated on each part |
+| `[ByVal]` | the class has the value model: `T` is a value that is copied, `T?` a raw pointer the program manages. Without it a class is a reference class (Core contracts). For small values that are copied, hardware register blocks and the kernel's hand-managed nodes. A static class, a `[Collected]` class and a native stub (`[CppName]`) carry none; a class and its base agree. On a partial class it may be repeated on each part |
 | `[Collected]` | Tier 2 (docs/gc.md): the class opts into the precise collector — instances live in the collected arena, may be freely shared and form cycles, and are reclaimed by tracing from the parked tasks' frames and the statics. The domain is closed at the declarations: a collected class is a non-static class whose base chain is collected and whose pointer fields point only at collected objects; `C?` may sit in a local or parameter (not a worker's), a static, or a collected object's field — never by value, as a type argument (`Span<C?>`, `Task<C?>`), an array element, an `object`, a `Ptr`/`Unsafe`/`[CppType]` surface, an address, or an `[Owned]` location; nor may interrupt-reachable code store one (see `[Handler]`). **`new C(args)` may suspend the task**: it is legal only in an async (non-worker) method's own body, where it lowers to the awaitable allocation — the arena bump, or a park-collect-retry when full (the suspension is the collector's safepoint). If a full collection still leaves no room, the allocation raises the kernel's `GcExhausted` exception in the task, which propagates through its awaits and ends it — so a method that allocates a collected type can throw |
 | `[Packed(words)]` | out-of-line methods returning the type get the register-return impl/wrapper split |
 | `[AsyncOnce]` | frameless wait intrinsic (called bare; the wait subscription goes to the TCB) |

@@ -1,0 +1,9 @@
+using System.Threading.Tasks;
+using MinuteOS;
+using MinuteOS.Attributes;
+public class Engine { public int rpm = 0; public void Start() { rpm = 1; } public int Rpm() { return rpm; } }
+public class Bus { public int n = 0; public void Send(int v) { n += v; } }
+public class Shape { public virtual int Area() { return 0; } }
+public class Circle : Shape { public int r = 1; public override int Area() { return 3 * r * r; } }
+public static class Util { public static int Use(Engine e) { return e.Rpm(); } public static Engine Make() { return new Engine(); } }
+/*SHAPE*/

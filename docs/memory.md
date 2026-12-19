@@ -46,8 +46,9 @@ still leaks cycles - which is why Tier 2 is a collector, not a count.
 
 ## The type axis this rides
 
-The dialect already fixes reference semantics on the **declared nullability**
-of a class type (`dialect.md`, `CppTypeMapper.MapType`):
+For a `[ByVal]` class the dialect fixes reference semantics on the **declared
+nullability** of the type (`dialect.md`, `CppTypeMapper.MapType`); a reference
+class (`byref.md`) is always the second case, however it is spelled:
 
 - **non-nullable `T` = by-value C++ class.** A `new T(args)` bound to a `T`
   location is already a stack/field value (`T(args)`); no pointer, no owner,
@@ -693,8 +694,9 @@ an owner's contract.
 
 ## The larger arc — byref-default without a GC
 
-The tiers above read as opt-in: today a class is a value by default, and only a
-`T?` (pointer) allocation engages this machinery. The intended destination
+The tiers above were written as opt-in: a class was a value by default, and only a
+`T?` (pointer) allocation engaged this machinery. The default has since flipped
+(`byref.md`, step 4): every `new` of a class not marked `[ByVal]` engages it. The intended destination
 inverts that (`dialect.md`, "Value vs reference"): a class becomes **by
 reference** by default — every instance a pool/stack object under static
 ownership — with `[ByVal]` the explicit opt-out for value types (registers,
@@ -742,8 +744,8 @@ step 2); 21 of 22 idioms compile, the last being a stored borrow.
    existing size-class pools. *Shipped* in the five slices listed under
    Tier 1, each with its recorded debts; the blessed collection types are
    still to be co-designed with the stdlib work.
-3. **byref-default + `[ByVal]`** — the payoff of Tier 1 (see "The larger arc";
-   the design study is `byref.md`):
+3. **byref-default + `[ByVal]`** — *shipped* (`byref.md`, step 4, with what a
+   reference class is still owed) — the payoff of Tier 1 (see "The larger arc"):
    once escaping objects have a sound pool + placed-release path, the class
    default can flip from value to reference and `[ByVal]` becomes the opt-out.
    A migration in its own right (every current value class earns a `[ByVal]`),

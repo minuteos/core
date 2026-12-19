@@ -50,7 +50,7 @@ class CppTypeMapper
 
             // The T? = T* contract applies to class-constrained type parameters too.
             case ITypeParameterSymbol tp:
-                return tp.NullableAnnotation == NullableAnnotation.Annotated && tp.IsReferenceType
+                return tp.NullableAnnotation == NullableAnnotation.Annotated && tp.IsReferenceType && !ObjectModel.IsReference(tp)
                     ? tp.Name + "*"
                     : tp.Name;
 
@@ -64,13 +64,12 @@ class CppTypeMapper
                 return $"{MapType(sig.ReturnType)} (*)({fpParams})";
 
             case INamedTypeSymbol named:
-                // The reference-semantics contract: a nullable user class type (T?) is
-                // a pointer; a non-nullable one is a by-value C++ class. Primitives
-                // with a fixed mapping (object -> void*, string -> Span) carry their
-                // own null representation, so the nullable annotation adds no pointer.
-                return named.NullableAnnotation == NullableAnnotation.Annotated
+                // A reference class is a pointer however spelled; a [ByVal] one only as `T?`
+                // (docs/byref.md). Primitives with a fixed mapping (object -> void*,
+                // string -> Span) carry their own null representation.
+                return (named.NullableAnnotation == NullableAnnotation.Annotated
                     && named.IsReferenceType
-                    && !s_specialKeywords.ContainsKey(named.SpecialType)
+                    && !s_specialKeywords.ContainsKey(named.SpecialType)) || ObjectModel.IsReferenceClass(named)
                     ? MapNamed(named) + "*"
                     : MapNamed(named);
 
@@ -78,6 +77,9 @@ class CppTypeMapper
                 return symbol.Name;
         }
     }
+
+    /// <summary>The C++ class itself - what `new`, a base clause or a pool is spelled with - where MapType gives a variable's type.</summary>
+    public string MapObject(ITypeSymbol symbol) => symbol is INamedTypeSymbol named ? MapNamed(named) : MapType(symbol);
 
     private string MapNamed(INamedTypeSymbol named)
     {
