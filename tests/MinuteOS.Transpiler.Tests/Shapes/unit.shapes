@@ -13,6 +13,10 @@ ok public enum Z { A = default(int), B } public class H { public H() { } public 
 ok public struct K { public int v; public K(int v) { this.v = v; } } public struct C { public int v; public static implicit operator K(C c) => new K(c.v + 273); } public class H { public static int F(bool c, K k) { return (c ? default(C) : k).v; } }
 ok public class H { public H() { } public static readonly int[] tab = { default, 1 }; static H?[] all = { default, default }; public static H? Prop { get; set; } = default; public static H? F(H? a = default) { all[0] = default; return (H?)default!; } }
 ok public class G<T> where T : class { public async System.Threading.Tasks.Task<T?> Get(T? a) { await System.Threading.Tasks.Task.Yield(); return a; } }
+ok public class Bus { public int n = 0; public void Send(int v) { n += v; } } public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { Bus? g = bus; if (g != null) g.Send(1); } } public class H { public static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); d.Tx(); return b.n; } }
+ok public class Bus { public int n = 0; public void Send(int v) { n += v; } } public class Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { Bus? g = bus; if (g != null) g.Send(1); } } public class Fleet { Driver? lead; public Fleet(Driver? d) { lead = d; } public void Go() { lead.Tx(); } } public class H { public static async System.Threading.Tasks.Task<int> F() { Bus? b = new Bus(); Driver? d = new Driver(b); Fleet? f = new Fleet(d); await System.Threading.Tasks.Task.Yield(); f.Go(); return b.n; } }
+
+refused public class Bus { public int n = 0; public void Send(int v) { n += v; } } public class Driver { public Bus? bus; public Driver(Bus? b) { bus = b; } } public class H { public static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); return b.n; } }
 
 gap(const-getter) public class Tally2 { int hits; public int Counted { get { hits++; return hits; } } }
 

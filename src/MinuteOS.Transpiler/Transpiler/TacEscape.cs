@@ -7,6 +7,10 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace MinuteOS.Transpiler;
 
+/// <summary>Whether the value passed at (method, position) leaves the callee; -1 is the receiver. `held`: a
+/// constructor keeping it in a borrow field of the object it builds does not count (docs/byref.md).</summary>
+delegate bool EscapeOracle(IMethodSymbol method, int position, bool held = false);
+
 /// <summary>
 /// Tier-0 escape analysis (docs/memory.md): does a pointer-typed local bound to
 /// a `new`-site leave the body that allocates it? A use is a borrow that dies in
@@ -28,7 +32,7 @@ static class TacEscape
     /// answers "does the value passed at this (method, position) escape the
     /// callee?" - position -1 is the receiver.</summary>
     public static SyntaxNode? FirstEscape(ILocalSymbol local, SemanticModel model,
-        Func<IMethodSymbol, int, bool> escapes)
+        EscapeOracle escapes)
     {
         if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } decl)
             return null;
@@ -101,7 +105,7 @@ static class TacEscape
     /// <summary>Fails loud when the constructor a `new` runs may keep `this`
     /// (docs/memory.md).</summary>
     public static void RejectKeptThis(BaseObjectCreationExpressionSyntax oc, SemanticModel model,
-        Func<IMethodSymbol, int, bool> escapes)
+        EscapeOracle escapes)
     {
         if (model.GetSymbolInfo(oc).Symbol is IMethodSymbol ctor && escapes(ctor, -1))
             throw new TranspileException(
@@ -113,18 +117,18 @@ static class TacEscape
     /// <summary>Whether the tracked parameter escapes the callee body - the
     /// (method, position>=0) summary case.</summary>
     public static bool ParameterEscapesBody(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
-        Func<IMethodSymbol, int, bool> escapes)
+        EscapeOracle escapes)
         => FirstTrackedEscape(parameter, body, model, escapes) != null;
 
     /// <summary>The first escaping use of an [Owned] parameter inside its own
     /// body - the callee owns it, so its uses classify exactly like an owned
     /// local's (docs/memory.md Tier 1 slice 4).</summary>
     public static SyntaxNode? FirstEscape(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
-        Func<IMethodSymbol, int, bool> escapes)
+        EscapeOracle escapes)
         => FirstTrackedEscape(parameter, body, model, escapes);
 
     static SyntaxNode? FirstTrackedEscape(ISymbol tracked, SyntaxNode scope, SemanticModel model,
-        Func<IMethodSymbol, int, bool> escapes)
+        EscapeOracle escapes)
     {
         foreach (var id in scope.DescendantNodes().OfType<IdentifierNameSyntax>())
             if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, tracked)
@@ -150,7 +154,7 @@ static class TacEscape
     // A use of a pointer VALUE expression, classified by the context it sits in.
     // Internal: [Owned]-field reads classify through the same context rules
     // (OwnedContract, docs/memory.md Tier 1 slice 3).
-    internal static bool PointerUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+    internal static bool PointerUseEscapes(ExpressionSyntax e, SemanticModel model, EscapeOracle escapes)
         => e.Parent switch
         {
             // `p.member` / `p[i]`: a field is a borrow; a method call, or a
@@ -182,7 +186,7 @@ static class TacEscape
     // `member` = this.member): a field borrows; a method call, or a property or
     // indexer access (its getter/setter is a method call on the receiver),
     // recurses; a method-group capture and anything unrecognized escapes.
-    static bool MemberEscapes(ExpressionSyntax node, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+    static bool MemberEscapes(ExpressionSyntax node, SemanticModel model, EscapeOracle escapes)
         => model.GetSymbolInfo(node).Symbol switch
         {
             // A field embedded BY VALUE is part of the owned object's storage, so
@@ -212,7 +216,7 @@ static class TacEscape
     // member access recurses (a nested value field, a method's receiver summary,
     // an accessor), a plain argument/return/assignment/initializer copies it.
     // ref/in/out arguments, address-of and anything unrecognized escape.
-    static bool ByValueUseEscapes(ExpressionSyntax e, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+    static bool ByValueUseEscapes(ExpressionSyntax e, SemanticModel model, EscapeOracle escapes)
         => e.Parent switch
         {
             MemberAccessExpressionSyntax ma when ma.Expression == e => MemberEscapes(ma, model, escapes),
@@ -230,7 +234,7 @@ static class TacEscape
     // setter is a constructor's store to its get-only auto-property's backing
     // field - unless the property returns a ref, which the write goes through.
     static bool PropertyReceiverEscapes(IPropertySymbol prop, ExpressionSyntax access,
-        Func<IMethodSymbol, int, bool> escapes)
+        EscapeOracle escapes)
     {
         var (read, write) = AccessMode(access);
         if (read && (prop.GetMethod is not { } g || escapes(g, -1))) return true;
@@ -247,7 +251,7 @@ static class TacEscape
         _ => (true, false),
     };
 
-    static bool ArgumentEscapes(ArgumentSyntax arg, SemanticModel model, Func<IMethodSymbol, int, bool> escapes)
+    static bool ArgumentEscapes(ArgumentSyntax arg, SemanticModel model, EscapeOracle escapes)
     {
         // nameof(x) is a compile-time string; its operand's value is never read.
         if (arg.Parent is BaseArgumentListSyntax { Parent: InvocationExpressionSyntax nameofInv }
@@ -272,7 +276,77 @@ static class TacEscape
         // frame unconditionally (the callee will free it); the sanctioned
         // transfer shapes re-legitimize specific sites (OwnedContract).
         if (MemberMarkers.IsOwnedParam(p)) return true;
-        return escapes(callee, index);
+        return escapes(callee, index, held: Holder(call, model) is { } holder && FirstEscape(holder, model, escapes) == null);
+    }
+
+    // `T? d = new T(p)`: `p` is in scope where `d` is declared, so it outlives `d`
+    static ILocalSymbol? Holder(SyntaxNode call, SemanticModel model)
+        => call is BaseObjectCreationExpressionSyntax
+        {
+            Parent: EqualsValueClauseSyntax
+            {
+                Parent: VariableDeclaratorSyntax
+                {
+                    Parent: VariableDeclarationSyntax { Type: NullableTypeSyntax, Parent: LocalDeclarationStatementSyntax }
+                } d
+            }
+        } ? model.GetDeclaredSymbol(d) as ILocalSymbol : null;
+
+    /// <summary>Whether a constructor only borrows its parameter or keeps it, by `f = p;`, in fields of its own object that `borrowField` accepts.</summary>
+    public static bool ParameterHeld(IParameterSymbol parameter, SyntaxNode body, SemanticModel model, EscapeOracle escapes,
+        Func<IFieldSymbol, bool> borrowField)
+    {
+        foreach (var id in Uses(parameter, body, model))
+        {
+            if (InClosure(id, body) || RefEscapes(id, model)) return false;
+            if (id.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression, Parent: ExpressionStatementSyntax } store
+                && OwnField(store.Left, model) is { } field)
+            {
+                if (!borrowField(field)) return false;
+            }
+            else if (PointerUseEscapes(id, model, escapes)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>For the message at a refused use: the store, when it is an argument its callee keeps in a field (docs/byref.md).</summary>
+    public static string Kept(SyntaxNode use, SemanticModel model)
+    {
+        if (use.Parent is not ArgumentSyntax { Parent: BaseArgumentListSyntax { Parent: { } call } list } arg
+            || model.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
+            return "";
+        int index = ParamIndex(arg, list, callee) + (callee.ReducedFrom != null ? 1 : 0);
+        if (MiddleEnd.CalleeBody(callee.ReducedFrom ?? callee) is not { } cb || index < 0 || index >= cb.Params.Count)
+            return "";
+        var inner = model.Compilation.GetSemanticModel(cb.Body.SyntaxTree);
+        var store = Uses(inner.GetDeclaredSymbol(cb.Params[index])!, cb.Body, inner).Select(id => id.Parent)
+            .OfType<AssignmentExpressionSyntax>().FirstOrDefault(a => inner.GetSymbolInfo(a.Left).Symbol is IFieldSymbol);
+        return store == null ? ""
+            : $", which `{callee.ContainingType.Name}` keeps in `{store.Left}` at {store.GetLocation().GetLineSpan()} "
+            + "(docs/byref.md, stored borrows)";
+    }
+
+    // by definition: a field read through `Holder<int>` is the field of `Holder<T>`
+    static IEnumerable<IdentifierNameSyntax> Uses(ISymbol tracked, SyntaxNode scope, SemanticModel model)
+        => scope.DescendantNodes().OfType<IdentifierNameSyntax>().Where(id =>
+            SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol?.OriginalDefinition, tracked.OriginalDefinition));
+
+    // `f` or `this.f`: an instance field of the object the body runs on
+    static IFieldSymbol? OwnField(ExpressionSyntax target, SemanticModel model)
+        => target is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }
+            && model.GetSymbolInfo(target).Symbol is IFieldSymbol { IsStatic: false } f ? f : null;
+
+    /// <summary>Whether every read of a field inside <paramref name="type"/> only borrows its value.</summary>
+    public static bool FieldOnlyBorrowed(IFieldSymbol field, SyntaxNode type, SemanticModel model, EscapeOracle escapes)
+    {
+        foreach (var id in Uses(field, type, model))
+        {
+            ExpressionSyntax read = id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id ? ma : id;
+            if (read.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } store && store.Left == read)
+                continue;
+            if (RefEscapes(read, model) || PointerUseEscapes(read, model, escapes)) return false;
+        }
+        return true;
     }
 
     // The parameter an argument binds to: a named argument by name, else by
@@ -306,7 +380,7 @@ static class TacEscape
     /// through a property/method-group, or any receiver reference inside a closure
     /// that may outlive the call, escapes.</summary>
     public static bool ReceiverEscapesBody(SyntaxNode body, SemanticModel model,
-        Func<IMethodSymbol, int, bool> escapes)
+        EscapeOracle escapes)
     {
         foreach (var node in body.DescendantNodes())
         {

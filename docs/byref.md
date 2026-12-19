@@ -313,6 +313,41 @@ still one - unless the type buys the collector. The rule also gives the
 `memory.md` interrupt rule its definition: handler-reachable data is
 immortal data.
 
+**Shipped, in the `T?` spelling:**
+
+- *The scoped holder.* `T? d = new T(p);` borrows `p` when the constructor
+  keeps it only in **borrow fields** of the object it builds (`f = p;` or
+  `this.f = p;` as a statement), and `d` itself never escapes. A borrow
+  field is private, and every read of it inside its type only borrows the
+  value, by the rules a pointer local obeys: a call on it, an argument a
+  callee keeps caged, a null guard, a borrow local. So what the holder
+  keeps cannot leave through the holder, the holder cannot leave its
+  scope, and `p`, in scope where `d` is declared, outlives it. `d` is one
+  more name of `p` (`TacEscape.Names`), so the rules of mechanism C carry
+  over: no use after a handoff, a frame backing when either crosses an
+  await, no rebuilt site in a loop. The escape summary answers it as a
+  second question, `Escapes(ctor, position, held: true)`.
+- *Refused:* a field that is not private, or that a getter returns, a
+  method stores, hands to a callee that keeps it or returns by `ref`; an
+  argument that also goes to `: base(...)` or `: this(...)`; a struct as
+  the holder; a holder that is returned, stored, captured, built as a
+  temporary, declared `var`, by value or in a `for`, or filled later
+  (`d = new T(p)`, `d.Attach(p)`). Where the callee stores the argument in
+  a field, the message names that store.
+- *Debt, older than this mechanism:* an async call nobody awaits
+  (`b.RunAsync();`) is taken for a borrow, though its frame can outlive the
+  caller's scope. A holder inherits the hole; closing it belongs to the
+  escape summary of an async callee (`memory.md`, Tier 0).
+- *The immortal rule* is not enforced yet and cannot be before the flip:
+  in today's spelling a `T?` that is not a tracked object is a raw pointer,
+  stored wherever the program likes (`Kernel.cs` does). What exists is its
+  two ends. A `static readonly` object is untracked, so it is kept by
+  anything already. A tracked object passed to a callee that keeps it was
+  refused before and is still, and the message now names the store
+  (`TacEscape.Kept`), which is the diagnostic the rule asks for. The
+  *retained* summary over untracked arguments is step 4's, where a
+  reference class makes every argument tracked.
+
 ### C. Everyday borrow flow
 
 These are the recorded Tier 0/1 debts that a reference default promotes
@@ -527,8 +562,14 @@ accepted.
    cannot be rebound; and a site in a loop excludes borrow locals.
    Compiling the shapes found one defect in step 1 (an embedded member
    was unreachable from a C# getter, a C++ const member function).
-3. **Stored borrows** (B), the immortal rule first, the scoped holder
-   second. *Exit: `idioms.py` reports 22 of 22.*
+3. **Stored borrows** (B, shipped as far as the `T?` spelling carries).
+   *Exit: `idioms.py` reports 22 of 22.* Met by the scoped holder, which
+   `KernelTest` executes in `FlowRound` (a holder of a pool-owned part,
+   read after the part changes) and in `TierRoundAsync` (a holder and what
+   it keeps across two awaits). The order turned round: the immortal rule
+   was to come first, but in today's spelling it has nothing to refuse
+   that is not refused already, so it shipped as the diagnostic only and
+   its enforcement moves into step 4 (mechanism B, "Shipped").
 4. **The flip.** `[ByVal]` joins the attribute table; the type mapper and
    every annotation-keyed decision (54 sites in 10 files) ask the class's
    model instead of its `?`; raw-address fences for reference classes;

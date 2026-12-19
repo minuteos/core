@@ -240,6 +240,7 @@ public class KernelTest
         Part? again = local;                    // the only name live across the await: the backing follows it
         Part? swap = new Part(i + 3);
         Part? lent = new Part(i + 5);
+        Probe? watch = new Probe(lent);         // a holder: it keeps a borrow of lent, and both sit in the frame
         uint late = await PeekLater(lent);      // lent to a callee that parks: the object is in this frame, not on its stack
         uint inner;
         {
@@ -248,7 +249,7 @@ public class KernelTest
             inner = scoped.v;
         }
         swap = new Part(swap.v + 1);            // rebound past the await: its site's storage is in the frame too
-        return again.v + made.v + inner + swap.v + late;   // 5i + 12
+        return again.v + made.v + inner + swap.v + late + watch.Read();   // 6i + 17
     }
 
     //! Everyday borrow flow (docs/byref.md, mechanism C), in the same rounds.
@@ -271,7 +272,9 @@ public class KernelTest
         Gauge? pick = (i & 1) == 0 ? new Gauge(i) : new Dial(i);   // a choice: each arm in storage of its own
         uint chosen = pick.Read();              // i + 1, or i + 2 when odd
         pick = new Dial(i);                     // rebound: a third site, the first object abandoned
-        return g.Read() + first + same.v + seen + scoped + chosen + pick.Read();   // 7i + 6 (+1 when odd)
+        Probe? probe = new Probe(spare);        // a holder: what it keeps is in scope where it is declared, so outlives it
+        spare.v += 1;                           // seen through the holder: it kept the object, not a copy
+        return g.Read() + first + same.v + seen + scoped + chosen + pick.Read() + probe.Read();   // 8i + 8 (+1 when odd)
     }
 
     //! Order and lifetime the analysis must keep (docs/memory.md, Tier 0;
@@ -312,7 +315,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 6 + 40 + 12 && sum == 11475 + 1190 && flow == 8900 + 3225 && steady && parked == 47 && tallied) verdict |= 2048;
+        if (warm == 9 + 8 + 40 + 17 && sum == 11475 + 1480 && flow == 10225 + 3225 && steady && parked == 59 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -382,6 +385,15 @@ public class Part
 public class Stamp : Part
 {
     public Stamp() : base(0) { v = Parts.Seen; }
+}
+
+//! A holder: it keeps a part it does not own, in a field its type only
+//! borrows (docs/byref.md, stored borrows).
+public class Probe
+{
+    Part? seen;
+    public Probe(Part? p) { seen = p; }
+    public uint Read() { return seen.v; }
 }
 
 //! A container that owns two parts: its fields are private, so only its own
