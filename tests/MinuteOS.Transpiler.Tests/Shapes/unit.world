@@ -1,0 +1,8 @@
+using MinuteOS.Attributes;
+public class Item
+{
+    public int v;
+    public Item? next;
+    public Item(int v) { this.v = v; }
+}
+/*SHAPE*/

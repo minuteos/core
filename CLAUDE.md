@@ -18,7 +18,9 @@
 
 Run all of these before committing transpiler/emission changes:
 
-1. `dotnet test` — all suites.
+1. `dotnet test` — all suites. The shapes gate in it (`docs/shapes.md`)
+   compiles what the transpiler emits, so it needs a host GNU `g++` (`CXX`
+   names another binary of it).
 2. `eng/check-boot.sh` — QEMU boot `RESULT:PASS` on every installed toolchain
    (gcc `arm-none-eabi-` and/or clang/LLVM; both build the same `-nostdlib`
    image through mn).
@@ -50,3 +52,7 @@ implicit.
 - Emitted-text behavior is pinned by exact-string assertions in
   `tests/MinuteOS.Transpiler.Tests`; new emission behavior ships with a test
   that would catch its regression.
+- A shape you compile to see what it does becomes a row in
+  `tests/MinuteOS.Transpiler.Tests/Shapes` (`docs/shapes.md`): pinned text can
+  still fail to compile. One that does not compile is recorded there as a
+  `gap`, never only in prose.

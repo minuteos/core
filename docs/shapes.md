@@ -1,0 +1,85 @@
+# Shapes: what the transpiler accepts must compile
+
+The unit tests pin emitted text. Text can be pinned and still not compile:
+every review of the transpiler found shapes it accepted and no C++ compiler
+would, by writing probes, compiling them, and throwing the probes away. The
+shapes gate keeps them.
+
+## The gate
+
+`ShapeTests.Shapes_BehaveAsRecorded` (in `dotnet test`) runs every row of
+`tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes`. A row is a record, a
+space, and one line of C#, placed at `/*SHAPE*/` in the world of the same
+name (`sync.world`, `async.world`, `unit.world`), transpiled on its own, and
+compiled by GNU `g++` (`CXX` names another binary of it) with
+`-fsyntax-only -Wall -Werror` against the real native headers and the
+transpiled kernel. The record says what happens:
+
+| Record | Meaning |
+|---|---|
+| `ok` | transpiles, and compiles without an error or a warning |
+| `refused` | the transpiler says no |
+| `gap(key)` | the transpiler accepts it and the C++ does not compile, or warns |
+
+The gate fails when a row does anything but what it records, and names the
+row and what it did instead; the units stay in the directory it prints. That
+holds in both directions: an `ok` row that stops compiling is a regression,
+and a `gap` row that starts compiling has to be promoted to `ok`, so the list
+cannot go stale. A row that is not C# is `invalid`, which no record accepts.
+The gate compares the record only: not the words of a refusal, and not which
+diagnostic a gap ends in.
+
+A world holds the vocabulary its rows share, and the gate compiles it on
+its own first: a shape that does not compile belongs in a row, not in the
+world. `natives.h` is the native side of what the worlds bind with
+`[CppName]`. A new world is a `name.world` with the marker and a
+`name.shapes` beside it.
+
+The records were taken with g++ 13. A compiler that asks a new question
+shows as `ok` rows turning into gaps with no change to the transpiler.
+
+## The gaps
+
+A gap is a debt with a name. The key says which root cause a row waits on,
+so the number per key is the size of that debt. A key is the reading of
+whoever filed the row; the gate checks only that this table names it:
+
+| Key | Root cause | Owed by |
+|---|---|---|
+| `pointer` | a `T?` reached through `!`, a cast to `T` or `??` is taken for a value, `this` for an object, or a `T?` is handed to an extension's by-value receiver | `byref.md` step 4: the class's model decides, not the annotation at each site |
+| `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
+| `setter-value` | an assignment to a property is a setter call, which has no value | |
+| `property-place` | a parenthesized property is not seen as the target it is | |
+| `value-init` | `{}` where C++ wants an expression | |
+| `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
+| `bcl` | a member of a primitive or of a string literal passes through unmapped | |
+| `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have | |
+| `mapped-include` | a mapped function whose header nothing includes | |
+| `await` | an await the lowering does not reach prints as the `await(...)` macro | |
+| `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
+| `declaration-order` | a one-line body in the header names a class declared after it | |
+| `const-getter` | a getter is a `const` member function, whatever its body does | |
+| `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
+
+`grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`
+counts them.
+
+A gap closes one of two ways: the shape compiles (the row becomes `ok`), or
+the transpiler refuses it (the row becomes `refused`). Either is an honest
+end; a row left as a gap is a construct that fails or warns in the user's
+C++ compiler, not in ours.
+
+## What goes in
+
+Whatever a review or a fix compiles to see what it does. A probe that was
+worth writing is worth a row: the next review starts from the corpus instead
+of rediscovering it.
+
+## What it does not see
+
+- **A shape that compiles and is wrong.** An async result wider than one
+  word loses bits and compiles clean. Seeing that takes running the C# and
+  the C++ and comparing, which this gate does not do yet.
+- **Whole-program effects.** Each row is transpiled alone.
+- **The cross toolchains.** The host compiler stands in for them; the boot
+  gate builds with the real ones.

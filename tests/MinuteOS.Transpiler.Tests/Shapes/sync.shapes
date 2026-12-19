@@ -1,0 +1,475 @@
+ok static unsafe void M(Item? p, int x, bool c) { int y; y = x = 5; n = y; }
+ok static unsafe void M(Item? p, int x, bool c) { int y = (x = 5) + 1; n = y; }
+ok static unsafe void M(Item? p, int x, bool c) { int y = Use(x = 5, 2); n = y; }
+ok static unsafe void M(Item? p, int x, bool c) { if ((x = n) > 0) n = 1; }
+ok static unsafe void M(Item? p, int x, bool c) { while ((x = n) != 0) { n = 1; } }
+ok static unsafe void M(Item? p, int x, bool c) { for (int i = 0; i < 1; i++, x = i, n += x) { } }
+ok static unsafe void M(Item? p, int x, bool c) { for (x = 1, n = 2; x < 3; x += 1) { } }
+ok static unsafe void M(Item? p, int x, bool c) { long y = (long)(x = 5); n = (int)y; }
+ok static unsafe void M(Item? p, int x, bool c) { n = (p = head).v; }
+ok static unsafe void M(Item? p, int x, bool c) { n = c ? x = 1 : x = 2; }
+ok static unsafe void M(Item? p, int x, bool c) { n = c ? x : x = 2; }
+ok static unsafe void M(Item? p, int x, bool c) { n = (c ? x = 1 : x = 2) + 1; }
+ok static unsafe void M(Item? p, int x, bool c) { n = -(x = 2); }
+ok static unsafe void M(Item? p, int x, bool c) { bool d = c && (x = 2) > 1; n = d ? 1 : 0; }
+ok static unsafe void M(Item? p, int x, bool c) { x += n = 3; }
+ok static unsafe void M(Item? p, int x, bool c) { p.v = x = n; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P = x = n; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P += x = 2; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P += c ? 1 : 2; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P = c ? 1 : 2; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P -= Next() - 1; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P <<= x + 1; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P |= x & 1; }
+ok static unsafe void M(Item? p, int x, bool c) { p.P += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { *(&x) = 5; }
+ok static unsafe void M(Item? p, int x, bool c) { int* q = &x; *q += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { int* q = &x; *q = *q + 1; q[1] = 2; }
+ok static unsafe void M(Item? p, int x, bool c) { cells[Next()] += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { n += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { p.v += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { Find(Next()).v += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { Cell(1) = 5; Cell(2) += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { x = x == 1 ? 2 : 3; }
+ok static unsafe void M(Item? p, int x, bool c) { x = c ? Next() : Next() + 1; }
+ok static unsafe void M(Item? p, int x, bool c) { (c ? ref x : ref n) = 5; }
+ok static unsafe void M(Item? p, int x, bool c) { (x) = 5; (p.v) += 2; }
+ok static unsafe void M(Item? p, int x, bool c) { p.next ??= head; }
+ok static unsafe void M(Item? p, int x, bool c) { Item? q = p.next ??= head; head = q; }
+ok static unsafe void M(Item? p, int x, bool c) { Item? q = (p.next ??= head).next; head = q; }
+ok static unsafe void M(Item? p, int x, bool c) { n = (p.next ??= head).v + 1; }
+ok static unsafe void M(Item? p, int x, bool c) { n = Borrow(p.next ??= head, 1); }
+ok static unsafe void M(Item? p, int x, bool c) { n = Borrow(p.next ??= head, Next()); }
+ok static unsafe void M(Item? p, int x, bool c) { if ((p.next ??= head) != null) n = 1; }
+ok static unsafe void M(Item? p, int x, bool c) { if ((p.next ??= head) == head) n = 1; }
+ok static unsafe void M(Item? p, int x, bool c) { bool d = (p.next ??= head) == head; n = d ? 1 : 0; }
+ok static unsafe void M(Item? p, int x, bool c) { head = c ? p : p.next ??= head; }
+ok static unsafe void M(Item? p, int x, bool c) { head = c ? p.next ??= head : p; }
+ok static unsafe void M(Item? p, int x, bool c) { head = p ?? (p.next ??= head); }
+ok static unsafe void M(Item? p, int x, bool c) { head = (p.next ??= head) ?? p; }
+ok static unsafe void M(Item? p, int x, bool c) { head = p.next ??= head ?? p; }
+ok static unsafe void M(Item? p, int x, bool c) { head = p.next ??= c ? head : p; }
+ok static unsafe void M(Item? p, int x, bool c) { for (;; p.next ??= head, n = 1) { } }
+ok static unsafe void M(Item? p, int x, bool c) { for (p.next ??= head; ; ) { } }
+ok static unsafe void M(Item? p, int x, bool c) { Item? l = null; l ??= p; head = l; }
+ok static unsafe void M(Item? p, int x, bool c) { Item? l = null; (l ??= p).v = 1; head = l; }
+ok static unsafe void M(Item? p, int x, bool c) { Item? l = null; (l ??= p).v += Next(); head = l; }
+ok static unsafe void M(Item? p, int x, bool c) { (p.next ??= head).P = 1; }
+ok static unsafe void M(Item? p, int x, bool c) { (p.next ??= head).Set(1); }
+ok static unsafe void M(Item? p, int x, bool c) { head = (Item?)(p.next ??= head); }
+ok static unsafe void M(Item? p, int x, bool c) { n = Borrow(p!.next ??= head, x = 2); }
+ok static unsafe void M(Item? p, int x, bool c) { head ??= Fresh(1); }
+ok static unsafe void M(Item? p, int x, bool c) { n = c && (p.next ??= head) != null ? 1 : 2; }
+ok static unsafe void M(Item? p, int x, bool c) { n = (p.next ??= head) == null ? 1 : 2; }
+ok static unsafe void M(Item? p, int x, bool c) { n = !((p.next ??= head) == null) ? 1 : 2; }
+ok static unsafe Item? M2(Item? p) => p.next ??= head;
+ok static unsafe Item? M3(Item? p) { return p.next ??= head; }
+ok static unsafe void M(Item? p, int x, bool c) { n = (x = 1) == 1 ? x = 2 : x = 3; }
+ok static unsafe int M2(Item? p, int x) => x = 5;
+ok static unsafe void M2(Item? p, int x) => p.P += 5;
+ok static unsafe void M2(Item? p, int x) => tim.R.Lo = 5;
+ok static unsafe void M2(Item? p, int x) => tim.R = tim.R with { Lo = 5 };
+ok static unsafe uint M2(Item? p, uint x) => tim.R with { Lo = x };
+ok static unsafe uint M2(Item? p, uint x) => new Bits { Lo = x, Hi = 2 };
+ok public int Prop { get => n; set => n = value; }
+ok public Item? Lazy => head ??= Fresh(1);
+ok static unsafe void M(Item? p, int x, bool c) { tim.R.Lo = 5; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = x + 1; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = c ? x : 2u; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = x | 1; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = x << 1; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = x == 1 ? 1u : 0u; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = (uint)n; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = x = 2; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = U(x); }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = tim.R.Hi; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = tim.R.Lo = 5; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = tim.R with { Lo = 5 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = tim.R with { Lo = x + 1, Hi = c ? 1u : 2u }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = tim.R with { }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = bits with { Lo = 5 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { bits = tim.R with { Lo = x, Hi = 2 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { bits = bits with { Lo = U(x) }; }
+ok static unsafe void M(Item? p, uint x, bool c) { Bits b = tim.R; b = b with { Lo = b.Hi }; tim.R = b; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = new Bits { Lo = x, Hi = 2 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = new() { Lo = x | 1 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = new Bits { }; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = ~(tim.R with { Lo = 5 }); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (uint)(tim.R with { Lo = 5 }); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (tim.R with { Lo = 5 }) | 1; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (tim.R with { Lo = 5 }) & 1; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = 1 | (tim.R with { Lo = 5 }); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (tim.R with { Lo = 5 }) << 2; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (tim.R with { Lo = 5 }) + 2; }
+ok static unsafe void M(Item? p, uint x, bool c) { c = (tim.R with { Lo = 5 }) == x; n = c ? 1 : 0; }
+ok static unsafe void M(Item? p, uint x, bool c) { c = (uint)new Bits { Lo = 5 } == x; n = c ? 1 : 0; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = ~(uint)new Bits { Lo = 5 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (uint)new Bits { Lo = 5, Hi = 1 } & 3; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (uint)new Bits { Lo = 5 } << 3; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = Pin(tim.R with { Lo = 5 }, 3); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = Pin(new Bits { Lo = 5 }, 3); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = Pin(new Bits { Lo = 5 }, Next()); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = Pin(tim.R with { Lo = 5 }, Next()); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = U(tim.R with { Lo = x }) + U(new Bits { Hi = x }); }
+ok static unsafe void M(Item? p, uint x, bool c) { x = B(tim.R with { Lo = x }) with { Hi = 1 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (tim.R with { Lo = x }) with { Hi = 1 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (c ? tim.R : bits) with { Hi = 1 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = (tim.R with { Lo = x }).Hi; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = new Bits { Lo = x }.Hi; }
+ok static unsafe void M(Item? p, uint x, bool c) { x = c ? tim.R with { Lo = 5 } : new Bits { Hi = 1 }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = tim.R with { Lo = (tim.R with { Hi = 1 }).Hi }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R = new Bits { Lo = new Bits { Hi = 1 } }; }
+ok static unsafe void M(Item? p, uint x, bool c) { tim.R_raw = tim.R_raw & ~1u | x; tim.R_raw |= 4; }
+ok static unsafe void M(Item? p, int x, bool c) { (p).P = 1; (p).P += 2; }
+ok static unsafe void M(Item? p, int x, bool c) { SQ = 1; SQ += x; W.SQ = 2; W.SQ -= 1; }
+ok static unsafe void M(Item? p, int x, bool c) { self.Q = 1; self.Q += x; self.Q *= x + 1; }
+ok void M(Item? p, int x, bool c) { Q = 1; Q += x; this.Q = 2; this.Q -= x; }
+ok void M(Item? p, int x, bool c) { Q += Next(); this.Q += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { probe.A = x; probe.A += 1; probe.A = Next() + 1; }
+ok static unsafe void M(Item? p, int x, bool c) { probe.A = c ? 1 : 2; probe.A += c ? 1 : 2; probe.A &= x | 1; probe.A <<= 2; probe.A >>= x + 1; probe.A ^= x & 1; probe.A %= 3; }
+ok static unsafe void M(Item? p, int x, bool c) { Find(1).P = 3; }
+ok static unsafe void M(Item? p, int x, bool c) { Find(Next()).P = Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { p.next.P = Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { (c ? p : head).P = 2; }
+ok static unsafe void M(Item? p, int x, bool c) { (p ?? head).P = 2; }
+ok static unsafe void M(Item? p, int x, bool c) { (p ?? head).v = 2; (p ?? head).v += Next(); }
+ok static unsafe void M(Item? p, int x, bool c) { (c ? p : head).v += 2; }
+ok static unsafe void M(Item? p, int x, bool c) { void* m = &x; System.Runtime.CompilerServices.Unsafe.Write<int>(m, x + 1); }
+ok static unsafe void M(Item? p, int x, bool c) { void* m = &x; System.Runtime.CompilerServices.Unsafe.Write<int>(m, c ? 1 : 2); }
+ok static unsafe void M(Item? p, int x, bool c) { void* m = &x; System.Runtime.CompilerServices.Unsafe.Write<int>(m, x = 2); }
+ok static unsafe void M(Item? p, int x, bool c) { void* m = &x; n = Use(1, 2) + 1; System.Runtime.CompilerServices.Unsafe.Write<int>((byte*)m + 4, Next()); }
+ok static unsafe void M(Item? p, int x, bool c) { void* m = &x; for (;; System.Runtime.CompilerServices.Unsafe.Write<int>(m, 1), n = 2) { } }
+ok static unsafe void M(Item? p, int x, bool c) { int y = 0; y = x; y += x; y -= Next(); x = y; n = x; }
+ok static unsafe void M(Item? p, int x, bool c) { x <<= 1; x >>= n; x |= n & 1; x &= ~n; x ^= n; x %= 2; x /= n + 1; x *= n - 1; n = x; }
+ok static unsafe void M(Item? p, int x, bool c) { n <<= Next(); n |= Next() & 1; p.v -= Next() - 1; p.v *= Next() + 1; }
+ok static unsafe void M(Item? p, int x, bool c) { n = c ? x = 1 : 2; }
+ok static unsafe void M(Item? p, int x, bool c) { if (c) x = 1; else x = 2; do { x += 1; } while ((x += n) < 5); n = x; }
+ok static unsafe void M(Item? p, int x, bool c) { switch (x = n) { case 1: n = 2; break; } }
+ok static unsafe int M(Item? p, int x, bool c) { return x = n; }
+ok static unsafe int M(Item? p, int x, bool c) { return (x = n) + 1; }
+ok static unsafe bool M(Item? p, int x, bool c) { return (p.next ??= head) == head; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(-x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(+x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(~x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(*q); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(long)(&x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x)-n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x)&n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x)*(*q); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(uint)(x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return sizeof(int) + (sizeof(long)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x - (-n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x + (+n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x - (--n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x + (++n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x--) - n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x++) + (++n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x--) - (--n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x / (*q); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return -(-x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return -(--x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return +(+x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return +(++x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return -(+x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return -(x--); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return -(-(-x)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return ~(-x) + (-(~x)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return *(&x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return *(q + 1); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (*q)++; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return *(q++); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return ++(*q); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (&x)[0]; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (q)[x + (1)]; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (x < n) == c; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return !(x < n); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return !(c); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return !(!c); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (x & 1) == 0; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (x & (n == 0 ? 1 : 2)) != 0; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return c && (x > 1 || n > 2); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (c && x > 1) || n > 2; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (c || x > 1) && n > 2; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (-1) << 3; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (-1) >> (x + 1); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x << 1) + (n >> 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x << (n + 1) << 2; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x + n) << 2; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x - (n - 1) - (x + 1); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x / (n * 2) % (x * 3); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (c ? 1 : 2) + (c ? x : n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return c ? (c ? 1 : 2) : (c ? 3 : 4); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (c ? c : !c) ? 1 : 2; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return c ? (x = 1) : (x = 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { while ((x = Next()) != 0) { n = 1; } return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; if ((d = c)) return 1; return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; while ((d = c)) { n = 1; } return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; return (d = c) ? 1 : 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d = false; if (c && (d = x > 1)) return 1; return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d = false; return !(d = c) ? 1 : 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { for (; (x = n) != 0; ) { n = 0; } return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { do { n = 0; } while ((x = n) != 0); return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y = (x = 5); return y; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y; y = (x = 5); return y; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y; (y) = (x); return y; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { (x) += (n); return x; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { (x)++; (n)--; ++(x); return x; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (p).v + ((p)).P + (p!).v; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (cells)[(x)]; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(x + n) * 2; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)((long)x * n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(c ? x : n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(x = n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return -(x + n) + ~(x | n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x) < (n) ? (x) : (n); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (x) < (n) && (n) > (x); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return x < (n > 0 ? 1 : 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { (p).Set((x)); return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (new Item(x)).v; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (new Item((x), (n))).v; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (Wrap(x)).v + (Find(x))!.v; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y = (default); return y; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(default(long)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { p.P = (x + 1); p.P += (x); return (p.P); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x > 1) ? (2) : (3); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { switch ((x)) { case (1): return (2); default: return (3); } }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { for ((x) = (0); (x) < (n); (x)++) { } return x; }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { return (tim.R).Lo + (tim.R.Lo) + ((tim).R.Hi << 1); }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { tim.R.Lo = (uint)(x + 1); tim.R = (tim.R with { Lo = (1u), Hi = (uint)(x | 1) }); return 0; }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { return Pin((uint)(x), (n)); }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { return Pin(((uint)x + 1), n) + Pin((c ? 1u : 2u), n); }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r).v; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r).P; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { (p ?? r).Set(x); return 0; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { (p ?? r).P = x; return 0; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { (p ?? r).P += x; return 0; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { (p ?? r).v = x; return 0; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { (p ?? r).v += x; return 0; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return Borrow(p ?? r, x); }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return Borrow(p ?? r ?? head, x) + Borrow((p ?? r) ?? head, x) + Borrow(p ?? (r ?? head), x); }
+ok static unsafe bool M(Item? p, Item? r, int x, bool c) { return (p ?? r) == head; }
+ok static unsafe bool M(Item? p, Item? r, int x, bool c) { return head == (p ?? r); }
+ok static unsafe bool M(Item? p, Item? r, int x, bool c) { return (p ?? r) != null && c; }
+ok static unsafe bool M(Item? p, Item? r, int x, bool c) { return c || (p ?? r) != null; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return p ?? r; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return c ? p ?? r : r ?? p; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return (c ? p : r) ?? head; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return p ?? (c ? r : head); }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return p ?? r ?? head; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return (p ?? r) ?? head; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { Item? q; q = p ?? r; return q; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { Item? q = p ?? r; return q; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { Item? q = null; q ??= p ?? r; return q; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { Item? q = null; return (q ??= p) ?? r; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { Item? q = null; return p ?? (q ??= r); }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { Item? q = null; return p ?? (q = r); }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { Item? q = null; return (q = p) ?? r; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { head = p ?? r; return head; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { head.next = p ?? r; return head; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return (Item?)(p ?? r); }
+ok static unsafe bool M(Item? p, Item? r, int x, bool c) { return !((p ?? r) == null); }
+ok static unsafe bool M(Item? p, Item? r, int x, bool c) { if ((p ?? r) == null) return true; return false; }
+ok static unsafe bool M(Item? p, Item? r, int x, bool c) { while ((p ?? r) != null) { p = null; r = null; } return false; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (Find(x) ?? Fresh(x)).v; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (Find(x) ?? Fresh(x) ?? p).v + x; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { n = (Find(x) ?? Fresh(x)).v + Next(); return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { n = Borrow(Find(x) ?? Fresh(x), Next()); return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { n = Borrow(p ?? r, Next()) + Use(Next(), (p ?? r).v); return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { n = Use((c ? p ?? r : r).v, Next()); return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { n = (c ? Find(x) ?? Fresh(x) : Fresh(x) ?? Find(x)).v; return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { n = ((c ? Find(1) : Find(2)) ?? Fresh(x)).v + Next(); return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { n = (Find(1) ?? (c ? Find(2) : Fresh(x))).v + Next(); return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { Item? q = Find(Next()) ?? Fresh(Next()); n = q.v; return n; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return ((p ?? r).next ?? head).v; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return (p ?? r).next ?? head; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return p!.next ?? r!.next; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return c && x > 0 ? p : r ?? head; }
+ok static unsafe Item? M(Item? p, Item? r, int x, bool c) { return (c ? p : r) ?? (c ? r : p); }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { switch ((p ?? r).v) { case 1: return 2; default: return 3; } }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { for (Item? q = p ?? r; (q ?? head) != null; q = q.next ?? r) { } return x; }
+ok static unsafe int* M(int* p, int* r, int x, bool c) { return (p == null ? r : p) + 1; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return cells[(p ?? r).v]; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; do { n = 0; } while ((d = c)); return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; for (; (d = c); ) { n = 0; } return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; for (int i = 0; (d = c); i++) { n = Next(); } return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; while ((d = c)) { n = Next(); if (n > 3) break; } return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; while ((d = Next() > 1)) { n = 1; } return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { bool d; if ((d = c)) n = 1; else if ((d = !c)) n = 2; return 0; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { bool d; return (d = c); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { bool d; return (d = c) && c; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { bool d = false; d |= (c); d &= (x > 1); return d; }
+ok [CppName("ASSERT")] static extern void Assert(bool b); static T Pick<T, U>(T a, U b) { return a; } static unsafe int M(Item? p, int x, bool c, int* q) { Assert((Pick<int, uint>(x, 1u) == 0)); return 0; }
+ok [CppName("MIN")] static extern int Min(int a, int b); static T Pick<T, U>(T a, U b) { return a; } static unsafe int M(Item? p, int x, bool c, int* q) { return Min((Pick<int, uint>(x, 1u)), (x)); }
+ok [CppName("MIN")] static extern int Min(int a, int b); static unsafe int M(Item? p, int x, bool c, int* q) { return Min((c ? 1 : 2), (x = 3)) + Min((x + 1), (x & 1)); }
+ok static T Pick<T, U>(T a, U b) { return a; } static unsafe bool M(Item? p, int x, bool c, int* q) { return (x < n) && (Pick<int, uint>(x, 1u) > (3)); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (x < n) == (n > 3); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return x < (n >> 1) && (n >> 1) > (x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x) < (n) ? 1 : 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return Use((x) < (n) ? 1 : 0, (x) > (n) ? 1 : 0); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int a = (x) < (n) ? 1 : 0, b = (x) > (n) ? 1 : 0; return a + b; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int* a = stackalloc int[(x) + (1)]; return a[(0)]; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (q + 1)[0] + (q)[1] + (*q) + (*(q + 2)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(q - (q + 1)) + (int)((q) - q); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(sizeof(int)) + (int)sizeof(long) * (sizeof(int)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return ((x)) + ((int)(x)) + (((x) + (1))); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x - (n + 1) + (x - n) - (x * n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x - n) - 1 + (x + (n - 1)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x * (n / 2) / (x % 3) % (n * (x / 2)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x & (n | 1) ^ (x & n) | (x ^ (n & 1)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x & n) | (x & 1) | ((x) ^ 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x << (n << 1) >> (x >> 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x + n << 1) + (x << n + 1); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x + (c ? 1 : 2) * (c ? x : n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (c ? x : n) > 1 ? (c ? 1 : 2) : c ? 3 : 4; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return c ? x : (c ? 3 : 4); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return c ? (x = 1) : (n = 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return c ? (x += 1) : (n -= 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y; return y = (c ? 1 : 2); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y; return y = (x = (n = 2)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y; return (y = x) + (x = n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int y = 0; return (y += x) * (x -= n); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(x & 1) + (int)(x) + (int)(-x) + (int)-x; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(uint)(-x) - (int)(uint)(~x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(x++) + (int)(++x) + (int)(x--) - (int)(--x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x++) - (-(x--)) - (--x) + (+(++x)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return -(int)(x) + ~(int)(-x) - -(-(x)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(*(q))+ (int)(*(&x)) + *(int*)(q); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return *((int*)(q) + 1) + ((int*)q)[1] + (*(Item*)(q)).v; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { int** qq = &q; return (**qq) + *(*qq) + (*qq)[0] + *(*qq + 1); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (*q) * (*q) / (*q) - (*q) + (-(*q)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return x / (-(*q)) / (+(*q)) / (*q); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (&x == q) ? 1 : (q == (&x)) ? 2 : 3; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(q - (&x)) + (int)((&x) - (&x)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (x > 0 ? (*q) : (-x)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (!c) ? (!(!c) ? 1 : 2) : (!(x > 1) ? 3 : 4); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return !(c && x > 1) || !(c || x > 1) && !((c)); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (c == (x > 1)) != ((x < 1) == c); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (x < n) != (c) && ((x) == (n)) == c; }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return ((x & 1) == 0) & ((n & 1) != 0) | (c); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return (c & (x > 1)) | (c ^ (x < 1)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (-1 >> 1) + (-1 << 1) + ((-x) << 2) + (~x >> 1); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (1 << (x + 1)) - 1 + (1 << x) - (1); }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { return ((uint)(x) << 8) | ((uint)(n) & 0xFFu) | ((uint)1 << (x)); }
+ok static unsafe long M(Item? p, int x, bool c, int* q) { return ((long)(x) << 32) | (uint)(n); }
+ok static uint Pin2([CppType("uint8_t")] uint a, int b) { return a; } static unsafe uint M(Item? p, int x, bool c, int* q) { return Pin2((default), 1) + Pin2(default, 2) + Pin2((uint)(default), 3); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return Use((default), (default(int))); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { n = (default); n = (int)(default); return n; }
+ok static unsafe Item? M(Item? p, int x, bool c, int* q) { return (null); }
+ok static unsafe Item? M(Item? p, int x, bool c, int* q) { return (p) == (null) ? (head) : (p); }
+ok static unsafe bool M(Item? p, int x, bool c, int* q) { return ((p) != null) && ((p).next != (null)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (holder.At(x)).v + (holder.At((x))).Bump() + (Cell(x)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { (Cell(x)) = (3); (Cell((x)))++; (holder.At(x)).v = 2; return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return Raise(ref (x)) + Lift(ref (cells[(x)]), (1)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return Poke((&x)) + Poke(&(x)) + Poke((q + 1)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (Native.Use((x), (n))) + Native.Take(ref (x), (2)); }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { return (bits).Lo + ((bits).Hi) + (uint)(bits) + U((bits)); }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { (tim.R).Lo = (1u); (tim).R.Hi = ((uint)x); return (tim.R_raw); }
+ok static unsafe uint M(Item? p, int x, bool c, int* q) { tim.R = (new Bits { Lo = (1), Hi = (uint)(x + 1) }); return B((new Bits { Lo = (2) })); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { var it = (new Item((x))); return (it).v + (it.P); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (Weigh((new Pt()), (x))) + Weigh((default), x); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { n = (Next()) + (Next() * (Next())); n = (Use((Next()), (Next()))); return n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { n += (Next()); n -= (x) - (Next()); cells[(Next())] = (Next()); return n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { n = (c ? (Next()) : (x)) + (c && (Next() > 1) ? 1 : 2); return n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { n = (Find((Next())) ?? (Fresh(Next()))).v; return n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { n = ((Find(1) ?? Fresh(2)) ?? Fresh(Next())).v + (Next()); return n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { head = (Find(Next())) ?? (c ? (Fresh(1)) : (Find(2) ?? head)); return 0; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { if (((Find(Next()) ?? head) != null) && (c)) { n = 1; } return 0; }
+ok static bool M(bool a, bool b, bool c) { return (!a) | (b & c); }
+ok static bool M(bool a, bool b, bool c) { return (!a) & (b | c); }
+ok static bool M(bool a, bool b, bool c) { return (!a) | b; }
+ok static bool M(bool a, bool b, bool c) { return (!a) ^ (b & c); }
+ok static bool M(bool a, bool b, bool c) { bool d = false; d |= (!a) & (b ^ c); return d; }
+ok static bool M(int a, int b, bool c) { return (!(a < b)) | ((a == 1) & (b == 2)); }
+ok static bool M(int a, int b, bool c) { return ((a & 1) == 0) == (!c); }
+ok static bool M(int a, int b, bool c) { return (!c) == (a > b); }
+ok static bool M(int a, int b, bool c) { return (!c) == c; }
+ok static bool M(int a, int b, bool c) { return (!c) != (a == b) && (!(c)) == (!!c); }
+ok static int M(int a, int b, bool c) { return (a + b) << (1) >> ((b) & 3); }
+ok static int M(int a, int b, bool c) { return (a & b) + (a | b) - (a ^ b); }
+ok static int M(int a, int b, bool c) { return a + (b & 1) | (a - b); }
+ok static bool M(int a, int b, bool c) { return (a & (b)) == 0 || (a | 1) != (b ^ 2); }
+ok static int M(int a, int b, bool c) { return (a) - (-(b)) + (-(-(a))) - (+(+b)) + (~(~a)) - (-(~b)) ; }
+ok static int M(int a, int b, bool c) { return c ? (a) : (b) + 1; }
+ok static int M(int a, int b, bool c) { return (c ? (a) : (b)) + 1; }
+ok static bool M(int a, int b, bool c) { return (a < b) ? (c) : (!c); }
+ok static bool M(int a, int b, bool c) { return (c || (a < b)) && ((a > b) || c) || (c && (a == b)); }
+ok static bool M(int a, int b, bool c) { return (c && (a < b)) || ((a > b) && c) && (c || (a == b)); }
+ok static int M(bool a, bool b, int x) { return (a & b) ? x : 1; }
+ok static int M(bool a, bool b, int x) { return (a | b) ? x : 1; }
+ok static int M(bool a, bool b, int x) { return (a ^ b) ? x : 1; }
+ok static int M(bool a, bool b, int x) { if ((a & b)) return 1; return (a | b) ? ((a & b) ? 1 : 2) : 3; }
+ok static int PinP([CppType("void*")] Item? a, int b) { return b; } static int M(Item? p, Item? r, int x, bool c) { return PinP(p ?? r, x) + PinP((p ?? r), x) + PinP(c ? p : r, x); }
+ok static int PinP([CppType("void*")] Item? a, int b) { return b; } static int M(Item? p, Item? r, int x, bool c) { n = PinP(p ?? r, Next()) + PinP(Find(1) ?? Fresh(Next()), Next()); return n; }
+ok static int M(Item? p, Item? r, int x, bool c) { n = Borrow(Find(Next()) ?? Fresh(Next()), Next()); return n; }
+ok static int M(Item? p, Item? r, int x, bool c) { n = (Find(Next()) ?? Fresh(Next())).v + Next(); return n; }
+ok static int M(Item? p, Item? r, int x, bool c) { n += (p ?? r).v; n -= (Find(1) ?? r).v * (2); return n; }
+ok static int M(Item? p, Item? r, int x, bool c) { head = (p ?? r).next ?? (Find(Next()) ?? r); return 0; }
+ok static int M(Item? p, Item? r, int x, bool c) { Item? q = p; q ??= (r ?? head); q ??= r ?? head; return q.v; }
+ok static int M(Item? p, Item? r, int x, bool c) { return -(p ?? r).v + ~((p ?? r).v) + (int)(p ?? r).v; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r) == null ? 0 : !((p ?? r) != head) ? 1 : 2; }
+ok static int M(Item? p, Item? r, int x, bool c) { return Borrow((c ? p : r) ?? (p ?? r), x) + Borrow(p ?? (c ? r : p), x); }
+ok static int M(Item? p, Item? r, int x, bool c) { n = Borrow((c ? Find(1) : Find(2)) ?? (Find(3) ?? Fresh(Next())), Next()); return n; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (box.Size) + (box).Size; }
+
+refused static unsafe void M(Item? p, int x, bool c) { Find(1).P += 1; }
+refused static unsafe void M(Item? p, int x, bool c) { while ((p.next ??= head) != head) { n = 1; } }
+refused static unsafe void M(Item? p, int x, bool c) { (p.next ??= head).P += 1; }
+refused static unsafe void M(Item? p, int x, bool c) { Find(1).next ??= head; }
+refused static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = U(U(x)) + (uint)Next(); }
+refused static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo += 1; }
+refused static unsafe void M(Item? p, int x, bool c) { System.Func<int> f = () => { return 1; }; }
+refused static unsafe int M(Item? p, Item? r, int x, bool c) { return Take(p ?? r, x); }
+refused static unsafe bool M(Item? p, Item? r, int x, bool c) { return (p ?? r) is null; }
+refused static unsafe int M(Item? p, int x, bool c, int* q) { var a = new int[(x) + 1]; return a.Length; }
+refused static int M(Item? p, int x) { return Copy(p, x); }
+
+gap(array-length) static unsafe int M(Item? p, int x, bool c, int* q) { return (cells).Length + (cells.Length); }
+
+gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (-x).GetHashCode(); }
+gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (nameof(x)).Length + (sizeof(int)); }
+
+gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<int> f = () => x = 5; n = f(); }
+gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<int, int> f = a => n = a; n = f(1); }
+gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<Item?> f = () => p.next ??= head; head = f(); }
+gap(delegate) static unsafe int M(Item? p, int x, bool c, int* q) { return ((System.Func<int>)(() => x + 1))(); }
+gap(delegate) static unsafe Item? M(Item? p, Item? r, int x, bool c) { System.Func<Item?> f = () => p ?? r; return f(); }
+gap(delegate) static int M(System.Func<int> f) { return f(); }
+
+gap(list) static unsafe int M(Item? p, int x, bool c, int* q) { int[] a = (new int[] { 1, 2 }); return a[0]; }
+gap(list) static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static unsafe int M(Item? p, int x, bool c, int* q) { return Sum(new[] { 1, 2 }, 3); }
+gap(list) static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static unsafe int M(Item? p, int x, bool c, int* q) { return Sum(([1, 2]), 3); }
+gap(list) static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static unsafe int M(Item? p, int x, bool c, int* q) { n = Sum((new[] { 1, 2 }), Next()); return n; }
+gap(list) static unsafe int M(Item? p, int x, bool c, int* q) { return (new[] { 1, 2 }).Length; }
+gap(list) static unsafe int M(Item? p, int x, bool c, int* q) { return (new[] { 1, 2 })[0]; }
+gap(list) static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static unsafe int M(Item? p, int x, bool c, int* q) { return Sum(c ? (new[] { 1, 2 }) : (new[] { 3 }), 3); }
+gap(list) static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static unsafe int M(Item? p, int x, bool c, int* q) { return Sum((System.ReadOnlySpan<int>)(new[] { 1, 2 }), 3); }
+
+gap(mapped-include) static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(System.Math.Min((x), (n))); }
+
+gap(pointer) static int M(Item? p) { return p.Sum(1); }
+gap(pointer) static int M(Item? p) { return p.Tock(); }
+gap(pointer) static unsafe int M(Item? p, int x, bool c, int* q) { return ((Item)p).v; }
+gap(pointer) static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r)!.v; }
+gap(pointer) static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r).next.v + (p ?? r)!.next!.v; }
+gap(pointer) bool Same(W? p) { return p == this; }
+gap(pointer) static int M(int x) { Item? e = new Item(x)!; return e.v; }
+
+gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) = 1; }
+gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) += 1; }
+gap(property-place) static unsafe int M(Item? p, int x, bool c, int* q) { (self.Q) = (x); (SQ) = (x); (self).Q += (x); return 0; }
+
+gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { head = p.next ??= p.next ??= head; }
+gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { Item? q = p ?? (head = p); head = q ?? (c ? p : (head = q)); }
+gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { c = c ? c : (c = true); n = c ? 1 : 0; }
+
+gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = p.P = n; }
+gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = (p.P = n) + 1; }
+gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = p.P += n; }
+gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = (p.P += n) * 2; }
+gap(setter-value) static unsafe int M2(Item? p, int x) => p.P = 5;
+gap(setter-value) static unsafe void M(Item? p, int x, bool c) { probe.A = x = 1; x = probe.A = 2; }
+
+gap(value-init) static unsafe int M(Item? p, int x, bool c, int* q) { return (default(int)) + x; }
+gap(value-init) static unsafe int M(Item? p, int x, bool c, int* q) { return c ? (default) : x; }
+gap(value-init) static unsafe int M(Item? p, int x, bool c, int* q) { return x == (default) ? 1 : 2; }
+gap(value-init) static int M(int x) { return Weigh(new(), Next()); }

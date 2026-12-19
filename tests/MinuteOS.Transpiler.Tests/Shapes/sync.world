@@ -1,0 +1,80 @@
+using MinuteOS.Attributes;
+public class Item
+{
+    public int v;
+    public Item? next;
+    public Item(int v) { this.v = v; }
+    public Item(int a, int b) { v = a + b; }
+    public int P { get { return v; } set { v = value; } }
+    public void Set(int x) { v = x; }
+}
+public class Probe
+{
+    public int A { get; set; }
+}
+public struct Pt { public int v; public int Bump() { v += 1; return v; } }
+public class Holder
+{
+    public static Pt[] pts;
+    public ref Pt At(int i) { return ref pts[i]; }
+}
+[CppName("Box")] public class Box { public extern int Size { get; } }
+public static class Native
+{
+    [CppName("native_use")] public static int Use(int a, int b) { return 0; }
+    [CppName("native_take")] public static int Take(ref int a, int b) { return 0; }
+}
+
+[CppName("uint32_t")]
+[RegisterFields("REG")]
+public struct Bits
+{
+    public uint Lo { get => 0; set { } }
+    public uint Hi { get => 0; set { } }
+    public static implicit operator uint(Bits v) => 0;
+    public static implicit operator Bits(uint v) => default;
+}
+[CppName("TIM_TypeDef"), Include("natives.h")] public class Tim
+{
+    public Bits R;
+    [CppName("R")] public uint R_raw;
+}
+public static class Ext
+{
+    extension(Item i)
+    {
+        public int Sum(int x) { return i.v + x; }
+    }
+    public static int Tock(this Item i) => i.v + 1;
+}
+public class W
+{
+    static int n;
+    static Item? head;
+    static Probe? probe;
+    static Holder? holder;
+    static Box? box;
+    static Item? Fresh(int x) { n += x; return head; }
+    static int[] cells;
+    static int Raise(ref int x) { x += 1; return x; }
+    static int Lift(ref int x, int by) { x += by; return x; }
+    static ref int Cell(int i) { return ref cells[i]; }
+    static unsafe int Poke(int* q) { *q = 9; return 1; }
+    static int Weigh(Pt s, int b) { return s.v + b; }
+    public static int Next() { return ++n; }
+    static Item Wrap(int x) { return new Item(x); }
+    static Item? Find(int x) { return head; }
+    static int Use(int a, int b) { return a * 100 + b; }
+    static int Borrow(Item? i, int x) { return i.v + x; }
+    static int Copy(Item i, int x) { return i.v + x; }
+    static int Take([Owned] Item? i, int x) { return i.v + x; }
+    static Tim? tim;
+    static Bits bits;
+    static uint Pin([CppType("uint8_t")] uint a, int b) { return a; }
+    static uint U(uint a) { return a; }
+    static Bits B(Bits a) { return a; }
+    public int Q { get; set; }
+    public static int SQ { get; set; }
+    static W? self;
+    /*SHAPE*/
+}

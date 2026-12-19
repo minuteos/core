@@ -1,0 +1,72 @@
+ok [Worker] async Task<uint> M(uint seed) { uint x = seed; x = x + 1; x += seed; return x = 3; }
+ok public async Task<Node?> M(int a, Node? p) => p.next ??= head;
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await Leaf(x)) + 1; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await Leaf((x) + 1)) * (await Leaf(-(x))); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return -(await Leaf(x)); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return (int)(await Leaf(x)); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return (int)(long)(await Leaf(x)) - (-x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p ?? r).Work(x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (c ? p : r).Work(x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p).Work(x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (this).Leaf(x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (this.Leaf)(x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { int y = (await Leaf(x)); return (y); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { int y; y = (await Leaf(x)) + (await Leaf(x + 1)); return y; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { fld = (await Leaf(x)); fld += (await Leaf(x)); return fld; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { if ((await Leaf(x)) > (0)) return 1; return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { while ((await Leaf(x)) != 0) { x = (x) - 1; } return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { bool d = false; while ((d = c)) { await Leaf(x); c = false; } return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { bool d = false; if ((d = c)) { await Leaf(x); } return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { bool d = false; do { await Leaf(x); } while ((d = c)); return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { bool d = false; for (; (d = c); ) { await Leaf(x); c = false; } return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return Use((await Leaf(x)), (x) - (-1)); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await Leaf2((x), (c ? 1 : 2)); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await Leaf2(Pick<int, uint>(x, 1u), (Pick<int, uint>(x, 1u))); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return (p ?? r).v + (c ? x : 1); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return (x + 1) * (2); }
+ok public async Task<Node?> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return p ?? r; }
+ok public async Task<Node?> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return c ? p : r; }
+ok public async Task<Node?> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); mine = p ?? r; mine = (p ?? r).next; return mine ?? head; }
+ok public async Task<bool> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return (x > 1) == (c); }
+ok public Task<int> M(Node? p, Node? r, int x, bool c) { return Leaf((x)); }
+ok public Task<int> M(Node? p, Node? r, int x, bool c) { return (p ?? r).Work(x); }
+ok public Task<int> M(Node? p, Node? r, int x, bool c) { return (c ? p : r).Work(x); }
+ok public Task<int> M(Node? p, Node? r, int x, bool c) { return Task.FromResult((x) + 1); }
+ok public Task<int> M(Node? p, Node? r, int x, bool c) { return Task.FromResult(c ? x : 1); }
+ok public Task<Node?> M(Node? p, Node? r, int x, bool c) { return Task.FromResult(p ?? r); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { await Task.Delay((x) + 1); return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { await Task.Delay((c ? 1 : 2)); return 0; }
+ok public Task M(Node? p, Node? r, int x, bool c) { return Task.Delay((c ? 1 : 2)); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { for (int i = (0); (i) < (x); i += (1)) { await Leaf(i); } return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { (p ?? r).v = (await Leaf(x)); return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return (c) ? (await Leaf(x)) : (x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return (c && ((await Leaf(x)) > 0)) ? 1 : 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { int a = 0, b = 0; (c ? ref a : ref b) = await Leaf(x); return a + b; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { int a = 0, b = 0; (c ? ref a : ref b) += await Leaf(x); return a + b; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { int a = 0, b = 0; (c ? ref a : ref b) = x + await Leaf(x); return a + b; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { (c ? ref fld : ref p.v) = await Leaf(x); return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); int a = 0, b = 0; (c ? ref a : ref b) = x; (c ? ref a : ref b) += 2; return a + b; }
+ok public int M(Node? p, Node? r, int x, bool c) { int a = 0, b = 0; (c ? ref a : ref b) = x; (c ? ref a : ref b) += Next(); (c ? ref a : ref b)++; return a + b; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { (p ?? r).v = await Leaf(x); (p ?? r).v += await Leaf(x); return 0; }
+
+refused public async Task<int> M(int a, Node? p) { Node? q = await Get(); q.next ??= await Get(); return q.v; }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await Get()).v; }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await Get())!.v + (x); }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (Leaf(x)); }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await (Leaf(x))); }
+refused public async Task<Node?> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return (await Get()) ?? r; }
+refused public Task<int> M(Node? p, Node? r, int x, bool c) { return (Leaf(x)); }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { switch ((await Leaf(x))) { case (1): return (2); default: return (3); } }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { tim.R.Lo = (uint)(await Leaf(x)); return 0; }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { (p ?? r).P = (await Leaf(x)) + 1; return 0; }
+
+gap(await) public async Task<int> M(Node? p, Node? r, int x, bool c) { var t = (await Get()); return (await (t ?? r).Work(1)) + (await (await Get()).Work(2)); }
+
+gap(value-init) public async Task<int> Zero() { await Task.Yield(); return default; }
+
+gap(nested-enum) public enum Mode { Off, On } public async Task<Mode> Pick() { await Task.Yield(); return Mode.On; }
+
+gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p ?? r)!.Work((x)); }
+gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((Node)p).Work(x); }
+gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((c ? p : r)!.Work)(x); }
+gap(pointer) public async Task<Foo?> Me(int a) { await Task.Yield(); return this; }
