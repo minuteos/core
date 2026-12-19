@@ -1546,6 +1546,53 @@ public class TranspilerTests
         Assert.Contains(emitted, cpp);
     }
 
+    private const string DefaultWorld = """
+        public struct S { public int a; }
+        public struct C { public int v; }
+        public struct K { public int v; public K(int v) { this.v = v; } public static implicit operator K(C c) => new K(c.v + 273); }
+        public class W
+        {
+            static int n;
+            static W? peer;
+            int f;
+            static int Weigh(S s, int x) { return s.a + x; }
+            static W ByValue() { return default; }
+            static W? ByPointer() => default!;
+            static int Given(int a = default, W? w = default) { return a; }
+
+        """;
+
+    [Theory]
+    [InlineData("return default(int) + n;", "return (int){} + n;")]
+    [InlineData("return n > 0 ? default : n;", "return n > 0 ? (int){} : n;")]
+    [InlineData("return peer == default ? 1 : 2;", "return peer == (void*){} ? 1 : 2;")]
+    [InlineData("var s = default(S); return s.a;", "auto s = (S){};")]
+    [InlineData("if (default(bool)) return 1; return 2;", "if ((bool){})")]
+    [InlineData("switch (n) { case default(int): return 1; } return 2;", "case (int){}:")]
+    [InlineData("return (n > 0 ? new() : default(S)).a;", "return (n > 0 ? (S){} : (S){}).a;")]
+    [InlineData("W gone = n > 0 ? default : new W(); return gone.f;", "W gone = n > 0 ? (W){} : W();")]
+    [InlineData("peer = n > 0 ? default : peer; return 1;", "peer = n > 0 ? (W*){} : peer;")]
+    [InlineData("return default(W?) == peer ? 1 : 0;", "(W*){} == peer")]
+    [InlineData("return (default(W?))! == peer ? 1 : 0;", "(W*){} == peer")]
+    [InlineData("K k = default; return (n > 0 ? default(C) : k).v;", "(n > 0 ? (C){} : k).v")]
+    public void Transpile_DefaultValue_WhereNothingInitializes_SaysItsType(string statements, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(
+            DefaultWorld + "static int M() { " + statements + " }\n}", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("W gone = default; return gone.f;", "W gone = {};")]
+    [InlineData("W? none = (default)!; return none == peer ? 1 : 0;", "W* none = {};")]
+    [InlineData("S s = new(); return s.a;", "S s = {};")]
+    [InlineData("peer = default; return 1;", "peer = {};")]
+    [InlineData("return Weigh(default, n);", "return Weigh({}, n);")]
+    [InlineData("return (int)default;", "return (int){};")]
+    [InlineData("return 1;", "static W ByValue() { return {}; }")]
+    [InlineData("return 2;", "static W* ByPointer() { return {}; }")]
+    [InlineData("return 3;", "static int Given(int a = {}, W* w = {})")]
+    public void Transpile_DefaultValue_WhereCppInitializes_IsBraces(string statements, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(
+            DefaultWorld + "static int M() { " + statements + " }\n}", "W.cs").OutputFiles.Select(f => f.Content)));
+
     [Theory]
     [InlineData("return x >>> 2;")]
     [InlineData("x >>>= 2; return x;")]
@@ -3417,6 +3464,70 @@ public class TranspilerTests
     public void Transpile_PointerConvertedAtAnAsyncReturn_FailsLoud(string members)
         => Assert.Contains("which cannot convert a pointer",
             Assert.Throws<TranspileException>(() => _transpiler.Transpile(ResultWorld + members + "\n}", "W.cs")).Message);
+
+    [Theory]
+    [InlineData("async Task<uint> Z() { await Async.DelayTicks(1); return default; }", "(intptr_t)((unsigned){})")]
+    [InlineData("async Task<W?> Z() { await Async.DelayTicks(1); return default; }", "(intptr_t)((W*){})")]
+    [InlineData("async Task<W?> Z() { await Async.DelayTicks(1); return this; }", "(intptr_t)(__self)")]
+    [InlineData("async Task<uint> Z() { return default; }", "(intptr_t)((unsigned){})")]
+    [InlineData("async Task<uint> Z() => default;", "(intptr_t)((unsigned){})")]
+    [InlineData("async System.Threading.Tasks.Task<W?> Z() { await Async.DelayTicks(1); return default; }", "(intptr_t)((W*){})")]
+    [InlineData("Maker<W?> Z() { return default; }", "Z() { return {}; }")]
+    public void Transpile_AsyncReturn_IsItsTasksResult(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(ResultWorld + member + "\n}\npublic struct Maker<T> { }", "W.cs")
+            .OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("async Task<long> Wide() { await Async.DelayTicks(1); return 1; }", "`long`")]
+    [InlineData("async Task<ulong> Wide() { return 1; }", "`ulong`")]
+    [InlineData("async Task<float> Wide() { await Async.DelayTicks(1); return 1; }", "`float`")]
+    [InlineData("async Task<double> Wide() { await Async.DelayTicks(1); return 1; }", "`double`")]
+    [InlineData("async Task<Pair> Wide() { await Async.DelayTicks(1); return default; }", "`Pair`")]
+    [InlineData("async Task<Pair?> Wide() { await Async.DelayTicks(1); return default; }", "`Pair?`")]
+    [InlineData("async Task<Base> Wide() { await Async.DelayTicks(1); return new Base(); }", "`Base`")]
+    [InlineData("async Task<Big> Wide() { await Async.DelayTicks(1); return Big.A; }", "`Big`")]
+    [InlineData("async Task<uint[]?> Wide() { await Async.DelayTicks(1); return null; }", "`uint[]?`")]
+    [InlineData("async Task<string?> Wide() { await Async.DelayTicks(1); return null; }", "`string?`")]
+    [InlineData("async Task<T> Wide<T>(T a) { await Async.DelayTicks(1); return a; }", "`T`")]
+    [InlineData("async Task<T?> Wide<T>(T? a) { await Async.DelayTicks(1); return a; }", "`T?`")]
+    [InlineData("Task<long> Wide() { return Task.FromResult(1L); }", "`long`")]
+    [InlineData("[Worker] async Task<long> Wide() { await Async.DelayTicks(1); return 1; }", "`long`")]
+    [InlineData("async Task Reads() { long v = await radio.Wait(1); n = (uint)v; }", "`radio.Wait(1)`")]
+    [InlineData("async Task Throws() { await Async.DelayTicks(1); throw new Fault(big); }", "`big`")]
+    public void Transpile_ValueWiderThanTheResultWord_FailsLoud(string member, string named)
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile(ResultWorld + member + """
+
+            Radio? radio; long big;
+            }
+            public struct Pair { public int a; public int b; }
+            public enum Big : long { A }
+            [CppName("Radio")] public class Radio { [AsyncOnce] public extern Task<long> Wait(int ms); }
+            [Exception] public class Fault : System.Exception { public Fault(long code) { } }
+            """, "W.cs")).Message;
+        Assert.Contains("through the async result word", message);
+        Assert.Contains(named, message);
+        Assert.Contains("W.cs: (", message);
+    }
+
+    [Theory]
+    [InlineData("bool")]
+    [InlineData("char")]
+    [InlineData("sbyte")]
+    [InlineData("ushort")]
+    [InlineData("nint")]
+    [InlineData("nuint")]
+    [InlineData("int?")]
+    [InlineData("Mode")]
+    [InlineData("object")]
+    [InlineData("W?")]
+    public void Transpile_ResultOfOneWord_IsAccepted(string type)
+        => _transpiler.Transpile(ResultWorld + $"async Task<{type}> One() {{ await Async.DelayTicks(1); return default; }}\n}}", "W.cs");
+
+    [Fact]
+    public void Transpile_UnsupportedAwait_KeepsItsOwnRefusal()
+        => Assert.Contains("awaiting a native method", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            ResultWorld + "async Task M() { long v = await Task.FromResult(5L); n = (uint)v; }\n}", "W.cs")).Message);
 
     [Fact]
     public void Transpile_FinalAwaitInExpression_LandsInTempOnBothPaths()

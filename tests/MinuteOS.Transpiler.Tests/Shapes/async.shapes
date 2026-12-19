@@ -48,6 +48,14 @@ ok public async Task<int> M(Node? p, Node? r, int x, bool c) { (c ? ref fld : re
 ok public async Task<int> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); int a = 0, b = 0; (c ? ref a : ref b) = x; (c ? ref a : ref b) += 2; return a + b; }
 ok public int M(Node? p, Node? r, int x, bool c) { int a = 0, b = 0; (c ? ref a : ref b) = x; (c ? ref a : ref b) += Next(); (c ? ref a : ref b)++; return a + b; }
 ok public async Task<int> M(Node? p, Node? r, int x, bool c) { (p ?? r).v = await Leaf(x); (p ?? r).v += await Leaf(x); return 0; }
+ok public async Task<int> Zero() { await Task.Yield(); return default; }
+ok public async Task<Node?> M() { await Task.Yield(); return default; }
+ok public async Task<int> M(bool c) { await Task.Yield(); return c ? default : 1; }
+ok public async Task<nint> M() { await Task.Yield(); return 1; }
+ok public async Task<Foo?> Me(int a) { await Task.Yield(); return this; }
+ok public async Task<object> M() { await Task.Yield(); return default; }
+ok public async Task<int?> M() { await Task.Yield(); return default; }
+ok public async Task<int> M() => default;
 
 refused public async Task<int> M(int a, Node? p) { Node? q = await Get(); q.next ??= await Get(); return q.v; }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await Get()).v; }
@@ -59,14 +67,23 @@ refused public Task<int> M(Node? p, Node? r, int x, bool c) { return (Leaf(x)); 
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { switch ((await Leaf(x))) { case (1): return (2); default: return (3); } }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { tim.R.Lo = (uint)(await Leaf(x)); return 0; }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { (p ?? r).P = (await Leaf(x)) + 1; return 0; }
+refused public async Task<long> M() { await Task.Yield(); return 1; }
+refused public async Task<double> M() { await Task.Yield(); return 1; }
+refused public async Task<Bits> M() { await Task.Yield(); return default; }
+refused public async Task<Node> M() { await Task.Yield(); return new Node(); }
+refused public async Task<T> M<T>(T a) { await Task.Yield(); return a; }
+refused public Task<ulong> M() { return Task.FromResult(1ul); }
+refused public enum Big : long { A } public async Task<Big> M() { await Task.Yield(); return Big.A; }
+refused public async Task<string?> M() { await Task.Yield(); return default; }
+refused public async Task<int[]?> M(int[]? a) { await Task.Yield(); return a; }
+refused public async Task<Node?> M() { await Task.Yield(); return new Node(); }
 
 gap(await) public async Task<int> M(Node? p, Node? r, int x, bool c) { var t = (await Get()); return (await (t ?? r).Work(1)) + (await (await Get()).Work(2)); }
-
-gap(value-init) public async Task<int> Zero() { await Task.Yield(); return default; }
 
 gap(nested-enum) public enum Mode { Off, On } public async Task<Mode> Pick() { await Task.Yield(); return Mode.On; }
 
 gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p ?? r)!.Work((x)); }
 gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((Node)p).Work(x); }
 gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((c ? p : r)!.Work)(x); }
-gap(pointer) public async Task<Foo?> Me(int a) { await Task.Yield(); return this; }
+
+gap(value-init) public Task<int> M() { return Task.FromResult(default(int)); }

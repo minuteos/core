@@ -50,14 +50,16 @@ whoever filed the row; the gate checks only that this table names it:
 | `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |
-| `value-init` | `{}` where C++ wants an expression | |
+| `value-init` | `{}` as an argument C++ cannot deduce from: a generic or overloaded callee, a temp the argument is taken into, `Task.FromResult` | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
 | `bcl` | a member of a primitive or of a string literal passes through unmapped | |
+| `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
 | `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have | |
 | `mapped-include` | a mapped function whose header nothing includes | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
 | `declaration-order` | a one-line body in the header names a class declared after it | |
+| `conversion-from` | a conversion operator declared in the type it converts to is emitted as that type's conversion to itself | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
@@ -77,9 +79,9 @@ of rediscovering it.
 
 ## What it does not see
 
-- **A shape that compiles and is wrong.** An async result wider than one
-  word loses bits and compiles clean. Seeing that takes running the C# and
-  the C++ and comparing, which this gate does not do yet.
+- **A shape that compiles and is wrong.** Evaluation order was one: the
+  C++ compiled and ran its operands in another order. Seeing that takes
+  running the C# and the C++ and comparing, which this gate does not do yet.
 - **Whole-program effects.** Each row is transpiled alone.
 - **The cross toolchains.** The host compiler stands in for them; the boot
   gate builds with the real ones.

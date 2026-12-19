@@ -708,6 +708,40 @@ class CppCodeGenerator
 
     protected static CppText Atom(string text) => new(text, CppPrec.Postfix);
 
+    // `{}` only where C++ initializes from it: elsewhere nothing says the type, and `({})` is a statement expression.
+    private CppExpr Empty(ExpressionSyntax value)
+    {
+        var e = value;
+        while (e.Parent is ParenthesizedExpressionSyntax
+               or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
+            e = (ExpressionSyntax)e.Parent;
+        bool initializes = e.Parent switch
+        {
+            EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type.IsVar: false } } } => true,
+            EqualsValueClauseSyntax { Parent: ParameterSyntax or PropertyDeclarationSyntax } => true,
+            AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } store => store.Right == e,
+            // an async method's value goes under the cast to the result word; a lambda's return type is deduced
+            ReturnStatementSyntax or ArrowExpressionClauseSyntax
+                => EnclosingReturnType(e) is { Parent: var member } && !AsyncResult(member, out _),
+            ArgumentSyntax or CastExpressionSyntax or InitializerExpressionSyntax => true,
+            _ => false,
+        };
+        if (initializes) return new CppBraces();
+        var type = _model.GetTypeInfo(value).Type!;
+        // null or an empty object: Roslyn's annotation of a `default` is flow state, so the declared target decides
+        if (type.IsReferenceType)
+            type = type.WithNullableAnnotation(value is DefaultExpressionSyntax { Type: NullableTypeSyntax } || TargetIsPointer(e)
+                ? NullableAnnotation.Annotated : NullableAnnotation.NotAnnotated);
+        return Atom($"({_typeMapper.MapType(type)}){{}}");
+    }
+
+    private bool AsyncResult(SyntaxNode? member, out ITypeSymbol? result)
+    {
+        result = member is MethodDeclarationSyntax method
+            && _model.GetDeclaredSymbol(method) is { IsAsync: true, ReturnType: INamedTypeSymbol { TypeArguments: [var word] } } ? word : null;
+        return result != null;
+    }
+
     // The C++ expression for a C# one: a node, or the text a translator still renders whole.
     protected CppExpr Expr(ExpressionSyntax expr)
     {
@@ -738,7 +772,7 @@ class CppCodeGenerator
             case RefExpressionSyntax re:
                 return Expr(re.Expression);
             case DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }:
-                return new CppBraces();
+                return Empty(expr);
             case MemberAccessExpressionSyntax access:
                 return InlineRead(access, Member(access));
             case IdentifierNameSyntax id:
@@ -906,8 +940,9 @@ class CppCodeGenerator
 
     // Whether an expression flows into a declared T? (= pointer) target. Used for
     // `this` (Roslyn flow-types it non-null, so the conversion target's annotation
-    // is unusable - the *declared* type of the destination decides) and for a
-    // heap `new` (whose own type is non-nullable - the target decides likewise).
+    // is unusable - the *declared* type of the destination decides), for a
+    // heap `new` (whose own type is non-nullable - the target decides likewise)
+    // and for a `default` (whose annotation is flow state).
     private bool TargetIsPointer(ExpressionSyntax e)
     {
         // A target reached through parentheses, a conditional arm or a coalesce
@@ -944,7 +979,8 @@ class CppCodeGenerator
             // property/indexer accessor, or a local function - not the outer method).
             case ReturnStatementSyntax:
             case ArrowExpressionClauseSyntax:
-                return EnclosingReturnType(e) is NullableTypeSyntax;
+                var returned = EnclosingReturnType(e);
+                return AsyncResult(returned?.Parent, out var result) ? IsPointerType(result) : returned is NullableTypeSyntax;
 
             // initializer: the declared type of the local
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
@@ -1528,7 +1564,7 @@ class CppCodeGenerator
                 + "parameter/field (docs/memory.md)");
         }
         var value = Constructed(creation);
-        return creation is ImplicitObjectCreationExpressionSyntax && value.Args.Count == 0 ? new CppBraces() : value;
+        return creation is ImplicitObjectCreationExpressionSyntax && value.Args.Count == 0 ? Empty(creation) : value;
     }
 
     // A read of an inline member (docs/byref.md) is the embedded object's address, as the field's declared type.
