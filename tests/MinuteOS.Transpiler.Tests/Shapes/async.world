@@ -1,0 +1,29 @@
+using System.Threading.Tasks;
+using MinuteOS.Attributes;
+[CppName("uint32_t")]
+[RegisterFields("REG")]
+public struct Bits
+{
+    public uint Lo { get => 0; set { } }
+    public uint Hi { get => 0; set { } }
+    public static implicit operator uint(Bits v) => 0;
+    public static implicit operator Bits(uint v) => default;
+}
+[CppName("TIM_TypeDef"), Include("natives.h")] public class Tim { public Bits R; }
+public class Node { public int v; public Node? next; public int P { get { return v; } set { v = value; } }
+    public async Task<int> Work(int a) { await Task.Yield(); return a; }
+}
+public class Foo
+{
+    static Tim? tim;
+    static Node? head;
+    int fld;
+    Node? mine;
+    public async Task<int> Leaf(int a) { await Task.Yield(); return a; }
+    public async Task<int> Leaf2(int a, int b) { await Task.Yield(); return a + b; }
+    public async Task<Node?> Get() { await Task.Yield(); return head; }
+    static int Next() { return 1; }
+    static int Use(int a, int b) { return a + b; }
+    static T Pick<T, U>(T a, U b) { return a; }
+    /*SHAPE*/
+}
