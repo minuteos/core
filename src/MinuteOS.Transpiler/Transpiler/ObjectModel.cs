@@ -46,6 +46,9 @@ static class ObjectModel
     /// <summary>A type parameter constrained to a reference class: its argument is already the pointer.</summary>
     public static bool IsReference(ITypeSymbol? t) => t is ITypeParameterSymbol p && p.ConstraintTypes.Any(IsReferenceClass);
 
+    /// <summary>A view (docs/byref.md): a `ref struct`, or a type parameter that may be one.</summary>
+    public static bool IsView(ITypeSymbol? t) => t is { IsRefLikeType: true } or ITypeParameterSymbol { AllowsRefLikeType: true };
+
     /// <summary>A class or struct held by value: not a pointer, a scalar or an enum.</summary>
     public static bool IsByValueObject(ITypeSymbol t)
         => t.NullableAnnotation != NullableAnnotation.Annotated && t.SpecialType == SpecialType.None

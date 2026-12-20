@@ -22,6 +22,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   = by value. Declared types decide, not flow state. Passing a `T?` argument to a
   by-value `T` parameter is rejected loud (no implicit deref/copy is inserted -
   pass a `T?` parameter).
+- **A `ref struct` is a view** (`Span<T>`, `ReadOnlySpan<T>`): a value that
+  may view what the call that returned it was given, and lives no longer
+  (`byref.md`, "Views"). C# keeps it out of fields, statics and anything
+  live across an `await`.
 - `unsafe` pointers = native pointers; `nint`/`nuint` = `intptr_t`/`size_t`;
   C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`.
 - **Fields are uninitialized unless explicitly initialized** (C++ semantics;

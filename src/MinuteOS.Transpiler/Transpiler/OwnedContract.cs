@@ -138,7 +138,7 @@ static class OwnedContract
     // The type of the object a field holds for its container's whole life - an
     // [Owned] field's pointee, an instance inline member's embedded object - or
     // null. A read of either is a borrow that dies with the container.
-    static ITypeSymbol? HeldType(IFieldSymbol f)
+    internal static ITypeSymbol? HeldType(IFieldSymbol f)
         => MemberMarkers.IsOwnedField(f) ? ObjectModel.Pointee(f.Type)
             : f.IsStatic ? null : InlineMembers.CreatedType(f);
 

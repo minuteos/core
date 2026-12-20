@@ -1,5 +1,5 @@
 // The byte-oriented helpers of the lib's Span/Buffer, ported as C# 14 extension
-// members on ReadOnlySpan<byte> (a Span<byte> is-a ReadOnlySpan<byte>, so they apply
+// members on ReadOnlySpan<byte> (a Span<byte> converts to one, so they apply
 // to both). This is where the domain surface lives - .NET keeps the same split
 // (MemoryExtensions, BinaryPrimitives). Formatting stays out for now (it needs the
 // native format floor).
@@ -62,8 +62,7 @@ public static class ByteSpanExtensions
         }
 
         // --- tokenizing ---
-        // A ReadOnlySpan<byte> is a reference type to C#, so the receiver cannot advance in
-        // place (no `this ref`); the remainder is yielded through an out parameter.
+        // The remainder is yielded through an out parameter.
         // Idiom: while (s.Length > 0) { var part = s.Consume(';', out s); ... }
 
         // The part before the separator; rest is what follows it. When the separator is

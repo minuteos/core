@@ -465,6 +465,83 @@ from rare to every other line. Each is a row of measurement 3:
   getter is a C++ const member function, and constness of the container
   does not reach an object the source names through a pointer.
 
+## Views: a value that borrows
+
+> **A view is a `ref struct`.** `Span<T>` and `ReadOnlySpan<T>` are, as in
+> .NET, and a program may declare more; a type parameter that
+> `allows ref struct` is taken for one.
+
+C# itself keeps a view out of every field of a class, static, array
+element and closure, and out of whatever is live across an `await`. So a
+view lives in locals, parameters and other views. That the storage behind
+one can die is the transpiler's to check (`Views`):
+
+> **A view a call returns may view the call's receiver and each of its
+> arguments, so it lives no longer than the shortest-lived of them.**
+
+The rule reads the call, never the callee, and by the callee's parameters:
+an argument passed by `ref` or `in`, the receiver of a struct's member and
+of a `this ref` extension are the storage itself, any other the object it
+leads to. A user conversion or operator is a call on its operands. A
+`[ByVal]` class held by value is storage like a struct. What a call is
+given lives one of three lengths:
+
+- *It outlives the body*: a parameter, `this`, what a field or a static
+  holds, a view of any of these. A method may slice, rename, reassign and
+  return views of what it was given; its caller applies the rule to the
+  call.
+- *It dies with the body*: an object born in it (a `new` local, an owner,
+  a scoped holder, an `[Owned]` parameter) and whatever is held in one;
+  the storage of a by-value local or parameter, through its fields too;
+  and a `stackalloc`. A parameter is by value unless it is written `ref`
+  or `out`: the emitter copies an `in` argument and the receiver of an
+  extension block, so in the callee those die with its body.
+- *It is a temporary*: a `new` in the expression, a producer's result, any
+  by-value result or copy. The statement splitter may end one before its
+  statement does, so a view of a temporary has no use at all: the object
+  is named in a local first. A view the check does not follow is refused
+  the same way.
+
+The check fails closed. A view of what dies with the body may be read,
+indexed, sliced, compared, iterated, passed to a call, and named by a
+**new local**. Every other use is refused at the place, naming the view
+and what it views: returned, assigned to a variable that already exists,
+or anything this list does not name. A `ref` taken through such a view is
+held to the same.
+
+A call that is given a view variable it can write - one passed by `ref` or
+`out`, the receiver of a member that is not `readonly` on a ref struct
+with a view to keep, `this` inside such a struct, the receiver of a
+`this ref` extension - may keep in it a view of anything else it is given
+and of what it creates. So everything else it is given must outlive the
+body, and a constructor or a producer given one is refused.
+
+A view is also one more name of the object it views (`TacEscape.Names`):
+an owner handed to an `[Owned]` parameter is not read through a view
+afterwards.
+
+*`unsafe` is the floor.* A view built from a raw pointer
+(`new Span<T>(pointer, length)`) is what its author says it is, as every
+pointer is. A ref struct is taken to own no storage: one that hands out a
+view of a buffer of its own makes that promise in unsafe code.
+
+**Not delivered:**
+
+- *A view variable that exists takes no view of what dies in the body*,
+  even when it is declared after that and cannot outlive it: `s = s.Slice(1)`
+  on such a span, `writer.Put(local.All())` on a ref struct that keeps,
+  `b.Take(out s)` and `part.Consume(';', out part)` are refused. The check
+  compares no scopes; a new local is always accepted.
+- *A by-value struct that only wraps a reference* is taken for the storage
+  itself: a view from its method does not leave a body that holds the
+  struct by value.
+- *A view a delegate or a function pointer returns* is not followed, and
+  so refused.
+- *`Memory<T>`*, the view that may be stored and may cross an `await`, maps
+  to the same C++ type and is not checked at all.
+- *A ref struct that keeps a class reference* is no scoped holder: its
+  constructor's argument escapes.
+
 ## What a reference class may not do
 
 - **No raw addresses.** `Ptr.*`, `Unsafe.*`, `&` and `[CppType]` surfaces
@@ -499,7 +576,7 @@ from rare to every other line. Each is a row of measurement 3:
 
 ## Sequence
 
-The flip is the last slice, not the first. Mechanisms A to C are expressible
+The flip comes after its mechanisms, not first. Mechanisms A to C are expressible
 in today's `T?` spelling, ship value on their own, and are measured by the
 probe; the default changes only when the code it would accept is already
 accepted.

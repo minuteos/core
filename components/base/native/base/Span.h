@@ -2,8 +2,8 @@
  * base/Span.h - the native floor for System.Span<T> / System.ReadOnlySpan<T>.
  *
  * A {pointer, length} view over contiguous memory. The C# surface lives in a
- * [CppName] stub (components/base/Span.cs) that declares the members and the
- * Span : ReadOnlySpan inheritance; this header is the actual definition. It stays
+ * [CppName] stub (components/base/Span.cs) that declares the members; this header
+ * is the actual definition, where the stub's Span -> ReadOnlySpan conversion is inheritance. It stays
  * native because a T* field and begin()/end() cannot be spelled in C# for an
  * unconstrained T - which is exactly what lets a span hold any element type
  * (no `unmanaged` constraint) yet keep a plain typed pointer here.

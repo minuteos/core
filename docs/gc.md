@@ -37,7 +37,8 @@ Audited against the current lowering (each shape pushed across an `await`):
 | raw pointers / stackalloc | impossible — `await` in an unsafe context is CS4004 (Roslyn) |
 | heap arrays (`new T[n]`) | impossible — fail-loud, unsupported |
 | `ref` locals | **rejected by the lowering** since the by-ref framing fix (`tac-ir.md` residue item 5); confined-to-one-state refs keep reference semantics |
-| `T[]`/span locals | frame-resident as `TypedSpan<T>`, but can only alias *static tables* (no heap arrays exist) |
+| `T[]` locals | frame-resident as `TypedSpan<T>`, but can only alias *static tables* (no heap arrays exist) |
+| span locals | impossible — a `ref struct` live across an `await` is refused by Roslyn (`byref.md`, views) |
 | `object` locals | frame-resident as `void*` — an erased pointer, the one untyped carrier |
 | `[CppType]` nint-as-pointer params | by design on the kernel async ABI — native trust boundary |
 
