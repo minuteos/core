@@ -1,3 +1,5 @@
+using System;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using MinuteOS;
 using MinuteOS.Attributes;
@@ -35,8 +37,12 @@ public class SegmentRing
         return s3;
     }
 
-    public unsafe byte Get(uint position) { return At(position).bytes.at[position % SegmentSize]; }
-    public unsafe void Set(uint position, byte value) { At(position).bytes.at[position % SegmentSize] = value; }
+    //! The bytes from `position` to the end of its segment.
+    public unsafe Span<byte> From(uint position)
+    {
+        uint offset = position % SegmentSize;
+        return new Span<byte>(Unsafe.AsPointer(ref At(position).bytes.at[offset]), SegmentSize - offset);
+    }
 }
 
 public class Pipe
@@ -59,7 +65,13 @@ public class Pipe
         return written - read;
     }
 
-    public byte Peek(uint offset) { return ring.Get(read + offset); }
+    //! The readable bytes that lie in one segment: fewer than `Require` counted when they cross its end.
+    public ReadOnlySpan<byte> Readable()
+    {
+        Span<byte> bytes = ring.From(read);
+        uint count = written - read;
+        return count < bytes.Length ? bytes.Slice(0, count) : bytes;
+    }
 
     public void Advance(uint count)
     {
@@ -68,18 +80,28 @@ public class Pipe
     }
 
     //! Waits while the reader is a whole ring behind (the 1.x throttle); false once closed.
-    public async Task<bool> Write(byte value)
+    public async Task<bool> Room()
     {
         while (written - read == SegmentRing.Capacity)
         {
             uint seen = state;
             await Async.WaitMaskNot(ref state, ~0u, seen);
         }
-        if (closed) return false;
-        ring.Set(written, value);
-        written += 1;
+        return !closed;
+    }
+
+    //! The room that lies in one segment, for a writer `Room` let in.
+    public Span<byte> Writable()
+    {
+        Span<byte> bytes = ring.From(written);
+        uint room = SegmentRing.Capacity - (written - read);
+        return room < bytes.Length ? bytes.Slice(0, room) : bytes;
+    }
+
+    public void Commit(uint count)
+    {
+        written += count;
         state += 1;
-        return true;
     }
 
     public void Close()
@@ -94,7 +116,9 @@ public class PipeWriter
 {
     Pipe pipe;
     public PipeWriter(Pipe pipe) { this.pipe = pipe; }
-    public async Task<bool> Write(byte value) { return await pipe.Write(value); }
+    public async Task<bool> Room() { return await pipe.Room(); }
+    public Span<byte> Writable() => pipe.Writable();
+    public void Commit(uint count) { pipe.Commit(count); }
     public void Close() { pipe.Close(); }
 }
 
@@ -103,7 +127,7 @@ public class PipeReader
     Pipe pipe;
     public PipeReader(Pipe pipe) { this.pipe = pipe; }
     public async Task<uint> Require(uint count) { return await pipe.Require(count); }
-    public byte Peek(uint offset) { return pipe.Peek(offset); }
+    public ReadOnlySpan<byte> Readable() => pipe.Readable();
     public void Advance(uint count) { pipe.Advance(count); }
     public bool IsCompleted => pipe.IsCompleted;
 }

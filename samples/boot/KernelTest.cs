@@ -4,6 +4,7 @@
 // the SysTick wrap handler advances), the ownership tiers, and the collector
 // under churn. Each check sets a verdict bit; Main requires all of them plus
 // every completion.
+using System;
 using System.Threading.Tasks;
 using System.Runtime.CompilerServices;
 using MinuteOS;
@@ -359,7 +360,16 @@ public class KernelTest
     public async Task TaskPipeWrite()
     {
         PipeWriter w = new PipeWriter(Pipes.shared);
-        for (uint i = 0; i < 200; i++) await w.Write((byte)(i * 7 + 3));
+        uint sent = 0;
+        while (sent < 200 && await w.Room())
+        {
+            Span<byte> room = w.Writable();
+            uint n = 200 - sent;
+            if (n > room.Length) n = (uint)room.Length;
+            for (uint k = 0; k < n; k++) room[k] = (byte)((sent + k) * 7 + 3);
+            w.Commit(n);
+            sent += n;
+        }
         await Async.WaitMask(ref piped, ~0u, 200u);     // the reader has parked on the empty pipe: the close has to wake it
         w.Close();
         doneCount += 1;
@@ -372,10 +382,12 @@ public class KernelTest
         uint ready = await r.Require(1);
         while (ready != 0)
         {
-            for (uint k = 0; k < ready; k++) if (r.Peek(k) != (byte)((piped + k) * 7 + 3)) bad += 1;
-            r.Advance(ready);
-            piped += ready;
-            ready = await r.Require(1);
+            ReadOnlySpan<byte> bytes = r.Readable();
+            uint n = bytes.Length > 20 ? 20 : (uint)bytes.Length;
+            for (uint k = 0; k < n; k++) if (bytes[k] != (byte)((piped + k) * 7 + 3)) bad += 1;
+            r.Advance(n);
+            piped += n;
+            ready = await r.Require(piped == 20 ? SegmentRing.Capacity : 1);    // once a full ring: the writer has to fit room that ends mid-segment
         }
         uint warm = await PipeRound(3);        // first use carves the pipe's block and its segments'
         nuint mark = PoolMark;
@@ -390,14 +402,18 @@ public class KernelTest
         Pipe p = Pipes.Make();
         PipeWriter w = new PipeWriter(p);
         PipeReader r = new PipeReader(p);
-        for (uint i = 0; i < n; i++) await w.Write((byte)(i + 1));
+        await w.Room();
+        Span<byte> room = w.Writable();
+        for (uint i = 0; i < n; i++) room[i] = (byte)(i + 1);
+        w.Commit(n);
         w.Close();
-        bool late = await w.Write(9);
+        bool late = await w.Room();
         uint ready = await r.Require(n + 1);    // closed, so what there is: n
+        ReadOnlySpan<byte> bytes = r.Readable();
         uint sum = 0;
-        for (uint k = 0; k < ready; k++) sum += r.Peek(k);
-        r.Advance(ready);
-        return sum + (r.IsCompleted && !late ? 100u : 0u);
+        for (uint k = 0; k < bytes.Length; k++) sum += bytes[k];
+        r.Advance((uint)bytes.Length);
+        return sum + (r.IsCompleted && !late && ready == n ? 100u : 0u);
     }
 
     //! Spawns the tasks and runs the kernel until they all complete.

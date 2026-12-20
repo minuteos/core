@@ -1,8 +1,8 @@
 # By-reference classes — design study
 
 **Status: accepted.** The five decisions at the end are taken, all as
-recommended, and the sequence is under way: **steps 0, 1 and 2 are
-shipped**, steps 3 to 5 are not started. It is the design pass `memory.md` ("The larger arc",
+recommended, and the sequence is walked: **steps 0 to 6 are shipped**, each
+as far as its own text below says. It is the design pass `memory.md` ("The larger arc",
 sequencing step 3) and `dialect.md` ("Value vs reference") called for
 before the class default flips from value to reference.
 
@@ -756,12 +756,22 @@ accepted.
      lives in a scope, or inline in an object when its pipe is immortal.
      Each task builds its own from the static pipe; an inline reader of a
      pipe that is itself an inline member is refused.
-   - *Zero-copy spans into a segment.* There is no borrowed span over an
-     embedded buffer, so the port moves bytes one at a time through the
-     ring.
+   - *Zero-copy spans into a segment.* Delivered by step 6: the port's
+     reader and writer work on spans of a segment.
    - *Sharing a pipe's lifetime* (`Copy`, `Move`): not ported.
    - *Timeouts and aborts as exceptions*: the floor has no user exception
      type; not ported.
+
+6. **Views.** A `ref struct` is a view, and a view a call returns lives no
+   longer than what the call was given ("Views" above). *Shipped.*
+   `Span<T>` and `ReadOnlySpan<T>` are `ref struct` stubs, the pair related
+   by the conversion .NET has instead of a base class. The pipe hands out
+   `Readable()` and `Writable()`, each the part of the ring that lies in
+   one segment, and has no byte-at-a-time call: `KernelTest` fills and
+   checks the bytes in place, through holders, on the static pipe and on a
+   pool-owned one, with the reader off the segment grid so that the
+   writer's room ends mid-segment. `ViewTests` holds the rule's cases and
+   `Shapes/view.shapes` compiles them.
 
 ## Decisions (taken)
 
