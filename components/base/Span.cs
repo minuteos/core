@@ -10,16 +10,13 @@ using MinuteOS.Attributes;
 // never emitted, they front the native floor (native/base/Span.h) which holds the
 // actual T* + length. The native definition is why the pair needs no `unmanaged`
 // constraint (a T* cannot be spelled in C# for a managed T) - a Span<SomeValueClass>
-// is fine. Span<T> derives from ReadOnlySpan<T>: the derived->base reference
-// conversion is what makes a read-only extension callable on a writable span, so a
-// helper is declared once on ReadOnlySpan<T> and covers both. Members are `extern`:
-// there is no C# body, the transpiler resolves them to the native template.
+// is fine. Both are `ref struct`s: a span is a view (docs/byref.md). The conversion is
+// what lets an extension declared once on ReadOnlySpan<T> bind to a Span<T>.
 namespace System
 {
     [CppName("ReadOnlySpan"), Include("base/Span.h")]
-    public unsafe class ReadOnlySpan<T>
+    public readonly unsafe ref struct ReadOnlySpan<T>
     {
-        public extern ReadOnlySpan();
         public extern ReadOnlySpan(void* pointer, nuint length);
 
         public static extern ReadOnlySpan<T> Empty { get; }
@@ -35,19 +32,23 @@ namespace System
     }
 
     [CppName("Span"), Include("base/Span.h")]
-    public unsafe class Span<T> : ReadOnlySpan<T>
+    public readonly unsafe ref struct Span<T>
     {
-        public extern Span();
         public extern Span(void* pointer, nuint length);
 
-        public static new extern Span<T> Empty { get; }
+        public static extern Span<T> Empty { get; }
 
-        public new extern ref T this[nuint index] { get; }
+        public extern nuint Length { get; }
+        public extern bool IsEmpty { get; }
+        public extern ref T this[nuint index] { get; }
 
-        public new extern Span<T> Slice(nuint start);
-        public new extern Span<T> Slice(nuint start, nuint count);
+        public extern Span<T> Slice(nuint start);
+        public extern Span<T> Slice(nuint start, nuint count);
 
+        public extern void CopyTo(Span<T> destination);
         public extern void Fill(T value);
         public extern void Clear();
+
+        public static extern implicit operator ReadOnlySpan<T>(Span<T> span);
     }
 }

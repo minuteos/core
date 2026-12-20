@@ -1,0 +1,27 @@
+ok public class W { static int F() { Buf b = new Buf(); Span<byte> s = b.All(); s[0] = 1; return s[0]; } }
+ok public class W { static int F() { Buf b = new Buf(); return Util.Sum(b.All()) + Util.Sum(Util.Tail(b.All())) + Util.Sum(Util.Of(b)); } }
+ok public class W { static int F() { Buf b = new Buf(); Span<byte> s = b.All(); ReadOnlySpan<byte> r = s.Slice(1); return Util.Sum(r); } }
+ok public class W { static int F() { Buf b = Util.Make(); Reader r = new Reader(b); Span<byte> s = r.All(); return s[0]; } }
+ok public class W { static int F() { Buf b = new Buf(); Cursor c = new Cursor(b.All()); return c.First; } }
+ok public class W { static int F() { Buf b = new Buf(); Span<int> n = Util.One(ref b.count); return n[0]; } }
+ok public class W { static int F() { Bytes v = default; Span<byte> s = v.All(); return Util.Sum(s); } }
+ok public class W { static Span<byte> F(Buf b) { Span<byte> s = b.All(); s = s.Slice(1); return s; } }
+ok public class W { static Span<byte> F(Outer o) { return o.inner.All(); } }
+ok public class W { static bool F(Buf b, out Span<byte> s) { return b.Take(out s); } }
+ok public class W { static readonly Buf kept = new Buf(); static Span<byte> F() { Span<byte> s = kept.All(); kept.Take(out s); return s; } }
+ok public class W { static readonly Buf kept = new Buf(); static async Task<int> F() { await Task.Yield(); Span<byte> s = kept.All(); int t = s[0]; await Task.Yield(); return t; } }
+refused public class W { static Span<byte> F() { Buf b = new Buf(); return b.All(); } }
+refused public class W { static Span<byte> F() { Buf b = Util.Make(); Span<byte> s = b.All(); return s.Slice(1); } }
+refused public class W { static Span<byte> F() { Buf b = new Buf(); return Util.Of(b); } }
+refused public class W { static Span<byte> F() { Buf b = new Buf(); Reader r = new Reader(b); return r.All(); } }
+refused public class W { static Cursor F() { Buf b = new Buf(); return new Cursor(b.All()); } }
+refused public class W { static Span<int> F() { Buf b = new Buf(); return Util.One(ref b.count); } }
+refused public class W { static int F() { Span<byte> o = default; { Buf b = new Buf(); o = b.All(); } return o[0]; } }
+refused public class W { static int F(Cursor c) { Buf b = new Buf(); c.Set(b.All()); return c.First; } }
+refused public class W { static int F() { Buf b = new Buf(); b.Take(out Span<byte> s); return s[0]; } }
+refused public class W { static int F() { return Util.Sum(new Buf().All()); } }
+refused public class W { static int F() { Span<byte> s = Util.Of(new Buf()); return s[0]; } }
+refused public class W { static Span<byte> F() { Bytes v = default; return v.All(); } }
+gap(const-getter) public class Whole { Bytes bytes; unsafe Span<byte> All() { return new Span<byte>(Unsafe.AsPointer(ref bytes.at[0]), 8); } public Span<byte> Bytes => All(); }
+gap(default-struct) public class W { static int F(Buf b) { Cursor c = default; c.Set(b.All()); return c.First; } }
+gap(extension-split) public static class X { extension(ReadOnlySpan<byte> s) { public int First(int d = 0) => s.Length > 0 ? s[0] : d; } public static int F(Buf b) { Span<byte> w = b.All(); ReadOnlySpan<byte> r = w; return Util.Sum(w) + r.First(1); } }

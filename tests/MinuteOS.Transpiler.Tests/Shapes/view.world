@@ -1,0 +1,12 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using MinuteOS;
+using MinuteOS.Attributes;
+public unsafe struct Bytes { public fixed byte at[8]; public Span<byte> All() { return new Span<byte>(Unsafe.AsPointer(ref at[0]), 8); } }
+public class Buf { Bytes bytes; public int count; public unsafe Span<byte> All() { return new Span<byte>(Unsafe.AsPointer(ref bytes.at[0]), 8); } public bool Take(out Span<byte> s) { s = All(); return true; } }
+public class Outer { public readonly Buf inner = new Buf(); }
+public class Reader { Buf buf; public Reader(Buf b) { buf = b; } public Span<byte> All() => buf.All(); }
+public ref struct Cursor { Span<byte> at; public Cursor(Span<byte> s) { at = s; } public void Set(Span<byte> s) { at = s; } public readonly byte First => at[0]; }
+public static class Util { public static int Sum(ReadOnlySpan<byte> s) { return s.Length > 0 ? s[0] : 0; } public static Span<byte> Tail(Span<byte> s) => s.Slice(1); public static Span<byte> Of(Buf b) => b.All(); public static Buf Make() { return new Buf(); } public static unsafe Span<int> One(ref int x) { return new Span<int>(Unsafe.AsPointer(ref x), 1); } }
+/*SHAPE*/

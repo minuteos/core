@@ -46,7 +46,7 @@ static class TacEscape
 
     // The `new`s an expression can yield when all it can yield is a fresh `new`
     // or null, through parentheses and the arms of a choice; else null.
-    static List<BaseObjectCreationExpressionSyntax>? Births(ExpressionSyntax e)
+    internal static List<BaseObjectCreationExpressionSyntax>? Births(ExpressionSyntax e)
     {
         switch (e)
         {
@@ -85,7 +85,7 @@ static class TacEscape
     static SyntaxNode? Callable(ISymbol variable)
         => variable.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl ? Callable(decl) : null;
 
-    /// <summary>The root and every pointer or `ref` local that may name its
+    /// <summary>The root and every pointer, `ref` or view local that may name its
     /// object or part of it: an over-approximation of the borrow locals
     /// (docs/byref.md), by an initializer that mentions the root or an earlier
     /// such local.</summary>
@@ -95,7 +95,7 @@ static class TacEscape
         // document order is lexical order: an initializer can only mention what precedes it
         foreach (var d in Callable(root)?.DescendantNodes().OfType<VariableDeclaratorSyntax>() ?? [])
             if (d.Initializer != null
-                && model.GetDeclaredSymbol(d) is ILocalSymbol local && (local.Type.IsReferenceType || local.IsRef)
+                && model.GetDeclaredSymbol(d) is ILocalSymbol local && (local.Type.IsReferenceType || local.IsRef || ObjectModel.IsView(local.Type))
                 && d.Initializer.Value.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
                     .Any(id => model.GetSymbolInfo(id).Symbol is { } s && names.Contains(s)))
                 names.Add(local);
