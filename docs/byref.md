@@ -748,7 +748,8 @@ accepted.
      written once, in its constructor. The port's pipe owns a fixed ring
      for life and reuses a passed segment. Saying the 1.x design needs an
      owned slot that can be emptied and refilled, or an owned queue the
-     analysis knows (`memory.md`, "Intrusive collections").
+     analysis knows (`memory.md`, "Intrusive collections"): `handoff.md`
+     is the design study.
    - *A linked list of segments, grown on demand.* `[Owned] Segment next`
      is an ownership cycle, a borrow `next` may only hold an immortal, and
      there are no owned arrays: hence four named fields and an index.

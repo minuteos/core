@@ -677,7 +677,8 @@ an owner's contract.
   Acceptable while that machinery stays in the native floor; the v2 stdlib
   needs **blessed collection types** whose ownership contract the analysis
   understands natively (an element is `[Owned]` by the container, iteration
-  yields `[Borrowed]`), co-designed with `components.md`.
+  yields `[Borrowed]`), co-designed with `components.md`. `handoff.md`
+  proposes the owned slot such a type would be built on.
 - **ISR-reachable data.** Objects reachable from `[Handler]` code
   (`dialect.md`: whole-program vector registration) must be **static or
   pool-resident** — never a frame slot that unwinds under them. An extra rule
