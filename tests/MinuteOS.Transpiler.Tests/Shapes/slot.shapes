@@ -1,0 +1,30 @@
+ok public class W { [Owned] Seg? cur; public W() { cur = null; } public void Fill(uint n) { cur = new Seg(n); } public void Clear() { cur = null; } [Owned] public Seg? Take() { return Own.Take(ref cur); } }
+ok public class W { [Owned] Seg? cur; public W() { cur = new Seg(1); } public void Refill() { cur = Ring.Make(7); } public uint Drain() { Seg? s = Own.Take(ref cur); return s == null ? 0u : s.n; } }
+ok public class W { [Owned] Seg? cur; public W() { cur = null; } public void Move(W o) { this.cur = Own.Take(ref o.cur); } public uint Next() { uint n = cur.n; cur = new Seg(n + 1); return cur.n; } }
+ok public class W { [Owned] Box? box; public W() { box = null; } public void Load(uint n) { box = new Box(n); } public void Drop() { box = null; } public uint Read() { return box == null ? 0u : box.Read(); } }
+ok public class W { [Owned] Seg? cur; public W() { cur = null; } public async Task<uint> Run() { cur = new Seg(1); Seg? got = Own.Take(ref cur); await Task.Yield(); cur = new Seg(2); return got == null ? 0u : got.n; } }
+ok public class W { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } public uint Read() { return cur == null ? 0u : cur.n; } }
+ok public class W { [Owned] Seg? cur; public W(uint n) { Fill(n); cur = null; } void Fill(uint n) { cur = new Seg(n); } public W(Ring from) { cur = from.Take(); } }
+ok public class W { static uint F() { Seg? s = Rings.ring.Take(); return s == null ? 0u : s.n; } }
+ok public class W { static uint F() { Seg? s = Rings.ring.Cur(); uint a = s == null ? 0u : s.n; Rings.ring.Clear(); return a; } }
+ok public class W { static byte F() { Span<byte> v = Rings.ring.View(); byte b = v[0]; Rings.ring.Fill(1); return b; } }
+ok public class W { static uint Eat() { Rings.ring.Clear(); return 1; } static uint Two(uint a, uint b) { return a + b; } static uint F(bool c) { Seg? s = Rings.ring.Cur(); return c ? Two(s.n, Eat()) : 0u; } }
+ok public class W { static uint G<T>(T d) where T : struct { T t = new T(); d = t; return 1; } static uint F(Bytes b) { Seg? s = Rings.ring.Cur(); return s.n + G(b); } }
+ok public class W { static byte F() { Span<byte> v = Rings.ring.View(); ref byte b = ref v[0]; return b; } }
+ok public class W { static readonly uint[] tbl = { 1, 2 }; static uint F() { Seg? s = Rings.ring.Cur(); uint t = 0; foreach (uint x in tbl) { t += x; } return t + s.n; } }
+gap(const-getter) public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
+gap(generic-owner) public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
+gap(owned-conditional) public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
+gap(volatile-slot) public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
+
+refused public class W { static uint F() { Seg? s = Rings.ring.Cur(); Rings.ring.Clear(); return s.n; } }
+refused public class W { static byte F() { Span<byte> v = Rings.ring.View(); Rings.ring.Fill(1); return v[0]; } }
+refused public class W { static async Task<uint> F() { Seg? s = Rings.ring.Cur(); await Task.Yield(); return s.n; } }
+refused public class W { [Owned] Seg keep; public W() { keep = new Seg(1); } [Owned] public Seg? Take() { return Own.Take(ref keep); } }
+refused public class W { [Owned] public Seg? cur; public W() { cur = null; } public static void Fill(W o) { o.cur = new Seg(1); } }
+refused public class W { static uint F() { return Rings.Sink(Rings.ring.Take()); } }
+refused public class W { [Handler(15)] public static void Tick() { Rings.ring.Clear(); } }
+refused public class W { static Seg? kept; static void F() { kept = Rings.ring.Cur(); } }
+refused public class W { [Owned] Seg? cur = new Seg(1); }
+refused public class W { static uint Q(uint a, uint b) { return a; } static unsafe uint F(delegate*<uint> g) { Seg? s = Rings.ring.Cur(); return Q(s.n, g()); } }
+refused public struct Loud { public uint q; public Loud() { q = 0; Rings.ring.Clear(); } }

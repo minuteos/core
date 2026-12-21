@@ -231,5 +231,12 @@ template<size_t sizeClass> inline MemPool _poolFor { sizeClass };
 template<typename T> ALWAYS_INLINE constexpr MemPool* MemPoolGet()
     { return &_poolFor<_poolSizeClass(sizeof(T))>; }
 
+//! A Tier-1 owner's release. Called with `0`, which prefers `int`: the overload only a class with members to release first has.
+template<typename T> ALWAYS_INLINE auto _own_release(T* p, int) -> decltype(T::__release(p)) { T::__release(p); }
+template<typename T> ALWAYS_INLINE void _own_release(T* p, long) { MemPoolGet<T>()->Free(p); }
+template<typename T> ALWAYS_INLINE void _own_put(T*& slot, T* owner) { T* held = slot; slot = owner; if (held) _own_release(held, 0); }
+template<typename T> ALWAYS_INLINE void _own_drop(T*& slot) { if (T* held = slot) { slot = nullptr; _own_release(held, 0); } }
+template<typename T> ALWAYS_INLINE T* _own_take(T*& slot) { T* held = slot; slot = nullptr; return held; }
+
 //! The address of a temporary: valid to the end of the full-expression, no further.
 template<typename T> ALWAYS_INLINE T* _temporary(T&& v) { return &v; }

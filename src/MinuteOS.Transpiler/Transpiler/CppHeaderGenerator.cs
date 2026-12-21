@@ -73,6 +73,9 @@ class CppHeaderGenerator
     public EscapeOracle? EscapesOracle { get; init; }
     public Func<IMethodSymbol, bool>? QuietOracle { get; init; }
 
+    /// <summary>Whether the program declares an owned slot (MiddleEnd.HasSlots).</summary>
+    public bool Slots { get; init; }
+
     // Partial declarations from other files that merged into a class emitted here;
     // their type references must contribute includes to this header too.
     private readonly List<(SyntaxNode node, SemanticModel model)> _mergedForeign = new();
@@ -198,7 +201,7 @@ class CppHeaderGenerator
         }
         FlushDeferredInline();
         TrackCrossFileIncludes(root);
-        if (CppCodeGenerator.UsesAbiFloor(_body.ToString()))
+        if (CppCodeGenerator.UsesAbiFloor(_body.ToString(), Slots))
             _includes.Add(_options.AsyncAbiInclude);
 
         // Write header
@@ -879,6 +882,8 @@ class CppHeaderGenerator
                 : "";
 
             var symbol = _model.GetDeclaredSymbol(variable) as IFieldSymbol;
+            // a slot is empty before any constructor runs: a member it calls may fill it (docs/handoff.md)
+            if (MemberMarkers.IsSlot(symbol)) init = " = NULL";
             if (InlineMembers.CreatedType(symbol) is { } created)
             {
                 var obj = _typeMapper.MapObject(created);
@@ -1184,9 +1189,9 @@ class CppHeaderGenerator
             if (!MemberMarkers.IsOwnedField(f)) continue;
             var elem = ObjectModel.Pointee(f.Type);
             var mapped = _typeMapper.MapObject(elem);
-            frees.Add(MemberMarkers.NeedsDrop(elem)
+            frees.Add((MemberMarkers.IsSlot(f) ? $"if (p->{f.Name}) " : "") + (MemberMarkers.NeedsDrop(elem)
                 ? $"{mapped}::__release(p->{f.Name});"
-                : $"::MemPoolGet<{mapped}>()->Free(p->{f.Name});");
+                : $"::MemPoolGet<{mapped}>()->Free(p->{f.Name});"));
         }
         if (MemberMarkers.NeedsDrop(type.BaseType))
             frees.Add($"{_typeMapper.MapObject(type.BaseType!)}::__drop(p);");

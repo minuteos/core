@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -1223,6 +1224,14 @@ class CppCodeGenerator
             return new CppCall(target, [new CppBinary(old, assign.OperatorToken.Text.TrimEnd('='),
                 split ? SplitOperandExpr(assign.Right) : Expr(assign.Right))]);
         }
+        // A slot takes its new owner once that exists, then lets go of the one it held (docs/handoff.md).
+        if (OwnedContract.IsSlotStore(assign, _model))
+        {
+            var slot = Expr(assign.Left);
+            return assign.Right.IsKind(SyntaxKind.NullLiteralExpression)
+                ? new CppCall(Atom("::_own_drop"), [slot])
+                : new CppCall(Atom("::_own_put"), [slot, split ? SplitExpr(assign.Right) : Expr(assign.Right)]);
+        }
         // The LHS must render before the RHS: the async lowering's write-suppression
         // is consumed by the LHS identifier render (see TranslateIdentifier).
         return Store(assign, Expr(assign.Left), split);
@@ -1642,7 +1651,7 @@ class CppCodeGenerator
             // its constructor - is pool-allocated and placement-constructed, handing
             // an owner onward. Any other pointer target still needs a release
             // placement Tier 1 does not yet emit - fail loud.
-            if (IsOwnedReturnContext(creation) || IsOwnedFieldCtorAssign(creation) || IsOwnedParamArg(creation))
+            if (IsOwnedSink(creation))
                 return PoolNew(creation);
             if (IsBorrowedTemporary(creation))
                 return Temporary(creation);
@@ -1731,13 +1740,15 @@ class CppCodeGenerator
         if (!_ownedReceipts.Contains(invocation)
             && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
             && OwnsReturn(callee)
-            && !IsOwnedReturnContext(invocation)
-            && !IsOwnedFieldCtorAssign(invocation)
-            && !IsOwnedParamArg(invocation))
+            && !IsOwnedSink(invocation))
             throw new TranspileException(
                 $"result of owned call `{invocation.Expression}` at {invocation.GetLocation().GetLineSpan()} is "
                 + "received into a scope that must release it - Tier-1 consumer release placement not yet supported (docs/memory.md)");
     }
+
+    private bool IsOwnedSink(ExpressionSyntax e)
+        => IsOwnedReturnContext(e) || IsOwnedFieldCtorAssign(e) || IsOwnedParamArg(e)
+        || (e.Parent is AssignmentExpressionSyntax store && store.Right == e && OwnedContract.IsSlotStore(store, _model));
 
     // The [Owned]-field definite-assignment write in a constructor of the
     // field's own type - the one place an owned value lands in a field
@@ -1756,7 +1767,7 @@ class CppCodeGenerator
     /// emitted inside a class that precedes that type's definition cannot.</summary>
     public bool PoolAllocates(SyntaxNode body)
         => body.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().Any(c =>
-            TargetIsPointer(c) && (IsOwnedReturnContext(c) || IsOwnedFieldCtorAssign(c) || IsOwnedParamArg(c)));
+            TargetIsPointer(c) && IsOwnedSink(c));
 
     // An argument bound to an [Owned] parameter - ownership hands over at the
     // call, so a fresh `new` pool-allocates here and a producer-call receipt is
@@ -1776,8 +1787,11 @@ class CppCodeGenerator
 
     /// <summary>Whether emitted text needs the ABI floor's header. The text is
     /// the witness: bodies render through generators that share no flag.</summary>
-    internal static bool UsesAbiFloor(string text)
-        => text.Contains("MemPoolGet<") || text.Contains("_temporary(") || text.Contains("new (__own_");
+    internal static bool UsesAbiFloor(string text, bool slots)
+        => text.Contains("MemPoolGet<") || text.Contains("_temporary(") || text.Contains("new (__own_") || slots && s_slotFloor.IsMatch(text);
+
+    // not a longer name that ends like one of the floor's
+    private static readonly Regex s_slotFloor = new(@"(?<![A-Za-z0-9_>])::_own_(put|drop|take)\(");
 
     /// <summary>The escape summary (MiddleEnd.Escapes); a bare generator has
     /// none and treats every callee as keeping what it is passed.</summary>

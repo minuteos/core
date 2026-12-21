@@ -67,6 +67,9 @@ whoever filed the row; the gate checks only that this table names it:
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `extension-await` | an extension method that is awaited, or called with an awaited argument, prints as a member of its receiver | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
+| `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
+| `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
+| `volatile-slot` | a `volatile` slot is no reference the slot floor takes | `handoff.md` |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`

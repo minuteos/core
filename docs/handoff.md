@@ -1,7 +1,7 @@
 # Ownership that changes hands — design study
 
-**Status: proposed.** Nothing here is built. Decision 6 is taken; the
-other five are open, each with a recommendation. It is the design pass `byref.md` (step 5,
+**Status: A and C are built**, as far as "Sequence" step 1 says; B is
+proposed. Decision 4 is open, the others are taken. It is the design pass `byref.md` (step 5,
 "a segment the writer allocates and the reader frees") and `memory.md`
 ("Intrusive collections") left owing.
 
@@ -107,59 +107,207 @@ treated under B.
 
 ### A. The owned slot
 
-`[Owned] T? f` is a slot: the `?`, which on a reference class says only
-"may be null", says here "may be empty". `[Owned] T f` stays what it is: full
-for life, written once.
+`[Owned] T? f`, with `T` a reference class, is a slot: the `?`, which on a
+reference class says only "may be null", says here "may be empty".
+`[Owned] T f` stays what it is: full for life, written once. Of a `[ByVal]`
+class the `?` is what makes the field a pointer at all, so it marks no
+slot. Nor is the field behind an auto-property one (`[field: Owned]`):
+its accessors would be the slot's writes and reads.
 
-- **Fill.** `f = source;` as a top-level statement, where the source is what
-  an owned field's constructor assignment takes today (a fresh `new`, an
-  owned call) or an owner handed over (a receipt local or an `[Owned]`
-  parameter with no later use: the sanctioned handoff, with a field as the
-  sink). What the slot held is released first.
+- **Empty at birth.** A slot's storage is `null` before any constructor
+  of its class runs, so a constructor need not write it, and a member a
+  constructor calls may. A base's constructor runs before that in C++, and
+  so would the field stores a `[Constexpr]` constructor leads with (C,
+  points).
+- **Fill.** `f = source;` as a statement, on the object the body runs on,
+  where the source is a fresh `new` or an owned call of the exact type.
+  The slot takes the new owner once that exists, then releases the one it
+  held. A statement that suspends does not fill a slot. *Proposed, not
+  built:* an owner handed over as the source (a
+  receipt local or an `[Owned]` parameter with no later use: the
+  sanctioned handoff, with a field as the sink), and an initializer that
+  fills.
 - **Empty.** `f = null;` releases what the slot holds.
-- **Take.** `T? x = Own.Take(ref f);` returns what the slot holds as an
-  owner and leaves it empty. `Own.Take` is an owned call like any producer,
-  so the result is a receipt, may be returned from a producer, or handed to
-  an `[Owned]` parameter. In plain C# it has a body (`read, null, return`),
-  so the program means the same thing under .NET.
+- **Take.** `T? x = Own.Take(ref f);` returns what a slot holds - its own
+  object's or another's - as an owner and leaves it empty. `Own.Take` is an owned call like any producer,
+  so the result is a receipt, fills another slot, or is returned from a
+  producer. In plain C# it has a body (`read, null, return`), so the
+  program means the same thing under .NET.
 - **Teardown.** `__drop` releases a slot that is full.
-- **Definite assignment.** A slot is assigned in every constructor like any
-  field, `null` included, or by its initializer.
-- **A nullable owner.** A take may yield nothing, so a receipt of `T?` is
-  released under a null check. Owners are not nullable today; this is the
-  one change to the placed release.
+- **A nullable owner.** A take may yield nothing, and so may a producer
+  that returns one or that nobody can follow (behind a delegate or an
+  interface), so the receipt of each is released under a null check
+  (`MiddleEnd.OwnsNothing`). Such an owner goes nowhere that is
+  released without one: not to an `[Owned]` parameter, not into a field
+  that is full for life.
 
 Reads of a slot are borrows, by the rules an owned field has, and end by
 rule C.
 
 ### C. A borrow ends when its owner lets go
 
-Two summaries, inferred bottom-up like `Escapes` and `Quiet`:
+The check fails closed (`SlotBorrows`, over the compiler's operation
+tree). A value that reaches a slot goes only where the check follows it;
+any other use is refused. Code the check cannot follow may empty any
+slot.
 
-- **`Yields(m)`**: `m` returns what a slot holds, or a view of it, or the
-  result of a call that does.
-- **`Empties(m)`**: `m` fills, empties or takes a slot, or calls what does.
-  A virtual call is the join of its overriders; a delegate may; a native
-  member does not (the floor is trusted not to reach into a dialect slot).
+**Points.** A point is where a slot may be emptied: a slot write, a
+take, anything that runs code that may (`MiddleEnd.Empties`), or a
+suspension - an `await`, a `new` of a `[Collected]` class - since another
+task may then run.
 
-In a body, a name is **slot-bound** when it is initialized from a slot read
-or a yielding call, or from a slot-bound name (`TacEscape.Names`, which
-already follows pointers, refs and views). Then:
+- `Empties(m)` is inferred bottom-up like `Escapes` and `Quiet`: `m`
+  fills, empties or takes a slot, or runs what does, a closure it only
+  declares included. A constructor counts what runs before its body: its
+  type's initializers and the base constructor, named or not. A virtual call is the join of the bodies
+  it may run. A member with no body here does not (the floor is trusted
+  not to reach into a dialect slot).
+- What runs code is read off the operations, not the syntax: calls,
+  constructors, accessors, and what a `foreach` applies; a store through
+  a property that hands out a place runs its getter. The program's
+  own operators and conversions are calls by then (`dialect.md`, "C#
+  chooses the callee, once"); one reached through a type parameter is
+  still an operation, and is followed as one.
+- A type held by value - a struct, a `[ByVal]` class - is made with no
+  arguments wherever the emitted code declares one: a `default`, a bare
+  declaration, a member, a frame's local, a temp. C# runs nothing there,
+  so making one neither empties a slot nor takes what one holds: a type
+  whose no-argument constructor or initializers may is refused where it
+  is declared.
+- C++ builds a base before the members of the class that derives from
+  it, so a slot is not empty yet when a base constructor runs, where C#
+  has it zeroed: what that constructor filled - through the object it
+  hands on - would release what the slot never held. A class that
+  declares a slot derives from no class that has a constructor. Nor does
+  one that makes a member holding a slot by its initializer, which C#
+  runs ahead of the base's constructor: such a class makes the member in
+  its own constructor.
+  These refuse the plain forms. The rest of what reaches a slot before
+  it is built is not checked (below, "Construction order").
+  *Owed:* statics are built in name order (`byref.md`), not as C# first
+  uses them, so a static object's constructor that fills the slot of a
+  static built after it loses what it put.
+- A class that holds a slot - its own, a base's, an inline member's -
+  has no `[Constexpr]` constructor, and no `[Constexpr]` constructor
+  writes a slot through what it calls: its leading field stores are
+  emitted as initializers (`emit-policy.md`), which C++ runs in the order
+  the fields are declared - ahead of a slot's own `null` and of a member's
+  birth, and around a point in an order the body does not show.
+- A call nobody can follow is a point: through a delegate, a function
+  pointer or an interface, a `new T()` of a type parameter. So is every
+  operation the check has no rule for, which may as well hand out what a
+  slot holds, as its value or into any name it holds.
 
-> **Nothing slot-bound is used after a statement that may empty a slot, nor
-> handed to a call that may.**
+**Reaching.** A value reaches what a slot holds when it is a slot read,
+the result of a yielding call, or a slot-bound name. `Yields(m)`: `m`
+hands such a value out through its result, through a `ref` or `out`
+parameter, or - a struct's member - through the value it runs on; a call
+nobody can follow may. A producer's result does not: an owner is a new
+object. From there a value is followed only through:
 
-- "After" is lexical order, as for the handoff. A name declared outside a
-  loop that contains such a statement is not used inside the loop.
-- A suspension is such a statement: another task may run. A view cannot
-  cross one already; a slot-bound pointer local now cannot either.
+- parentheses, a choice (`?:`, `??`), a conversion that runs no code;
+- a field of it, or an element: plain data read out of it is used up
+  there, unless it is a place something goes on to use - assigned,
+  stepped, passed by `ref`, `out` or `in`, the receiver of a value's
+  member;
+- a call it is given to, as receiver or argument: what the call returns
+  reaches the slot too, unless it is plain data or an owner, and the call
+  may write the value into whatever else it is given that can hold one - a
+  `ref` or `out` argument, a value it runs on. Those must be a local, a
+  parameter, what the body runs on, or a temporary;
+- a local's initializer, or an assignment to a local, a parameter or what
+  the body runs on: the name is then **slot-bound**. A `ref` local is one
+  more name of what it refers to, which must be one of those, and a write
+  through it is a use of it;
+- `return`, which makes the member yield;
+- a null test, a statement of its own, the head of a `foreach`, whose
+  variable is then slot-bound.
+
+A reference is held to more, like an owner's borrow (`memory.md`, Tier
+0): the call it is given to must not keep it; it is named only by a
+declaration, or by an assignment that is a statement of its own to a
+plain local or a parameter passed by value; it is not returned from an async member. A call that
+hands back a task is given nothing that reaches a slot: the task outlives the call. Anything else - a
+field, a static, an element, `ref` or `out`, the value of an assignment,
+a closure, a task, a tuple, a pattern - refuses it. `unsafe` is the floor:
+a raw pointer is followed like a view, and an integer made from one is
+what its author says it is.
+
+**The rule.**
+
+> **Nothing slot-bound is used after a point, and nothing that reaches a
+> slot is held while one runs.**
+
+- "After" is lexical order, from the first place the name is bound. A
+  point runs once its operands are there, so what they bound is bound
+  before it; a setter's point is the whole write, and a write that reads
+  its target first (`p += v`) also runs the getter where the target
+  stands, ahead of the value. A name
+  declared outside a loop that contains a point is not used inside the
+  loop, and a body with a `goto` is one loop. A `foreach` over something
+  that reaches a slot is no point and has none in its body. The expression a
+  suspension stands in names nothing bound before it, and nothing else in
+  it reaches a slot: the lowering reads the rest of it after it resumes,
+  in an order of its own (`tac-ir.md`, folded residue). A slot read among
+  the arguments of a `[Collected]` `new` is allowed: they are evaluated
+  after the allocation resumed, so it is a read of its own.
+- "Held": in the expression of the point itself, a value may be used up
+  before the point - `Use(cur.n)` reads `n` first, whatever `Use` does -
+  but not still on its way: not the receiver or an argument of the call
+  that empties, not a place passed to it, not the target of a store whose
+  value does.
+- "Before" is the emitter's to keep (`tac-ir.md`, evaluation order): what
+  may empty a slot is never a quiet callee, so what stands before the call
+  is taken first. A point the emitter sees no call in - a function
+  pointer's, a `new T()`, a conversion or an `operator true` nobody wrote
+  out - has nothing that reaches a slot anywhere in its expression. Nor
+  has a point inside a register view, whose field values print side by
+  side (`tac-ir.md`, residue 8).
+- What a member hands back through a `ref` or `out` parameter, or a
+  struct's member through its value, is bound with no point after it: a
+  caller takes what it is handed for good on return.
+- A closure captures nothing slot-bound.
 - It does not ask *which* slot: a view of one pipe dies when another pipe
   is advanced. That is the price of needing no alias analysis.
 - The caller's check protects the callee: a callee never holds a
-  slot-bound argument while something it calls empties a slot.
+  slot-bound argument while something it calls empties a slot, or while
+  it is suspended.
+- An `[Operator]` method neither empties a slot nor hands out what one
+  holds: C++ runs it wherever its token stands (`dialect.md`), which is no
+  call C# bound.
+- An interrupt handler runs nothing that may empty a slot (the reset
+  vector, which runs before any task, may): it runs between any two
+  statements, which no order of statements rules out.
+- A program that declares no slot is not asked any of this
+  (`MiddleEnd.HasSlots`). It does meet one more prelude name beside `Ptr`,
+  `Va` and `KernelTask`: `MinuteOS.Own`. What the slot work found wrong for every program
+  is asked of all: an argument of `KernelTask.Run` is kept, `other.f = x`
+  in a constructor is not the constructor's own write, a constructor that
+  names no base constructor runs the one that takes no arguments, an
+  extension block's receiver is followed as the parameter it is, a place
+  handed out by reference is reached before the operands after it
+  (`tac-ir.md`), no member that may write is called through a
+  `ref readonly` parameter (`byref.md`), and an accessor is no `[Owned]`
+  producer (`memory.md`).
+
+*Owed:* sound shapes that are refused. An expression-bodied member that
+stores a slot (`void Clear() => cur = null;`) and a slot's content read
+through `?.` (`s?.n ?? 0`) have no rule. A byte helper on a slot view
+(`v.ReadUIntLE16()` on a `Span<byte>`) converts its receiver where the
+check follows nothing: bind a `ReadOnlySpan<byte>` local first. An
+extension-block member on a value read from slot content
+(`s.n.Plus(Eat())`) holds `s` across the argument; the classic `this` form
+does not. And one unsound shape is not followed, because it does not
+compile either: an extension property's accessor called by its metadata
+name with a `ref` receiver (`Ex.get_P(ref c)`). Nor do an `async void`
+member given what a slot holds, and a delegate whose return is `[Owned]`.
+And the check does not ask *which* slot (below), so an object held in a
+slot cannot have a member called that writes a slot of its own: a pipe
+with slots, held in a slot, is not yet usable.
 
 So `var s = r.Readable(); Parse(s); r.Advance(n);` is accepted, and a use
 of `s` after `Advance` is refused at the use, naming the call that let go.
+A slot read again after the point is a new borrow: a new local repairs it.
 
 ### B. The link, and the queue's tail
 
@@ -221,6 +369,21 @@ Not reached, and not asked for by the pipe:
 
 - **Null safety.** A slot is read without a check that it is full, as every
   `T?` is (`byref.md`, "What this does not solve").
+- **Construction order.** A slot is a field: it is empty from its
+  initializer on, which the emitted code writes for it (`= NULL`), and
+  not before. By the dialect's rule (`dialect.md`, "Fields are
+  uninitialized unless explicitly initialized") that initializer runs
+  after the base's constructor, and an inline member that holds a slot is
+  storage until it is made. A fill there releases what the storage
+  happens to hold. C refuses the plain forms - a base with a constructor,
+  a `[Constexpr]` constructor; the rest is an uninitialized read like any
+  other, which the transpiler flags only where it can prove one
+  (`memory.md`, the read-before-write diagnostic).
+- **Names taken from the emitted code.** The slot's floor is called by
+  name (`::_own_put`, `T::__release`), like the rest of the floor. A
+  program cannot declare a `__` name (`dialect.md`), but one that names
+  an `[ExternC]` function `_own_take` has replaced the floor's, as with any
+  plain name the emitted code uses (`dialect.md`, "Not reached").
 - **Arrays of slots.** The ring stays four named fields and an index.
 
 ## Sequence
@@ -243,7 +406,14 @@ Not reached, and not asked for by the pipe:
    five spellings of measurement 2 compile, written with `Own.Take`; a
    `KernelTest` round fills, takes and replaces under a steady pool
    watermark; a use after the emptying statement, and across an `await`, is
-   refused.
+   refused. *Shipped:* A as it stands above, and rule C. The boot sample
+   fills, refills, takes, moves and empties two slots under a steady
+   watermark (`KernelTest.SlotRound`). *Still owed:* an owner that exists
+   handed into a field (spellings 3 to 5: an `[Owned]` parameter or a
+   receipt as a fill's source, an `[Owned]` parameter on a constructor, a
+   producer that returns its receipt); an initializer that fills; a write
+   of another object's slot; an owner that may be nothing handed to an
+   `[Owned]` parameter; a slot of a `[ByVal]` class.
 2. **The pipe on an elastic ring.** The writer allocates a segment, the
    reader frees it; a view of a segment is refused after `Advance`. Exit:
    the boot passes with the pool watermark rising and falling with the
@@ -253,22 +423,22 @@ Not reached, and not asked for by the pipe:
 
 ## Decisions
 
-1. **How a take is spelled.** *Recommended: the intrinsic `Own.Take(ref f)`.*
+1. **How a take is spelled.** *Taken as recommended: the intrinsic `Own.Take(ref f)`.*
    It is one visible word at the place ownership leaves, and it is plain C#
    with a body. The alternative, recognizing `x = f; f = null;`, makes two
    statements mean one thing.
-2. **Filling a full slot.** *Recommended: it replaces, releasing what was
+2. **Filling a full slot.** *Taken as recommended: it replaces, releasing what was
    there.* Total, and one guarded release per fill. The alternative,
    refusing unless the slot is provably empty, needs a flow analysis for a
    leak the release already prevents.
-3. **Which slot a borrow is bound to.** *Recommended: none - any emptying
+3. **Which slot a borrow is bound to.** *Taken as recommended: none - any emptying
    statement ends every slot-bound name in the body.* Sound without alias
    analysis; refuses code that reads one container while it advances
    another, which a new local after the call repairs.
 4. **The queue.** *Recommended: the elastic ring now (sequence 2), the link
    and a queue type only when a second consumer exists.* The pipe is the
    only consumer today, and it is bounded by design.
-5. **Native members.** *Recommended: trusted not to empty a dialect slot.*
+5. **Native members.** *Taken as recommended: trusted not to empty a dialect slot.*
    Otherwise every indexer of a span ends every borrow.
 6. **What comes first.** *Taken as recommended: the client surface
    (sequence 0), then the slot.* Nothing a driver calls depends on how the pipe holds its

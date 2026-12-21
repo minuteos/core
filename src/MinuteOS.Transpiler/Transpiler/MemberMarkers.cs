@@ -88,6 +88,12 @@ static class MemberMarkers
         => f != null && f.GetAttributes().Any(a =>
                a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
 
+    /// <summary>An owned slot (docs/handoff.md). Of a [ByVal] class the `?` is what makes the field a pointer at all, so it marks none.</summary>
+    public static bool IsSlot(IFieldSymbol? f)
+        => IsOwnedField(f) && f!.Type.NullableAnnotation == NullableAnnotation.Annotated && ObjectModel.IsReferenceClass(f.Type);
+
+    public static bool IsTake(IMethodSymbol? m) => m is { Name: "Take" } && m.ContainingType?.ToDisplayString() == "MinuteOS.Own";
+
     /// <summary>Whether releasing a value of this type must release members
     /// first - the type (or its base chain) has [Owned] fields, or embeds an
     /// inline member whose type does (docs/byref.md), so its class carries the
