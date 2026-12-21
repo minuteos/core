@@ -488,3 +488,9 @@ gap(array-null) static int M() { return cells == default ? 1 : 2; }
 gap(value-init) static int M(int x) { return Weigh(new(), Next()); }
 gap(value-init) static T Any<T>(T a, int b) { return a; } static int M(int x) { return Any(default(int), x); }
 gap(value-init) static int Over(int a) { return a; } static int Over(Item? a) { return 1; } static int M(int x) { return Over(default(int)); }
+
+ok static int Len(string s) { return s.Length; } static int M() { return Len("abc"); }
+ok static bool M(string s, byte b, uint k) { return s[(int)k] == b; }
+gap(string) static int Len(string s) { return s.Length; } static int M(bool c) { return Len(c ? "abc" : "de"); }
+gap(string) static bool M(string a, string b) { return a == b; }
+gap(string) static int Len(string s) { return s.Length; } static int M() { return Len(@"a\b"); }

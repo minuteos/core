@@ -14,6 +14,10 @@
 
 template<typename T> struct Span;
 
+// no <type_traits>: the image is built without a C++ library
+template<typename T> struct SpanOfChar {};
+template<> struct SpanOfChar<char> { typedef int yes; };
+
 template<typename T> struct ReadOnlySpan
 {
     T* _ptr;
@@ -21,6 +25,9 @@ template<typename T> struct ReadOnlySpan
 
     ReadOnlySpan() : _ptr(nullptr), _len(0) {}
     ReadOnlySpan(const void* p, size_t n) : _ptr((T*)p), _len(n) {}
+    // a `char` array is taken for a string literal (C# `string`): its last element, the terminator, is not text
+    template<size_t N, typename U = T, typename = typename SpanOfChar<U>::yes>
+    ReadOnlySpan(const char (&text)[N]) : _ptr((T*)text), _len(N - 1) {}
 
     static ReadOnlySpan Empty() { return {}; }
 
