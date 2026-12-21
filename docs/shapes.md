@@ -64,6 +64,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `member-named-as-type` | a member named like its own type (`Engine Engine`) changes what the name means in the C++ class | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
+| `async-overload` | two async methods of one name in a class share one frame's name | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
 | `extension-split` | an extension method called on a span, as an operand the splitter takes into a temp, prints as a member of the span | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |

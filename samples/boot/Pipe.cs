@@ -54,13 +54,13 @@ public class Pipe
 
     public bool IsCompleted => closed && written == read;
 
-    //! Waits until `count` bytes (at most the capacity) can be read or the pipe is closed; returns how many can.
-    public async Task<uint> Require(uint count)
+    //! Waits until `count` bytes (at most the capacity) can be read; returns how many can: fewer once the pipe closed or nothing changed for `idle`.
+    public async Task<uint> Require(uint count, Timeout idle = default)
     {
         while (written - read < count && !closed)
         {
             uint seen = state;
-            await Async.WaitMaskNot(ref state, ~0u, seen);
+            if (!await Async.WaitMaskNot(ref state, ~0u, seen, idle)) break;
         }
         return written - read;
     }
@@ -77,6 +77,56 @@ public class Pipe
     {
         read += count;
         state += 1;
+    }
+
+    public uint Position => read;
+    public uint Available => written - read;
+    //! The byte at `offset`, which the caller has required.
+    public byte Peek(uint offset) { return ring.From(read + offset)[0]; }
+
+    //! Whether the readable bytes from `offset` on begin with `text`.
+    public bool Matches(string text, uint offset = 0)
+    {
+        if (offset + text.Length > written - read) return false;
+        for (uint k = 0; k < text.Length; k++) if (Peek(offset + k) != text[(int)k]) return false;
+        return true;
+    }
+    public void AdvanceTo(uint position) { Advance(position - read); }
+
+    //! Waits until `end` can be read; returns the count up to and including it, none when it never comes: the pipe closed, or a whole ring holds none.
+    public async Task<uint> RequireUntil(byte end)
+    {
+        uint searched = 0;
+        while (true)
+        {
+            while (searched < written - read)
+            {
+                searched += 1;
+                if (Peek(searched - 1) == end) return searched;
+            }
+            if (closed || searched == SegmentRing.Capacity) return 0;
+            uint seen = state;
+            await Async.WaitMaskNot(ref state, ~0u, seen);
+        }
+    }
+
+    //! Moves up to `count` readable bytes into `to`, waiting for its room; fewer when the source runs out or `to` is closed.
+    public async Task<uint> MoveTo(PipeWriter to, uint count)
+    {
+        uint moved = 0;
+        while (moved < count && written != read && await to.Room())
+        {
+            ReadOnlySpan<byte> from = Readable();
+            Span<byte> room = to.Writable();
+            uint n = count - moved;
+            if (n > from.Length) n = (uint)from.Length;
+            if (n > room.Length) n = (uint)room.Length;
+            from.Slice(0, n).CopyTo(room);
+            to.Commit(n);
+            Advance(n);
+            moved += n;
+        }
+        return moved;
     }
 
     //! Waits while the reader is a whole ring behind (the 1.x throttle); false once closed.
@@ -104,6 +154,23 @@ public class Pipe
         state += 1;
     }
 
+    //! Writes all of `text`, a byte for each character (ASCII), waiting for room; false once closed.
+    public async Task<bool> Write(string text)
+    {
+        uint sent = 0;
+        while (sent < text.Length)
+        {
+            if (!await Room()) return false;
+            Span<byte> room = Writable();
+            uint n = (uint)text.Length - sent;
+            if (n > room.Length) n = (uint)room.Length;
+            for (uint k = 0; k < n; k++) room[k] = (byte)text[(int)(sent + k)];
+            Commit(n);
+            sent += n;
+        }
+        return true;
+    }
+
     public void Close()
     {
         closed = true;
@@ -117,6 +184,7 @@ public class PipeWriter
     Pipe pipe;
     public PipeWriter(Pipe pipe) { this.pipe = pipe; }
     public async Task<bool> Room() { return await pipe.Room(); }
+    public async Task<bool> Write(string text) { return await pipe.Write(text); }
     public Span<byte> Writable() => pipe.Writable();
     public void Commit(uint count) { pipe.Commit(count); }
     public void Close() { pipe.Close(); }
@@ -126,14 +194,23 @@ public class PipeReader
 {
     Pipe pipe;
     public PipeReader(Pipe pipe) { this.pipe = pipe; }
-    public async Task<uint> Require(uint count) { return await pipe.Require(count); }
+    public async Task<uint> Require(uint count, Timeout idle = default) { return await pipe.Require(count, idle); }
+    public bool Matches(string text, uint offset = 0) { return pipe.Matches(text, offset); }
     public ReadOnlySpan<byte> Readable() => pipe.Readable();
     public void Advance(uint count) { pipe.Advance(count); }
     public bool IsCompleted => pipe.IsCompleted;
+    public uint Position => pipe.Position;
+    public uint Available => pipe.Available;
+    public byte Peek(uint offset) { return pipe.Peek(offset); }
+    public void AdvanceTo(uint position) { pipe.AdvanceTo(position); }
+    public async Task<uint> RequireUntil(byte end) { return await pipe.RequireUntil(end); }
+    public async Task<uint> MoveTo(PipeWriter to, uint count) { return await pipe.MoveTo(to, count); }
 }
 
 public static class Pipes
 {
     public static readonly Pipe shared = new Pipe();
+    public static readonly Pipe wire = new Pipe();
+    public static readonly Pipe socket = new Pipe();
     public static Pipe Make() { return new Pipe(); }
 }
