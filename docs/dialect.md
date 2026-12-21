@@ -142,6 +142,9 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
 `fixed T x[n]` = embedded arrays; `stackalloc` = local arrays;
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
+`string` = `ReadOnlySpan<char>` over static text: only a literal makes one, a
+byte for each ASCII character, and it converts where a parameter or a local
+takes it directly (`shapes.md`, `string`, for where it does not).
 
 ## Idioms
 

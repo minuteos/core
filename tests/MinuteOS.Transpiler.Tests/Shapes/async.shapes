@@ -87,3 +87,4 @@ gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return 
 gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((c ? p : r)!.Work)(x); }
 
 gap(value-init) public Task<int> M() { return Task.FromResult(default(int)); }
+ok public async Task<int> M(string s) { await Task.Yield(); return s.Length; }
