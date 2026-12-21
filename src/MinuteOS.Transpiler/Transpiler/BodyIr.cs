@@ -81,7 +81,7 @@ readonly record struct SiteStorageLine(string Name, TypeSyntax Type);
 /// framing decision placed it in the frame, its raw name otherwise - so the
 /// same release lands in sync and async bodies. Type is the un-annotated
 /// element type: it names the pool, or the class whose release runs.</summary>
-readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw);
+readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw, bool Guarded);
 /// <summary>A source prefix-unary over a decomposed operand.</summary>
 readonly record struct PreVal(string Op, object Operand);
 /// <summary>A source binary over decomposed operands.</summary>

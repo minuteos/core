@@ -1,0 +1,21 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using MinuteOS;
+using MinuteOS.Attributes;
+public unsafe struct Bytes { public fixed byte at[8]; }
+public class Seg { public uint n; public Bytes bytes; public Seg(uint n) { this.n = n; } public unsafe Span<byte> All() { return new Span<byte>(Unsafe.AsPointer(ref bytes.at[0]), 8); } }
+public class Box { [Owned] Seg seg; public Box(uint n) { seg = new Seg(n); } public uint Read() { return seg.n; } }
+public class Ring
+{
+    [Owned] Seg? cur;
+    public Ring() { cur = null; }
+    public void Fill(uint n) { cur = new Seg(n); }
+    public void Clear() { cur = null; }
+    [Owned] public Seg? Take() { return Own.Take(ref cur); }
+    public Seg? Cur() { return cur; }
+    public Span<byte> View() { return cur.All(); }
+    [Owned] public static Seg Make(uint n) { return new Seg(n); }
+}
+public static class Rings { public static readonly Ring ring = new Ring(); public static uint Sink([Owned] Seg s) { return s.n; } }
+/*SHAPE*/

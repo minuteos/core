@@ -979,14 +979,14 @@ sealed class BodyIrBuilder
         _ownedReceipts.Add(inv);
         EmitParts(P(new DeclInitLine(new LocalDeclPart(recv, ld.Declaration.Type, v.Identifier.Text, Declare: true),
             P(new ExprPart(inv, PartMode.Root)))), src: ld);
-        _ownedConsumers.Add((recv, TacEscape.Names(recv, _model), OwnedFrees(elem!, recv, Slot(recv))));
+        _ownedConsumers.Add((recv, TacEscape.Names(recv, _model), OwnedFrees(elem!, recv, Slot(recv), _middleEnd.OwnsNothing(producer))));
     }
     // An owner's complete release is one line: the pool free, or - for a type
     // carrying [Owned] fields - its class's __release, which frees the members
     // first (the header emits it; OwnedContract has already proven the
     // owns-graph acyclic and every field definitely assigned).
-    private List<OwnedFreeLine> OwnedFrees(ITypeSymbol type, ISymbol sym, string raw)
-        => new() { new OwnedFreeLine(type, sym, raw) };
+    private List<OwnedFreeLine> OwnedFrees(ITypeSymbol type, ISymbol sym, string raw, bool guarded = false)
+        => new() { new OwnedFreeLine(type, sym, raw, guarded) };
     // The owners in scope where the walk stands ([Owned] parameters from entry,
     // then Tier-1 receipt locals in declaration order): an exit emitted now
     // releases them. One leaves the list at the end of its block, or at the

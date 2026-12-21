@@ -62,8 +62,7 @@ static class InterruptContract
         {
             var model = compilation.GetSemanticModel(tree);
             foreach (var md in tree.GetCompilationUnitRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
-                if (HandlerSlot(md, model) is { } slot && slot != ResetSlot
-                    && model.GetDeclaredSymbol(md) is IMethodSymbol root)
+                if (IsInterrupt(md, model) && model.GetDeclaredSymbol(md) is IMethodSymbol root)
                     Enqueue(root, null);
         }
 
@@ -131,7 +130,7 @@ static class InterruptContract
 
     // The syntax a method runs: its own declaration, and for a constructor the
     // instance initializers of its type plus the base constructor it chains to.
-    private static IEnumerable<SyntaxNode> Bodies(IMethodSymbol m, CSharpCompilation compilation, Action<IMethodSymbol> also)
+    internal static IEnumerable<SyntaxNode> Bodies(IMethodSymbol m, CSharpCompilation compilation, Action<IMethodSymbol> also)
     {
         foreach (var r in m.DeclaringSyntaxReferences)
             yield return r.GetSyntax();
@@ -161,6 +160,9 @@ static class InterruptContract
     }
 
     internal static bool TakesNothing(IMethodSymbol built) => built.Parameters.All(p => p.IsOptional || p.IsParams);
+
+    internal static bool IsInterrupt(MethodDeclarationSyntax md, SemanticModel model)
+        => HandlerSlot(md, model) is { } slot && slot != ResetSlot;
 
     private static int? HandlerSlot(MethodDeclarationSyntax md, SemanticModel model)
     {

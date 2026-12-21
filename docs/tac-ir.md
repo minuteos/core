@@ -96,7 +96,10 @@ calls only quiet methods (an auto-property's getter is quiet). A quiet call
 only reads. The summary is inferred over the call graph like the escape
 summary, cycles broken the same way. A native, virtual, interface or async
 target is never quiet, and neither is a constructor: there is no annotation
-to say otherwise yet. The exception is a native *getter* - an `extern`
+to say otherwise yet. Nor is a callee that may empty a slot (`handoff.md`,
+C). Owed: the scan sees no call in a `new T()` or through a function
+pointer, so where no slot is declared a callee that changes storage only
+through one reads as quiet. The exception is a native *getter* - an `extern`
 property or indexer - which only reads: that is its contract
 (`dialect.md`), and without it `a.Length != b.Length` over a native span
 would be two calls that run code.
@@ -158,6 +161,9 @@ loud; nothing prints in an unpromised order. That covers:
 - a creation in an arm, whose arguments stay folded, and a temporary there
   that would have to be built ahead - a local of the arm's block dies
   before the statement that borrowed it ends;
+- a place chosen by a `ref` conditional ahead of operands evaluated after
+  it: a temp would hold the value, not the place (one a call names is
+  bound by reference, ahead);
 - a `for` incrementor and a `switch` expression;
 - a declaration in a jump scope (residue 4);
 - a lambda body, a field initializer, a constructor initializer;

@@ -294,6 +294,40 @@ public class KernelTest
         return r + read + held + stamped + inlined;   // i + 40
     }
 
+    //! An owned slot (docs/handoff.md) rides the same rounds: a release a slot skipped would move the watermark.
+    static uint SlotRound(uint i)
+    {
+        Tray tray = Parts.MakeTray();
+        Tray spare = Parts.MakeTray();
+        uint none = tray.Read() + tray.Sum();   // 0: a slot is empty at birth, whatever its recycled block held
+        tray.Put(i);
+        tray.Put(i + 1);                        // refilled: the slot releases the part it held
+        Part? got = tray.Take();
+        uint taken = got == null ? 100u : got.v;    // i + 1
+        Part? nothing = tray.Take();           // an empty slot hands back nothing: this owner's release is checked
+        uint empty = nothing == null ? 0u : 100u;
+        tray.Put(i + 2);
+        spare.From(tray);                       // from one slot to another: nothing is released
+        uint moved = spare.Read() + tray.Read();    // i + 2
+        spare.Clear();
+        spare.Clear();                          // already empty: nothing to release
+        tray.Put(i + 3);                        // left full: the tray's own release frees it
+        tray.Load(i);
+        tray.Load(i + 1);                       // a pair replaced: its two parts go with it
+        return none + taken + empty + moved + tray.Read() + tray.Sum() + tray.Puts;     // 5i + 13
+    }
+
+    async Task<uint> SlotRoundAsync(uint i)
+    {
+        Tray tray = Parts.MakeTray();
+        tray.Put(i);
+        Part? got = tray.Take();               // a checked owner that lives in the frame
+        Part? nothing = tray.Take();
+        await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
+        tray.Put(i + 1);
+        return (got == null ? 100u : got.v) + (nothing == null ? 0u : 100u) + tray.Read() + tray.Puts;   // 2i + 3
+    }
+
     async Task<uint> PeekLater(Part p)
     {
         await Async.WaitMaskNot(ref tierGate, ~0u, 0u);
@@ -304,10 +338,11 @@ public class KernelTest
     {
         tierGate = 1;   // open (set here: a field initializer on a static object is a dynamic initializer)
         uint warm = TierRound(0) + FlowRound(0) + OrderRound(0) + await TierRoundAsync(0);   // first use carves the blocks
+        warm += SlotRound(0) + await SlotRoundAsync(0);
         nuint mark = PoolMark;
-        uint sum = 0, flow = 0;
-        for (uint i = 0; i < 50; i++) { sum += TierRound(i); flow += FlowRound(i) + OrderRound(i); }
-        for (uint i = 0; i < 20; i++) sum += await TierRoundAsync(i);
+        uint sum = 0, flow = 0, slots = 0;
+        for (uint i = 0; i < 50; i++) { sum += TierRound(i); flow += FlowRound(i) + OrderRound(i); slots += SlotRound(i); }
+        for (uint i = 0; i < 20; i++) { sum += await TierRoundAsync(i); slots += await SlotRoundAsync(i); }
         bool steady = mark == PoolMark;
         // once more across a real suspension: the frame, its backing and its
         // owner survive the park and the resume
@@ -316,7 +351,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 8 + 40 + 17 && sum == 11475 + 1480 && flow == 10225 + 3225 && steady && parked == 59 && tallied) verdict |= 2048;
+        if (warm == 9 + 8 + 40 + 17 + 13 + 3 && sum == 11475 + 1480 && flow == 10225 + 3225 && slots == 6775 + 440 && steady && parked == 59 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -613,6 +648,22 @@ public class Tally
     public uint Next() { n += 1; return n; }
 }
 
+public class Tray
+{
+    [Owned] Part? held;
+    [Owned] Pair? pair;
+    uint puts;
+    public Tray() { puts = 0; }     // writes no slot: both are empty before it runs
+    public uint Puts => puts;
+    public void Put(uint v) { held = new Part(v); puts += 1; }
+    public void Load(uint x) { pair = Parts.MakePair(x); }
+    public void Clear() { held = null; }
+    [Owned] public Part? Take() { return Own.Take(ref held); }
+    public void From(Tray other) { held = Own.Take(ref other.held); }
+    public uint Read() { return held == null ? 0 : held.v; }
+    public uint Sum() { return pair == null ? 0 : pair.Sum(); }
+}
+
 public static class Parts
 {
     static readonly Tally tally = new Tally(50);
@@ -620,6 +671,7 @@ public static class Parts
     public static Part Make(uint v) { return new Part(v); }
     public static Pair MakePair(uint x) { return new Pair(x); }
     public static Rig MakeRig(uint x) { return new Rig(x); }
+    public static Tray MakeTray() { return new Tray(); }
     public static uint Sink([Owned] Part p) { return p.v; }
     public static uint Peek(Part p) { return p.v; }
     public static uint Tick() { return tally.Next(); }

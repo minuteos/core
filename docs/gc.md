@@ -328,7 +328,8 @@ run before any body builds in every program with collected types:
   mode, the program's own entry, and everything is reachable from it.
 - **The walk**: statically bound calls (methods, accessors, operators,
   user conversions, constructors with their type's instance initializers
-  and the base constructor), a method group anywhere in the body (so
+  and the base constructor - the one named, or each that takes no
+  argument), a method group anywhere in the body (so
   `KernelTask.Run(obj, M)`, which binds the call synchronously, reaches
   `M`), and for a virtual call every override in the program. Lambdas and
   local functions count as part of the body that holds them. A native

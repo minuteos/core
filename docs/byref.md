@@ -187,7 +187,7 @@ by the tiers, rows 2 and 3 by step 1.
 | a local that does not escape | the stack or async frame (Tier 0) | the scope / activation | none |
 | a `readonly` field, by `new` in its initializer or constructor | **inline in the containing object** | the container's | none |
 | a `static readonly` field | **static storage** | the program's (*immortal*) | none |
-| a producer's return, an `[Owned]` field or parameter | a typed pool (Tier 1) | until its placed release | a block and a pointer |
+| a producer's return, an `[Owned]` field or parameter | a typed pool (Tier 1) | until its placed release, or until its slot lets go (`handoff.md`) | a block and a pointer |
 | an instance of a `[Collected]` class | the collected arena (Tier 2) | while reachable | a header word |
 | anything else | - | - | a transpile error |
 
@@ -530,6 +530,9 @@ afterwards.
 pointer is. A ref struct is taken to own no storage: one that hands out a
 view of a buffer of its own makes that promise in unsafe code.
 
+A view of what an owned slot holds ends sooner, when a slot may empty
+(`handoff.md`, C).
+
 **Not delivered:**
 
 - *A view variable that exists takes no view of what dies in the body*,
@@ -748,13 +751,10 @@ accepted.
 
    What 1.x does and the model cannot say:
 
-   - *A segment the writer allocates and the reader frees.* An owner cannot
-     cross from one task to another through a field: an `[Owned]` field is
-     written once, in its constructor. The port's pipe owns a fixed ring
-     for life and reuses a passed segment. Saying the 1.x design needs an
-     owned slot that can be emptied and refilled, or an owned queue the
-     analysis knows (`memory.md`, "Intrusive collections"): `handoff.md`
-     is the design study.
+   - *A segment the writer allocates and the reader frees.* The port's
+     pipe owns a fixed ring for life and reuses a passed segment. The
+     owned slot that can be emptied and refilled now exists (`handoff.md`,
+     A and C); the pipe is not yet built on it.
    - *A linked list of segments, grown on demand.* `[Owned] Segment next`
      is an ownership cycle, a borrow `next` may only hold an immortal, and
      there are no owned arrays: hence four named fields and an index.

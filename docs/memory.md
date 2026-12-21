@@ -439,6 +439,13 @@ is spec-first — the correctness is in the placement, not the allocation.
      container's `__drop` descends into such a member with the member
      type's `__drop`; an inline member is a third legal birth of a type
      that needs a teardown.
+   - **A slot is the exception** (`handoff.md`). An `[Owned]` field
+     declared `T?`, with `T` a reference class, starts empty and may change
+     what it holds: `f = source;` refills it and releases what it held,
+     `f = null;` empties it, `Own.Take(ref f)` hands what it holds back as
+     an owner that may be nothing. Its teardown and that owner's release
+     are checked. What reads it is a borrow that ends when any slot may
+     empty.
    Debts: static `[Owned]` fields (a static inline member is the shipped
    static bottom-out: immortal, never torn down), owned
    arrays/collections, partial classes assumed single-declaration.

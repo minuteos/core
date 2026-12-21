@@ -245,7 +245,7 @@ static class TacEscape
         _ => (true, false),
     };
 
-    static bool ArgumentEscapes(ArgumentSyntax arg, SemanticModel model, EscapeOracle escapes)
+    internal static bool ArgumentEscapes(ArgumentSyntax arg, SemanticModel model, EscapeOracle escapes)
     {
         // nameof(x) is a compile-time string; its operand's value is never read.
         if (arg.Parent is BaseArgumentListSyntax { Parent: InvocationExpressionSyntax nameofInv }
@@ -289,7 +289,7 @@ static class TacEscape
         } && ObjectModel.IsPointer(holder.Type, model) ? model.GetDeclaredSymbol(d) as ILocalSymbol : null;
 
     // A task nobody awaits may still run when the scope of what it was given ends: its frame keeps that.
-    static bool RunsOn(SyntaxNode call, IMethodSymbol callee)
+    internal static bool RunsOn(SyntaxNode call, IMethodSymbol callee)
     {
         if (callee.ReturnType is not { Name: "Task" or "ValueTask", ContainingNamespace: var ns } || ns?.ToDisplayString() != "System.Threading.Tasks")
             return false;

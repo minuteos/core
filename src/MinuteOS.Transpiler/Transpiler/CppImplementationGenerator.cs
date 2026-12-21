@@ -279,7 +279,7 @@ class CppImplementationGenerator : CppCodeGenerator
         }
 
         // the async runtime header brings the ABI floor's; no other unit gets it unasked
-        if (!asyncRuntime && UsesAbiFloor(_sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt)))
+        if (!asyncRuntime && UsesAbiFloor(_sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt), MiddleEnd?.HasSlots == true))
             _sb.Insert(poolIncludeAt, $"#include <{_options.AsyncAbiInclude}>\n");
         return _sb.ToString();
     }
@@ -1073,14 +1073,7 @@ class CppImplementationGenerator : CppCodeGenerator
         OwnedBackingLine o => _framedOwned.Contains(o.Name)
             ? P($"f.{o.Name} = ", o.Init, ";")
             : P($"{MapObject(o.Type)} {o.Name} = ", o.Init, ";"),
-        // The owner reads through its frame slot when framed (it crossed a
-        // suspension), else by its raw name - a SlotPart carries the CHECK_REFS
-        // role either way. A type carrying [Owned] fields releases through its
-        // own class (docs/memory.md).
-        OwnedFreeLine fr => P(MemberMarkers.NeedsDrop(fr.Type)
-                ? $"{_typeMapper.MapObject(fr.Type)}::__release("
-                : $"::MemPoolGet<{_typeMapper.MapObject(fr.Type)}>()->Free(",
-            _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),
+        OwnedFreeLine fr => Release(fr),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         SiteStorageLine s => P(_framedOwned.Contains(s.Name) ? ""
             : $"alignas({MapObject(s.Type)}) char {s.Name}[sizeof({MapObject(s.Type)})];"),
@@ -1143,6 +1136,19 @@ class CppImplementationGenerator : CppCodeGenerator
         parts.Add(Propagate(res));
         parts.Add(" }");
         return parts;
+    }
+
+    // The owner reads through its frame slot when framed (it crossed a
+    // suspension), else by its raw name - a SlotPart carries the CHECK_REFS
+    // role either way, so a checked release reads it once. A type carrying
+    // [Owned] fields releases through its own class (docs/memory.md).
+    private List<object> Release(OwnedFreeLine fr)
+    {
+        var release = MemberMarkers.NeedsDrop(fr.Type)
+            ? $"{_typeMapper.MapObject(fr.Type)}::__release("
+            : $"::MemPoolGet<{_typeMapper.MapObject(fr.Type)}>()->Free(";
+        object owner = _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : fr.Raw;
+        return fr.Guarded ? P("if (auto* __held = ", owner, $") {release}__held);") : P(release, owner, ");");
     }
 
     // The raw-Timeout encoding of a suspend wait's argument (every realization

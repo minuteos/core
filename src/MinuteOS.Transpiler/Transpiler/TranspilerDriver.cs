@@ -274,6 +274,13 @@ public partial class TranspilerDriver
             public static T? Construct<T, A, B, C>(void* mem, A a, B b, C c) where T : class => default;
         }
 
+        public static class Own
+        {
+            //! What a slot holds, as an owner, leaving the slot empty (docs/handoff.md)
+            [MinuteOS.Attributes.Owned][MinuteOS.Attributes.CppName("::_own_take")]
+            public static T? Take<T>(ref T? slot) where T : class { T? held = slot; slot = null; return held; }
+        }
+
         //! Spawning kernel tasks from ported code: Run(obj, Method) emits
         //! _drTaskRun(obj, Method[, args]) - the method argument must be a
         //! method group on obj's type; the spawn binds the call synchronously.
@@ -388,10 +395,11 @@ public partial class TranspilerDriver
             // any body builds - a consumer's placed release (and the recursive
             // teardown it emits) relies on them (docs/memory.md).
             OwnedContract.ValidateProducers(model, trees[i].GetCompilationUnitRoot(), middleEnd.OwnsReturn);
-            OwnedContract.ValidateOwnedFields(model, trees[i].GetCompilationUnitRoot(), middleEnd.Escapes, middleEnd.OwnsReturn);
-            OwnedContract.ValidateOwnedParams(model, trees[i].GetCompilationUnitRoot(), middleEnd.OwnsReturn);
+            OwnedContract.ValidateOwnedFields(model, trees[i].GetCompilationUnitRoot(), middleEnd.Escapes, middleEnd.OwnsReturn, middleEnd.OwnsNothing);
+            OwnedContract.ValidateOwnedParams(model, trees[i].GetCompilationUnitRoot(), middleEnd.OwnsReturn, middleEnd.OwnsNothing);
             middleEnd.BuildAll(trees[i].GetCompilationUnitRoot());
             Views.Validate(model, trees[i].GetCompilationUnitRoot(), middleEnd.OwnsReturn);
+            SlotBorrows.Validate(model, trees[i].GetCompilationUnitRoot(), middleEnd);
             backEnd.AttachBodies(i, model);
         }
 

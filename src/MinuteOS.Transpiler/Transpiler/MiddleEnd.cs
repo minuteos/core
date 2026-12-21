@@ -320,6 +320,8 @@ sealed class MiddleEnd
         if (m.IsAsync || m.IsVirtual || m.IsAbstract || m.IsOverride || m.MethodKind == MethodKind.Constructor
             || m.ContainingType?.TypeKind == TypeKind.Interface || MemberMarkers.CppName(m) != null)
             return false;
+        // SlotBorrows.Ordered relies on it: what may empty a slot is never quiet, whatever the scan below sees (docs/handoff.md, C)
+        if (HasSlots && Empties(m)) return false;
         if (CalleeBody(m) is not { } cb)
             // a native getter (a span's length, its indexer) only reads: the contract of docs/dialect.md
             return m.MethodKind == MethodKind.PropertyGet && (IsAutoAccessor(m) || m.IsExtern);
@@ -373,8 +375,7 @@ sealed class MiddleEnd
     public bool OwnsReturn(IMethodSymbol? method)
     {
         if (method == null) return false;
-        if (method.MethodKind == MethodKind.ReducedExtension && method.ReducedFrom is { } from) method = from;
-        var m = (IMethodSymbol)method.OriginalDefinition;
+        var m = Definition(method);
         if (_ownsReturn.TryGetValue(m, out var hit)) return hit;
         return _ownsReturn[m] = OwnsReturn(m, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
     }
@@ -410,6 +411,105 @@ sealed class MiddleEnd
             if (!any) return false;
         }
         return true;
+    }
+
+    private readonly Dictionary<IMethodSymbol, bool> _ownsNothing = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Whether an owning call may hand back nothing (docs/handoff.md): its receipt is released under a check.</summary>
+    public bool OwnsNothing(IMethodSymbol method)
+        => HasSlots && (_ownsNothing.TryGetValue(Definition(method), out var hit) ? hit
+            : _ownsNothing[Definition(method)] = OwnsNothing(method, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)));
+
+    // The chain set breaks call cycles, as for Escapes: a cycle that reaches no take hands back what was made.
+    private bool OwnsNothing(IMethodSymbol m, HashSet<IMethodSymbol> chain)
+    {
+        m = Definition(m);
+        if (_ownsNothing.TryGetValue(m, out var hit)) return hit;
+        if (MemberMarkers.IsTake(m) || Opaque(m)) return true;
+        if (!chain.Add(m)) return false;
+        foreach (var target in Targets(m))
+        {
+            var (body, arrow) = ProducerBody(target);
+            if ((body ?? (SyntaxNode?)arrow) is not { } syntax) continue;
+            var model = Model(syntax.SyntaxTree);
+            var returned = arrow != null ? [arrow]
+                : body!.DescendantNodes().OfType<ReturnStatementSyntax>().Where(r => !TacEscape.InNestedCallable(r, body)).Select(r => r.Expression);
+            if (returned.Any(e => e is InvocationExpressionSyntax && model.GetSymbolInfo(e).Symbol is IMethodSymbol callee
+                    && OwnsReturn(callee) && OwnsNothing(callee, chain)))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool Opaque(IMethodSymbol m)
+        => m.MethodKind == MethodKind.DelegateInvoke || m.ContainingType?.TypeKind == TypeKind.Interface;
+
+    private IEnumerable<IMethodSymbol> Targets(IMethodSymbol m)
+    {
+        if (m.PartialImplementationPart is { } body) return [body];
+        if (!(m.IsVirtual || m.IsAbstract || m.IsOverride)) return [m];
+        _overriders ??= InterruptContract.Overriders(_compilation);
+        var declared = InterruptContract.Slot(m);
+        return _overriders.TryGetValue(declared, out var all) ? all.Prepend(declared) : [declared];
+    }
+
+    private bool? _hasSlots;
+
+    /// <summary>Whether the program declares an owned slot (docs/handoff.md): without one no borrow ends early, and rule C is not asked.</summary>
+    public bool HasSlots => _hasSlots ??= _compilation.SyntaxTrees.Any(tree =>
+        tree.GetRoot().DescendantNodes().OfType<FieldDeclarationSyntax>().SelectMany(f => f.Declaration.Variables)
+            .Any(v => MemberMarkers.IsSlot(Model(tree).GetDeclaredSymbol(v) as IFieldSymbol)));
+
+    private readonly Dictionary<IMethodSymbol, bool> _empties = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, bool> _yields = new(SymbolEqualityComparer.Default);
+
+    private IMethodSymbol Definition(IMethodSymbol m)
+        => (IMethodSymbol)(m.MethodKind == MethodKind.ReducedExtension && m.ReducedFrom is { } from ? from : Extended(m) ?? m).OriginalDefinition;
+
+    /// <summary>Whether a call may empty a slot (docs/handoff.md, C). Code with no body here is trusted not to reach into one.</summary>
+    public bool Empties(IMethodSymbol method)
+        => _empties.TryGetValue(Definition(method), out var hit) ? hit
+            : _empties[Definition(method)] = Empties(method, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+    // The chain set breaks call cycles, as for Escapes: a cycle that empties nothing empties nothing.
+    private bool Empties(IMethodSymbol m, HashSet<IMethodSymbol> chain)
+    {
+        m = Definition(m);
+        if (_empties.TryGetValue(m, out var hit)) return hit;
+        if (MemberMarkers.IsTake(m) || Opaque(m)) return true;
+        if (!chain.Add(m)) return false;
+        bool empties(IMethodSymbol callee) => Empties(callee, chain);
+        foreach (var target in Targets(m))
+        {
+            bool inherited = false;
+            foreach (var syntax in InterruptContract.Bodies(target, _compilation, chained => inherited |= empties(chained)))
+                if (SlotBorrows.BodyEmpties(syntax, Model(syntax.SyntaxTree), empties)) return true;
+            if (inherited) return true;
+        }
+        return false;
+    }
+
+    public bool Yields(IMethodSymbol method) => Yields(method, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+    private int _cuts;
+
+    // A no found beneath a cut cycle may be the cut speaking, so it is kept only when none was cut (a 3x slower transpile without).
+    private bool Yields(IMethodSymbol m, HashSet<IMethodSymbol> chain)
+    {
+        m = Definition(m);
+        if (_yields.TryGetValue(m, out var hit)) return hit;
+        if (Opaque(m)) return true;
+        if (!chain.Add(m))
+        {
+            _cuts++;
+            return false;
+        }
+        int cuts = _cuts;
+        bool yields = Targets(m).Any(target => target.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(body =>
+            SlotBorrows.BodyYields(target, body, Model(body.SyntaxTree), callee => Yields(callee, chain), OwnsReturn)));
+        chain.Remove(m);
+        if (yields || chain.Count == 0 || cuts == _cuts) _yields[m] = yields;
+        return yields;
     }
 
     // The syntax an inference reads: a method or local function's block body or

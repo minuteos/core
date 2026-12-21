@@ -121,7 +121,7 @@ static class OwnedContract
     /// instance member alike (docs/byref.md): its object dies with the
     /// container too.</summary>
     public static void ValidateOwnedFields(SemanticModel model, SyntaxNode root,
-        EscapeOracle escapes, Func<IMethodSymbol, bool> owns)
+        EscapeOracle escapes, Func<IMethodSymbol, bool> owns, Func<IMethodSymbol, bool> nothing)
     {
         foreach (var cls in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
@@ -148,13 +148,25 @@ static class OwnedContract
                         $"[Owned] field `{f.Name}` {at} must be a pointer (T?) - "
                         + $"`{f.Type.ToDisplayString()}` carries no ownership (docs/memory.md)");
                 CheckHeldCycle(f, new System.Collections.Generic.HashSet<ITypeSymbol>(SymbolEqualityComparer.Default) { type });
+                if (MemberMarkers.IsSlot(f) && f.AssociatedSymbol is { } property)
+                    throw new TranspileException(
+                        $"slot behind property `{property.Name}` at {property.DeclaringSyntaxReferences[0].GetSyntax().GetLocation().GetLineSpan()} - "
+                        + "its accessors would fill it and hand out what it holds unseen (docs/handoff.md)");
+                if (MemberMarkers.IsSlot(f) && f.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
+                        is VariableDeclaratorSyntax { Initializer.Value: { RawKind: not (int)SyntaxKind.NullLiteralExpression } filled })
+                    throw new TranspileException(
+                        $"slot `{f.Name}` {at} is initialized with `{filled}` - a slot starts empty, and is filled by a "
+                        + "statement; an initializer that fills it is not yet supported (docs/handoff.md)");
             }
-            ValidateCtors(cls, type, own, model, (rhs, f) => ValidateOwnedFieldSource(rhs, f, model, owns));
+            // a slot starts empty, before any constructor runs (docs/handoff.md)
+            var full = own.Where(f => !MemberMarkers.IsSlot(f)).ToList();
+            if (full.Count > 0)
+                ValidateCtors(cls, type, full, model, (rhs, f) => ValidateOwnedFieldSource(rhs, f, model, owns, nothing));
         }
         // Every use of an owned field program-wide, and every birth/by-value use
         // of a type carrying owned fields, must fit the contract - checked in
         // the same walk over this tree.
-        ValidateOwnedFieldUses(model, root, escapes, owns);
+        ValidateOwnedFieldUses(model, root, escapes, owns, nothing);
     }
 
     static string Kind(IFieldSymbol f) => MemberMarkers.IsOwnedField(f) ? "[Owned] field" : "inline member";
@@ -384,26 +396,58 @@ static class OwnedContract
     // or an [Owned] producer of the exact type - the teardown frees through the
     // pool this type names.
     static void ValidateOwnedFieldSource(ExpressionSyntax rhs, IFieldSymbol f, SemanticModel model,
-        Func<IMethodSymbol, bool> owns)
+        Func<IMethodSymbol, bool> owns, Func<IMethodSymbol, bool> nothing)
     {
+        bool slot = MemberMarkers.IsSlot(f);
         switch (rhs)
         {
+            case LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression } when slot:
+                return;
             case BaseObjectCreationExpressionSyntax oc
                 when SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(oc).Type, f.Type):
                 return;
             case InvocationExpressionSyntax inv
                 when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && owns(callee)
                     && SymbolEqualityComparer.Default.Equals(callee.ReturnType, f.Type):
+                if (!slot && nothing(callee))
+                    throw new TranspileException(
+                        $"[Owned] field `{f.Name}` is assigned `{rhs}` at {rhs.GetLocation().GetLineSpan()}, which may "
+                        + $"hand back nothing - the field is full for its container's life and released without a check; "
+                        + $"declare it `{ObjectModel.Pointee(f.Type).ToDisplayString()}?` to make it a slot (docs/handoff.md)");
                 return;
         }
         throw new TranspileException(
             $"[Owned] field `{f.Name}` is assigned `{rhs}` at {rhs.GetLocation().GetLineSpan()} - the source "
             + $"must be a fresh `new {ObjectModel.Pointee(f.Type).ToDisplayString()}` "
-            + "or an [Owned] call of the exact field type (docs/memory.md)");
+            + $"or an [Owned] call of the exact field type{(slot ? ", or `null`" : "")} (docs/memory.md)");
     }
 
+    /// <summary>Whether a statement fills or empties a slot (docs/handoff.md): `f = source;` on the object the body runs on.</summary>
+    internal static bool IsSlotStore(AssignmentExpressionSyntax a, SemanticModel model)
+        => a.IsKind(SyntaxKind.SimpleAssignmentExpression) && a.Parent is ExpressionStatementSyntax
+            && MemberMarkers.IsSlot(HeldFieldOfThis(a.Left, model));
+
+    static void ValidateSlotStore(AssignmentExpressionSyntax a, IFieldSymbol f, SemanticModel model,
+        Func<IMethodSymbol, bool> owns, Func<IMethodSymbol, bool> nothing)
+    {
+        if (!IsSlotStore(a, model))
+            throw new TranspileException(
+                $"slot `{f.Name}` is written at {a.GetLocation().GetLineSpan()} - a slot is filled or emptied on the "
+                + $"object that owns it, by a statement of its own: `{f.Name} = source;` (docs/handoff.md)");
+        // the decomposed lowering of a suspending statement renders its store apart from its value
+        if (a.DescendantNodes().Any(n => n is AwaitExpressionSyntax || BodyIrBuilder.IsCollectedNew(n, model)))
+            throw new TranspileException(
+                $"slot `{f.Name}` is filled by a statement that suspends at {a.GetLocation().GetLineSpan()} - "
+                + "not yet supported: receive the owner first (docs/handoff.md)");
+        ValidateOwnedFieldSource(a.Right, f, model, owns, nothing);
+    }
+
+    internal static bool IsTaken(ExpressionSyntax slot, SemanticModel model)
+        => slot.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax take } }
+            && MemberMarkers.IsTake(model.GetSymbolInfo(take).Symbol as IMethodSymbol);
+
     static void ValidateOwnedFieldUses(SemanticModel model, SyntaxNode root,
-        EscapeOracle escapes, Func<IMethodSymbol, bool> owns)
+        EscapeOracle escapes, Func<IMethodSymbol, bool> owns, Func<IMethodSymbol, bool> nothing)
     {
         foreach (var node in root.DescendantNodes())
         {
@@ -427,10 +471,19 @@ static class OwnedContract
                     if (IsSanctionedCtorAssignTarget(expr, fld, model))
                         break;
                     if (expr.Parent is AssignmentExpressionSyntax a && a.Left == expr)
+                    {
+                        if (MemberMarkers.IsSlot(fld))
+                        {
+                            ValidateSlotStore(a, fld, model, owns, nothing);
+                            break;
+                        }
                         throw new TranspileException(
                             $"{Kind(fld)} `{fld.Name}` is written at {expr.GetLocation().GetLineSpan()} outside "
                             + "its one top-level constructor assignment - a second write would leak or overwrite "
                             + "the current object (docs/memory.md)");
+                    }
+                    if (MemberMarkers.IsSlot(fld) && IsTaken(expr, model))
+                        break;
                     if (expr.Parent is ArgumentSyntax { RefKindKeyword.RawKind: not (int)SyntaxKind.None })
                         throw new TranspileException(
                             $"{Kind(fld)} `{fld.Name}` passed by ref/out at {expr.GetLocation().GetLineSpan()} - "
@@ -442,6 +495,12 @@ static class OwnedContract
                             + "container (docs/memory.md)");
                     break;
                 }
+                case InvocationExpressionSyntax take when MemberMarkers.IsTake(model.GetSymbolInfo(take).Symbol as IMethodSymbol)
+                    && !(take.ArgumentList.Arguments is [{ Expression: var taken }]
+                        && model.GetSymbolInfo(taken).Symbol is IFieldSymbol slot && MemberMarkers.IsSlot(slot)):
+                    throw new TranspileException(
+                        $"`{take}` at {take.GetLocation().GetLineSpan()} - `Own.Take` takes what a slot holds: an "
+                        + "[Owned] field declared `T?` (docs/handoff.md)");
                 // A type that needs a teardown must not travel by value, and its
                 // `new` is only legal where something runs that teardown.
                 case BaseObjectCreationExpressionSyntax oc
@@ -450,7 +509,7 @@ static class OwnedContract
                     throw new TranspileException(
                         $"`new {created.Name}` at {oc.GetLocation().GetLineSpan()} - a type that holds pool blocks "
                         + "needs a teardown, so it can only be born as the return of an [Owned] producer, as an "
-                        + "[Owned] field assignment in a constructor, or as an inline member (docs/memory.md)");
+                        + "[Owned] field assignment in a constructor, into a slot, or as an inline member (docs/memory.md)");
                 case ParameterSyntax { Type: { } pt } p when ByValueOwnedCarrier(pt, model):
                     throw new TranspileException(ByValueMessage(pt, p.GetLocation()));
                 case VariableDeclarationSyntax { Type: { } vt } when ByValueOwnedCarrier(vt, model):
@@ -503,7 +562,7 @@ static class OwnedContract
         && a.Left == expr && a.IsKind(SyntaxKind.SimpleAssignmentExpression)
         // another instance's field is not the one this constructor builds
         && expr is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }
-        && (MemberMarkers.IsOwnedField(fld) || InlineMembers.Births(fld).Contains(a.Right))
+        && (MemberMarkers.IsOwnedField(fld) && !MemberMarkers.IsSlot(fld) || InlineMembers.Births(fld).Contains(a.Right))
         && model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
         && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);
 
@@ -516,7 +575,8 @@ static class OwnedContract
     /// sanctioned lexical transfer of an existing owner. A borrowed pointer,
     /// null, or a conditional/awaited handoff would have the callee free what
     /// the caller still holds (or nothing at all).</summary>
-    public static void ValidateOwnedParams(SemanticModel model, SyntaxNode root, Func<IMethodSymbol, bool> owns)
+    public static void ValidateOwnedParams(SemanticModel model, SyntaxNode root, Func<IMethodSymbol, bool> owns,
+        Func<IMethodSymbol, bool> nothing)
     {
         foreach (var node in root.DescendantNodes())
         {
@@ -531,7 +591,7 @@ static class OwnedContract
                     && TacEscape.ParamIndex(arg, list, callee) is int idx
                     && idx >= 0 && idx < callee.Parameters.Length
                     && MemberMarkers.IsOwnedParam(callee.Parameters[idx]):
-                    ValidateOwnedArgument(arg, callee.Parameters[idx], model, owns);
+                    ValidateOwnedArgument(arg, callee.Parameters[idx], model, owns, nothing);
                     break;
             }
         }
@@ -571,8 +631,17 @@ static class OwnedContract
     }
 
     static void ValidateOwnedArgument(ArgumentSyntax arg, IParameterSymbol p, SemanticModel model,
-        Func<IMethodSymbol, bool> owns)
+        Func<IMethodSymbol, bool> owns, Func<IMethodSymbol, bool> nothing)
     {
+        var source = arg.Expression is IdentifierNameSyntax name && model.GetSymbolInfo(name).Symbol is ILocalSymbol local
+            ? (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as VariableDeclaratorSyntax)?.Initializer?.Value
+            : arg.Expression;
+        if (source is InvocationExpressionSyntax made && model.GetSymbolInfo(made).Symbol is IMethodSymbol maker
+            && owns(maker) && nothing(maker))
+            throw new TranspileException(
+                $"argument `{arg.Expression}` to [Owned] parameter `{p.Name}` at {arg.GetLocation().GetLineSpan()} "
+                + $"comes from `{made.Expression}`, which may hand back nothing - an [Owned] parameter is released "
+                + "without a check, not yet supported (docs/handoff.md)");
         if (!arg.RefKindKeyword.IsKind(SyntaxKind.None))
             throw new TranspileException(
                 $"argument to [Owned] parameter `{p.Name}` at {arg.GetLocation().GetLineSpan()} cannot be "
