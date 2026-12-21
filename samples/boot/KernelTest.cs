@@ -416,6 +416,100 @@ public class KernelTest
         return sum + (r.IsCompleted && !late && ready == n ? 100u : 0u);
     }
 
+    static uint wireSent, wireLate, modemLines, modemIdle, modemSeen;
+
+    public async Task TaskWire()
+    {
+        PipeWriter w = new PipeWriter(Pipes.wire);
+        await w.Write(">A:O");
+        await Async.WaitMaskNot(ref modemLines, ~0u, 0u);       // the receiver is waiting for the rest of this line
+        await w.Write("K\r\nA:NO\r\nA:OK\r\nA:OK\r\nA:NO\r\n:300\r\n");      // across a segment's end
+        uint sent = 0;
+        while (sent < 300 && await w.Room())      // more than twice the ring
+        {
+            Span<byte> room = w.Writable();
+            uint n = 300 - sent;
+            if (n > room.Length) n = (uint)room.Length;
+            for (uint k = 0; k < n; k++) room[k] = (byte)((sent + k) * 5 + 1);
+            w.Commit(n);
+            sent += n;
+            wireSent = sent;
+        }
+        await w.Write("A:OK\r\n");        // right behind the data: a move must stop at its count
+        await Async.WaitMaskNot(ref modemIdle, ~0u, 0u);        // a silent wire, until the receiver's wait has given up
+        for (uint i = 0; i < 9; i++) await w.Write("xxxxxxxxxxxxxxxx");     // a line longer than the ring
+        await w.Write("\r\n >NO");
+        w.Close();
+        wireLate = await w.Write("!") ? 1u : 0u;
+        doneCount += 1;
+    }
+
+    //! Two 1.x receive loops (lib-gsm Modem::RxTask, a live project's Bluetooth module) reduced to what they ask of a pipe.
+    public async Task TaskModem()
+    {
+        PipeReader rx = new PipeReader(Pipes.wire);
+        PipeWriter socket = new PipeWriter(Pipes.socket);
+        uint prompts = 0, acks = 0, moved = 0, dropped = 0;
+        while (true)
+        {
+            if (await rx.Require(1, Timeout.Ticks(1000)) == 0)
+            {
+                if (rx.IsCompleted) break;
+                modemIdle += 1;
+                continue;
+            }
+            byte first = rx.Peek(0);
+            if (first == '>') { rx.Advance(1); prompts += 1; continue; }
+            if (first == '\r' || first == '\n' || first == ' ') { rx.Advance(1); continue; }
+            modemLines += 1;
+            uint len = await rx.RequireUntil((byte)'\r');
+            if (len == 0)
+            {
+                if (rx.Available < SegmentRing.Capacity) break;     // closed: the tail stays unread
+                dropped += rx.Available;
+                rx.Advance(rx.Available);
+                continue;
+            }
+            uint lineEnd = rx.Position + len;
+            uint incoming = 0;
+            if (rx.Matches("A:")) acks += rx.Matches("OK", 2) ? 1u : 0u;
+            else if (rx.Matches(":")) for (uint k = 1; k < len - 1; k++) incoming = incoming * 10 + (uint)(rx.Peek(k) - '0');
+            rx.AdvanceTo(lineEnd);
+            if (incoming != 0 && await rx.Require(1) != 0) rx.Advance(1);       // the LF before the data
+            while (incoming != 0)
+            {
+                if (await rx.Require(1) == 0) break;
+                uint n = await rx.MoveTo(socket, incoming);
+                incoming -= n;
+                moved += n;
+            }
+        }
+        bool tail = rx.Matches("NO") && !rx.Matches("NOx");     // the ring still holds an `x` behind the last byte
+        socket.Close();
+        uint late = await rx.MoveTo(socket, 2);
+        bool seen = prompts == 2 && acks == 4 && moved == 300 && dropped == 128 && tail && late == 0 && rx.Available == 2 && wireLate == 0;
+        modemSeen = seen ? 2u : 1u;
+        doneCount += 1;
+    }
+
+    public async Task TaskSocket()
+    {
+        PipeReader r = new PipeReader(Pipes.socket);
+        await Async.WaitMask(ref wireSent, ~0u, 256u);      // both rings are full: the receiver's move is waiting for room
+        uint count = 0, bad = 0;
+        while (await r.Require(1) != 0)
+        {
+            ReadOnlySpan<byte> bytes = r.Readable();
+            uint n = (uint)bytes.Length;
+            for (uint k = 0; k < n; k++) if (bytes[k] != (byte)((count + k) * 5 + 1)) bad += 1;
+            r.Advance(n);
+            count += n;
+        }
+        await Async.WaitMaskNot(ref modemSeen, ~0u, 0u);        // the receiver sets it last
+        if (count == 300 && bad == 0 && modemSeen == 2) verdict |= 16384;
+        doneCount += 1;
+    }
+
     //! Spawns the tasks and runs the kernel until they all complete.
     public static bool RunAll()
     {
@@ -432,8 +526,11 @@ public class KernelTest
         KernelTask.Run(p, p.TaskResults);
         KernelTask.Run(p, p.TaskPipeWrite);
         KernelTask.Run(p, p.TaskPipeRead);
+        KernelTask.Run(p, p.TaskWire);
+        KernelTask.Run(p, p.TaskModem);
+        KernelTask.Run(p, p.TaskSocket);
         Kernel.Run();
-        return verdict == 0x3FFF && doneCount == 13;   // Hog never completes: GcExhausted ends it
+        return verdict == 0x7FFF && doneCount == 16;   // Hog never completes: GcExhausted ends it
     }
 }
 

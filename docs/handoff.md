@@ -72,11 +72,21 @@ once or twice. Never: `Insert`, `Read`, `WriteF`, `EnumerateSpans`,
 Data passes from one pipe to another at two sites, both in the modem's
 socket multiplexer: one `CopyTo`, one `MoveTo`.
 
-So a segment is the pipe's private business: a driver sees positions,
-spans and counts. And passing between pipes is one operation, which a copy
-implements with the same meaning and a different cost. Most client code is
-in repositories this study could not read; the sample is the three it
-could.
+A live application (a flight instrument, 225 files) uses a pipe in three
+modules. Its Bluetooth module reads a line protocol the same way -
+`Require` with a timeout, `Peek`, `RequireUntil`, `Matches` at an offset,
+`Advance` - and writes text: `Write` and its formatted forms, then `Empty`
+to wait until the wire has taken it; to checksum a sentence it reads back
+what it wrote, from a `Position` it noted. Its radio module reads binary
+frames with `Require` of a frame's length and a timeout. Its GNSS module
+only builds the pipe a driver uses. None passes anything between pipes or
+names a segment.
+
+So a segment is the pipe's private business: a client sees positions,
+spans, text and counts. And passing between pipes is one operation, which
+a copy implements with the same meaning and a different cost. Most client
+code is in repositories this study could not read; the sample is the four
+it could.
 
 ## Three things are missing, not one
 
@@ -215,12 +225,20 @@ Not reached, and not asked for by the pipe:
 
 ## Sequence
 
-0. **The client surface, on the ring as it is.** Positions, `Require` and
-   `RequireUntil`, `Peek`, `Matches` and `LengthUntil`, `Allocate` and
-   `GetBuffer`, and `CopyTo` and `MoveTo` as copies. It needs nothing
-   proposed here, and by measurement 4 it is what the drivers wait for.
-   Exit: the receive loop of one driver, transcribed, runs in the boot
-   sample against a task that plays the wire.
+0. **The client surface, on the ring as it is.** It needs nothing proposed
+   here, and by measurement 4 it is what the clients wait for. *Shipped:*
+   for the reader `Position`, `Available`, `Peek`, `Matches`,
+   `RequireUntil`, a `Require` that gives up, `AdvanceTo` and `MoveTo` as
+   a copy; for the writer `Write` of text. Two 1.x receive loops, reduced
+   to what they ask of a pipe, run in the boot sample against a task that
+   plays the wire, with a payload of more than twice the ring moved into a
+   second pipe. Where it differs from 1.x: a wait gives up after that long
+   without a change, not that long in all, and says so by its count, not
+   by a thrown error; `Peek` is unchecked. *Still owed:* formatted writes
+   (they wait for a format floor), `Empty`, the writer's read-back from a
+   position, a time limit on `RequireUntil`, `MoveTo` and `Write`,
+   `LengthUntil`, `CopyTo`, and the writer's `Allocate` and `GetBuffer`
+   under their 1.x names (`Room`, `Writable` and `Commit` stand in).
 1. **The slot, with its end of borrow (A and C together).** Exit: the first
    five spellings of measurement 2 compile, written with `Own.Take`; a
    `KernelTest` round fills, takes and replaces under a steady pool
