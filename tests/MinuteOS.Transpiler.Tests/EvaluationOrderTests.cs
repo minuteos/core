@@ -114,7 +114,8 @@ public class EvaluationOrderTests
     // a pointer stays a pointer under `!`
     [InlineData("int r = Borrow(p.next!, Next()); n = r;", "auto __t0 = p->next; auto&& __t1 = Next(); int r = Borrow(__t0, __t1); n = r;")]
     // an implicit user conversion is a call
-    [InlineData("Meter m = default(Meter); int r = Use(n, m); n = r;", "Meter m = {}; auto __t0 = n; int r = Use(__t0, m); n = r;")]
+    [InlineData("Meter m = default(Meter); int r = Use(n, m); n = r;",
+        "Meter m = {}; auto __t0 = n; auto&& __t1 = Meter::op_Implicit__Meter_int(m); int r = Use(__t0, __t1); n = r;")]
     public void Read_IsTakenBeforeWhatCouldChangeIt(string statements, string emitted)
         => Assert.Equal(emitted, Body(statements));
 
@@ -256,7 +257,7 @@ public class EvaluationOrderTests
     [Theory]
     [InlineData("static int Calm(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
     [InlineData("static int Still(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
-    [InlineData("operator int() const { return W::Mix(W::seen, W::Dbl((*this).v)); }")]
+    [InlineData("static int op_Implicit__Gauge_int(Gauge g) { return W::Mix(W::seen, W::Dbl(g.v)); }")]
     public void OneLineBody_BesideAQuietCall_StaysFolded(string emitted)
         => Assert.Contains(emitted, Emitted("", ".h"));
 

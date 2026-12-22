@@ -9,7 +9,7 @@ printing — with folding — is a display decision); every await-free
 control-flow statement — down to the bare block — now dissolves into
 sub-state blocks the analyses read as real control flow, and every lowering
 — framed async, frameless async, stackful worker, and every synchronous body
-(methods, constructors, operators, accessors) — builds that same per-body IR
+(methods, constructors, accessors) — builds that same per-body IR
 (framing off for all but framed async). The M3 inversion is structurally
 complete; what remains is the analyses that consume it (memory.md Tier 0).
 Companion to `memory.md` (whose
@@ -26,6 +26,11 @@ one uniform substrate where every def and use is explicit and every
 evaluation step is one instruction. Upstream already took this turn ("TAC
 emission is the emission"); this document pins the end state so coverage
 gaps are debts, not design.
+
+Debt: a step's column is its column in the program as `BoundNames` left it
+(`dialect.md`), so past a named operator or conversion on its line the
+debugger's column is off, and a refusal there quotes the call that stands
+for the operator. The line is not.
 
 ## Current state (after milestone 1)
 
@@ -146,7 +151,7 @@ loud; nothing prints in an unpromised order. That covers:
 - a `for` incrementor and a `switch` expression;
 - a declaration in a jump scope (residue 4);
 - a lambda body, a field initializer, a constructor initializer;
-- an arrow-bodied property, operator, conversion or indexer;
+- an arrow-bodied property or indexer;
 - a `[Packed]` return, and the `return` of a worker or a frameless async
   body.
 

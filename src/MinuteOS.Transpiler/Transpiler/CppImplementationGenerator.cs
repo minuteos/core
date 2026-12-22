@@ -84,7 +84,6 @@ class CppImplementationGenerator : CppCodeGenerator
         public readonly List<(string Ns, string ClassName, MethodDeclarationSyntax Method)> Methods = new();
         public readonly List<(string Ns, string ClassName, ConstructorDeclarationSyntax Ctor)> Ctors = new();
         public readonly List<(string Ns, string ClassName, PropertyDeclarationSyntax Prop)> Properties = new();
-        public readonly List<(string Ns, OperatorDeclarationSyntax Op)> Operators = new();
         public readonly List<(string Ns, string ClassName, FieldDeclarationSyntax Field)> Fields = new();
         public readonly List<(string Ns, string Name)> Exceptions = new();
     }
@@ -95,7 +94,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_members != null) return _members;
         _members = new Members();
         CollectImplementations(root.Members, "", "", _members.Methods, _members.Ctors,
-            _members.Properties, _members.Operators, _members.Fields, _members.Exceptions);
+            _members.Properties, _members.Fields, _members.Exceptions);
         return _members;
     }
 
@@ -156,11 +155,10 @@ class CppImplementationGenerator : CppCodeGenerator
         var methods = m.Methods;
         var ctors = m.Ctors;
         var properties = m.Properties;
-        var operators = m.Operators;
         var fields = m.Fields;
         var exceptions = m.Exceptions;
 
-        if (methods.Count == 0 && ctors.Count == 0 && properties.Count == 0 && operators.Count == 0 && fields.Count == 0
+        if (methods.Count == 0 && ctors.Count == 0 && properties.Count == 0 && fields.Count == 0
             && exceptions.Count == 0)
             return "";
 
@@ -211,7 +209,6 @@ class CppImplementationGenerator : CppCodeGenerator
         // namespace stays ctors -> methods -> properties.
         var namespaces = ctors.Select(c => c.Ns)
             .Concat(methods.Select(m => m.Ns))
-            .Concat(operators.Select(o => o.Ns))
             .Concat(properties.Select(p => p.Ns))
             .Concat(fields.Select(f => f.Ns))
             .Concat(exceptions.Select(e => e.Ns))
@@ -275,8 +272,6 @@ class CppImplementationGenerator : CppCodeGenerator
                 GenerateConstructorImpl(className, ctor);
             foreach (var (_, className, method) in methods.Where(m => m.Ns == nsName))
                 GenerateMethodImpl(className, method);
-            foreach (var (_, op) in operators.Where(o => o.Ns == nsName))
-                GenerateOperatorImpl(op);
             foreach (var (_, className, prop) in properties.Where(p => p.Ns == nsName))
                 GeneratePropertyImpl(className, prop);
 
@@ -296,7 +291,6 @@ class CppImplementationGenerator : CppCodeGenerator
         List<(string, string, MethodDeclarationSyntax)> methods,
         List<(string, string, ConstructorDeclarationSyntax)> ctors,
         List<(string, string, PropertyDeclarationSyntax)> properties,
-        List<(string, OperatorDeclarationSyntax)> operators,
         List<(string, string, FieldDeclarationSyntax)> fields,
         List<(string, string)> exceptions)
     {
@@ -305,15 +299,15 @@ class CppImplementationGenerator : CppCodeGenerator
             switch (member)
             {
                 case NamespaceDeclarationSyntax nsDecl:
-                    CollectImplementations(nsDecl.Members, Join(ns, nsDecl.Name), prefix, methods, ctors, properties, operators, fields, exceptions);
+                    CollectImplementations(nsDecl.Members, Join(ns, nsDecl.Name), prefix, methods, ctors, properties, fields, exceptions);
                     break;
 
                 case FileScopedNamespaceDeclarationSyntax nsDecl:
-                    CollectImplementations(nsDecl.Members, Join(ns, nsDecl.Name), prefix, methods, ctors, properties, operators, fields, exceptions);
+                    CollectImplementations(nsDecl.Members, Join(ns, nsDecl.Name), prefix, methods, ctors, properties, fields, exceptions);
                     break;
 
                 case ClassDeclarationSyntax cls:
-                    CollectClass(cls, ns, prefix, methods, ctors, properties, operators, fields, exceptions);
+                    CollectClass(cls, ns, prefix, methods, ctors, properties, fields, exceptions);
                     break;
 
                 case StructDeclarationSyntax str:
@@ -336,7 +330,6 @@ class CppImplementationGenerator : CppCodeGenerator
         List<(string, string, MethodDeclarationSyntax)> methods,
         List<(string, string, ConstructorDeclarationSyntax)> ctors,
         List<(string, string, PropertyDeclarationSyntax)> properties,
-        List<(string, OperatorDeclarationSyntax)> operators,
         List<(string, string, FieldDeclarationSyntax)> fields,
         List<(string, string)> exceptions)
     {
@@ -394,11 +387,6 @@ class CppImplementationGenerator : CppCodeGenerator
                                 ctors.Add((ns, className, ctor));
                                 break;
 
-                            // Operators are free friend functions; statement bodies go to the .cpp.
-                            case OperatorDeclarationSyntax op when op.Body is { Statements.Count: > 0 }:
-                                operators.Add((ns, op));
-                                break;
-
                             case PropertyDeclarationSyntax prop when HasNonTrivialAccessor(prop):
                                 properties.Add((ns, className, prop));
                                 break;
@@ -413,7 +401,7 @@ class CppImplementationGenerator : CppCodeGenerator
                                 break;
 
                             case ClassDeclarationSyntax nested:
-                                CollectClass(nested, ns, className + "::", methods, ctors, properties, operators, fields, exceptions);
+                                CollectClass(nested, ns, className + "::", methods, ctors, properties, fields, exceptions);
                                 break;
 
                             // A nested struct's statement-bodied members also need
@@ -1123,6 +1111,8 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var parts = P("new ((void*)", new ResPart(n.V), $") {_typeMapper.MapObject(n.Type)}(");
         var args = n.Creation.ArgumentList?.Arguments;
+        if (CppConstructors.Argument(_model.GetSymbolInfo(n.Creation).Symbol as IMethodSymbol, _typeMapper.MapObject(n.Type)) is { } tag)
+            parts.Add(args is { Count: > 0 } ? tag + ", " : tag);
         for (int i = 0; args != null && i < args.Value.Count; i++)
         {
             if (i > 0) parts.Add(", ");
@@ -1804,6 +1794,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void GenerateConstructorImpl(string className, ConstructorDeclarationSyntax ctor)
     {
         var parms = GenerateParameterList(ctor.ParameterList);
+        if (CppConstructors.Tag(_model.GetDeclaredSymbol(ctor)) is { } tag) parms = $"{tag}, {parms}";
         var simple = SimpleName(className);
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
 
@@ -1820,26 +1811,6 @@ class CppImplementationGenerator : CppCodeGenerator
         _sb.AppendLine();
     }
 
-    // Namespace-scope friend operator (declared friend in the class header).
-    private void GenerateOperatorImpl(OperatorDeclarationSyntax op)
-    {
-        var ret = MapType(op.ReturnType);
-        var parms = GenerateParameterList(op.ParameterList);
-        if (op.Body != null) { RestoreBuilt(op); _syncBody = true; }
-        ResetLineDirective();
-        EmitLineDirective(op);
-        WriteLine($"{ret} operator{op.OperatorToken.Text}({parms})");
-        WriteLine("{");
-        _indent++;
-        _inFreeFunction = true;
-        if (op.Body != null)
-            PrintBuiltBody();
-        _inFreeFunction = false;
-        _indent--;
-        WriteLine("}");
-        _sb.AppendLine();
-    }
-
     private static string SimpleName(string className)
         => className.Contains("::") ? className[(className.LastIndexOf("::") + 2)..] : className;
 
@@ -1847,9 +1818,11 @@ class CppImplementationGenerator : CppCodeGenerator
     // the base class for base(...), the class itself (a delegating ctor) for this(...).
     private string GenerateConstructorInitializer(ConstructorInitializerSyntax init, string className)
     {
-        var args = string.Join(", ", init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
         var target = init.IsKind(SyntaxKind.ThisConstructorInitializer) ? SimpleName(className) : BaseClassName(init);
-        return target != null ? $" : {target}({args})" : "";
+        if (target == null) return "";
+        var args = init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
+        if (CppConstructors.Argument(_model.GetSymbolInfo(init).Symbol as IMethodSymbol, target) is { } tag) args = args.Prepend(tag);
+        return $" : {target}({string.Join(", ", args)})";
     }
 
     private string? BaseClassName(SyntaxNode init)

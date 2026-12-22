@@ -130,46 +130,249 @@ public class CppNameTests
     }
 
     [Theory]
-    [InlineData("public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } } public class W { static P F(byte b) { return new P(b); } }", "cast it to `ushort`")]
     [InlineData("public class P { public uint v; public P(uint a, ushort x) { v = x; } public P(uint a, int x) { v = 1; } } public class W { static P F(byte b) { return new P(x: b, a: 1); } }", "names a parameter out of its position")]
-    [InlineData("public class A { } public class C { public uint v; public C(A? a) { v = 1; } public C(long x) { v = 2; } } public class W { static C F() { return new C(null); } }", "cast it to `A?`")]
-    [InlineData("public class C { public uint v; public C(string s) { v = 1; } public C(bool b) { v = 2; } } public class W { static C F() { return new C(\"abc\"); } }", "cast it to `string`")]
-    [InlineData("public struct V { public static implicit operator V(long x) => default; } public class C { public uint v; public C(V a) { v = 1; } public C(int x) { v = 2; } } "
-        + "public class W { static C F(long k) { return new C(k); } }", "cast it to `V`")]
-    [InlineData("public class C { public uint v; public C(in ushort x) { v = 1; } public C(int x) { v = 2; } } public class W { static C F(byte b) { return new C(b); } }", "cast it to `ushort`")]
-    [InlineData("public class C { public uint v; public C(int x) { v = 1; } public C(ulong x) { v = 2; } public C(uint x) { v = 3; } } public class W { static C F() { return new C(sizeof(int)); } }", "cast it to `int`")]
-    [InlineData("public class C { public uint v; public C(uint x) { v = 1; } public C(long x) { v = 2; } } public class W { static C F() { return new C(4000000000); } }", "cast it to `uint`")]
-    [InlineData("[ByVal] public class B { public uint this[long i] => 1; } [ByVal] public class D : B { public uint this[int i] => 2; } public class W { static uint F(D? d, long k) { return d[k]; } }", "`D.this[int]` at")]
-    [InlineData("[ByVal] public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } public P(byte a, byte b) : this(a) { } }", "cast it to `ushort`")]
-    [InlineData("public struct V { public uint v; public static V operator +(V a, long b) { return a; } public static V operator +(V a, uint b) { return a; } } "
-        + "public class W { static V F(V a, uint u, int i) { a += u + i; return a; } }", "cast it to `long`")]
-    [InlineData("public struct V { public uint v; public static implicit operator V(ushort x) { return default; } public static implicit operator V(int x) { return default; } } "
-        + "public class W { static V F(byte b) { V v = b; return v; } }", "a conversion declared in the type it makes")]
-    [InlineData("public struct V { public uint v; public static implicit operator byte(V x) => 0; public static implicit operator int(V x) => 1; } "
-        + "public class W { static long F(V v) { long x = v; return x; } }", "cast it to `int`")]
-    [InlineData("[ByVal] public class P { public uint this[int i] => 0; public uint this[uint i] => 1; } public class W { static uint F(P p, ushort k) { return p[k]; } }", "cast it to `int`")]
-    [InlineData("public struct V { public uint v; public static V operator +(V a, long b) { return a; } public static V operator +(V a, uint b) { return a; } } "
-        + "public class W { static V F(V a, uint u, int i) { return a + (u + i); } }", "cast it to `long`")]
-    [InlineData("public class C { public uint v; public C(long x) { v = 1; } public C(uint x) { v = 2; } } public class W { const uint A = 5; const int B = -1; static C F() { return new C(A + B); } }", "cast it to `long`")]
-    [InlineData("public enum E { Z } public class A { } public class C { public uint v; public C(E e) { v = 1; } public C(A? a) { v = 2; } } public class W { static C F() { return new C(0); } }", "cast it to `E`")]
-    [InlineData("public struct V { public uint v; public V(long x) { v = (uint)x; } public static implicit operator long(V a) => a.v; } public class W { static V F(V a) { return new V(a); } }", "which C++ copies instead")]
-    [InlineData("public struct V { public uint v; public V(uint x) { v = x; } public static implicit operator V(uint x) => new V(100u); } public class W { static V F(uint u) { V a = u; return a; } }", "a conversion declared in the type it makes")]
-    [InlineData("[ByVal] public class B { public static uint operator +(B a, long k) => 1; } [ByVal] public class D : B { public static uint operator +(D a, int k) => 2; } "
-        + "public class W { static uint G<T>(T d, long k) where T : B { return d + k; } }", "is of a type parameter")]
     [InlineData("public class B { public uint P => 1; } public class D : B { public new uint P => 2; }", "`D.P` at")]
-    [InlineData("[ByVal] public class B { public uint this[long i] => 1; } [ByVal] public class D : B { public uint this[int i] => 2; }", "`D.this[int]` at")]
-    [InlineData("public class C { public uint v; public C(params uint[] xs) { v = 1; } public C(long a) { v = 2; } } public class W { static C F(uint u) { return new C(u); } }", "has another overload")]
-    [InlineData("public class C { public uint v; public C(int x) { v = 1; } public C(long x) { v = 2; } } public class W { static C F() { return new C(-2147483648); } }", "cast it to `int`")]
-    public void What_Cpp_names_is_given_the_type_it_was_bound_with(string src, string why)
+    [InlineData("namespace A { public class Seg { } } namespace B { public class Seg { } } public class C { public C(A.Seg s) { } public C(B.Seg s) { } }", "would both take `ctor__Seg`")]
+    public void What_no_name_can_settle_is_refused(string src, string why)
         => Assert.Contains(why, Rejected(src));
 
     [Theory]
-    [InlineData("public class W { static uint F(C c) { return c.Pick(1, m: 2); } } public class C { public uint Pick(uint n, uint m) { return n + m; } }", "Pick(1, 2)")]
-    [InlineData("[ByVal] public class P { public uint v; public P(bool x) { v = 1; } public P(int x) { v = 2; } } public class W { static P F(int a, int b) { return new P(a == b); } }", "P(a == b)")]
-    [InlineData("[ByVal] public class P { public uint v; public P(uint x) { v = 1; } public P(int x) { v = 2; } } public class W { static P F() { return new P(-1); } }", "P(-1)")]
-    [InlineData("[ByVal] public class P { public uint v; public P(string s) { v = 1; } public P(uint x) { v = 2; } } public class W { static P F() { return new P(\"abc\"); } }", "P(\"abc\")")]
-    [InlineData("public struct V { public uint v; public void operator +=(uint k) { v += k; } } public class W { static V F(V a) { a += 3u; return a; } }", "a += 3u")]
-    public void What_Cpp_would_choose_alike_is_left_alone(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
+    [InlineData("public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } } public class W { static P F(byte b) { return new P(b); } }", "P(P::ctor__ushort(), b)")]
+    [InlineData("public class C { public uint v; public C(in ushort x) { v = 1; } public C(int x) { v = 2; } } public class W { static C F(byte b) { return new C(b); } }", "C(C::ctor__ref_ushort(), b)")]
+    [InlineData("public class C { public C(params uint[] xs) { } public C(uint a, uint b, uint c) { } }", "C(ctor__uint_uint_uint, unsigned a, unsigned b, unsigned c)")]
+    [InlineData("[ByVal] public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } public P(byte a, byte b) : this(a) { } }", "P(ctor__byte_byte, uint8_t a, uint8_t b) : P(P::ctor__ushort(), a)")]
+    [InlineData("[ByVal] public class B { public uint v; public B() { } public B(D d) { v = 1; } } [ByVal] public class D : B { }", "B(ctor__D, D d)")]
+    // where C++ constructs with nothing, C# would have called the one of all optional parameters
+    [InlineData("[ByVal] public class B { public uint v; public B(uint x = 0) { v = x; } public B(string s) { v = 1; } } [ByVal] public class D : B { public D() { } }",
+        "B() : B(ctor__uint()) { }")]
+    // a struct or an interface is what an object of the class may be given as, and C++ would copy it
+    [InlineData("public interface IFoo { } [ByVal] public class X : IFoo { public uint v; public X() { v = 1; } public X(IFoo? f) { v = 9; } public static X F(X a) { return new X(a); } }",
+        "return X(X::ctor__IFoo(), ")]
+    [InlineData("[ByVal] public class Q { public uint v; public Q() { } public Q(Q? o) { v = 9; } }", "Q(ctor__Q, ")]
+    // `{ 1, 2 }` would make a `P` by the other constructor, for C++'s copy to take
+    [InlineData("[ByVal] public class P { public uint w; public P(int[] a) { w = 1; } public P(int a, int b) { w = 2; } public static P F() { return new P([1, 2]); } }",
+        "return P(P::ctor__int_arr(), { 1, 2 });")]
+    // with its tag `X(B)` takes two arguments, and `{}` would be its tag
+    [InlineData("public struct Y { } [ByVal] public class B { } [ByVal] public class X : B { public uint v; public X(B o) { v = 1; } public X(Y y, B z) { v = 2; } "
+        + "public static X F(B b) { return new X(default, b); } }", "return X(X::ctor__Y_B(), (Y){}, b);")]
+    [InlineData("[ByVal] public class B { public uint v; } [ByVal] public class D : B { public D(B b) { v = b.v; } public static D F(D d) { return new D(d); } }", "D(D::ctor__B(), d)")]
+    [InlineData("public struct S { public uint v; public S(ref S o) { v = o.v + 1; } public static S F(S a) { return new S(ref a); } }", "S(S::ctor__ref_S(), a)")]
+    [InlineData("[ByVal] public class Box<T> { public T held; public Box(T x) { held = x; } } public class W { static Box<uint> F() { return new Box<uint>(5u); } }",
+        "Box<unsigned>(typename Box<unsigned>::ctor__T(), 5u)")]
+    public void A_constructor_Cpp_has_a_rival_for_takes_a_tag_of_its_own(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
+
+    [Theory]
+    [InlineData("[ByVal] public class P { public uint v; public P(uint x) { v = x; } public P(uint x, uint y) { v = y; } } public class W { static P F() { return new P(1, 2); } }", "return P(1, 2);")]
+    [InlineData("public struct Tok { public Tok() { } } [ByVal] public class Timeout { public uint v; public Timeout(Tok t) { v = 0; } public static Timeout F(Tok t) { return new Timeout(t); } }", "return Timeout(t);")]
+    [InlineData("[ByVal] public class B { public uint v; public B(uint x = 0) { v = x; } } [ByVal] public class D : B { public D() { } }", "D() {  }")]
+    public void A_constructor_Cpp_has_no_rival_for_is_left_as_written(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
+
+    [Theory]
+    [InlineData("[ByVal] public class B { public uint this[long i] => 1; } [ByVal] public class D : B { public uint this[int i] => 2; } public class W { static uint F(D? d, long k) { return d[k]; } }",
+        "return d->get_Item__long(k);")]
+    [InlineData("[ByVal] public class P { public uint this[int i] => 0; public uint this[uint i] => 1; } public class W { static uint F(P p, ushort k) { return p[k]; } }", "return p.get_Item__int(k);")]
+    [InlineData("public unsafe struct Buf { public byte* p; public ref byte this[int i] => ref p[i]; public byte this[uint i] { get { return p[i]; } } } "
+        + "public unsafe class W { static void F(Buf b, uint k) { b[1] = b[k]; b[2] += 1; } }", "b.get_Item__int(1) = b.get_Item__uint(k);")]
+    [InlineData("[ByVal] public class P { public uint this[int i] => 0; } public class W { static uint F(P p, ushort k) { return p[k]; } }", "return p[k];")]
+    // an interface's or a base's indexer is named with the one that implements or overrides it
+    [InlineData("public interface I { uint this[int i] { get; } } public class D : I { public uint this[int i] => 3; public uint this[uint i] => 2; }",
+        "unsigned get_Item__int(int i) const { return 3; }")]
+    [InlineData("public interface I { uint this[int i] { get; } } public class X : I { public uint this[int i] => 3; public uint this[uint i] => 2; } "
+        + "public class B { public uint this[int i] => 1; } public class D : B, I { } public class W { static uint F(D d) { return d[0]; } }", "return d->get_Item__int(0);")]
+    [InlineData("[ByVal] public class B { public virtual uint this[int i] => 1; public uint this[uint i] => 2; } [ByVal] public class D : B { public override uint this[int i] => 3; }",
+        "unsigned get_Item__int(int i) const override { return 3; }")]
+    // a `const` function hands the field out by reference
+    [InlineData("[ByVal] public class B { public uint n; public ref uint this[int i] => ref n; public uint this[uint i] => 0; }", "mutable unsigned n;")]
+    public void An_indexer_its_class_sees_another_of_is_a_named_getter(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
+
+    [Theory]
+    [InlineData("public struct V { public static implicit operator V(long x) => default; } public class C { public uint v; public C(V a) { v = 1; } public C(int x) { v = 2; } } "
+        + "public class W { static C F(long k) { return new C(k); } }", "V::op_Implicit__long_V(k)")]
+    [InlineData("public struct V { public uint v; public static V operator +(V a, long b) { return a; } public static V operator +(V a, uint b) { return a; } } "
+        + "public class W { static V F(V a, uint u, int i) { return a + (u + i); } }", "return V::op_Addition__V_long(a, u + i);")]
+    [InlineData("public struct V { public uint v; public static implicit operator V(ushort x) { return default; } public static implicit operator V(int x) { return default; } } "
+        + "public class W { static V F(byte b) { V v = b; return v; } }", "V v = V::op_Implicit__ushort_V(b);")]
+    [InlineData("public struct V { public uint v; public static implicit operator byte(V x) => 0; public static implicit operator int(V x) => 1; } "
+        + "public class W { static long F(V v) { long x = v; return x; } }", "int64_t x = V::op_Implicit__V_int(v);")]
+    [InlineData("public struct V { public static implicit operator int(V x) => 1; } public class W { static byte F(V v) { return (byte)v; } }", "return (uint8_t)V::op_Implicit__V_int(v);")]
+    [InlineData("public struct V { public static implicit operator uint(V x) => 1; public static explicit operator V(int x) => default; } "
+        + "public class W { static uint F(long k, V v) { uint r = (V)k; return r + (V)v; } }", "auto&& __t3 = V::op_Implicit__V_uint(__t2);")]
+    [InlineData("[ByVal] public class B { public static uint operator +(B a, long k) => 1; } [ByVal] public class D : B { public static uint operator +(D a, int k) => 2; } "
+        + "public class W { static uint G<T>(T d, long k) where T : B { return d + k; } }", "return B::op_Addition__B_long(d, k);")]
+    [InlineData("[ByVal] public class Ring<T> { public uint n; public static bool operator ==(Ring<T> a, Ring<T> b) => a.n == b.n; public static bool operator !=(Ring<T> a, Ring<T> b) => !(a == b); } "
+        + "public class W { static bool F(Ring<uint> a, Ring<uint> b) { return a != b; } }", "return Ring<unsigned>::op_Inequality(a, b);")]
+    [InlineData("public struct V { public uint v; public static V operator -(V a) => a; public static explicit operator V(int x) => default; } public class W { static V F(long k) { return -(V)k; } }",
+        "return V::op_UnaryNegation(V::op_Explicit__int_V((int)k));")]
+    [InlineData("public class Outer { public struct V { public uint x; public static bool operator ==(V a, V b) => a.x == b.x; public static bool operator !=(V a, V b) => a.x != b.x; } } "
+        + "public class W { static bool F(Outer.V a, Outer.V b) { return a == b; } }", "return Outer::V::op_Equality(a, b);")]
+    [InlineData("public struct Box<T> { public T v; public static implicit operator T(Box<T> b) => b.v; } public class W { static uint F(Box<uint> b) { uint x = b; return x; } }",
+        "unsigned x = Box<unsigned>::op_Implicit__Box_T_T(b);")]
+    // the cast that stays is broken across lines
+    [InlineData("public struct V { public static explicit operator int(V x) => 1; } public class W { static long F(V v) { long l = (long\n )v; return l; } }",
+        "V::op_Explicit__V_int(v)")]
+    public void An_operator_or_a_conversion_is_called_by_its_name(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
+
+    [Theory]
+    [InlineData("a += 3u; a += 4;", "a = V::op_Addition(a, 3u);")]
+    [InlineData("a++; ++a; var b = ++a;", "auto b = a = V::op_Increment(a);")]
+    [InlineData("h.P += 1;", "h->P(V::op_Addition(h->P(), 1));")]
+    [InlineData("h.next.f += 2;", "h->next->f = V::op_Addition(h->next->f, 2);")]
+    [InlineData("a -= 3u;", "a.op_SubtractionAssignment(3u);")]
+    [InlineData("s[i] += 1u;", "s[i] = V::op_Addition(s[i], 1u);")]
+    [InlineData("for (a += 1u; ; a++) { }", "for (;; a = V::op_Increment(a))")]
+    public void A_compound_write_stores_what_the_named_operator_returns(string body, string emitted)
+        => Assert.Contains(emitted, Cpp(Stepped + "public class W { static void F(V a, H h, System.Span<V> s, int i) { " + body + " } }"));
+
+    // generic code reaches `+` through the type parameter, which C++ resolves where the template is used: the operator stays beside its function
+    [Fact]
+    public void An_operator_that_implements_one_of_an_interface_is_both()
+    {
+        var stepped = Cpp("public struct V : System.Numerics.IIncrementOperators<V>, System.Numerics.IAdditionOperators<V, V, V> { public uint v; "
+            + "public static V operator ++(V a) { a.v++; return a; } static V System.Numerics.IAdditionOperators<V, V, V>.operator +(V a, V b) => a; }");
+        // C# stores what `++` returns, where C++'s own steps its operand
+        Assert.Contains("friend V& operator++(V& a) { return a = V::op_Increment__fn(a); }", stepped);
+        Assert.Contains("friend V operator++(V& a, int) { V was = a; a = V::op_Increment__fn(a); return was; }", stepped);
+        Assert.Contains("friend V operator+(V a, V b) { return V::op_Addition__fn(a, b); }", stepped);
+
+        var cpp = Cpp("public struct V : System.Numerics.IAdditionOperators<V, V, V> { public uint v; public static V operator +(V a, V b) { a.v += b.v; return a; } } "
+            + "public class W { static T Twice<T>(T a) where T : System.Numerics.IAdditionOperators<T, T, T> { return a + a; } static V F(V x) { return Twice(x + x); } }");
+        Assert.Contains("friend V operator+(V a, V b) { return V::op_Addition__fn(a, b); }", cpp);
+        Assert.Contains("= a + a;", cpp);
+        Assert.Contains("V::op_Addition__fn(x, x)", cpp);
+    }
+
+    [Fact]
+    public void A_generic_method_reached_through_a_dependent_base_keeps_its_type_arguments()
+    {
+        var cpp = Cpp("[ByVal] public class G<T> { public uint GM<U>(int x) { return 1; } public static uint Stat<U>(int x) { return 1; } } "
+            + "[ByVal] public class D<T> : G<T> { public uint F() { return GM<long>(5) + Stat<long>(5); } }");
+        Assert.Contains("= this->template GM<int64_t>(5);", cpp);
+        Assert.Contains("= G<T>::template Stat<int64_t>(5);", cpp);
+    }
+
+    [Fact]
+    public void An_alias_of_an_operators_type_is_written_as_the_type()
+        => Assert.Contains("return V::op_Addition(a, b);", Cpp("using VV = V; public struct V { public static V operator +(V a, V b) => a; } public class W { static V F(V a, V b) { return a + b; } }"));
+
+    [Fact]
+    public void A_property_reached_through_a_dependent_base_is_written_through_it()
+        => Assert.Contains("this->Level(5);", Cpp("[ByVal] public class G<T> { public uint n; public uint Level { get { return n; } set { n = value; } } } "
+            + "[ByVal] public class D<T> : G<T> { public void F() { Level = 5; } }"));
+
+    [Fact]
+    public void An_extension_called_with_type_arguments_keeps_them()
+        => Assert.Contains("X::template Size<int64_t>(h, 5)", Cpp("public class H { } public static class X { public static uint Size<U>(this H h, U u) { return 1; } } "
+            + "public class W { static uint F(H h) { return h.Size<long>(5); } }"));
+
+    [Fact]
+    public void An_operator_of_a_type_a_member_is_named_like_is_reached_from_the_root()
+        => Assert.Contains("return ::V::op_Addition(a, b);", Cpp("public struct V { public static uint operator +(V a, V b) => 1; } public class W { public int V; static uint F(V a, V b) { return a + b; } }"));
+
+    [Fact]
+    public void A_step_whose_value_nothing_takes_is_a_statement()
+        => Assert.Contains("t = V::op_Increment(t);", Cpp(Stepped + "public class W { static V t; static void M() => t++; }"));
+
+    [Theory]
+    [InlineData("var b = a++;", "leaves the value from before the step")]
+    [InlineData("Get().f += 1;", "would be evaluated twice")]
+    [InlineData("h.Next.f += 1;", "would be evaluated twice")]
+    [InlineData("s[i++] += 1u;", "would be evaluated twice")]
+    [InlineData("h.R += 1u;", "would be evaluated twice")]
+    [InlineData("var t = new V[2]; t[a] += 1u;", "would be evaluated twice")]
+    [InlineData("h?.f += 1u;", "writes what `?.` reached")]
+    [InlineData("var b = a -= 3u;", "is used for its value")]
+    [InlineData("if (a && a) { }", "is reached through `&&` or `||`")]
+    [InlineData("foreach (uint x in new V[2]) { }", "converts each element where no call can stand")]
+    [InlineData("V? n = a; var b = n + 1u;", "is lifted over a nullable operand")]
+    [InlineData("V? n = a; var b = (uint?)n;", "is lifted over a nullable operand")]
+    public void An_operator_no_call_can_stand_for_is_refused(string body, string why)
+        => Assert.Contains(why, Rejected(Stepped + "public class W { static H? Get() { return null; } static void F(V a, H h, System.Span<V> s, int i) { " + body + " } }"));
+
+    [Theory]
+    [InlineData("public struct V { } public struct X { public static V operator +(X a, uint b) => default; public static implicit operator X(V v) => default; } "
+        + "public class W { static void F(X x) { x += 1u; } }", "converts its target on the way")]
+    [InlineData("public struct V { public static V operator +(V a, long b) => a; public static V op_Addition(V a, int b) => a; } public class W { static V F(V a) { return a + 5; } }",
+        "names another function than the one C# chose")]
+    [InlineData("public struct V { public static V operator +(V a, int b) => a; public static V op_Addition(V a, long b) => a; } public class W { static V F(V a) { return V.op_Addition(a, 5); } }",
+        "is the name an operator or an indexer of its type is called by")]
+    [InlineData("[ByVal] public class G<T> { public enum NE { A, B } } public class Outer { enum NE { A, B } [ByVal] public class D<T> : G<T> { public uint F() { return (uint)NE.B; } } }",
+        "is a type nested in `G<T>`")]
+    [InlineData("[ByVal] public class G<T> { public enum NE { A, B } } [ByVal] public class D<T> : G<T> { public NE e; }", "is a type nested in `G<T>`")]
+    [InlineData("[ByVal] public class P { public uint this[int i] => 0; public uint this[uint i] => 1; } public class W { static void F(P? p) { var b = p?[1]; } }",
+        "is used in a form no call stands for")]
+    [InlineData("public struct V { public static implicit operator V(uint u) => default; } public class W { static V F(uint? a, V b) { V r = a ?? b; return r; } }",
+        "is used where it cannot be written out by name")]
+    public void A_use_the_rewrite_cannot_keep_to_what_CSharp_bound_is_refused(string src, string why) => Assert.Contains(why, Rejected(src));
+
+    const string Stepped = "public struct V { public uint v; public static V operator +(V a, uint b) => a; public static V operator ++(V a) => a; public void operator -=(uint k) { v -= k; } "
+        + "public static V operator &(V a, V b) => a; public static bool operator true(V a) => true; public static bool operator false(V a) => false; "
+        + "public static implicit operator uint(V a) => a.v; } "
+        + "public class H { public V P { get; set; } public H? next; public H? Next => next; public V f; public ref V R => ref f; } ";
+
+    // C++ would not find these in `G<T>`: it would take what `Outer` has of the name, or nothing
+    [Theory]
+    [InlineData("return Size;", "return this->Size();")]
+    [InlineData("return q;", "return this->q;")]
+    [InlineData("return Lim;", "return G<T>::Lim;")]
+    [InlineData("return M(5);", "return this->M__int(5);")]
+    [InlineData("return Own;", "return Own;")]
+    [InlineData("return deep;", "return this->deep;")]
+    [InlineData("return Root;", "return R::Root;")]
+    public void A_member_of_a_base_that_depends_on_a_type_parameter_is_reached_through_it(string body, string emitted)
+        => Assert.Contains(emitted, Cpp("[ByVal] public class R { public uint deep; public static uint Root = 1; } "
+            + "[ByVal] public class G<T> : R { public uint q; public uint Size => 1; public static uint Lim = 1; public uint M(int x) { return 1; } } "
+            + "public class Outer { static uint Size => 7; static uint Lim = 7; static uint M(long x) { return 2; } static uint deep = 7; static uint Root = 7; "
+            + "[ByVal] public class D<T> : G<T> { public uint Own; public uint F() { " + body + " } } }"));
+
+    [Fact]
+    public void A_class_inside_reaches_a_static_of_its_holders_dependent_base_through_it()
+        => Assert.Contains("return G<T>::Lim;", Cpp("[ByVal] public class G<T> { public static uint Lim = 1; } public class Outer { static uint Lim = 7; "
+            + "[ByVal] public class D<T> : G<T> { public static class N { public static uint Get() { return Lim; } } } }"));
+
+    [Fact]
+    public void What_a_rewrite_leaves_stays_on_the_line_it_was()
+    {
+        var cpp = string.Concat(new TranspilerDriver(new TranspilerOptions()).Transpile("""
+            public struct V { public uint v;
+             public static V operator
+              +(V a, uint b)
+             {
+              V r = a;
+              return r;
+             }
+            }
+            [ByVal] public class P { public V f;
+             public uint this[int i]
+             {
+              get { return 1; }
+             }
+             public uint this[uint i]
+             {
+              get
+              {
+               uint n = i;
+               return n;
+              }
+             }
+             static uint Cnt(uint k) { return k; }
+             public uint After(P q, uint k)
+             {
+              q
+               .f += k;
+              V s = q.f
+               +
+               Cnt(k);
+              return q[k];
+             }
+            }
+            """, "W.cs").OutputFiles.Select(f => f.Content));
+        foreach (var (line, text) in new[] { (5, "V r = a;"), (18, "unsigned n = i;"), (25, @"q\.f = V::op_Addition\(q\.f, k\);"), (29, @"auto&& __t\d = Cnt\(k\);"), (30, @"return q\.get_Item__uint\(k\);") })
+            Assert.Matches($"#line {line} \"W.cs\"\n\\s*{text}", cpp);
+    }
+
+    [Fact]
+    public void A_named_argument_in_its_position_is_written_plain()
+        => Assert.Contains("Pick(1, 2)", Cpp("public class W { static uint F(C c) { return c.Pick(1, m: 2); } } public class C { public uint Pick(uint n, uint m) { return n + m; } }"));
 
     [Theory]
     [InlineData("public interface I { uint M(); } public class A : I { public uint M() { return 1; } } public class B : A, I { public new uint M() { return 2; } }",
@@ -239,7 +442,7 @@ public class CppNameTests
     [InlineData("public class B { public virtual uint P => 1; } public class D1 : B { public override uint P => 2; } public class D2 : D1 { public override uint P => 3; }", "unsigned P() const { return 3; }")]
     [InlineData("public class W { static uint M(string? s) { return 1; } static uint M(uint x) { return 2; } }", "M__string(")]
     [InlineData("public class Stream { } public class Deco : Stream { public Deco(Stream? s) { } public static Deco Wrap(Deco? d) { return new Deco(d); } }", "Deco(d)")]
-    [InlineData("[ByVal] public class S { } [ByVal] public class D : S { public D(S? s) { } public static D Wrap(D? d) { return new D(d); } }", "D(d)")]
+    [InlineData("[ByVal] public class S { } [ByVal] public class D : S { public D(S? s) { } public static D Wrap(D? d) { return new D(d); } }", "D(D::ctor__S(), d)")]
     [InlineData("public class W { static uint M(System.Array a) { return 1; } static uint M(uint x) { return 2; } }", "M__Array(")]
     public void Ordinary_code_is_not_caught_by_the_refusals(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
 
@@ -261,11 +464,6 @@ public class CppNameTests
         Assert.Contains("unsigned M__1_T(T x)", hidden);
         Assert.Contains("unsigned M__1_T_in_B(T x)", hidden);
     }
-
-    [Fact]
-    public void A_cast_settles_what_Cpp_would_choose()
-        => Assert.Contains("P((uint16_t)b)", Cpp("[ByVal] public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } } "
-            + "public class W { static P F(byte b) { return new P((ushort)b); } }"));
 
     [Fact]
     public void Two_names_that_mangle_alike_are_refused()

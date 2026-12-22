@@ -454,8 +454,8 @@ public class TranspilerTests
     [InlineData("n = Native.Take(p != null ? new Item(p.Get() + 1) : d);", "native_take(p != NULL ? Item(p->Get() + 1) : d)")]
     // in an arm of a split choice: the fold cannot see an argument's temp
     [InlineData("d = c ? new Item(n + 1) : new Item(Next());", "d = c ? Item(n + 1) : Item(Next());")]
-    // an argument that renders as a brace list takes no parentheses
-    [InlineData("d = new Item(default(S), n);", "d = Item({}, n);")]
+    // a `default` argument says its type and takes no parentheses
+    [InlineData("d = new Item(default(S), n);", "d = Item((S){}, n);")]
     public void Transpile_Tac_CreationArguments_StayFoldedWhereTheyCannotSplit(string statement, string emitted)
     {
         var result = _transpiler.Transpile($$"""
@@ -952,7 +952,7 @@ public class TranspilerTests
         // (a template member cannot be split to the .cpp)
         Assert.Contains("T Head() const", header);
         Assert.Contains("return head;", header);
-        Assert.Contains("friend bool operator==(Ring<T> a, Ring<T> b)", header);
+        Assert.Contains("static bool op_Equality(Ring<T> a, Ring<T> b)", header);
         // a static property's block-bodied setter keeps `static`
         Assert.Contains("static void Count(int value)", header);
     }
@@ -1300,7 +1300,7 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_Operators_EmitFriendFunctions()
+    public void Transpile_Operators_AreStaticFunctionsOfTheirNames()
     {
         var result = _transpiler.Transpile("""
             [ByVal] public class Timeout
@@ -1321,14 +1321,12 @@ public class TranspilerTests
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
 
-        // Operators are friend functions (so they can read private operands) at
-        // namespace scope. Expression bodies inline; statement bodies go to the .cpp.
-        Assert.Contains("friend bool operator==(Timeout a, Timeout b) { return a.value == b.value; }", header);
-        Assert.Contains("friend bool operator<(Timeout a, Timeout b);", header);
-        Assert.DoesNotContain("operator< {", header);
-        Assert.Contains("bool operator<(Timeout a, Timeout b)", cpp);
+        Assert.Contains("static bool op_Equality(Timeout a, Timeout b) { return a.value == b.value; }", header);
+        Assert.Contains("static bool op_LessThan(Timeout a, Timeout b);", header);
+        Assert.Contains("static bool op_GreaterThan(Timeout a, Timeout b) { return Timeout::op_LessThan(b, a); }", header);
+        Assert.DoesNotContain("operator", header);
+        Assert.Contains("bool Timeout::op_LessThan(Timeout a, Timeout b)", cpp);
         Assert.Matches(@"auto&& __t\d+ = a\.value < b\.value;", cpp);
-        Assert.Contains("return __t0;", cpp);
     }
 
     [Fact]
@@ -1379,8 +1377,8 @@ public class TranspilerTests
     [InlineData("p.R = 1;", "p->R() = 1;")]
     [InlineData("p.R += 2;", "p->R() += 2;")]
     [InlineData("p.R++;", "p->R()++;")]
-    [InlineData("p[0] = 3;", "(*p)[0] = 3;")]
-    [InlineData("p[0]++;", "(*p)[0]++;")]
+    [InlineData("p[0] = 3;", "p->get_Item__int(0) = 3;")]
+    [InlineData("p[0]++;", "p->get_Item__int(0)++;")]
     [InlineData("s[0] = 4;", "s[0] = 4;")]
     public void Transpile_WriteThroughARefTheGetterHandsOut_IsAPlainWrite(string statement, string emitted)
     {
@@ -2124,8 +2122,7 @@ public class TranspilerTests
                     private uint value;
                     public Timeout(uint v) { value = v; }
                     public static uint Raw(Timeout t) { return t.value; }
-                    public static bool operator ==(Timeout a, Timeout b) { return Raw(a) == Raw(b); }
-                    public static bool operator !=(Timeout a, Timeout b) { return Raw(a) != Raw(b); }
+                    [Operator("==")] public static bool Same(Timeout a, Timeout b) { uint x = Raw(a); return x == Raw(b); }
                 }
             }
             """, "Timeout.cs");
@@ -2133,11 +2130,8 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // A friend operator is a free function, so a bare static-member reference is
         // qualified with its type (member lookup does not apply there).
-        // calls are instructions: each Raw() hoists, then the comparison combines
-        Assert.Contains("auto&& __t0 = kernel::Timeout::Raw(a);", cpp);
-        Assert.Contains("auto&& __t1 = kernel::Timeout::Raw(b);", cpp);
-        Assert.Contains("auto&& __t2 = __t0 == __t1;", cpp);
-        Assert.Contains("return __t2;", cpp);
+        Assert.Contains("unsigned x = kernel::Timeout::Raw(a);", cpp);
+        Assert.Contains("auto&& __t0 = kernel::Timeout::Raw(b);", cpp);
     }
 
     [Fact]
@@ -2390,7 +2384,7 @@ public class TranspilerTests
         Assert.Contains("uint8_t* data;", header);                   // unsafe pointer field
         Assert.Contains("sizeof(intptr_t)", header);                 // sizeof + nint
         Assert.Contains("size_t Align(size_t size)", header);        // nuint -> size_t
-        Assert.Contains("operator bool() const { return (*this).pool != NULL; }", header);  // conversion op
+        Assert.Contains("static bool op_Implicit__Handle_bool(Handle h) { return h.pool != NULL; }", header);  // conversion op
         // internal members land in the public section
         Assert.Contains("static bool Write(const void* src, size_t len, uint8_t*& p, Pool* pool);", header);
         // T? = T*: null compare, -> access, pointer locals stay value-typed via var rules
@@ -2661,7 +2655,7 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_ConstexprOperator_KeepsConstexprOnFriend()
+    public void Transpile_ConstexprOperator_KeepsConstexpr()
     {
         var result = _transpiler.Transpile("""
             [ByVal] public class V
@@ -2673,11 +2667,11 @@ public class TranspilerTests
             """, "V.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("friend constexpr bool operator==", header);
+        Assert.Contains("static constexpr bool op_Equality(V a, V b) { return a.raw == b.raw; }", header);
     }
 
     [Fact]
-    public void Transpile_Indexer_BecomesOperatorBrackets()
+    public void Transpile_Indexer_BecomesOperatorBrackets_OrANamedGetterWhereItsClassSeesAnother()
     {
         var result = _transpiler.Transpile("""
             [ByVal] public unsafe class Buf
@@ -2686,12 +2680,14 @@ public class TranspilerTests
                 [Constexpr] public byte this[nuint index] => p[index];
                 [Constexpr] public ref byte this[int index] => ref p[index];
             }
+            [ByVal] public unsafe class One { private byte* p; [Constexpr] public ref byte this[int index] => ref p[index]; }
             """, "Buf.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("constexpr uint8_t operator[](size_t index) const { return p[index]; }", header);
         // ref return maps to a C++ reference (writable element)
         Assert.Contains("constexpr uint8_t& operator[](int index) const { return p[index]; }", header);
+        Assert.Contains("constexpr uint8_t get_Item__nuint(size_t index) const { return p[index]; }", header);
+        Assert.Contains("constexpr uint8_t& get_Item__int(int index) const { return p[index]; }", header);
     }
 
     [Fact]

@@ -141,12 +141,14 @@ sealed class CppNames
         var shape = m.AssociatedExtensionImplementation ?? m;
         var parts = new List<string>();
         if (shape.Arity > 0) parts.Add(shape.Arity.ToString());
-        parts.AddRange(shape.Parameters.Select(p => (p.RefKind == RefKind.None ? "" : "ref_") + Code(p.Type)));
+        parts.AddRange(Codes(shape));
         if (parts.Count == 0) parts.Add("0");
         // `in` is no type's name, so no parameter list ends like this
         if (declarer || Hidden(m) != null) parts.Add("in_" + m.ContainingType.Name);
         return string.Join("_", parts);
     }
+
+    internal static IEnumerable<string> Codes(IMethodSymbol m) => m.Parameters.Select(p => (p.RefKind == RefKind.None ? "" : "ref_") + Code(p.Type));
 
     // What a `new` member hides has its signature: only the class tells them apart.
     static IMethodSymbol? Hidden(IMethodSymbol m)
@@ -160,7 +162,7 @@ sealed class CppNames
         return null;
     }
 
-    static string Code(ITypeSymbol t) => t switch
+    internal static string Code(ITypeSymbol t) => t switch
     {
         IArrayTypeSymbol a => Code(a.ElementType) + "_arr",
         IPointerTypeSymbol p => Code(p.PointedAtType) + "_ptr",

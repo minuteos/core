@@ -66,16 +66,11 @@ class CppCodeGenerator
     // Directives are emitted unindented; the async generator reroutes to state sinks.
     protected virtual void WriteDirective(string line) => _sb.AppendLine(line);
 
-    /// <summary>Renders a single expression, optionally substituting one identifier
-    /// (a conversion operator's parameter becomes (*this)).</summary>
-    public string RenderExpression(ExpressionSyntax expr, ISymbol? substitute = null, string? replacement = null,
-        IParameterSymbol? receiver = null)
+    public string RenderExpression(ExpressionSyntax expr, IParameterSymbol? receiver = null)
     {
-        if (substitute != null) _identifierOverrides[substitute] = replacement!;
         _receiver = receiver;
         var result = TranslateExpression(expr);
         _receiver = null;
-        if (substitute != null) _identifierOverrides.Remove(substitute);
         return result;
     }
 
@@ -724,6 +719,8 @@ class CppCodeGenerator
             // an async method's value goes under the cast to the result word; a lambda's return type is deduced
             ReturnStatementSyntax or ArrowExpressionClauseSyntax
                 => EnclosingReturnType(e) is { Parent: var member } && !AsyncResult(member, out _),
+            // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
+            ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
             ArgumentSyntax or CastExpressionSyntax or InitializerExpressionSyntax => true,
             _ => false,
         };
@@ -837,6 +834,7 @@ class CppCodeGenerator
             ImplicitArrayCreationExpressionSyntax iac => TranslateExpression(iac.Initializer),
             CollectionExpressionSyntax coll => $"{{ {string.Join(", ", coll.Elements.OfType<ExpressionElementSyntax>().Select(e => TranslateExpression(e.Expression)))} }}",
             GenericNameSyntax gn => TranslateGenericName(gn),
+            AliasQualifiedNameSyntax { Alias.Identifier.Text: "global" } rooted => "::" + TranslateExpression(rooted.Name),
             BaseExpressionSyntax => "/* base */",
             LambdaExpressionSyntax lambda => TranslateLambda(lambda),
             // A commented-out expression can still parse as valid C++ (e.g. an
@@ -918,10 +916,6 @@ class CppCodeGenerator
             return text[..^1] + "LL";
         return text;
     }
-
-    // Per-scope identifier substitutions (e.g. a conversion operator's parameter
-    // becomes (*this)).
-    protected readonly Dictionary<ISymbol, string> _identifierOverrides = new(SymbolEqualityComparer.Default);
 
     protected bool IsPointerReceiver(ExpressionSyntax receiver)
     {
@@ -1067,6 +1061,11 @@ class CppCodeGenerator
     private string Holder(SimpleNameSyntax name, ISymbol member)
         => Foreign(name, member) ? _typeMapper.MapObject(member.ContainingType) : member.ContainingType.ToDisplayString().Replace(".", "::");
 
+    // What C# was given, not what C++ would deduce from the arguments as emitted; an array, a C array or a Span as declared, is left to deduce.
+    private string Given(string method, GenericNameSyntax written)
+        => written.TypeArgumentList.Arguments.Any(a => _model.GetTypeInfo(a).Type is IArrayTypeSymbol) ? method
+            : $"template {method}<{string.Join(", ", written.TypeArgumentList.Arguments.Select(MapType))}>";
+
     private string Named(SimpleNameSyntax name)
         => _model.GetSymbolInfo(name).Symbol is IMethodSymbol m ? CppNames.Of(m, _model.Compilation) : name.Identifier.Text;
 
@@ -1075,11 +1074,12 @@ class CppCodeGenerator
         var sym = _model.GetSymbolInfo(id).Symbol;
         // an extension method's receiver is C++ `this`
         if (_receiver != null && SymbolEqualityComparer.Default.Equals(sym, _receiver)) return "this";
-        if (sym != null && _identifierOverrides.TryGetValue(sym, out var subst)) return subst;
         // [CppName] pins an exact native name (macro/typedef/global); no getter call.
         if (MemberMarkers.CppName(sym) is string cpp) return cpp;
         // An [ExternC] reference is the flat C symbol - never type-qualified.
         if (MemberMarkers.ExternCName(sym) is string flat) return flat;
+        // a `using` alias is a name only C# has
+        if (_model.GetAliasInfo(id) is { Target: INamedTypeSymbol aliased }) return _typeMapper.MapType(aliased);
         // A C# property maps to a C++ getter method, so a read is a call.
         var call = sym is IPropertySymbol ? "()" : "";
         // In a free friend operator, a bare static-member reference needs its type.
@@ -1238,8 +1238,9 @@ class CppCodeGenerator
     {
         if (target is MemberAccessExpressionSyntax ma)
         {
+            // `this->`, as a read has it: a parameter or a local may be named as the property is
             if (ma.Expression is ThisExpressionSyntax || IsReceiver(ma.Expression))
-                return Atom((_asyncSelf != null ? _asyncSelf + "->" : "") + ma.Name.Identifier.Text);
+                return Atom((_asyncSelf != null ? _asyncSelf + "->" : "this->") + ma.Name.Identifier.Text);
             return Access(ma, ma.Name.Identifier.Text);
         }
         if (target is IdentifierNameSyntax id)
@@ -1339,6 +1340,8 @@ class CppCodeGenerator
                 : new CppCall(new CppMember(Expr(access.Expression), ".", "Count"), []);
 
         var right = Named(access.Name);
+        if (access.Name is GenericNameSyntax generic && symbol is IMethodSymbol && !ObjectModel.Native(symbol.ContainingType))
+            right = Given(right, generic);
         // A property read is a getter call.
         var call = symbol is IPropertySymbol ? "()" : "";
 
@@ -1454,7 +1457,10 @@ class CppCodeGenerator
             && invocation.Expression is MemberAccessExpressionSyntax ema)
         {
             var qn = holder.ToDisplayString().Replace(".", "::");
-            return new CppCall(Atom($"{qn}::{CppNames.Of(im, _model.Compilation)}"), args.Prepend(Expr(ema.Expression)).ToList());
+            var called = CppNames.Of(im, _model.Compilation);
+            if (ema.Name is GenericNameSyntax generic && !ObjectModel.Native(holder))
+                called = Given(called, generic);
+            return new CppCall(Atom($"{qn}::{called}"), args.Prepend(Expr(ema.Expression)).ToList());
         }
         // The unsafe intrinsics and the callee render with splitting off - they build
         // their own sub-renders (method groups, punning casts, possibly lambdas) that
@@ -1615,7 +1621,10 @@ class CppCodeGenerator
         if (born.Initializer != null)
             throw new TranspileException(
                 $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        return new CppCall(Atom(_typeMapper.MapObject(_model.GetTypeInfo(born).Type!)), CreationArguments(born.ArgumentList));
+        var type = _typeMapper.MapObject(_model.GetTypeInfo(born).Type!);
+        var arguments = CreationArguments(born.ArgumentList);
+        if (CppConstructors.Argument(_model.GetSymbolInfo(born).Symbol as IMethodSymbol, type) is { } tag) arguments.Insert(0, Atom(tag));
+        return new CppCall(Atom(type), arguments);
     }
 
     // The creation whose arguments split: the one the splitter is rendering, never one nested in a folded operand.

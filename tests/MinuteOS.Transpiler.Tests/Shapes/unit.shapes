@@ -25,4 +25,4 @@ gap(declaration-order) public unsafe struct Early { public fixed byte at[Late.N]
 
 gap(pointer) [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 
-gap(conversion-from) public struct C { public int v; } public struct K { public int v; public K(int v) { this.v = v; } public static implicit operator K(C c) => new K(c.v); }
+ok public struct C { public int v; } public struct K { public int v; public K(int v) { this.v = v; } public static implicit operator K(C c) => new K(c.v); }

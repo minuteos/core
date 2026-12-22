@@ -29,7 +29,7 @@ static class ObjectModel
                 throw new TranspileException(
                     $"`{t.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} is {Named(t)} and derives from `{b.Name}`, "
                     + $"{Named(b)} - a hierarchy has one object model: mark both [ByVal] or neither (docs/byref.md)");
-            // `a == b` on a reference is identity, and C++ takes no operator whose operands are all pointers
+            // `a == b` on a reference is identity
             if (IsReferenceClass(t)
                 && decl.Members.FirstOrDefault(m => m is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax) is { } op)
                 throw new TranspileException(

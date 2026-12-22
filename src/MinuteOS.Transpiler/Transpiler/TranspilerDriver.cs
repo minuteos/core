@@ -339,6 +339,11 @@ public partial class TranspilerDriver
             throw new TranspileException(FormatDiagnostics(
                 "C# did not compile - cannot transpile without full semantic resolution", errors));
 
+        // reads the operator declarations the rewrite turns into methods
+        foreach (var tree in trees)
+            ObjectModel.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());
+        compilation = BoundNames.Lower(compilation, trees);
+
         // Whole-program middle end: the can-throw closure lets await sites
         // whose callee can never throw skip propagation checks.
         var throwAnalysis = ThrowAnalyzer.Build(compilation, _options);
@@ -364,8 +369,8 @@ public partial class TranspilerDriver
         foreach (var tree in trees)
         {
             var model = compilation.GetSemanticModel(tree);
-            ObjectModel.Validate(model, tree.GetRoot());
             CppOverloads.Validate(model, tree.GetRoot());
+            CppConstructors.Validate(model, tree.GetRoot());
         }
         for (int i = 0; i < files.Count; i++)
             OwnedContract.ValidateInlineMembers(compilation.GetSemanticModel(trees[i]), trees[i].GetCompilationUnitRoot(), middleEnd.Escapes);
@@ -400,7 +405,7 @@ public partial class TranspilerDriver
 
 
 
-    private static string FormatDiagnostics(string header, IReadOnlyList<Diagnostic> diagnostics)
+    internal static string FormatDiagnostics(string header, IReadOnlyList<Diagnostic> diagnostics)
     {
         var lines = diagnostics
             .Take(20)
