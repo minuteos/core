@@ -60,6 +60,13 @@ drove every rule, and `ports/README.md` for validation workflow).
     program does not compile with once written as a call, or binds
     another function in (`??` over a conversion, a lifted conversion, an
     operator of an extension block).
+  - Two callees stay C++'s to pick. A `foreach` is a range-for, walked
+    by `begin` and `end`, where C# binds `GetEnumerator`: an array, a
+    span and a native type are walked so, and a type of the program's -
+    one derived from a native range too - or a type parameter is
+    refused. And an `[Operator]` method, which is that request: C++ runs
+    it wherever its token stands between operands it takes, whatever C#
+    bound there (`a == b` on two `[ByVal]` objects is identity in C#).
   - C++ names no constructor: it chooses among a class's by its own
     rules, and adds a copy of its own. A constructor it could take
     another for takes a tag first - an empty struct nested in its class,

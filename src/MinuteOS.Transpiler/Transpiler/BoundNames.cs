@@ -124,8 +124,15 @@ static class BoundNames
                     at.Add(op);
                 }
             foreach (var each in root.DescendantNodes().OfType<CommonForEachStatementSyntax>())
+            {
                 if (model.GetForEachStatementInfo(each).ElementConversion is { IsUserDefined: true, MethodSymbol: var by } && Emitted(by))
                     throw Unnamed(each.Expression, by!, "converts each element where no call can stand: convert it in the body");
+                // the emitted range-for calls `begin` and `end`, which C# binds nowhere
+                if (model.GetTypeInfo(each.Expression).Type is { } walked && (walked is ITypeParameterSymbol
+                        || walked is INamedTypeSymbol { DeclaringSyntaxReferences.Length: > 0 } declared && !ObjectModel.Native(declared)))
+                    throw new TranspileException($"`{each.Expression}` at {each.Expression.GetLocation().GetLineSpan()} is walked by `GetEnumerator` in C#, "
+                        + $"where the emitted loop calls `begin` and `end` of `{walked.Name}` - walk it with a loop of its own (docs/dialect.md)");
+            }
             return Visit(root);
         }
 

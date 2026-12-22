@@ -41,6 +41,11 @@ public class OwnedTransferTests
     }
 
     [Fact]
+    public void AnOwnedField_SharesNoStorage()
+        => Assert.Contains("[Owned] field `a` at W.cs: (0,", Assert.Throws<TranspileException>(() => Cpp(Makers
+            + "[Union] public class M { [Owned] Seg a; uint raw; public M() { a = new Seg(1); } }")).Message);
+
+    [Fact]
     public void AnAccessor_HandsOverNoOwner()
         => Assert.Contains("has an [Owned] accessor", Assert.Throws<TranspileException>(() => Cpp(Makers
             + "public class M { public Seg Fresh { [Owned] get { return new Seg(1); } } }")).Message);

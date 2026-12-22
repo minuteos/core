@@ -409,6 +409,8 @@ is spec-first — the correctness is in the placement, not the allocation.
      placement-constructed like a producer return) or an `[Owned]` producer
      call of the exact type. A type with owned fields and no constructor is
      rejected. Teardown then frees unconditionally — no guard, no null.
+   - **Storage of its own.** Not in a `[Union]`: teardown would free whatever
+     was last written to the shared storage.
    - **Borrow-only everywhere else.** A write outside the constructor would
      leak the current value; a read classifies through the Tier-0 use rules
      (`TacEscape.PointerUseEscapes`) — member access and caged arguments
