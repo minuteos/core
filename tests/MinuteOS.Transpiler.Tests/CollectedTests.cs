@@ -121,6 +121,26 @@ public class CollectedTests
     }
 
     [Fact]
+    public void New_OfAnOverloadedConstructor_NamesItByItsTag()
+        => Assert.Contains("Node(Node::ctor__int(), f.k)", Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Collected] public class Node { public int V; public Node(int v) { V = v; } public Node(uint v) { V = 1; } }
+            [ByVal] public class W { static async Task<int> M(int k) { Node? n = new Node(k); await Async.DelayTicks(1); return n.V; } }
+            """));
+
+    [Fact]
+    public void New_ThatWritesNoArgument_StillNamesTheConstructor()
+        => Assert.Contains("Node(Node::ctor__int())", Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Collected] public class Node { public int V; public Node(int v = 0) { V = v; } public Node(uint v) { V = 1; } }
+            [ByVal] public class W { static async Task<int> M() { Node? n = new Node(); await Async.DelayTicks(1); return n.V; } }
+            """));
+
+    [Fact]
     public void New_InAsyncBody_LowersToAwaitableAlloc_AndPlacementConstruct()
     {
         // The allocation is an async_once-shaped await of GcAllocOnce(typeIdx):

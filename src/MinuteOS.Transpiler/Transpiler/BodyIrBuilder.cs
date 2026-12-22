@@ -67,8 +67,6 @@ sealed class BodyIrBuilder
                 return BuildMethod(m);
             case ConstructorDeclarationSyntax c when c.Body != null:
                 return BuildSync(c, c.Body, null, packed: false);
-            case OperatorDeclarationSyntax o when o.Body != null:
-                return BuildSync(o, o.Body, null, packed: false);
             case AccessorDeclarationSyntax a when a.Body != null:
                 return BuildSync(a, a.Body, null, packed: false);
             default:

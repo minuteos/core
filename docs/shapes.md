@@ -47,7 +47,7 @@ whoever filed the row; the gate checks only that this table names it:
 
 | Key | Root cause | Owed by |
 |---|---|---|
-| `pointer` | in a `[ByVal]` class: a `T?` reached through `!`, a cast to `T` or `??` is taken for a value, `this` for an object, or a `T?` is handed to an extension's by-value receiver | gone for a reference class, whose model decides (`byref.md` step 4); a `[ByVal]` class keeps reading the annotation at each site |
+| `pointer` | in a `[ByVal]` class: a `T?` reached through `!`, a cast to `T` or `??` is taken for a value, `this` for an object, a `T?` is handed to an extension's by-value receiver, or an object is handed to a `T?` or interface parameter | gone for a reference class, whose model decides (`byref.md` step 4); a `[ByVal]` class keeps reading the annotation at each site |
 | `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |
@@ -60,11 +60,12 @@ whoever filed the row; the gate checks only that this table names it:
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
 | `declaration-order` | a one-line body or a fixed buffer's size in the header names a class declared after it | |
-| `conversion-from` | a conversion operator declared in the type it converts to is emitted as that type's conversion to itself | |
 | `member-named-as-type` | a member named like its own type (`Engine Engine`) changes what the name means in the C++ class | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
+| `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
+| `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `extension-split` | an extension method called on a span, as an operand the splitter takes into a temp, prints as a member of the span | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 

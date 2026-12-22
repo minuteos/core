@@ -126,6 +126,10 @@ class CppHeaderGenerator
     {
         var self = root.SyntaxTree.FilePath;
         TrackIncludesIn(root.DescendantNodes().OfType<IdentifierNameSyntax>(), _model, self);
+        // type arguments written into a call are named in the C++, as the types they map to
+        foreach (var written in root.DescendantNodes().OfType<GenericNameSyntax>().Where(g => _model.GetSymbolInfo(g).Symbol is IMethodSymbol))
+            foreach (var argument in written.TypeArgumentList.Arguments)
+                TrackInclude(MapType(argument));
         // Members merged in from other-file partials emit into this header, so a
         // cross-file type they reference (e.g. a merged CH() returning TimChannel)
         // needs its header included here, not just in the file it was written in.
@@ -718,7 +722,8 @@ class CppHeaderGenerator
 
         foreach (var member in iface.Members)
         {
-            if (member is MethodDeclarationSyntax method)
+            // an indexer BoundNames named is no member of the C++ class, as the indexer is none
+            if (member is MethodDeclarationSyntax method && !BoundNames.Made(method))
             {
                 var ret = MapType(method.ReturnType);
                 var parms = GenerateParameterList(method.ParameterList);
@@ -766,14 +771,6 @@ class CppHeaderGenerator
                 GenerateMethodDeclaration(method, className);
                 break;
 
-            case OperatorDeclarationSyntax op:
-                GenerateOperatorDeclaration(op);
-                break;
-
-            case ConversionOperatorDeclarationSyntax conv:
-                GenerateConversionOperator(conv);
-                break;
-
             case IndexerDeclarationSyntax indexer:
                 GenerateIndexer(indexer);
                 break;
@@ -807,6 +804,18 @@ class CppHeaderGenerator
 
             case EventDeclarationSyntax evt:
                 GenerateEvent(evt);
+                break;
+
+            // what BoundNames keeps of an operator that implements one of an interface: a template used with the type finds it
+            // C# stores what a step returns, and C++'s own steps its operand
+            case OperatorDeclarationSyntax { ExpressionBody.Expression: var step, OperatorToken.Text: "++" or "--", ParameterList.Parameters: [var stepped] } op:
+                var (of, x, next) = (MapType(stepped.Type!), stepped.Identifier.Text, TranslateExpression(step));
+                WriteLine($"friend {of}& operator{op.OperatorToken.Text}({of}& {x}) {{ return {x} = {next}; }}");
+                WriteLine($"friend {of} operator{op.OperatorToken.Text}({of}& {x}, int) {{ {of} was = {x}; {x} = {next}; return was; }}");
+                break;
+
+            case OperatorDeclarationSyntax { ExpressionBody.Expression: var forward } op when !op.OperatorToken.IsKind(SyntaxKind.TrueKeyword) && !op.OperatorToken.IsKind(SyntaxKind.FalseKeyword):
+                WriteLine($"friend {MapType(op.ReturnType)} operator{op.OperatorToken.Text}({GenerateParameterList(op.ParameterList)}) {{ return {TranslateExpression(forward)}; }}");
                 break;
 
             // Delegate declarations, destructors, and anything else have no minuteOS
@@ -994,8 +1003,7 @@ class CppHeaderGenerator
         // [Operator("op")] escape hatch: emit the static method as a friend operator.
         if (MemberMarkers.OperatorToken(method, _model) is string op)
         {
-            EmitFriendOperator(method, op, method.ReturnType, method.ParameterList, method.ExpressionBody?.Expression, method.Body,
-                MemberMarkers.IsConstexpr(method, _model));
+            EmitFriendOperator(method, op);
             return;
         }
 
@@ -1218,6 +1226,14 @@ class CppHeaderGenerator
         // [Inline]/[Constexpr] add a marker and force the body into the header.
         var inlineKw = MemberMarkers.IsInline(ctor, _model) ? AlwaysInline : "";
         var constexprKw = MemberMarkers.IsConstexpr(ctor, _model) ? "constexpr " : "";
+        if (CppConstructors.Tag(_model.GetDeclaredSymbol(ctor)) is { } tag)
+        {
+            WriteLine($"struct {tag} {{ }};");
+            parms = $"{tag}, {parms}";
+            // where C++ constructs with nothing - a member, a base - C# would have called this one
+            if (CppConstructors.StandsForNone(_model.GetDeclaredSymbol(ctor)!))
+                WriteLine($"{constexprKw}{SimpleName(className)}() : {SimpleName(className)}({tag}()) {{ }}");
+        }
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
         var sig = $"{inlineKw}{constexprKw}{SimpleName(className)}({parms})";
 
@@ -1284,48 +1300,21 @@ class CppHeaderGenerator
         => member.DeclaringSyntaxReferences is [var m] && other.DeclaringSyntaxReferences is [var o]
             && m.SyntaxTree == o.SyntaxTree && m.Span.Start > o.Span.Start;
 
-    // C# operators are static with explicit operands. We emit a namespace-scope
-    // friend function (1:1 with the C# signature, found by ADL, and granted access
-    // to private members it compares). Expression/empty bodies inline in the class;
-    // statement bodies are declared here and defined in the .cpp.
-    // A C# conversion operator (static, explicit self parameter) becomes a C++
-    // member conversion operator; the parameter is substituted with (*this).
-    private void GenerateConversionOperator(ConversionOperatorDeclarationSyntax conv)
+    // An [Operator("...")] method is a namespace-scope friend function, found by ADL and granted the class's private members.
+    private void EmitFriendOperator(MethodDeclarationSyntax method, string opToken)
     {
-        if (conv.ExpressionBody?.Expression is not { } expr
-            || _model.GetDeclaredSymbol(conv.ParameterList.Parameters[0]) is not { } param)
-            throw new TranspileException(
-                $"only expression-bodied conversion operators are supported at {conv.GetLocation().GetLineSpan()}");
-        var target = MapType(conv.Type);
-        var body = new CppCodeGenerator(_typeMapper, _model, _options.LineDirectives)
-            { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle }
-            .RenderExpression(expr, param, "(*this)");
-        var constexprKw = MemberMarkers.IsConstexpr(conv, _model) ? "constexpr " : "";
-        var explicitKw = conv.ImplicitOrExplicitKeyword.IsKind(SyntaxKind.ExplicitKeyword) ? "explicit " : "";
-        WriteLine($"{explicitKw}{constexprKw}operator {target}() const {{ return {body}; }}");
-    }
-
-    private void GenerateOperatorDeclaration(OperatorDeclarationSyntax op)
-        => EmitFriendOperator(op, op.OperatorToken.Text, op.ReturnType, op.ParameterList, op.ExpressionBody?.Expression, op.Body,
-            MemberMarkers.IsConstexpr(op, _model));
-
-    // Emits a friend operator declaration/inline definition. Shared by real C#
-    // operators and [Operator("...")] escape-hatch methods.
-    private void EmitFriendOperator(SyntaxNode member, string opToken, TypeSyntax retType, ParameterListSyntax parms,
-        ExpressionSyntax? exprBody, BlockSyntax? body, bool constexpr = false)
-    {
-        var ret = MapType(retType);
+        var ret = MapType(method.ReturnType);
         TrackInclude(ret);
-        var p = GenerateParameterList(parms);
+        var p = GenerateParameterList(method.ParameterList);
         var name = $"operator{opToken}";
-        var kw = constexpr ? "friend constexpr" : "friend";
-        if (exprBody != null)
-            WriteLine($"{kw} {ret} {name}({p}) {{ return {TranslateExpression(exprBody)}; }}");
-        else if (body is { Statements.Count: 0 })
+        var kw = MemberMarkers.IsConstexpr(method, _model) ? "friend constexpr" : "friend";
+        if (method.ExpressionBody != null)
+            WriteLine($"{kw} {ret} {name}({p}) {{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}");
+        else if (method.Body is { Statements.Count: 0 })
             WriteLine($"{kw} {ret} {name}({p}) {{ }}");
-        else if (body != null && _inGenericType)
+        else if (method.Body != null && _inGenericType)
             // a statement-bodied operator in a class template must be defined inline
-            EmitInlineBody($"{kw} {ret} {name}({p})", member);
+            EmitInlineBody($"{kw} {ret} {name}({p})", method);
         else
             WriteLine($"{kw} {ret} {name}({p});");
     }
@@ -1401,11 +1390,13 @@ class CppHeaderGenerator
     private string GenerateConstructorInitializer(ConstructorInitializerSyntax init, string className)
     {
         ExprGen.RequireOrder(init);
-        var args = string.Join(", ", init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
         var target = init.IsKind(SyntaxKind.ThisConstructorInitializer)
             ? SimpleName(className)
             : BaseClassName(init);
-        return target != null ? $" : {target}({args})" : "";
+        if (target == null) return "";
+        var args = init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
+        if (CppConstructors.Argument(_model.GetSymbolInfo(init).Symbol as IMethodSymbol, target) is { } tag) args = args.Prepend(tag);
+        return $" : {target}({string.Join(", ", args)})";
     }
 
     // A getter is a C++ const member function, so a field it hands out by `ref` - or one held
@@ -1429,10 +1420,12 @@ class CppHeaderGenerator
             };
         }
         return field.ContainingType.DeclaringSyntaxReferences
-            .SelectMany(r => r.GetSyntax().ChildNodes().OfType<BasePropertyDeclarationSyntax>())
+            .SelectMany(r => r.GetSyntax().ChildNodes())
             .SelectMany(p => p is PropertyDeclarationSyntax { ExpressionBody: { } arrow } ? [arrow]
                 : p is IndexerDeclarationSyntax { ExpressionBody: { } indexed } ? [indexed]
-                : p.AccessorList?.Accessors.Where(a => a.IsKind(SyntaxKind.GetAccessorDeclaration)) ?? Enumerable.Empty<SyntaxNode>())
+                // an indexer BoundNames named is a `const` function as it was
+                : p is MethodDeclarationSyntax named && MemberMarkers.IsConst(named, _model.Compilation.GetSemanticModel(named.SyntaxTree)) ? [named]
+                : (p as BasePropertyDeclarationSyntax)?.AccessorList?.Accessors.Where(a => a.IsKind(SyntaxKind.GetAccessorDeclaration)) ?? Enumerable.Empty<SyntaxNode>())
             .SelectMany(getter => getter.DescendantNodes().OfType<RefExpressionSyntax>())
             .Any(r => SymbolEqualityComparer.Default.Equals(
                 Root(r.Expression, _model.Compilation.GetSemanticModel(r.SyntaxTree)), field));

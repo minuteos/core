@@ -164,7 +164,7 @@ responsible for a lifetime.
 | `new T(...)` | an object; the tiers place it | a value (or, bound to `T?`, as today) |
 | `a = b` | rebinds: `a` now borrows what `b` names | copies |
 | argument | a borrow | a copy (`T`) or a pointer (`T?`) |
-| `a == b` | identity | the type's `operator==` |
+| `a == b` | identity | the type's `==`, called by name (`op_Equality`) |
 | copy | never: the emitted class deletes its copy operations | freely |
 
 Because `[ByVal]` is today's contract verbatim, marking a class `[ByVal]`

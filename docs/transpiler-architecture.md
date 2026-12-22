@@ -100,6 +100,11 @@ Everything above the bar completes — for every body — before anything below
 it emits at all.
 
 - **Front end** — Roslyn: parse + a fully-resolved semantic model.
+  `BoundNames` then rewrites the compiled program once, into the same
+  program with what C++ would resolve again written out - operators,
+  conversions and overloaded indexers as named functions and calls of them,
+  a member of a dependent base through `this` (`dialect.md`) - and
+  everything after reads that program.
   `AsyncClassifier` reads the front-end async facts: is a method async at all,
   and what ABI class an awaited callee presents (suspend intrinsic /
   async_once / transpiled).
@@ -252,7 +257,6 @@ analyzed IR and picks the emitter.
 flowchart TD
     member["Type member"]
     member --> ctor["Constructor → GenerateConstructorImpl"]
-    member --> op["operator → GenerateOperatorImpl"]
     member --> prop["property → GeneratePropertyImpl<br/>(get / set accessors)"]
     member --> method["method → GenerateMethodImpl"]
 
@@ -338,8 +342,7 @@ initializer. Anywhere else nothing says the type and `({})` is a GNU
 statement expression, so it is written with its type, `(T){}`, a compound
 literal: an operand, a `var`, a condition, a `case`, an enum member, a
 lambda's return, and a `return` in an async method, which goes under the
-cast to the result word. `T` is the C# type of the expression, so a
-user-defined conversion still runs in C++; for a reference type Roslyn's
+cast to the result word. `T` is the C# type of the expression; for a reference type Roslyn's
 annotation of a `default` is flow state, so the declared target decides
 between null and an empty object, as it does for `this` and `new`. Debt:
 an argument C++ cannot deduce from - a generic callee, an overloaded
@@ -401,6 +404,8 @@ the level its outermost operator binds at.
 | File | Role |
 |---|---|
 | `TranspilerDriver.cs` | the driver: sequences front end (Roslyn compile, fail-hard gate), whole-program + per-body middle end, then the back end — no target logic of its own |
+| `BoundNames.cs` | front end: the C#-to-C# rewrite that names operators, conversions and overloaded indexers and qualifies members of a dependent base |
+| `CppNames.cs`, `CppConstructors.cs` | the C++ name of a method, and the tag of a constructor C++ has a rival for |
 | `AsyncClassifier.cs` | front-end async facts: is-async, awaited-callee ABI class (intrinsic / async_once) |
 | `MiddleEnd.cs` | the program-wide middle end: memoized demand-building over every body; cross-body realization answers (`ShapeOf`, `SuspendsFrameless`) from built IRs |
 | `ThrowAnalyzer.cs` | whole-program can-throw closure (elides await-site exception checks) |

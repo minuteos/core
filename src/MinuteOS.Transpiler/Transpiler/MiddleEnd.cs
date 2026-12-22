@@ -53,9 +53,6 @@ sealed class MiddleEnd
                     case ConstructorDeclarationSyntax c:
                         Get(c);
                         break;
-                    case OperatorDeclarationSyntax o:
-                        Get(o);
-                        break;
                     case PropertyDeclarationSyntax { AccessorList: not null } prop:
                         foreach (var accessor in prop.AccessorList.Accessors)
                             Get(accessor);
