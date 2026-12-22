@@ -51,7 +51,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |
-| `value-init` | `{}` as an argument C++ cannot deduce from: a generic or overloaded callee, a temp the argument is taken into, `Task.FromResult` | |
+| `value-init` | `{}` as an argument C++ cannot deduce from: a generic callee, an overloaded constructor, a temp the argument is taken into, `Task.FromResult` | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
 | `bcl` | a member of a primitive or of a string literal passes through unmapped | |
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
@@ -64,7 +64,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `member-named-as-type` | a member named like its own type (`Engine Engine`) changes what the name means in the C++ class | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
-| `async-overload` | two async methods of one name in a class share one frame's name | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
 | `extension-split` | an extension method called on a span, as an operand the splitter takes into a temp, prints as a member of the span | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |

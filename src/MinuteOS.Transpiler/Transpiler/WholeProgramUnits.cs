@@ -12,7 +12,7 @@ sealed partial class CppEmitter
 {
     // One [Attr(arg)]-marked method hit: the constant argument (if any), the
     // qualified C++ name, the header that declares it, and the syntax for errors.
-    private record struct MarkedMethod(int? Arg, string Qualified, string Header, MethodDeclarationSyntax Method);
+    private record struct MarkedMethod(int? Arg, string Qualified, string Header, MethodDeclarationSyntax Method, string Written);
 
     //! Collects methods marked with the given attribute across the compilation,
     //! enforcing the shared shape: public static parameterless void.
@@ -49,11 +49,11 @@ sealed partial class CppEmitter
                 // context switch): the table entry is the exact native symbol and
                 // the include comes from its [Include] instead of the class header.
                 var qualified = MemberMarkers.CppName(sym)
-                    ?? sym.ContainingType.ToDisplayString().Replace(".", "::") + "::" + sym.Name;
+                    ?? sym.ContainingType.ToDisplayString().Replace(".", "::") + "::" + CppNames.Of(sym, model.Compilation);
                 var header = MemberMarkers.CppName(sym) != null
                     ? MemberMarkers.IncludeOf(sym) ?? sourceHeaders[files[i].RelativePath]
                     : sourceHeaders[files[i].RelativePath];
-                hits.Add(new MarkedMethod(arg, qualified, header, method));
+                hits.Add(new MarkedMethod(arg, qualified, header, method, MemberMarkers.CppName(sym) ?? sym.ContainingType.ToDisplayString().Replace(".", "::") + "::" + sym.Name));
             }
         }
         return hits;
@@ -70,7 +70,7 @@ sealed partial class CppEmitter
         Dictionary<string, string> sourceHeaders, string prefix)
     {
         var inits = CollectMarkedMethods(compilation, trees, files, sourceHeaders, "Init")
-            .Select(h => (Order: h.Arg ?? 0, h.Qualified, h.Header)).ToList();
+            .Select(h => (Order: h.Arg ?? 0, h.Qualified, h.Header, h.Written)).ToList();
         // Static inline members are constructed ahead of every [Init], which may use them.
         var cctors = new SortedDictionary<string, string>(StringComparer.Ordinal);
         for (int i = 0; i < files.Count; i++)
@@ -82,7 +82,7 @@ sealed partial class CppEmitter
         }
         if (inits.Count == 0 && cctors.Count == 0) return null;
 
-        var ordered = inits.OrderBy(i => i.Order).ThenBy(i => i.Qualified, StringComparer.Ordinal).ToList();
+        var ordered = inits.OrderBy(i => i.Order).ThenBy(i => i.Written, StringComparer.Ordinal).ToList();
 
         var header = new CodeWriter();
         Banner(header, "__init.g.h");
@@ -101,7 +101,7 @@ sealed partial class CppEmitter
         {
             foreach (var type in cctors.Keys)
                 body.Line($"{type}::__cctor();");
-            foreach (var (order, qualified, _) in ordered)
+            foreach (var (order, qualified, _, _) in ordered)
                 body.Line($"{qualified}();   // [Init({order})]");
         }
 

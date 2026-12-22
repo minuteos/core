@@ -540,7 +540,7 @@ class CppHeaderGenerator
         var inlineKw = MemberMarkers.IsInline(method, _model) ? AlwaysInline : "";
         var constexprKw = MemberMarkers.IsConstexpr(method, _model) ? "constexpr " : "";
         var constSuffix = MemberMarkers.IsConst(method, _model) ? " const" : "";
-        var head = $"{inlineKw}{constexprKw}{ret} {method.Identifier.Text}({parms}){constSuffix}";
+        var head = $"{inlineKw}{constexprKw}{ret} {CppNames.Of(method, _model)}({parms}){constSuffix}";
         var receiver = _model.GetDeclaredSymbol(method.ParameterList.Parameters[0]) as IParameterSymbol;
 
         WriteXmlDocComment(method);
@@ -722,7 +722,7 @@ class CppHeaderGenerator
             {
                 var ret = MapType(method.ReturnType);
                 var parms = GenerateParameterList(method.ParameterList);
-                WriteLine($"virtual {ret} {method.Identifier.Text}({parms}) = 0;");
+                WriteLine($"virtual {ret} {CppNames.Of(method, _model)}({parms}) = 0;");
             }
             else if (member is PropertyDeclarationSyntax prop)
             {
@@ -1029,7 +1029,7 @@ class CppHeaderGenerator
         // struct generated in the .cpp. See docs/async-lowering.
         if (isAsync)
         {
-            var n = method.Identifier.Text;
+            var n = CppNames.Of(method, _model);
             var asyncParams = string.IsNullOrEmpty(parms) ? "" : $", {parms}";
             var prefixAsync = isStatic ? "static " : (isVirtual && !isOverride ? "virtual " : "");
             var pureSuffix = HasModifier(method, SyntaxKind.AbstractKeyword) ? " = 0" : "";
@@ -1051,7 +1051,7 @@ class CppHeaderGenerator
             var inlineKw = MemberMarkers.IsInline(method, _model) ? AlwaysInline : "";
             var constexprKw = MemberMarkers.IsConstexpr(method, _model) ? "constexpr " : "";
             var tmpl = TemplatePrefix(method.TypeParameterList);
-            var head = $"{tmpl}{inlineKw}{prefix}{constexprKw}{ret} {method.Identifier.Text}({parms}){suffix}";
+            var head = $"{tmpl}{inlineKw}{prefix}{constexprKw}{ret} {CppNames.Of(method, _model)}({parms}){suffix}";
             bool isGeneric = method.TypeParameterList != null;
             // a one-line body whose operands need an order prints as statements, from its built IR
             var oneLine = method.ExpressionBody?.Expression
@@ -1068,13 +1068,13 @@ class CppHeaderGenerator
                     && (method.ExpressionBody != null || MemberMarkers.IsInlinableBody(method, _model))
                     && ExprGen.PoolAllocates(method)))
             {
-                WriteLine($"{prefix}{ret} {method.Identifier.Text}({parms}){suffix};");
+                WriteLine($"{prefix}{ret} {CppNames.Of(method, _model)}({parms}){suffix};");
                 var body = method.ExpressionBody != null && !statements
                     ? (ret == "void"
                         ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
                         : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
                     : "\n{\n" + BuiltBodyRenderer!(method, 0, null, null) + "}";
-                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{method.Identifier.Text}({parms}){suffix} {body}");
+                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{CppNames.Of(method, _model)}({parms}){suffix} {body}");
                 return;
             }
 
@@ -1105,7 +1105,7 @@ class CppHeaderGenerator
                 // EmitPackedHelpers), not pulled from a support header. Width is
                 // validated in PackedReturnWords, so `words` is 2 here.
                 _needsPackedHelpers = true;
-                var n = method.Identifier.Text;
+                var n = CppNames.Of(method, _model);
                 var constPart = MemberMarkers.IsConst(method, _model) ? " const" : "";
                 var staticKw = isStatic ? "static " : "";
                 // The wrapper forwards every parameter to the impl - including an

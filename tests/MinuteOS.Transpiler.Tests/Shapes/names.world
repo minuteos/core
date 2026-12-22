@@ -1,0 +1,3 @@
+using MinuteOS.Attributes;
+public class Seg { public uint n; public uint Twice() { uint t = n; return t + t; } }
+/*SHAPE*/

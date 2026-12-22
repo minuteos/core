@@ -853,9 +853,9 @@ class CppCodeGenerator
     {
         var sym = _model.GetSymbolInfo(gn).Symbol;
         var targs = $"<{string.Join(", ", gn.TypeArgumentList.Arguments.Select(MapType))}>";
-        var name = MemberMarkers.CppName(sym) is string cpp ? cpp : gn.Identifier.Text;
-        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
-            return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{name}{targs}";
+        var name = MemberMarkers.CppName(sym) is string cpp ? cpp : Named(gn);
+        if ((_inFreeFunction || Foreign(gn, sym)) && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+            return $"{Holder(gn, sym)}::{name}{targs}";
         if (_asyncSelf != null && sym is { IsStatic: false } and IMethodSymbol)
             return $"{_asyncSelf}->{name}{targs}";
         return $"{name}{targs}";
@@ -1051,6 +1051,25 @@ class CppCodeGenerator
             elem.ArgumentList.Arguments.Select(a => Expr(a.Expression)).ToList());
     }
 
+    // A static member `using static` brings in is no member of anything C++ looks in: a bare name would find nothing, or another.
+    private bool Foreign(SimpleNameSyntax name, ISymbol? member)
+    {
+        if (member is not ({ IsStatic: true } and (IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol or IFieldSymbol))
+            || member.DeclaringSyntaxReferences.Length == 0 || member is IMethodSymbol { IsExtern: true } || ObjectModel.Native(member.ContainingType)
+            || name.Parent is MemberAccessExpressionSyntax access && access.Name == name)
+            return false;
+        for (var from = _model.GetEnclosingSymbol(name.SpanStart)?.ContainingType; from != null; from = from.ContainingType)
+            for (var at = from; at != null; at = at.BaseType)
+                if (SymbolEqualityComparer.Default.Equals(at.OriginalDefinition, member.ContainingType.OriginalDefinition)) return false;
+        return true;
+    }
+
+    private string Holder(SimpleNameSyntax name, ISymbol member)
+        => Foreign(name, member) ? _typeMapper.MapObject(member.ContainingType) : member.ContainingType.ToDisplayString().Replace(".", "::");
+
+    private string Named(SimpleNameSyntax name)
+        => _model.GetSymbolInfo(name).Symbol is IMethodSymbol m ? CppNames.Of(m, _model.Compilation) : name.Identifier.Text;
+
     protected virtual string TranslateIdentifier(IdentifierNameSyntax id)
     {
         var sym = _model.GetSymbolInfo(id).Symbol;
@@ -1064,12 +1083,12 @@ class CppCodeGenerator
         // A C# property maps to a C++ getter method, so a read is a call.
         var call = sym is IPropertySymbol ? "()" : "";
         // In a free friend operator, a bare static-member reference needs its type.
-        if (_inFreeFunction && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
-            return $"{sym.ContainingType.ToDisplayString().Replace(".", "::")}::{id.Identifier.Text}{call}";
+        if ((_inFreeFunction || Foreign(id, sym)) && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
+            return $"{Holder(id, sym)}::{Named(id)}{call}";
         // Split-state async body: implicit-this member access goes through __self.
         if (_asyncSelf != null && sym is { IsStatic: false } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
-            return $"{_asyncSelf}->{id.Identifier.Text}{call}";
-        return $"{id.Identifier.Text}{call}";
+            return $"{_asyncSelf}->{Named(id)}{call}";
+        return $"{Named(id)}{call}";
     }
 
     // C# property writes/compound-assignments become setter/getter calls; everything
@@ -1253,20 +1272,20 @@ class CppCodeGenerator
         if (callee is MemberAccessExpressionSyntax ma)
         {
             if (ma.Expression is ThisExpressionSyntax)
-                return (_asyncSelf != null ? _asyncSelf + "->" : "") + ma.Name.Identifier.Text;
-            return Access(ma, ma.Name.Identifier.Text).Print();
+                return (_asyncSelf != null ? _asyncSelf + "->" : "") + Named(ma.Name);
+            return Access(ma, Named(ma.Name)).Print();
         }
         if (callee is IdentifierNameSyntax cid)
         {
             var sym = _model.GetSymbolInfo(cid).Symbol;
             if (_asyncSelf != null && sym is IMethodSymbol { IsStatic: false })
-                return $"{_asyncSelf}->{cid.Identifier.Text}";
+                return $"{_asyncSelf}->{Named(cid)}";
             // A state function prints at namespace scope (a frame-struct static),
             // so a bare same-class static needs its type - the same rule
             // TranslateIdentifier applies to plain calls in that scope.
-            if (_inFreeFunction && sym is IMethodSymbol { IsStatic: true } m)
-                return $"{m.ContainingType.ToDisplayString().Replace(".", "::")}::{cid.Identifier.Text}";
-            return cid.Identifier.Text;
+            if ((_inFreeFunction || Foreign(cid, sym)) && sym is IMethodSymbol { IsStatic: true } m)
+                return $"{Holder(cid, m)}::{Named(cid)}";
+            return Named(cid);
         }
         return TranslateExpression(callee);
     }
@@ -1319,7 +1338,7 @@ class CppCodeGenerator
                 ? new CppCall(Atom("countof"), [Expr(access.Expression)])
                 : new CppCall(new CppMember(Expr(access.Expression), ".", "Count"), []);
 
-        var right = access.Name.Identifier.Text;
+        var right = Named(access.Name);
         // A property read is a getter call.
         var call = symbol is IPropertySymbol ? "()" : "";
 
@@ -1435,7 +1454,7 @@ class CppCodeGenerator
             && invocation.Expression is MemberAccessExpressionSyntax ema)
         {
             var qn = holder.ToDisplayString().Replace(".", "::");
-            return new CppCall(Atom($"{qn}::{im.Name}"), args.Prepend(Expr(ema.Expression)).ToList());
+            return new CppCall(Atom($"{qn}::{CppNames.Of(im, _model.Compilation)}"), args.Prepend(Expr(ema.Expression)).ToList());
         }
         // The unsafe intrinsics and the callee render with splitting off - they build
         // their own sub-renders (method groups, punning casts, possibly lambdas) that
@@ -1483,7 +1502,7 @@ class CppCodeGenerator
                     $"KernelTask.Run requires a method group at {invocation.GetLocation().GetLineSpan()}");
             // _drTaskRun binds the call synchronously: it names the member directly
             // (obj->method(Root(), args...)) rather than passing a method pointer.
-            return new CppCall(Atom("_drTaskRun"), [MacroArgument(Arg(0)), Atom(target.Name), .. From(2).Select(MacroArgument)]);
+            return new CppCall(Atom("_drTaskRun"), [MacroArgument(Arg(0)), Atom(CppNames.Of(target, _model.Compilation)), .. From(2).Select(MacroArgument)]);
         }
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.Va")

@@ -522,7 +522,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var parms = GenerateParameterList(method.ParameterList);
         var constSuffix = MemberMarkers.IsConst(method, _model) ? " const" : "";
         int? packedWords = PackedContext(method);
-        var name = packedWords is int ? $"_{method.Identifier.Text}_impl" : method.Identifier.Text;
+        var name = packedWords is int ? $"_{CppNames.Of(method, _model)}_impl" : CppNames.Of(method, _model);
         var retDecl = packedWords is int ? "__minute_packed2" : ret;
         if (method.Body != null) { RestoreBuilt(method); _syncBody = true; }
         ResetLineDirective();
@@ -603,7 +603,7 @@ class CppImplementationGenerator : CppCodeGenerator
             return;
         }
 
-        var name = method.Identifier.Text;
+        var name = CppNames.Of(method, _model);
         var frameType = $"__frame_{className.Replace("::", "_")}_{name}";
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
         var shape = RestoreBuilt(method).Shape!.Value;
@@ -662,7 +662,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private void WriteStates(string className, MethodDeclarationSyntax method,
         string frameType, bool isStatic, string selfDecl, string extra, HashSet<int> referenced)
     {
-        var name = method.Identifier.Text;
+        var name = CppNames.Of(method, _model);
         var states = _ir.States;
 
         // frame struct: global namespace (befriended by the class), states as statics
@@ -768,7 +768,7 @@ class CppImplementationGenerator : CppCodeGenerator
         var sig = string.IsNullOrEmpty(entryParms) ? callerParam : $"{callerParam}, {entryParms}";
         ResetLineDirective();
         EmitLineDirective(method);
-        WriteLine($"async_res_t {className}::{method.Identifier.Text}({sig})");
+        WriteLine($"async_res_t {className}::{CppNames.Of(method, _model)}({sig})");
         WriteLine("{");
         _indent++;
         PrintChain(0, stop: -1);
@@ -789,7 +789,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private void GenerateWorkerImpl(string className, MethodDeclarationSyntax method)
     {
-        var name = method.Identifier.Text;
+        var name = CppNames.Of(method, _model);
         var wkType = $"__wk_{className.Replace("::", "_")}_{name}";
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
         _workerType = wkType;

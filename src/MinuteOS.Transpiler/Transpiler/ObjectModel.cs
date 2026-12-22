@@ -14,7 +14,7 @@ static class ObjectModel
         => t?.OriginalDefinition is INamedTypeSymbol { TypeKind: TypeKind.Class } c
         && c.DeclaringSyntaxReferences.Length > 0 && !MemberMarkers.IsByVal(c) && !Native(c);
 
-    static bool Native(INamedTypeSymbol? c) => c != null && (MemberMarkers.CppName(c) != null || Native(c.ContainingType));
+    internal static bool Native(INamedTypeSymbol? c) => c != null && (MemberMarkers.CppName(c) != null || Native(c.ContainingType));
 
     /// <summary>A hierarchy has one model: a derived object is its base, so both copy or neither does.</summary>
     public static void Validate(SemanticModel model, SyntaxNode root)
