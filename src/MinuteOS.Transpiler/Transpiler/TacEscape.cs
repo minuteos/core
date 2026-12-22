@@ -270,7 +270,8 @@ static class TacEscape
         // frame unconditionally (the callee will free it); the sanctioned
         // transfer shapes re-legitimize specific sites (OwnedContract).
         if (MemberMarkers.IsOwnedParam(p)) return true;
-        if (RunsOn(call, callee)) return true;
+        // a task the kernel starts keeps what it is started with
+        if (RunsOn(call, callee) || callee.ContainingType?.ToDisplayString() == "MinuteOS.KernelTask") return true;
         return escapes(callee, index, held: Holder(call, model) is { } holder && FirstEscape(holder, model, escapes) == null);
     }
 

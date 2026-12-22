@@ -28,6 +28,16 @@ public class InterruptFenceTests
         => Assert.Throws<TranspileException>(() => Cpp(members, extraTypes)).Message;
 
     [Fact]
+    public void Handler_RunsTheBaseConstructorAConstructorDoesNotName_OptionalParametersIncluded()
+        => Assert.Contains("store to collected pointer `head`", Fails("[Handler(5)] public static void Irq() { Der d = new Der(); } public static void Link() { head = null; }",
+            "[ByVal] public class Base { public Base(int x = 0) { W.Link(); } } [ByVal] public class Der : Base { public Der() { } }"));
+
+    [Fact]
+    public void Handler_RunsTheBaseConstructorCSharpPicks_WhereOneTakesNoParameters()
+        => Assert.Contains("Der", Cpp("[Handler(5)] public static void Irq() { Der d = new Der(); } public static void Link() { head = null; }",
+            "[ByVal] public class Base { public Base() { } public Base(int x = 0) { W.Link(); } } [ByVal] public class Der : Base { public Der() { } }"));
+
+    [Fact]
     public void Handler_MayReadCollectedObjects_AndWriteTheirScalars()
     {
         // Walking a list, copying a pointer into a local, writing a non-pointer

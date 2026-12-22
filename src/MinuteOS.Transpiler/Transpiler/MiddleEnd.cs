@@ -198,9 +198,15 @@ sealed class MiddleEnd
     // whose first parameter IS the receiver: analyze that form, or the receiver
     // is never seen (a body stashing it reads as a borrow) and every argument
     // resolves one parameter off.
-    private static (IMethodSymbol, int) Unreduce(IMethodSymbol m, int position)
-        => m.MethodKind == MethodKind.ReducedExtension && m.ReducedFrom is { } from
-            ? (from, position + 1) : (m, position);
+    private (IMethodSymbol, int) Unreduce(IMethodSymbol m, int position)
+        => m.MethodKind == MethodKind.ReducedExtension && m.ReducedFrom is { } from ? (from, position + 1)
+            : Extended(m) is { } member ? (member, position - 1) : (m, position);
+
+    // An extension block's member called in static form is its implementation method: the member, with the block's parameter first.
+    private IMethodSymbol? Extended(IMethodSymbol m)
+        => m is { IsStatic: true, IsImplicitlyDeclared: true }
+            && m.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax { Parent: ExtensionBlockDeclarationSyntax } written
+            && Model(written.SyntaxTree).GetDeclaredSymbol(written) is { IsStatic: false } member ? member : null;
 
     // The chain set breaks call cycles: a cycle reaching no real escape does not
     // escape (the least fixpoint), and only the top-level answer - a property of
@@ -245,8 +251,11 @@ sealed class MiddleEnd
         if (CalleeBody(m) is not { } cb)
             return position >= 0 || !IsAutoAccessor(m);
         var model = Model(cb.Body.SyntaxTree);
+        // an extension block's receiver is the block's parameter, not `this`
         if (position < 0)
-            return TacEscape.ReceiverEscapesBody(cb.Body, model, escapes);
+            return m.ContainingType is { TypeKind: TypeKind.Extension, ExtensionParameter: { } receiver }
+                ? TacEscape.ParameterEscapesBody(receiver, cb.Body, model, escapes)
+                : TacEscape.ReceiverEscapesBody(cb.Body, model, escapes);
         if (position >= cb.Params.Count || model.GetDeclaredSymbol(cb.Params[position]) is not { } param)
             return true;
         return TacEscape.ParameterEscapesBody(param, cb.Body, model, escapes);
@@ -258,8 +267,7 @@ sealed class MiddleEnd
             return Model(init.SyntaxTree).GetSymbolInfo(init).Symbol is not IMethodSymbol next || Escapes(next, -1, false, chain);
         // no initializer: the base constructor that takes no argument - the join over those that can
         return ctor.ContainingType.BaseType is { SpecialType: SpecialType.None } b
-            && b.InstanceConstructors.Where(c => c.Parameters.All(p => p.IsOptional || p.IsParams))
-                .Any(c => Escapes(c, -1, false, chain));
+            && b.InstanceConstructors.Where(InterruptContract.TakesNothing).Any(c => Escapes(c, -1, false, chain));
     }
 
     // Whether a constructor only borrows the parameter or keeps it in borrow fields of the object it builds.

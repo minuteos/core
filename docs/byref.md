@@ -355,8 +355,11 @@ immortal data.
   itself stores the argument (`TacEscape.Kept`).
 - *Closed with it:* a task nobody awaits may still run when its caller's
   scope ends, so an argument or receiver of an async call that is not
-  directly awaited now escapes (`TacEscape.RunsOn`). It was taken for a
-  borrow, the one path found by which a local object could dangle.
+  directly awaited now escapes (`TacEscape.RunsOn`), and so does what
+  `KernelTask.Run` starts a task with. It was taken for a
+  borrow, the one path found by which a local object could dangle. An
+  extension block's receiver is followed as the block's parameter, in
+  the member's form and in its holder's (`Ext.M(x)`).
 - *Not delivered:* "what is inline in an immortal is immortal". An inline
   member of a `static readonly` object is still a borrow that may not be
   kept, by the older held-member contract.
@@ -495,7 +498,9 @@ given lives one of three lengths:
   the storage of a by-value local or parameter, through its fields too;
   and a `stackalloc`. A parameter is by value unless it is written `ref`
   or `out`: the emitter copies an `in` argument and the receiver of an
-  extension block, so in the callee those die with its body.
+  extension block, so in the callee those die with its body. A
+  `ref readonly` parameter is a reference; a member that may write is not
+  called through one, since C# would run it on a copy.
 - *It is a temporary*: a `new` in the expression, a producer's result, any
   by-value result or copy. The statement splitter may end one before its
   statement does, so a view of a temporary has no use at all: the object

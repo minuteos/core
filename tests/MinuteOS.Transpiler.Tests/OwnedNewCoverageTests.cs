@@ -196,6 +196,42 @@ public class OwnedNewCoverageTests
         Assert.Contains("escapes", ex.Message);
     }
 
+    // an extension block's receiver is the block's parameter, in the member's form and in its holder's
+    [Theory]
+    [InlineData("n.Stash();")]
+    [InlineData("Ext.Stash(n);")]
+    public void ExtensionBlock_StashingReceiver_IsAnEscape(string call)
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp($$"""
+            [ByVal] public class Node { public int V = 0; }
+            public static class Ext { public static Node? S; extension(Node? x) { public void Stash() { S = x; } } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); {{call}} return n.V; } }
+            """));
+        Assert.Contains("escapes", ex.Message);
+    }
+
+    [Fact]
+    public void ExtensionBlock_StaticMember_TakesItsArgumentsWhereTheyStand()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            [ByVal] public class Node { public int V = 0; }
+            public static class Ext { public static Node? S; extension(Node) { public static void Stash(Node? a) { S = a; } } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); Ext.Stash(n); return n.V; } }
+            """));
+        Assert.Contains("escapes", ex.Message);
+    }
+
+    [Fact]
+    public void ATaskTheKernelStarts_KeepsWhatItIsStartedWith()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using System.Threading.Tasks; using MinuteOS;
+            [ByVal] public class Node { public int V = 0; }
+            public class W { async Task Later(Node? n) { await Task.Yield(); n.V = 1; } void F() { Node? n = new Node(); KernelTask.Run(this, Later, n); } }
+            """));
+        Assert.Contains("escapes", ex.Message);
+    }
+
     [Fact]
     public void ExtensionMethod_BorrowingReceiver_Materializes()
     {

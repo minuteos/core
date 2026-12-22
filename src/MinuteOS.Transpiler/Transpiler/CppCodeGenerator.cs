@@ -339,7 +339,7 @@ class CppCodeGenerator
                     + "operands evaluated after it - construct it into a local first (docs/tac-ir.md)");
             case MemberAccessExpressionSyntax or ElementAccessExpressionSyntax:
             {
-                using var anchors = Anchor(e, after);
+                using var anchors = Anchor(e, after, whole: false);
                 v = Whole();
                 break;
             }
@@ -444,14 +444,22 @@ class CppCodeGenerator
     // What naming a place evaluates: what its path goes through, down to the objects held by value on it.
     private Evaluation Reach(ExpressionSyntax place)
     {
-        while (place is ParenthesizedExpressionSyntax p) place = p.Expression;
+        while (place is ParenthesizedExpressionSyntax or RefExpressionSyntax)
+            place = (place as ParenthesizedExpressionSyntax)?.Expression ?? ((RefExpressionSyntax)place).Expression;
         return place switch
         {
+            ConditionalExpressionSyntax chosen => EvaluationOf(chosen.Condition).And(Reach(chosen.WhenTrue)).And(Reach(chosen.WhenFalse)),
+            _ when HandedOut(place) => EvaluationOf(place),
             MemberAccessExpressionSyntax ma => IsPlace(ma.Expression) ? Reach(ma.Expression) : EvaluationOf(ma.Expression),
             ElementAccessExpressionSyntax ea => Together(ea.ArgumentList.Arguments.Select(EvaluationOf).Prepend(EvaluationOf(ea.Expression))),
             _ => Evaluation.Nothing,
         };
     }
+
+    // A place the program's code hands out - by a call, a choice, a property or an indexer that returns by reference - is reached by running it.
+    private bool HandedOut(ExpressionSyntax place) => place is InvocationExpressionSyntax or ConditionalExpressionSyntax
+        || _model.GetSymbolInfo(place).Symbol is IPropertySymbol { RefKind: not RefKind.None, DeclaringSyntaxReferences.Length: > 0 } handed
+            && !ObjectModel.Native(handed.ContainingType);
 
     // An object held by value where it is declared is a place itself, never a value to take.
     private bool IsPlace(ExpressionSyntax part)
@@ -520,7 +528,8 @@ class CppCodeGenerator
         => Anchor(call.Expression, Following(call.ArgumentList.Arguments, -1));
 
     // Takes, ahead of `after`, the parts of the path to `access` that must not wait; their temps stand in until disposed.
-    private Anchors Anchor(ExpressionSyntax access, Evaluation after)
+    // `whole`: `access` is wanted as the place it names, so one that is handed out is taken too.
+    private Anchors Anchor(ExpressionSyntax access, Evaluation after, bool whole = true)
     {
         var anchors = new Anchors(_anchored);
         void Through(ExpressionSyntax part, Evaluation after)
@@ -540,6 +549,13 @@ class CppCodeGenerator
         }
         void Place(ExpressionSyntax place, Evaluation after)
         {
+            bool held = whole && HandedOut(place) && (Conflict(Reach(place), after) || OrderMatters(place));
+            if (held && place is InvocationExpressionSyntax)
+            {
+                _anchored[place] = TacIr.Expr(SplitVal(place, operand: true, after, place: true), TacIr.NoDefs);
+                anchors.Add(place);
+                return;
+            }
             switch (place)
             {
                 case ParenthesizedExpressionSyntax p:
@@ -554,6 +570,16 @@ class CppCodeGenerator
                     for (int i = 0; i < indices.Count; i++)
                         Through(indices[i].Expression, after.And(Following(indices, i)));
                     break;
+            }
+            // once its path is reached, a getter that hands out a place runs or the choice is made, and the place is held by reference
+            if (held)
+            {
+                // an arm runs only when chosen: nothing of it is taken ahead
+                var save = _stmtSplit;
+                _stmtSplit = false;
+                _anchored[place] = Taken(Expr(place), place: true, place);
+                _stmtSplit = save;
+                anchors.Add(place);
             }
         }
         Place(access, after);
@@ -1184,7 +1210,7 @@ class CppCodeGenerator
         if (!ReadsFirst(assign, split))
             return new CppAssign(target, assign.OperatorToken.Text, split ? SplitExpr(assign.Right) : Expr(assign.Right));
         // a target that would not read the same twice is reached once, and held
-        if (!IsRepeatableRead(assign.Left)) target = Taken(target, place: true, assign.Left);
+        if (!IsRepeatableRead(assign.Left) && !_anchored.ContainsKey(assign.Left)) target = Taken(target, place: true, assign.Left);
         var old = Taken(target, place: false, assign.Left);
         return new CppAssign(target, "=",
             new CppBinary(old, assign.OperatorToken.Text.TrimEnd('='), SplitOperandExpr(assign.Right)));

@@ -68,6 +68,7 @@ public class EvaluationOrderTests
             static int Raise(ref int x) { x += 1; return x; }
             static int Lift(ref int x, int by) { x += by; return x; }
             static ref int Cell(int i) { return ref cells[i]; }
+            static ref int Hot { get { n += 1; return ref cells[0]; } }
             static int Run(System.Func<int> f) { return f(); }
             static int Apply(System.Func<int> f, int v) { return v; }
             static unsafe int Poke(int* q) { *q = 9; return 1; }
@@ -155,6 +156,18 @@ public class EvaluationOrderTests
     // so is the path of a `ref` argument
     [InlineData("int r = Lift(ref Find(Next()).v, Next()); n = r;",
         "auto&& __t0 = Next(); auto&& __t1 = Find(__t0); auto&& __t2 = Next(); int r = Lift(__t1->v, __t2); n = r;")]
+    // a place a call names is reached by running the call, ahead of what follows
+    [InlineData("int r = Lift(ref Cell(Next()), Next()); n = r;", "auto&& __t0 = Next(); auto&& __t1 = Cell(__t0); auto&& __t2 = Next(); int r = Lift(__t1, __t2); n = r;")]
+    [InlineData("Cell(Next()) = Next();", "auto&& __t0 = Next(); auto&& __t1 = Cell(__t0); __t1 = Next();")]
+    // so is one a property hands out, or a choice of places
+    [InlineData("int r = Lift(ref Hot, Next()); n = r;", "auto&& __t0 = Hot(); auto&& __t1 = Next(); int r = Lift(__t0, __t1); n = r;")]
+    [InlineData("Hot = Next();", "auto&& __t0 = Hot(); __t0 = Next();")]
+    [InlineData("Hot += Next();", "auto&& __t0 = Hot(); auto __t1 = __t0; auto&& __t2 = Next(); __t0 = __t1 + __t2;")]
+    [InlineData("int r = Lift(ref (x > 0 ? ref Cell(Next()) : ref x), Next()); n = r;", "auto&& __t0 = x > 0 ? Cell(Next()) : x; auto&& __t1 = Next(); int r = Lift(__t0, __t1); n = r;")]
+    // where nothing after it can disturb the place, it stands where it is written
+    [InlineData("int r = Lift(ref (x > 0 ? ref x : ref n), Dbl(2)); n = r;", "auto&& __t0 = Dbl(2); int r = Lift(x > 0 ? x : n, __t0); n = r;")]
+    // read for its value, it is a value as before
+    [InlineData("int r = Use(Hot, Next()); n = r;", "auto __t0 = Hot(); auto&& __t1 = Next(); int r = Use(__t0, __t1); n = r;")]
     // a part that needs an order of its own is split where it stands
     [InlineData("Find(Use(n, Next())).v = x;",
         "auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); auto&& __t3 = Find(__t2); __t3->v = x;")]
@@ -166,6 +179,7 @@ public class EvaluationOrderTests
         "auto __t0 = holder; auto&& __t1 = __t0->kept; auto&& __t2 = Next(); int r = Copy(__t1, __t2); n = r;")]
     public void AccessPath_IsReachedBeforeWhatFollowsIt(string statements, string emitted)
         => Assert.Equal(emitted, Body(statements));
+
 
     [Theory]
     [InlineData("int r = Count(new Counter(), Next()); n = r;", "auto __t0 = Counter(); auto&& __t1 = Next(); int r = Count(&__t0, __t1); n = r;")]

@@ -151,10 +151,16 @@ static class InterruptContract
                             break;
                     }
         bool chains = m.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ConstructorDeclarationSyntax { Initializer: not null });
-        if (!chains && m.ContainingType.BaseType is { SpecialType: not SpecialType.System_Object } b
-            && b.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0) is { } baseCtor)
-            also(baseCtor);
+        if (!chains && m.ContainingType.BaseType is { SpecialType: not SpecialType.System_Object } b)
+        {
+            // C# takes the one with no parameters where there is one
+            var bare = b.InstanceConstructors.Where(c => c.Parameters.IsEmpty).ToList();
+            foreach (var implied in bare.Count > 0 ? bare : b.InstanceConstructors.Where(TakesNothing))
+                also(implied);
+        }
     }
+
+    internal static bool TakesNothing(IMethodSymbol built) => built.Parameters.All(p => p.IsOptional || p.IsParams);
 
     private static int? HandlerSlot(MethodDeclarationSyntax md, SemanticModel model)
     {

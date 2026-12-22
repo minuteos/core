@@ -29,6 +29,12 @@ static class OwnedContract
                         throw new TranspileException(
                             $"`{by.ToDisplayString()}` implements [Owned] `{declared.ToDisplayString()}` for `{t.Name}` at {type.Identifier.GetLocation().GetLineSpan()} "
                             + "and is not a producer - a caller that knows only the interface releases what it is handed: mark it [Owned] (docs/memory.md)");
+        // a read receives no owner: nothing releases what an accessor would hand over
+        foreach (var read in root.DescendantNodes().OfType<BasePropertyDeclarationSyntax>())
+            if (model.GetDeclaredSymbol(read) is IPropertySymbol p && new[] { p.GetMethod, p.SetMethod }.Any(MemberMarkers.IsOwnedReturn))
+                throw new TranspileException(
+                    $"`{p.ToDisplayString()}` at {read.Type.GetLocation().GetLineSpan()} has an [Owned] accessor - what a property hands out is "
+                    + "a borrow, which no caller releases: make it a method (docs/memory.md)");
         foreach (var node in root.DescendantNodes())
         {
             if (node is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax))
@@ -492,6 +498,8 @@ static class OwnedContract
         => expr.Parent is AssignmentExpressionSyntax { Parent: ExpressionStatementSyntax { Parent: BlockSyntax
                 { Parent: ConstructorDeclarationSyntax ctor } } } a
         && a.Left == expr && a.IsKind(SyntaxKind.SimpleAssignmentExpression)
+        // another instance's field is not the one this constructor builds
+        && expr is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }
         && (MemberMarkers.IsOwnedField(fld) || InlineMembers.Births(fld).Contains(a.Right))
         && model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
         && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);

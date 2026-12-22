@@ -129,7 +129,12 @@ an assignment, which C++ would reach after the value
 (`Find(Next()).v = Next()`). An object held by value is a place itself and
 is never copied; only what its own path goes through is taken. A place a
 call or an indexer hands out is bound, not copied
-(`auto&& __t2 = __t0->At(__t1); __t2.v = Next();`).
+(`auto&& __t2 = __t0->At(__t1); __t2.v = Next();`). So is one wanted for
+itself - a `ref` argument, an assignment's target - that the program's
+code hands out: a call, a property or an indexer that returns by
+reference, a `ref` choice. It is reached by running that, ahead of the
+operands after it (`auto&& __t0 = Cell(i); __t0 = Next();`), and an arm of
+the choice runs only when chosen, so nothing of it is taken ahead.
 
 **Choices.** The arms of `&&`, `||`, `??` and `?:` are lowered the same
 way, and a diamond whose source expression relies on an order C++ leaves
@@ -221,7 +226,10 @@ expression as the statement it is.
    *target* of an awaited store is reached when the value lands, so
    `head.next = await F()` reads `head` after the await where C# reads it
    before. Spilling the path is the pointer-operand spill `memory.md`
-   already owes.
+   already owes. Nor is the rest of the expression an await stands in
+   kept in order once it resumes: its calls are taken ahead of the reads
+   that stood before them (`k = await F() + x.a + Bump()` reads `x.a`
+   after `Bump`).
 
    And the summary is coarse where it could know more: every constructor
    and every native method counts as running code, so a native call beside
