@@ -22,6 +22,59 @@ drove every rule, and `ports/README.md` for validation workflow).
   = by value. Declared types decide, not flow state. Passing a `T?` argument to a
   by-value `T` parameter is rejected loud (no implicit deref/copy is inserted -
   pass a `T?` parameter).
+- **One C++ name per method** (`CppNames`, `CppOverloads`). C# chooses the
+  callee, and the emitted call reaches that one: C++ is given nothing to
+  choose between.
+  - A method is emitted as `Name__signature` where C++ could find
+    something else by its name from a type that sees it - in the type, its
+    bases, its interfaces, the types it is nested in: another method (an
+    overload, a member a derived class hides it with), a property, a
+    field, a nested type, or any class of that name. The signature is a
+    generic one's arity and the parameter types, then `in_Type` for a
+    hiding member or where that alone is not enough (`Ov__ushort`,
+    `Ov__1_T`, `Left__uint_in_B`, `M__0_in_I`). An override and an
+    implementation carry the name of what they override or implement. A
+    name nothing contests is emitted as written.
+  - A static member `using static` brings in is named through its type.
+  - Refused, since no name tells them apart in C++: two methods that
+    still come to one name; two of a type or along its bases that implement one
+    generic member (`I<ushort>`, `I<int>`); a member that stands for what a
+    base class's member already does without overriding it - implementing
+    an interface member again, or one that another type made the same
+    function - which C# keeps apart and one virtual function cannot; a
+    property, field or indexer that hides a base class's, which
+    generic code would reach where C# reaches the hidden one.
+  - What C++ names itself - a constructor, an operator, an indexer, a
+    conversion - it also chooses, by its own rules. Where one has another
+    overload for the same number of operands, each operand is of its
+    parameter's type as written - a name, a call, a cast, a plain literal
+    - with nothing C# converts and nothing C++ types its own way: an
+    arithmetic expression, a `sizeof`, a literal typed by its size, a
+    bare `null` beside an arithmetic overload, a string beside a `bool`
+    one. A constructor is not given a by-value object of its own type
+    that C# converts; a user operator takes no operand of a type parameter; a
+    conversion out is not converted again where the type has another; a
+    conversion declared in the type it makes is not used
+    (`shapes.md`, `conversion-from`).
+  - Arguments are emitted as written, so a named one stands in its
+    parameter's position.
+  - Owed: what the native side names - a `[CppName]`, `[ExternC]` or
+    `extern` overload set - is still resolved by C++, from the arguments
+    as emitted.
+  - Owed: a constructor, an operator and a conversion keep C++'s choice
+    wherever the rule above does not see a rival C++ has. An operator
+    overload a derived by-value class declares; an operand C++ types its
+    own way though it is no arithmetic (`&` of two `bool`,
+    `Unsafe.SizeOf<T>()`, `string.Length`); `: this(o)` and `: base(o)`
+    given the type itself, a constructor taking `ref` of its own type, and
+    a base constructor taking the derived type, each of which C++ has as
+    or beside its copy; `new S()` of a struct whose constructor has only
+    optional parameters; a conversion the source type declares beside a
+    constructor of the target taking the source; a conversion of a
+    type-parameter operand; `&&` and `||` over a user `&` or `|`; a
+    property or field of a generic base, which C++ looks up in the
+    enclosing class first. The names above are the pattern for all of
+    them: called by a name of its own, none is C++'s to choose.
 - **A `ref struct` is a view** (`Span<T>`, `ReadOnlySpan<T>`): a value that
   may view what the call that returned it was given, and lives no longer
   (`byref.md`, "Views"). C# keeps it out of fields, statics and anything

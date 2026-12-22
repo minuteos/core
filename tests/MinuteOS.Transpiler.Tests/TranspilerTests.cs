@@ -1574,7 +1574,7 @@ public class TranspilerTests
     [InlineData("peer = n > 0 ? default : peer; return 1;", "peer = n > 0 ? (W*){} : peer;")]
     [InlineData("return default(W?) == peer ? 1 : 0;", "(W*){} == peer")]
     [InlineData("return (default(W?))! == peer ? 1 : 0;", "(W*){} == peer")]
-    [InlineData("K k = default; return (n > 0 ? default(C) : k).v;", "(n > 0 ? (C){} : k).v")]
+    [InlineData("C c = default; return (n > 0 ? default(C) : c).v;", "(n > 0 ? (C){} : c).v")]
     public void Transpile_DefaultValue_WhereNothingInitializes_SaysItsType(string statements, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(
             DefaultWorld + "static int M() { " + statements + " }\n}", "W.cs").OutputFiles.Select(f => f.Content)));
@@ -2711,7 +2711,7 @@ public class TranspilerTests
 
         // every method here is single-return/arrow, so all inline in the header (no .cpp)
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("From(A::Left(n))", header);
+        Assert.Contains("B Left__uint_in_B(unsigned n) { return From(A::Left__uint(n)); }", header);
         // standalone `this` with a non-pointer target is the object
         Assert.Contains("return (*this);", header);
     }

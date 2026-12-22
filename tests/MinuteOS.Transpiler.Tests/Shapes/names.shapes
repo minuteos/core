@@ -1,0 +1,24 @@
+ok public class W { static uint Ov(ushort x) { return 0; } static uint Ov(int x) { return 1; } public static uint F(byte b) { return Ov(b); } }
+ok public class W { static uint Ov(long x) { return 0; } static uint Ov(uint x) { return 1; } public static uint F(uint u, int i) { return Ov(u + i); } }
+ok public class W { static uint Ov<T>(T x) { return 0; } static uint Ov(uint x) { return 1; } static uint Pick<T>(T x) { return Ov(x); } public static uint F() { return Pick(5u); } }
+ok public class A { public virtual uint M() { return 0; } } public class B : A { public new uint M() { return 1; } } public class C : A { public override uint M() { return 2; } } public class W { public static uint F(A a, B b, C c) { return a.M() + b.M() + c.M(); } }
+ok public class HB { public uint M() { return 0; } } public class HD : HB { public new uint M() { return 1; } } public class W { static uint G<T>(T x) where T : HB { return x.M(); } public static uint F(HD d) { return G(d); } }
+ok public interface I { uint Get(uint k); uint Get(byte k); } public class C : I { public uint Get(uint k) { return k; } public uint Get(byte k) { return 1; } } public class W { public static uint F(I? i, C c) { return i.Get(2u) + c.Get((byte)2); } }
+ok [ByVal] public class A { public A Left(uint n) { return this; } } [ByVal] public class B : A { public new B Left(uint n) => From(base.Left(n)); private static B From(A a) => new B(); public uint Left(B b, uint n) { return n; } }
+ok [ByVal] public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } } public class W { public static uint F(byte b) { P p = new P((ushort)b); return p.v; } }
+ok public static class X { public static uint Size(this uint a) { return a; } public static uint Size(this byte a) { return 1; } public static uint F(byte b) { return b.Size() + 4u.Size(); } }
+ok public class B { public uint Count() { return 1; } } public class D : B { public new uint Count => 2; } public class W { public static uint F(D d) { return d.Count() + d.Count; } }
+ok public class Outer { static uint Size() { return 1; } public class Inner { public uint Size => 5; public uint F() { return Size(); } } }
+ok public class A { public uint n; } public class B { public uint n; } public static class X { extension(A a) { public uint Foo() => a.n; } extension(B b) { public uint Foo() => b.n; } public static uint F(A a, B b) { return a.Foo() + b.Foo(); } }
+ok public class A { public uint M<T>(T x) { return 1; } } public class B : A { public new uint M<T>(T x) { return 2; } } public class W { public static uint F(A a, B b) { return a.M(1u) + b.M(1u); } }
+ok public interface I { uint M(); } public class A : I { uint I.M() { return 1; } public uint M() { return 2; } } public class W { public static uint F(A a, I? i) { return a.M() + i.M(); } }
+ok public class B { public uint n; public void M() { n = 5; } } public class D : B { public class M { } public uint F() { M(); return n; } }
+ok public interface I { uint Size(); } public class Outer { static uint Size => 7; public class Inner : I { uint I.Size() { return 2; } public uint F() { return Size; } } }
+
+refused [ByVal] public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } } public class W { public static uint F(byte b) { P p = new P(b); return p.v; } }
+refused public class W { static void M(A.Seg s) { } static void M(B.Seg s) { } } namespace A { public class Seg { } } namespace B { public class Seg { } }
+refused public interface I { uint M(); } public class A : I { public uint M() { return 1; } } public class B : A, I { public new uint M() { return 2; } }
+refused public class A { } public class C { public uint v; public C(A? a) { v = 1; } public C(long x) { v = 2; } } public class W { public static C F() { return new C(null); } }
+refused public class C { public uint Pick(uint n, uint m) { return n - m; } } public class W { public static uint F(C c) { return c.Pick(m: 1, n: 2); } }
+refused public class B { public uint P => 1; } public class D : B { public new uint P => 2; }
+refused public struct V { public uint v; public V(uint x) { v = x; } public static implicit operator V(uint x) => new V(100u); } public class W { public static V F(uint u) { V a = u; return a; } }

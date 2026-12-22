@@ -342,9 +342,9 @@ cast to the result word. `T` is the C# type of the expression, so a
 user-defined conversion still runs in C++; for a reference type Roslyn's
 annotation of a `default` is flow state, so the declared target decides
 between null and an empty object, as it does for `this` and `new`. Debt:
-an argument C++ cannot deduce from - a generic or overloaded callee, a temp
-the splitter takes the argument into, `Task.FromResult` - still gets `{}`
-(`shapes.md`, `value-init`).
+an argument C++ cannot deduce from - a generic callee, an overloaded
+constructor, a temp the splitter takes the argument into,
+`Task.FromResult` - still gets `{}` (`shapes.md`, `value-init`).
 
 Who builds nodes today:
 
