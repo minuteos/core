@@ -289,6 +289,20 @@ public class CppNameTests
         => Assert.Contains(why, Rejected(Stepped + "public class W { static H? Get() { return null; } static void F(V a, H h, System.Span<V> s, int i) { " + body + " } }"));
 
     [Theory]
+    [InlineData("static void F(Walk w) { foreach (uint x in w) { } }", "`w` at W.cs: (3,320)-(3,321) is walked by `GetEnumerator` in C#, where the emitted loop calls `begin` and `end` of `Walk`")]
+    [InlineData("static void F<T>(T w) where T : System.Collections.Generic.IEnumerable<uint> { foreach (uint x in w) { } }", "`begin` and `end` of `T`")]
+    [InlineData("static void F(Far f) { foreach (uint x in f) { } }", "`begin` and `end` of `Far`")]
+    public void A_foreach_walks_nothing_of_the_programs(string member, string what)
+        => Assert.Contains(what, Rejected("public struct Walk { public Walk GetEnumerator() { return this; } public bool MoveNext() { return false; } public uint Current => 0; } "
+            + "[CppName(\"NList\")] public class Near { public Walk GetEnumerator() { return default; } } [ByVal] public class Far : Near { } public class W { " + member + " }"));
+
+    [Fact]
+    public void A_foreach_walks_an_array_a_span_and_a_native_type()
+        => Assert.Contains("for (auto x : s)", Cpp("public struct It { public bool MoveNext() { return false; } public uint Current => 0; } "
+            + "[CppName(\"NList\")] public class Near { public It GetEnumerator() { return default; } } public class W { static readonly uint[] t = { 1, 2 }; "
+            + "static uint F(System.Span<byte> s, Near l) { uint n = 0; foreach (uint v in t) { n += v; } foreach (byte x in s) { n += x; } foreach (uint y in l) { n += y; } return n; } }"));
+
+    [Theory]
     [InlineData("public struct V { } public struct X { public static V operator +(X a, uint b) => default; public static implicit operator X(V v) => default; } "
         + "public class W { static void F(X x) { x += 1u; } }", "converts its target on the way")]
     [InlineData("public struct V { public static V operator +(V a, long b) => a; public static V op_Addition(V a, int b) => a; } public class W { static V F(V a) { return a + 5; } }",
