@@ -1074,7 +1074,8 @@ class CppHeaderGenerator
                         ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
                         : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
                     : "\n{\n" + BuiltBodyRenderer!(method, 0, null, null) + "}";
-                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{CppNames.Of(method, _model)}({parms}){suffix} {body}");
+                // `override` is the declaration's to say
+                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{CppNames.Of(method, _model)}({parms}){(MemberMarkers.IsConst(method, _model) ? " const" : "")} {body}");
                 return;
             }
 

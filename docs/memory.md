@@ -486,6 +486,15 @@ is spec-first — the correctness is in the placement, not the allocation.
      property that allocates should say so at its declaration), no
      virtual/abstract (unverifiable dispatch), no native (trust needs a
      visible pin).
+   - **The pin is the slot's.** A virtual or interface member is a producer
+     by its `[Owned]` alone, and so is everything that overrides or
+     implements it, marked or not: each is held to the producer's returns,
+     since a caller that knows only the declaration releases what it is
+     handed. An override may not add a pin its declaration lacks - that
+     caller would never release. A member a base class declares, that only
+     a derived class makes an interface's, cannot know: it is marked itself.
+     Nothing with another declaration is inferred a producer: the pin is
+     written where every caller can read it.
    The inferred producer is a first-class owned source everywhere the pinned
    one is: receipts, `[Owned]`-parameter arguments, owned-field constructor
    assignments, transfer chains, pass-through returns. **Parameters and
