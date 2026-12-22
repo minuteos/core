@@ -13,9 +13,16 @@ public struct Bits
 [ByVal] public class Node { public int v; public Node? next; public int P { get { return v; } set { v = value; } }
     public async Task<int> Work(int a) { await Task.Yield(); return a; }
 }
+public struct Pt { public int v; }
+public static class Ext
+{
+    public static int Plus(this Pt s, int x) { return s.v + x; }
+    public static async Task<int> PlusAsync(this Pt s, int x) { await Task.Yield(); return s.v + x; }
+}
 [ByVal] public class Foo
 {
     static Tim? tim;
+    static Pt at;
     static Node? head;
     int fld;
     Node? mine;

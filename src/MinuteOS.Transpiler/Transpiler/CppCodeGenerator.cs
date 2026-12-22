@@ -293,14 +293,19 @@ class CppCodeGenerator
                 CheckOwnedReceipt(hi);
                 var arguments = hi.ArgumentList.Arguments;
                 CppExpr callee;
+                var callArgs = new List<TacArg>();
                 using (AnchorCallee(hi))
                 {
                     var save = _stmtSplit;
                     _stmtSplit = false;
-                    callee = Expr(hi.Expression);
+                    if (ExtensionCall(hi) is { } extension)
+                    {
+                        callee = extension.Callee;
+                        callArgs.Add(new TacArg(new TacLeaf(Expr(extension.Receiver)), null));
+                    }
+                    else callee = Expr(hi.Expression);
                     _stmtSplit = save;
                 }
-                var callArgs = new List<TacArg>();
                 var sym = _model.GetSymbolInfo(hi).Symbol as IMethodSymbol;
                 for (int ai = 0; ai < arguments.Count; ai++)
                 {
@@ -429,8 +434,10 @@ class CppCodeGenerator
         if (_exposed.TryGetValue(member, out var known)) return known;
         bool HandsOut(SyntaxNode a) => a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or RefExpressionSyntax
             or ArgumentSyntax { RefKindKeyword.RawKind: not (int)SyntaxKind.None } || a.IsKind(SyntaxKind.AddressOfExpression);
+        // a receiver that is copied hands out nothing
         bool ReachedInPlace(IdentifierNameSyntax id) => HeldByValue(id) == TypeKind.Struct
             && (id.Parent is MemberAccessExpressionSyntax ma && ma.Expression == id
+                    && !(ma.Parent is InvocationExpressionSyntax call && CopiedReceiver(call) == id)
                 || id.Parent is ElementAccessExpressionSyntax ea && ea.Expression == id);
         return _exposed[member] = new HashSet<ISymbol>(member.DescendantNodes().OfType<IdentifierNameSyntax>()
             .Where(id => ReachedInPlace(id) || id.Ancestors().TakeWhile(a => a != member).Any(HandsOut))
@@ -489,7 +496,8 @@ class CppCodeGenerator
         InvocationExpressionSyntax i => Unordered(i.ArgumentList.Arguments)
             // an extension's receiver prints as its first argument
             || i.Expression is MemberAccessExpressionSyntax && _model.GetSymbolInfo(i).Symbol is IMethodSymbol m
-                && MemberMarkers.ExtensionHolder(m) != null && Conflict(Reach(i.Expression), Following(i.ArgumentList.Arguments, -1)),
+                && MemberMarkers.ExtensionHolder(m) != null
+                && Conflict(CopiedReceiver(i) is { } copied ? EvaluationOf(copied) : Reach(i.Expression), Following(i.ArgumentList.Arguments, -1)),
         BaseObjectCreationExpressionSyntax { ArgumentList: { } list } => Unordered(list.Arguments),
         ConstructorInitializerSyntax chained => Unordered(chained.ArgumentList.Arguments),
         // C++17 sequences a shift's operands, left first
@@ -509,11 +517,19 @@ class CppCodeGenerator
     // For a node about to print as it stands: nothing can take its operands into temps.
     internal void RequireOrder(SyntaxNode printed)
     {
-        if (OperandsUnordered(printed))
-            throw new TranspileException(
-                $"`{printed}` at {printed.GetLocation().GetLineSpan()} evaluates its operands in an order C++ does not promise, "
-                + "and nothing here can take them into temps - evaluate them into locals first (docs/tac-ir.md)");
+        if (OperandsUnordered(printed)) throw NoOrder(printed);
     }
+
+    // For operands about to print side by side in one C++ expression.
+    private static void RequireOrder(SyntaxNode printed, IReadOnlyList<Evaluation> operands)
+    {
+        if (Enumerable.Range(0, operands.Count).Any(i => Conflict(operands[i], Together(operands.Skip(i + 1)))))
+            throw NoOrder(printed);
+    }
+
+    private static TranspileException NoOrder(SyntaxNode printed)
+        => new($"`{printed}` at {printed.GetLocation().GetLineSpan()} evaluates its operands in an order C++ does not promise, "
+            + "and nothing here can take them into temps - evaluate them into locals first (docs/tac-ir.md)");
 
     // Parts of access paths already evaluated into temps: their rendering is the temp.
     private readonly Dictionary<ExpressionSyntax, CppExpr> _anchored = new();
@@ -525,7 +541,18 @@ class CppCodeGenerator
 
     // C# reaches a call's receiver before its arguments, which split ahead of the call.
     protected IDisposable AnchorCallee(InvocationExpressionSyntax call)
-        => Anchor(call.Expression, Following(call.ArgumentList.Arguments, -1));
+    {
+        var after = Following(call.ArgumentList.Arguments, -1);
+        if (CopiedReceiver(call) is not { } copied) return Anchor(call.Expression, after);
+        _anchored[copied] = TacIr.Expr(SplitVal(copied, operand: true, after), TacIr.NoDefs);
+        return new Anchors(_anchored) { copied };
+    }
+
+    // The receiver of an extension whose `this` takes a struct by value: C# copies it where it stands, ahead of the arguments.
+    private ExpressionSyntax? CopiedReceiver(InvocationExpressionSyntax call)
+        => call.Expression is MemberAccessExpressionSyntax { Expression: var receiver } && HeldByValue(receiver) == TypeKind.Struct
+            && _model.GetSymbolInfo(call).Symbol is IMethodSymbol { IsStatic: false } m
+            && (m.ReducedFrom?.Parameters[0] ?? m.ContainingType.ExtensionParameter) is { RefKind: RefKind.None } ? receiver : null;
 
     // Takes, ahead of `after`, the parts of the path to `access` that must not wait; their temps stand in until disposed.
     // `whole`: `access` is wanted as the place it names, so one that is handed out is taken too.
@@ -1475,28 +1502,34 @@ class CppCodeGenerator
         // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
         if (MappedFunction(invocation) is string fn)
             return new CppCall(Atom(fn), args.ToList());
-        // An extension call `recv.M(a)` lowers to the holder's static `M(recv, a)` -
-        // the receiver is a real first parameter (see GenerateParameterList). Covers
-        // both classic `this`-parameter extensions and C# 14 extension blocks.
-        if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol im
-            && MemberMarkers.ExtensionHolder(im) is INamedTypeSymbol holder
-            && invocation.Expression is MemberAccessExpressionSyntax ema)
-        {
-            var qn = holder.ToDisplayString().Replace(".", "::");
-            var called = CppNames.Of(im, _model.Compilation);
-            if (ema.Name is GenericNameSyntax generic && !ObjectModel.Native(holder))
-                called = Given(called, generic);
-            return new CppCall(Atom($"{qn}::{called}"), args.Prepend(Expr(ema.Expression)).ToList());
-        }
+        if (ExtensionCall(invocation) is { } extension)
+            return new CppCall(extension.Callee, args.Prepend(Expr(extension.Receiver)).ToList());
         // The unsafe intrinsics and the callee render with splitting off - they build
         // their own sub-renders (method groups, punning casts, possibly lambdas) that
         // must not hoist temps to statement scope.
         var save = _stmtSplit;
         _stmtSplit = false;
-        if (UnsafeIntrinsic(invocation) is { } intrinsic) { _stmtSplit = save; return intrinsic; }
+        if (UnsafeIntrinsic(invocation) is { } intrinsic)
+        {
+            _stmtSplit = save;
+            // it renders its own arguments, side by side; a method group prints as its member's name alone
+            RequireOrder(invocation, [.. invocation.ArgumentList.Arguments.Where(a => !_model.GetConversion(a.Expression).IsMethodGroup).Select(EvaluationOf)]);
+            return intrinsic;
+        }
         var callee = Expr(invocation.Expression);
         _stmtSplit = save;
         return new CppCall(callee, args.ToList());
+    }
+
+    // An extension's receiver is its first parameter (GenerateParameterList): the call is the holder's static.
+    private (CppExpr Callee, ExpressionSyntax Receiver)? ExtensionCall(InvocationExpressionSyntax invocation)
+    {
+        if (_model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol im || MemberMarkers.ExtensionHolder(im) is not { } holder
+            || invocation.Expression is not MemberAccessExpressionSyntax ema) return null;
+        var called = CppNames.Of(im, _model.Compilation);
+        if (ema.Name is GenericNameSyntax generic && !ObjectModel.Native(holder))
+            called = Given(called, generic);
+        return (Atom($"{holder.ToDisplayString().Replace(".", "::")}::{called}"), ema.Expression);
     }
 
     // System.Runtime.CompilerServices.Unsafe (plus the injected MinuteOS.Ptr) is

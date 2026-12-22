@@ -31,6 +31,7 @@ public class EvaluationOrderTests
         public struct Gauge { public int v; public static implicit operator int(Gauge g) => W.Mix(W.seen, W.Dbl(g.v)); }
         public static class Ext
         {
+            extension(Pt s) { public int Add(int x) { return s.v + x; } }
             extension(Item i)
             {
                 public int Sum(int x) { return i.v + x; }
@@ -39,10 +40,13 @@ public class EvaluationOrderTests
             }
             public static int Tock(this Item i) => W.Mix(i.v, W.Next());
             public static int Still(this Item i) => W.Mix(W.seen, W.Dbl(i.v));
+            public static int Plus(this Pt s, int x) { return s.v + x; }
+            public static int Onto(this ref Pt s, int x) { return s.v + x; }
         }
         [ByVal] public class Holder
         {
             public Item kept = new Item(0);
+            public Pt at;
             public static Pt[] pts;
             public ref Pt At(int i) { return ref pts[i]; }
         }
@@ -118,6 +122,22 @@ public class EvaluationOrderTests
     [InlineData("Meter m = default(Meter); int r = Use(n, m); n = r;",
         "Meter m = {}; auto __t0 = n; auto&& __t1 = Meter::op_Implicit__Meter_int(m); int r = Use(__t0, __t1); n = r;")]
     public void Read_IsTakenBeforeWhatCouldChangeIt(string statements, string emitted)
+        => Assert.Equal(emitted, Body(statements));
+
+    [Theory]
+    [InlineData("int r = holder.at.Plus(Next()); n = r;", "auto __t0 = holder; auto __t1 = __t0->at; auto&& __t2 = Next(); int r = Ext::Plus(__t1, __t2); n = r;")]
+    [InlineData("Pt s = default(Pt); int r = s.Plus(s.Bump()); n = r;",
+        "Pt s = {}; auto __t0 = s; auto&& __t1 = s.Bump(); int r = Ext::Plus(__t0, __t1); n = r;")]
+    [InlineData("int r = holder.at.Add(Next()); n = r;", "auto __t0 = holder; auto __t1 = __t0->at; auto&& __t2 = Next(); int r = Ext::Add(__t1, __t2); n = r;")]
+    // as an operand too
+    [InlineData("int r = holder.at.Plus(Next()) + 1; n = r;",
+        "auto __t0 = holder; auto __t1 = __t0->at; auto&& __t2 = Next(); auto&& __t3 = Ext::Plus(__t1, __t2); auto&& __t4 = __t3 + 1; int r = __t4; n = r;")]
+    // a `ref this` names the place
+    [InlineData("Pt s = default(Pt); int r = s.Onto(s.Bump()); n = r;", "Pt s = {}; auto&& __t0 = s.Bump(); int r = Ext::Onto(s, __t0); n = r;")]
+    // a local nothing else reaches is read where the call is
+    [InlineData("Pt s = default(Pt); int r = s.Plus(Next()) + 1; n = r;",
+        "Pt s = {}; auto&& __t0 = Next(); auto&& __t1 = Ext::Plus(s, __t0); auto&& __t2 = __t1 + 1; int r = __t2; n = r;")]
+    public void Struct_AnExtensionTakesByValue_IsCopiedWhereItStands(string statements, string emitted)
         => Assert.Equal(emitted, Body(statements));
 
     [Theory]
@@ -236,9 +256,20 @@ public class EvaluationOrderTests
     [InlineData("System.Func<int> f = () => n + Next(); n = Run(f);")]
     [InlineData("System.Func<int> f = () => p.next.v = Next(); n = Run(f);")]
     [InlineData("System.Func<int> f = () => Wrap(Next()).Sum(Next()); n = Run(f);")]
+    [InlineData("System.Func<int> f = () => holder.at.Plus(Next()); n = Run(f);")]
+    [InlineData("void* q = &x; MinuteOS.Ptr.Construct<Item, int, int>(q, n, Next());")]
     public void Order_ThatNothingCanForce_FailsLoud(string statements)
     {
         var ex = Assert.Throws<TranspileException>(() => Body(statements));
+        Assert.Contains("an order C++ does not promise", ex.Message);
+    }
+
+    [Fact]
+    public void Intrinsic_ThatPrintsItsOwnArguments_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Emitted(
+            "async System.Threading.Tasks.Task Spin(int a, int b) { await System.Threading.Tasks.Task.Yield(); n = a + b; } "
+            + "void Go() { MinuteOS.KernelTask.Run(this, Spin, n, Next()); }", ".cpp"));
         Assert.Contains("an order C++ does not promise", ex.Message);
     }
 

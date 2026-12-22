@@ -24,4 +24,4 @@ refused public class W { static int F() { Span<byte> s = Util.Of(new Buf()); ret
 refused public class W { static Span<byte> F() { Bytes v = default; return v.All(); } }
 gap(const-getter) public class Whole { Bytes bytes; unsafe Span<byte> All() { return new Span<byte>(Unsafe.AsPointer(ref bytes.at[0]), 8); } public Span<byte> Bytes => All(); }
 gap(default-struct) public class W { static int F(Buf b) { Cursor c = default; c.Set(b.All()); return c.First; } }
-gap(extension-split) public static class X { extension(ReadOnlySpan<byte> s) { public int First(int d = 0) => s.Length > 0 ? s[0] : d; } public static int F(Buf b) { Span<byte> w = b.All(); ReadOnlySpan<byte> r = w; return Util.Sum(w) + r.First(1); } }
+ok public static class X { extension(ReadOnlySpan<byte> s) { public int First(int d = 0) => s.Length > 0 ? s[0] : d; } public static int F(Buf b) { Span<byte> w = b.All(); ReadOnlySpan<byte> r = w; return Util.Sum(w) + r.First(1); } }

@@ -65,8 +65,8 @@ whoever filed the row; the gate checks only that this table names it:
 | `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
+| `extension-await` | an extension method that is awaited, or called with an awaited argument, prints as a member of its receiver | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
-| `extension-split` | an extension method called on a span, as an operand the splitter takes into a temp, prints as a member of the span | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`
