@@ -460,7 +460,9 @@ is spec-first — the correctness is in the placement, not the allocation.
      an `[Owned]` producer call of the exact type, or a **sanctioned lexical
      handoff** of an existing owner. Borrowed pointers, `null`, owned fields
      (their release belongs to the container's teardown), ref/out, params
-     arrays and defaulted `[Owned]` parameters fail loud.
+     arrays and defaulted `[Owned]` parameters fail loud. So does an
+     `[Owned] this`: a receiver is no argument, and none of this would
+     check it.
    - **The handoff** (`SanctionedTransferStatement`, shared between validation
      and the builder so they cannot drift): a top-level, non-awaited
      expression statement whose argument is a receipt local or the member's

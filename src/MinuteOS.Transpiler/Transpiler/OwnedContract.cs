@@ -550,6 +550,10 @@ static class OwnedContract
                 + "ownership transfers by value, always explicitly (docs/memory.md)");
         if (p.ContainingSymbol is not IMethodSymbol m)
             throw new TranspileException($"[Owned] parameter `{p.Name}` {at} on an unsupported member (docs/memory.md)");
+        if (ps.Modifiers.Any(SyntaxKind.ThisKeyword))
+            throw new TranspileException(
+                $"[Owned] parameter `{p.Name}` {at} is a `this` receiver - a call hands it over where no argument stands, "
+                + "and nothing checks what is handed there: take it as an ordinary parameter (docs/memory.md)");
         // A native callee is a trust boundary - the attribute documents that the
         // native side frees; everything transpiled must have a body the middle
         // end builds, or the release machinery cannot place the frees.

@@ -46,6 +46,11 @@ public class OwnedTransferTests
             + "[Union] public class M { [Owned] Seg a; uint raw; public M() { a = new Seg(1); } }")).Message);
 
     [Fact]
+    public void AReceiver_HandsOverNoOwner()
+        => Assert.Contains("[Owned] parameter `s` at W.cs: (0,", Assert.Throws<TranspileException>(() => Cpp(Makers
+            + "public static class Ext { public static uint Eat([Owned] this Seg? s) { return 1; } }")).Message);
+
+    [Fact]
     public void AnAccessor_HandsOverNoOwner()
         => Assert.Contains("has an [Owned] accessor", Assert.Throws<TranspileException>(() => Cpp(Makers
             + "public class M { public Seg Fresh { [Owned] get { return new Seg(1); } } }")).Message);
