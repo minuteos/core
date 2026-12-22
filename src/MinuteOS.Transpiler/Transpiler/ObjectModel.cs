@@ -19,6 +19,25 @@ static class ObjectModel
     /// <summary>A hierarchy has one model: a derived object is its base, so both copy or neither does.</summary>
     public static void Validate(SemanticModel model, SyntaxNode root)
     {
+        // C# calls a member that may write on a copy of what a `ref readonly` parameter names; the emitted reference has no copy to give
+        foreach (var call in root.DescendantNodes().OfType<MemberAccessExpressionSyntax>())
+        {
+            // a struct's own member, reached through fields held by value: nothing a reference or an extension would be given
+            var member = model.GetSymbolInfo(call).Symbol;
+            if (model.GetTypeInfo(call.Expression).Type is not { IsValueType: true } on
+                || member is not (IMethodSymbol { IsReadOnly: false, IsStatic: false, MethodKind: MethodKind.Ordinary }
+                    or IPropertySymbol { IsStatic: false, GetMethod.IsReadOnly: false })
+                || !SymbolEqualityComparer.Default.Equals(member.ContainingType.OriginalDefinition, on.OriginalDefinition))
+                continue;
+            var through = call.Expression;
+            while (through is MemberAccessExpressionSyntax { Expression: var inner } path && model.GetSymbolInfo(path).Symbol is IFieldSymbol
+                    && model.GetTypeInfo(inner).Type is { IsValueType: true })
+                through = inner;
+            if (model.GetSymbolInfo(through).Symbol is IParameterSymbol { RefKind: RefKind.RefReadOnlyParameter })
+                throw new TranspileException(
+                    $"`{call}` at {call.GetLocation().GetLineSpan()} calls a member that may write through a `ref readonly` parameter - "
+                    + "C# runs it on a copy: copy the parameter to a local first, or mark the member `readonly` (docs/byref.md)");
+        }
         foreach (var decl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
         {
             if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol t || Native(t) || MemberMarkers.IsCollected(t)) continue;

@@ -352,7 +352,9 @@ is spec-first — the correctness is in the placement, not the allocation.
      `return` from the placed frees is rejected. Two riders shipped with it,
      because a real `Free` makes them reachable:
      - **The producer contract** (`OwnedContract`, validated program-wide
-       before any body builds): every return of an `[Owned]` member is a
+       before any body builds): an `[Owned]` member is a method - an
+       accessor marked so is refused, since nothing receives an owner from
+       a read. Every return of an `[Owned]` member is a
        fresh `new` of the **exact** return type or a pass-through `[Owned]`
        call of the same type — pools are per-type size classes, so a covariant
        `new Derived()` behind a `Node?` return (or a forwarded producer of a

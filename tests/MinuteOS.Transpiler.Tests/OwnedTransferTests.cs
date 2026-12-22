@@ -28,6 +28,29 @@ public class OwnedTransferTests
         => Assert.Contains("an [Owned] member must return a fresh `new Seg`", Assert.Throws<TranspileException>(() => Cpp(Makers + type)).Message);
 
     [Fact]
+    public void AMemberThatMayWrite_IsNotCalledThroughARefReadonlyParameter()
+    {
+        const string pt = "public struct Pt { public int v; public void Set(int x) { v = x; } public readonly int Get() { return v; } } ";
+        Assert.Contains("calls a member that may write through a `ref readonly` parameter",
+            Assert.Throws<TranspileException>(() => Cpp(pt + "public class W { static void Poke(ref readonly Pt p) { p.Set(1); } }")).Message);
+        Assert.Contains("static int Sum(Pt& p)", Cpp(pt + "public class Tag { public int n; public void Bump() { n += 1; } } public struct Held { public Tag? t; public Pt p; } "
+            + "public static class Ext { public static int Twice(this Pt p) { return p.v * 2; } } "
+            + "public class W { static int Sum(ref readonly Pt p) { return p.v + p.Get() + p.Twice(); } static void Tick(ref readonly Held h) { h.t.Bump(); } }"));
+        Assert.Contains("calls a member that may write through a `ref readonly` parameter",
+            Assert.Throws<TranspileException>(() => Cpp(pt + "public struct Held { public Pt p; } public class W { static void Poke(ref readonly Held h) { h.p.Set(1); } }")).Message);
+    }
+
+    [Fact]
+    public void AnAccessor_HandsOverNoOwner()
+        => Assert.Contains("has an [Owned] accessor", Assert.Throws<TranspileException>(() => Cpp(Makers
+            + "public class M { public Seg Fresh { [Owned] get { return new Seg(1); } } }")).Message);
+
+    [Fact]
+    public void AConstructor_BuildsItsOwnOwnedField_NotAnothers()
+        => Assert.Contains("outside its one top-level constructor assignment", Assert.Throws<TranspileException>(() => Cpp(Makers
+            + "public class Box { [Owned] Seg seg; public Box(Box other) { seg = new Seg(1); other.seg = new Seg(2); } }")).Message);
+
+    [Fact]
     public void AnOverrideOfAProducer_IsAProducerToItsOwnCallers()
         => Assert.Contains("MemPoolGet<Seg>()->Free(s);", Cpp(Makers + "public class M : Maker { public override Seg Make() { return new Seg(2); } } "
             + "public class W { static uint F(M m) { Seg s = m.Make(); return s.n; } }"));
