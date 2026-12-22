@@ -21,12 +21,27 @@ static class OwnedContract
 {
     public static void ValidateProducers(SemanticModel model, SyntaxNode root, Func<IMethodSymbol, bool> owns)
     {
+        // a member a base class declares, that only this type makes an interface's, cannot know it is a producer
+        foreach (var type in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+            if (model.GetDeclaredSymbol(type) is { TypeKind: not TypeKind.Interface } t)
+                foreach (var declared in t.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>()).Where(MemberMarkers.MarksReturn))
+                    if (t.FindImplementationForInterfaceMember(declared) is IMethodSymbol by && !MemberMarkers.IsOwnedReturn(by))
+                        throw new TranspileException(
+                            $"`{by.ToDisplayString()}` implements [Owned] `{declared.ToDisplayString()}` for `{t.Name}` at {type.Identifier.GetLocation().GetLineSpan()} "
+                            + "and is not a producer - a caller that knows only the interface releases what it is handed: mark it [Owned] (docs/memory.md)");
         foreach (var node in root.DescendantNodes())
         {
             if (node is not (MethodDeclarationSyntax or LocalFunctionStatementSyntax))
                 continue;
             if (model.GetDeclaredSymbol(node) is not IMethodSymbol m || !MemberMarkers.IsOwnedReturn(m))
                 continue;
+            // a caller knows the member by any of its declarations: each says the same of what it hands over, and of which pool
+            if (MemberMarkers.Declarations(m).Skip(1).FirstOrDefault(other => !MemberMarkers.IsOwnedReturn(other)
+                    || !SymbolEqualityComparer.Default.Equals(other.ReturnType.OriginalDefinition, m.ReturnType.OriginalDefinition)) is { } apart)
+                throw new TranspileException(
+                    $"`{m.Name}` at {node.GetLocation().GetLineSpan()} hands over an owner and `{apart.ToDisplayString()}`, which it overrides or implements, "
+                    + "does not, or not one of the same type - a caller that knows only that one would never release it, or release it to another "
+                    + "pool: mark that one [Owned] with this return type (docs/memory.md)");
             if (!ObjectModel.IsPointer(m.ReturnType))
                 throw new TranspileException(
                     $"[Owned] on `{m.Name}` at {node.GetLocation().GetLineSpan()} requires a pointer (T?) return "

@@ -15,6 +15,41 @@ public class OwnedTransferTests
     private string Cpp(string src)
         => string.Concat(_transpiler.Transpile(src, "W.cs").OutputFiles.Select(f => f.Content));
 
+    private const string Makers = "using MinuteOS.Attributes; public class Seg { public uint n; public Seg(uint n) { this.n = n; } } "
+        + "public class Hold { public static Seg? kept; } public abstract class Maker { [Owned] public abstract Seg Make(); } public interface IMake { [Owned] Seg Make(); } ";
+
+    [Theory]
+    [InlineData("public class M : Maker { public override Seg Make() { return Hold.kept; } }")]
+    [InlineData("public class Mid : Maker { public override Seg Make() { return new Seg(1); } } public class M : Mid { public override Seg Make() { return Hold.kept; } }")]
+    [InlineData("public class M : IMake { public Seg Make() { return Hold.kept; } }")]
+    [InlineData("public class M : IMake { Seg IMake.Make() { return Hold.kept; } }")]
+    [InlineData("public class Mid : IMake { public virtual Seg Make() { return new Seg(1); } } public class M : Mid { public override Seg Make() { return Hold.kept; } }")]
+    public void AnOverrideOfAProducer_IsHeldToItsReturns_MarkedOrNot(string type)
+        => Assert.Contains("an [Owned] member must return a fresh `new Seg`", Assert.Throws<TranspileException>(() => Cpp(Makers + type)).Message);
+
+    [Fact]
+    public void AnOverrideOfAProducer_IsAProducerToItsOwnCallers()
+        => Assert.Contains("MemPoolGet<Seg>()->Free(s);", Cpp(Makers + "public class M : Maker { public override Seg Make() { return new Seg(2); } } "
+            + "public class W { static uint F(M m) { Seg s = m.Make(); return s.n; } }"));
+
+    [Theory]
+    [InlineData("public class Plain { public virtual Seg? Make() { return Hold.kept; } } public class M : Plain { [Owned] public override Seg? Make() { return new Seg(2); } }", "hands over an owner and `Plain.Make()`")]
+    [InlineData("public interface IPlain { Seg? Make(); } public class M : IPlain { [Owned] public Seg? Make() { return new Seg(2); } }", "hands over an owner and `IPlain.Make()`")]
+    [InlineData("public class Plain { public virtual Seg Make() { return Hold.kept; } } public class M : Plain, IMake { public override Seg Make() { return new Seg(2); } }", "hands over an owner and `Plain.Make()`")]
+    [InlineData("public class DSeg : Seg { public DSeg(uint n) : base(n) { } } public class M : Maker { public override DSeg Make() { return new DSeg(2); } }", "or not one of the same type")]
+    public void AnOverride_AddsNoPinItsDeclarationLacks(string types, string why)
+        => Assert.Contains(why, Assert.Throws<TranspileException>(() => Cpp(Makers + types)).Message);
+
+    [Fact]
+    public void AMemberAnotherDeclarationNames_IsNotInferredAProducer()
+        => Assert.Contains("flows into a pointer (T?) target that carries no ownership", Assert.Throws<TranspileException>(() => Cpp(Makers
+            + "public interface IPlain { Seg? Make(); } public class M : IPlain { public Seg? Make() { return new Seg(1); } }")).Message);
+
+    [Fact]
+    public void AMemberABaseClassLendsToAnInterface_IsAProducerByItsOwnMark()
+        => Assert.Contains("`Base.Make()` implements [Owned] `IMake.Make()` for `M`", Assert.Throws<TranspileException>(() => Cpp(Makers
+            + "public class Base { public Seg Make() { return Hold.kept; } } public class M : Base, IMake { }")).Message);
+
     [Fact]
     public void OwnedMethod_ReturningNew_PoolAllocates()
     {

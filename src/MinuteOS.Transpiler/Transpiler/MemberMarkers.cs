@@ -39,10 +39,22 @@ static class MemberMarkers
     /// <summary>Whether a method's return is [Owned] - it transfers ownership of
     /// the returned pointer to the caller (docs/memory.md Tier 1). Accepts the
     /// marker on the method or on its return value (`[return: Owned]`).</summary>
-    public static bool IsOwnedReturn(IMethodSymbol? m)
-        => m != null
-        && (m.GetAttributes().Concat(m.GetReturnTypeAttributes())).Any(a =>
-               a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
+    public static bool IsOwnedReturn(IMethodSymbol? m) => m != null && Declarations(m).Any(MarksReturn);
+
+    internal static bool MarksReturn(IMethodSymbol m)
+        => m.GetAttributes().Concat(m.GetReturnTypeAttributes()).Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OwnedAttribute");
+
+    /// <summary>A method and what it overrides or implements: a caller may know it by any of them (docs/memory.md, slice 5).</summary>
+    internal static IEnumerable<IMethodSymbol> Declarations(IMethodSymbol m)
+    {
+        for (IMethodSymbol? at = m; at != null; at = at.OverriddenMethod)
+        {
+            yield return at;
+            if (at.ContainingType is not { TypeKind: not TypeKind.Interface } t) continue;
+            foreach (var declared in t.AllInterfaces.SelectMany(i => i.GetMembers().OfType<IMethodSymbol>()))
+                if (SymbolEqualityComparer.Default.Equals(t.FindImplementationForInterfaceMember(declared), at)) yield return declared;
+        }
+    }
 
     /// <summary>Whether a parameter is [Owned] - the callee assumes the release
     /// obligation of the passed pointer; from the caller's frame the value

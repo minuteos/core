@@ -14,6 +14,7 @@ ok public class A { public uint M<T>(T x) { return 1; } } public class B : A { p
 ok public interface I { uint M(); } public class A : I { uint I.M() { return 1; } public uint M() { return 2; } } public class W { public static uint F(A a, I? i) { return a.M() + i.M(); } }
 ok public class B { public uint n; public void M() { n = 5; } } public class D : B { public class M { } public uint F() { M(); return n; } }
 ok public interface I { uint Size(); } public class Outer { static uint Size => 7; public class Inner : I { uint I.Size() { return 2; } public uint F() { return Size; } } }
+ok public abstract class Maker { [Owned] public abstract Seg Make(); } public class M : Maker { public override Seg Make() { return new Seg(); } } public class W { public static uint F(M m) { Seg s = m.Make(); return s.n; } }
 
 refused [ByVal] public class P { public uint v; public P(ushort x) { v = x; } public P(int x) { v = 1; } } public class W { public static uint F(byte b) { P p = new P(b); return p.v; } }
 refused public class W { static void M(A.Seg s) { } static void M(B.Seg s) { } } namespace A { public class Seg { } } namespace B { public class Seg { } }
