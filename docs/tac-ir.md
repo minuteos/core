@@ -78,7 +78,8 @@ earlier one is evaluated into a temp, as a statement of its own.
 summarized by the most it can do to the operands around it, or learn from
 them: nothing; *read* storage that code can change (a field, an element, a
 `ref`, a local that a lambda captures or that a `ref` or an address names a
-second time, a struct local whose members are reached in place); *run* code
+second time, a struct local whose members are reached in place - not by an
+extension that copies it); *run* code
 that may change it. It also lists the locals no other code reaches that it
 reads and that it assigns. Two operands conflict when one runs code and the
 other reads or runs, or when one assigns a local the other reads or
@@ -127,7 +128,9 @@ indexed object, the indices - and those are evaluated first, into temps the
 path then reads: `Find(Next()).v`, `p.next.Set(Next())`, and the target of
 an assignment, which C++ would reach after the value
 (`Find(Next()).v = Next()`). An object held by value is a place itself and
-is never copied; only what its own path goes through is taken. A place a
+is never copied; only what its own path goes through is taken. The one
+struct that is copied is the receiver of an extension whose `this` takes it
+by value: it is an argument, taken where it stands. A place a
 call or an indexer hands out is bound, not copied
 (`auto&& __t2 = __t0->At(__t1); __t2.v = Next();`). So is one wanted for
 itself - a `ref` argument, an assignment's target - that the program's
@@ -150,6 +153,8 @@ loud; nothing prints in an unpromised order. That covers:
 
 - the arguments of a native callee, which may be a macro, and an extension
   call's receiver, which prints as its first argument;
+- the arguments of an intrinsic (`KernelTask.Run`, `Ptr`, `Va`, `Unsafe`),
+  which prints them itself;
 - a creation in an arm, whose arguments stay folded, and a temporary there
   that would have to be built ahead - a local of the arm's block dies
   before the statement that borrowed it ends;
@@ -244,6 +249,14 @@ expression as the statement it is.
    a span parameter reads `{ 0, 2 }` as pointer and length. As the argument
    of a call that stays folded, or nested in another operand, it still
    prints bare: the debt.
+
+8. **Register views** (`[RegisterFields]`) - the field values of
+   `new R { A = a(), B = b() }` are the operands of one `|`, a `with`
+   prints the register it reads beside them, and `reg.F = v()` prints its
+   value inside the `MODMASK` that reads `reg`. None is ordered or
+   checked: the debt. A check needs `EvaluationOf` to know a view's
+   fields, conversions and locals for the masks they are, or it refuses
+   what is sound.
 
 ## Roadmap
 

@@ -494,3 +494,9 @@ ok static bool M(string s, byte b, uint k) { return s[(int)k] == b; }
 gap(string) static int Len(string s) { return s.Length; } static int M(bool c) { return Len(c ? "abc" : "de"); }
 gap(string) static bool M(string a, string b) { return a == b; }
 gap(string) static int Len(string s) { return s.Length; } static int M() { return Len(@"a\b"); }
+ok static int M() { Pt s = default(Pt); return s.Plus(s.Bump()); }
+ok static int M(int i) { return Holder.pts[i].Plus(Next()); }
+ok static int M() { Pt s = default(Pt); return s.Plus(Next()) + 1; }
+ok static int M(bool c) { Pt s = default(Pt); return c ? s.Plus(Next()) : 0; }
+ok static int M(int i) { return Holder.pts[i].Plus(Next()) + Holder.pts[i].Plus(Next()); }
+ok static int M() { Pt s = default(Pt); return s.Plus(s.Plus(Next())); }

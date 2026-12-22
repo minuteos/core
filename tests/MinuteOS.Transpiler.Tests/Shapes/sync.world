@@ -46,6 +46,7 @@ public static class Ext
         public int Sum(int x) { return i.v + x; }
     }
     public static int Tock(this Item i) => i.v + 1;
+    public static int Plus(this Pt s, int x) { return s.v + x; }
 }
 [ByVal] public class W
 {
