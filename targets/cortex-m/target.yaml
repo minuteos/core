@@ -3,7 +3,7 @@ settings:
   gcc.toolchain-prefix: arm-none-eabi-
   # Bare metal, both toolchains: no libc/libgcc/startup objects - the libc
   # component (required by the cortex-m component) supplies the floor. clang
-  # cross-compiles via one binary (--target, in cortex-m3) and needs lld;
+  # cross-compiles via one binary (--target, in the core's target) and needs lld;
   # gcc is a prefixed GNU toolchain with its own ld. Entry is pinned in the
   # linker script (shared), so neither needs an -e flag.
   gcc.link-flags: [-nostdlib]
