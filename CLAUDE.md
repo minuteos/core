@@ -32,8 +32,9 @@ Run all of these before committing transpiler/emission changes:
    messages; pure splitting changes must be `-Os` byte-comparable
    (`docs/tac-ir.md` invariants), and any size shift needs an explanation,
    not a shrug.
-6. mn e2e: `mn new` scratch project + the `samples/boot` payload +
-   `qemu-lm3s6965` target with a qemu Run step → `RESULT:PASS`.
+6. mn e2e: `mn new` scratch project + the `samples/boot` payload
+   (components `kernel` and `io`) + `qemu-lm3s6965` target with a qemu
+   Run step → `RESULT:PASS`.
 
 ## Design records
 

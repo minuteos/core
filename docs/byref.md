@@ -735,7 +735,7 @@ accepted.
    (20 and 12), `OrderRound` writing through it (8), one more call in
    `minuteos_init` (4), and the part's own word.
 
-   *The pipe: ported, as far as the model reaches.* `samples/boot/Pipe.cs`
+   *The pipe: ported, as far as the model reaches.* `components/io/Pipe.cs`
    is the 1.x pipe's shape in reference style, and `KernelTest` runs it:
    a writer task and a reader task share the static pipe, each through a
    holder of its own, the writer parking on the throttle and the reader on

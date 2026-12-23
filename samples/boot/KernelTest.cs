@@ -401,7 +401,7 @@ public class KernelTest
         doneCount += 1;
     }
 
-    //! The pipe (Pipe.cs): two tasks share the static one, each through a holder of its own.
+    //! The pipe (components/io): two tasks share the static one, each through a holder of its own.
     static uint piped;
 
     public async Task TaskPipeWrite()
@@ -751,4 +751,12 @@ public class GcNode
     public GcNode? next;
     public uint v;
     public GcNode(uint v) { this.v = v; }
+}
+
+public static class Pipes
+{
+    public static readonly Pipe shared = new Pipe();
+    public static readonly Pipe wire = new Pipe();
+    public static readonly Pipe socket = new Pipe();
+    public static Pipe Make() { return new Pipe(); }
 }

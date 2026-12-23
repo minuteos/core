@@ -34,7 +34,7 @@ build_and_boot() {
   cat > "$prj/minuteos.yaml" <<EOF
 name: boot
 sources: { core: $ROOT }
-components: [kernel]
+components: [kernel, io]
 configurations:
   qemu:
     targets: [$targets]
