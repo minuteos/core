@@ -21,14 +21,12 @@ public class SegmentRing
 {
     public const uint SegmentSize = SegmentBytes.Size, Segments = 4, Capacity = Segments * SegmentSize;
 
-    [Owned] Segment s0;
-    [Owned] Segment s1;
-    [Owned] Segment s2;
-    [Owned] Segment s3;
+    [Owned] Segment? s0;
+    [Owned] Segment? s1;
+    [Owned] Segment? s2;
+    [Owned] Segment? s3;
 
-    public SegmentRing() { s0 = new Segment(); s1 = new Segment(); s2 = new Segment(); s3 = new Segment(); }
-
-    Segment At(uint position)
+    Segment? At(uint position)
     {
         uint index = position / SegmentSize % Segments;
         if (index == 0) return s0;
@@ -37,7 +35,34 @@ public class SegmentRing
         return s3;
     }
 
-    //! The bytes from `position` to the end of its segment.
+    //! Makes the segment `position` lies in, unless it is there.
+    public void Need(uint position)
+    {
+        uint index = position / SegmentSize % Segments;
+        if (index == 0) { if (s0 == null) s0 = new Segment(); }
+        else if (index == 1) { if (s1 == null) s1 = new Segment(); }
+        else if (index == 2) { if (s2 == null) s2 = new Segment(); }
+        else if (s3 == null) s3 = new Segment();
+    }
+
+    void Release(uint position)
+    {
+        uint index = position / SegmentSize % Segments;
+        if (index == 0) s0 = null;
+        else if (index == 1) s1 = null;
+        else if (index == 2) s2 = null;
+        else s3 = null;
+    }
+
+    //! Releases what a reader that moves from `read` to `to` leaves behind, and the segment it stands in once it has read all that was `written`.
+    public void Leave(uint read, uint to, uint written)
+    {
+        for (uint at = read - read % SegmentSize; at != to - to % SegmentSize; at += SegmentSize)
+            if (written - at <= Capacity) Release(at);     // not one the writer has come round into
+        if (to == written) Release(to);
+    }
+
+    //! The bytes from `position` to the end of its segment, which is there.
     public unsafe Span<byte> From(uint position)
     {
         uint offset = position % SegmentSize;
@@ -68,13 +93,15 @@ public class Pipe
     //! The readable bytes that lie in one segment: fewer than `Require` counted when they cross its end.
     public ReadOnlySpan<byte> Readable()
     {
-        Span<byte> bytes = ring.From(read);
         uint count = written - read;
+        if (count == 0) return default;
+        Span<byte> bytes = ring.From(read);
         return count < bytes.Length ? bytes.Slice(0, count) : bytes;
     }
 
     public void Advance(uint count)
     {
+        ring.Leave(read, read + count, written);
         read += count;
         state += 1;
     }
@@ -116,8 +143,8 @@ public class Pipe
         uint moved = 0;
         while (moved < count && written != read && await to.Room())
         {
-            ReadOnlySpan<byte> from = Readable();
             Span<byte> room = to.Writable();
+            ReadOnlySpan<byte> from = Readable();
             uint n = count - moved;
             if (n > from.Length) n = (uint)from.Length;
             if (n > room.Length) n = (uint)room.Length;
@@ -143,6 +170,7 @@ public class Pipe
     //! The room that lies in one segment, for a writer `Room` let in.
     public Span<byte> Writable()
     {
+        ring.Need(written);
         Span<byte> bytes = ring.From(written);
         uint room = SegmentRing.Capacity - (written - read);
         return room < bytes.Length ? bytes.Slice(0, room) : bytes;

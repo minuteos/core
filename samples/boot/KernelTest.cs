@@ -436,14 +436,47 @@ public class KernelTest
             piped += n;
             ready = await r.Require(piped == 20 ? SegmentRing.Capacity : 1);    // once a full ring: the writer has to fit room that ends mid-segment
         }
-        uint warm = await PipeRound(3);        // first use carves the pipe's block and its segments'
+        // The pool's mark moves only when no freed block fits: two full pipes hold every freed block of a segment's size.
+        nuint slack = PoolMark;
+        Pipe hold = Pipes.Make();
+        Pipe more = Pipes.Make();
+        Fill(hold, SegmentRing.Capacity);
+        Fill(more, SegmentRing.Capacity);
+        bool exact = slack != PoolMark;
+        bool elastic = ElasticRound();
+        uint warm = await PipeRound(3);        // first use carves the blocks
         nuint mark = PoolMark;
+        elastic = elastic && ElasticRound();
         uint again = await PipeRound(5);
-        if (piped == 200 && bad == 0 && r.IsCompleted && warm == 106 && again == 115 && mark == PoolMark) verdict |= 8192;
+        if (piped == 200 && bad == 0 && r.IsCompleted && exact && elastic && warm == 106 && again == 115 && mark == PoolMark) verdict |= 8192;
         doneCount += 1;
     }
 
-    //! A pipe of this scope: a pool block, released with the four segments it owns.
+    //! The ring is elastic (docs/handoff.md, sequence 2): a pipe read empty holds no segment, so a second one fills its whole ring from the blocks the first gave back.
+    static bool ElasticRound()
+    {
+        Pipe a = Pipes.Make();
+        Pipe b = Pipes.Make();
+        Fill(a, SegmentRing.Capacity - 1);      // off the segment's end: the last one goes only because nothing is left to read
+        for (uint n = (uint)a.Readable().Length; n != 0; n = (uint)a.Readable().Length) a.Advance(n);
+        nuint mark = PoolMark;
+        Fill(b, SegmentRing.Capacity);          // dies full: its release frees the segments it holds
+        return mark == PoolMark;
+    }
+
+    //! Writes `count` bytes, for which the pipe has room.
+    static void Fill(Pipe p, uint count)
+    {
+        while (count != 0)
+        {
+            uint n = (uint)p.Writable().Length;
+            if (n > count) n = count;
+            p.Commit(n);
+            count -= n;
+        }
+    }
+
+    //! A pipe of this scope: a pool block, released with the segments it holds.
     async Task<uint> PipeRound(uint n)
     {
         Pipe p = Pipes.Make();
@@ -485,7 +518,10 @@ public class KernelTest
         await w.Write("A:OK\r\n");        // right behind the data: a move must stop at its count
         await Async.WaitMaskNot(ref modemIdle, ~0u, 0u);        // a silent wire, until the receiver's wait has given up
         for (uint i = 0; i < 9; i++) await w.Write("xxxxxxxxxxxxxxxx");     // a line longer than the ring
-        await w.Write("\r\n >NO");
+        await w.Write("\r\n >");
+        Span<byte> tail = w.Writable();
+        tail[0] = (byte)'N'; tail[1] = (byte)'O'; tail[2] = (byte)'x';     // an `x` behind the last byte: only what is committed matches
+        w.Commit(2);
         w.Close();
         wireLate = await w.Write("!") ? 1u : 0u;
         doneCount += 1;
@@ -531,7 +567,7 @@ public class KernelTest
                 moved += n;
             }
         }
-        bool tail = rx.Matches("NO") && !rx.Matches("NOx");     // the ring still holds an `x` behind the last byte
+        bool tail = rx.Matches("NO") && !rx.Matches("NOx");     // the segment still holds an `x` behind the last byte
         socket.Close();
         uint late = await rx.MoveTo(socket, 2);
         bool seen = prompts == 2 && acks == 4 && moved == 300 && dropped == 128 && tail && late == 0 && rx.Available == 2 && wireLate == 0;

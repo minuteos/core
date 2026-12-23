@@ -742,19 +742,17 @@ accepted.
    an empty pipe until the close wakes it, every byte checked against its
    position; and a pool-owned pipe lives and dies in one scope with a
    steady pool watermark. The four forms the step asked for are all in it:
-   a singleton (`static readonly Pipe`, whose constructor allocates from
-   the pools inside `minuteos_init`), a composed member (the segment ring,
-   inline in the pipe), handles holding a stored borrow (`PipeReader`,
-   `PipeWriter`), and pool-owned segments (`[Owned]`, freed when the ring
-   is dropped). `RESULT:PASS` on gcc and clang; a wrong expected byte, no
-   throttle, or a close that wakes nobody each fail the boot.
+   a singleton (`static readonly Pipe`, built inside `minuteos_init`), a
+   composed member (the segment ring, inline in the pipe), handles holding a stored borrow (`PipeReader`,
+   `PipeWriter`), and pool-owned segments (`[Owned]` slots, freed as the
+   reader leaves them). `RESULT:PASS` on gcc and clang; a wrong expected
+   byte, no throttle, or a close that wakes nobody each fail the boot.
 
    What 1.x does and the model cannot say:
 
-   - *A segment the writer allocates and the reader frees.* The port's
-     pipe owns a fixed ring for life and reuses a passed segment. The
-     owned slot that can be emptied and refilled now exists (`handoff.md`,
-     A and C); the pipe is not yet built on it.
+   - *A segment the writer allocates and the reader frees.* Delivered
+     by the owned slot (`handoff.md`, sequence 2): the ring holds only
+     the segments in flight.
    - *A linked list of segments, grown on demand.* `[Owned] Segment next`
      is an ownership cycle, a borrow `next` may only hold an immortal, and
      there are no owned arrays: hence four named fields and an index.

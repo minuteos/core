@@ -12,6 +12,7 @@ ok public class W { static uint Eat() { Rings.ring.Clear(); return 1; } static u
 ok public class W { static uint G<T>(T d) where T : struct { T t = new T(); d = t; return 1; } static uint F(Bytes b) { Seg? s = Rings.ring.Cur(); return s.n + G(b); } }
 ok public class W { static byte F() { Span<byte> v = Rings.ring.View(); ref byte b = ref v[0]; return b; } }
 ok public class W { static readonly uint[] tbl = { 1, 2 }; static uint F() { Seg? s = Rings.ring.Cur(); uint t = 0; foreach (uint x in tbl) { t += x; } return t + s.n; } }
+ok public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } } public class W { [Owned] In? held; public void Go() { In? t = Own.Take(ref held); if (t != null) t.Fill(1); held = t; } }
 gap(const-getter) public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
 gap(generic-owner) public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
 gap(owned-conditional) public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
@@ -37,3 +38,5 @@ refused public class W { [Owned] Seg seg; public W(Ring r) { Seg? s = r.Take(); 
 ok public class W { public W([Owned] Seg s) { } public static void Discard([Owned] Seg s) { } public static void F() { Discard(new Seg(1)); Discard(Ring.Make(2)); } [Owned] public static W Mk() { return new W(new Seg(3)); } }
 refused public class B0 { Seg? kept; public B0(Seg? s) { kept = s; } } public class W : B0 { public W([Owned] Seg s) : base(s) { } }
 ok public class W { static async Task<uint> N() { await Task.Yield(); return 3; } static uint Two(uint a, uint b) { return a + b; } public static async Task<uint> A([Owned] Seg s) { return (await N()); } public static async Task<uint> B() { Seg? x = Ring.Make(1); return Two(await N(), x.n); } public static async Task<bool> D([Owned] Seg s) { return await N() > 2; } }
+refused public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } } public class W { [Owned] In? held; public void Go() { held.Fill(1); } }
+refused public class In { public async Task Wait() { await Task.Yield(); } } public class W { [Owned] In? held; public async Task Go() { await held.Wait(); } }
