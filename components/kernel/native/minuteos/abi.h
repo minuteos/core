@@ -175,7 +175,7 @@ public:
 static_assert(MEMPOOL_GRANULARITY >= 8 && (MEMPOOL_GRANULARITY & (MEMPOOL_GRANULARITY - 1)) == 0,
     "MEMPOOL_GRANULARITY must be a power of two >= 8");
 
-// heap bounds come from the target's linker script (see targets/*/link.ld);
+// heap bounds come from the linker script (see targets/cortex-m/sections.ld);
 // the collected arena (docs/gc.md) is its own region there, so one range
 // check separates collected objects from pools, frames, statics and stack
 extern char __heap_start, __heap_end;

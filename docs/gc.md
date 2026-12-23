@@ -151,7 +151,7 @@ collect.
   first run that returns `Collect` parks due-now with the request kept —
   never collected inside the spawner, whose registers may hold collected
   pointers) — and the boot image is otherwise byte-identical.
-- `targets/qemu-lm3s6965/link.ld` — a 2 KB arena under the reserved stack,
+- `targets/cortex-m/sections.ld` — a 2 KB arena under the reserved stack,
   the pool heap ending where it starts.
 
 ## The `[Collected]` surface (slice 2 — shipped)
