@@ -369,6 +369,7 @@ public partial class TranspilerDriver
         foreach (var tree in trees)
         {
             var model = compilation.GetSemanticModel(tree);
+            CppNames.ValidateSpelling(model, tree.GetRoot());
             CppOverloads.Validate(model, tree.GetRoot());
             CppConstructors.Validate(model, tree.GetRoot());
         }

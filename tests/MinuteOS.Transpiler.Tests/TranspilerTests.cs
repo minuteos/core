@@ -775,13 +775,13 @@ public class TranspilerTests
         Assert.Contains("__f->__self = this;", cpp);
         Assert.Contains("__f->_a_x = a;", cpp);            // parameter snapshotted in the entry
         Assert.Contains("return __frame_Probe_Measure::s0(__f, {});", cpp);
-        Assert.Contains("_drEnter(MemPoolGet<__frame_Probe_Measure>(), __ret, __retf)", cpp);
+        Assert.Contains("_drEnter(::MemPoolGet<__frame_Probe_Measure>(), __ret, __retf)", cpp);
         // Transpiled child: our resume state + frame ride the call as its linkage
         // (args once); the child's result arrives in registers as __in on resume.
         Assert.Contains("ReadRegister(&s1, __base, f._a_x)", cpp);
         Assert.Contains("f._a_x = (int)_ASYNC_RES_VALUE(__in);", cpp);
         // Completion frees via the statically-known pool and trampolines.
-        Assert.Contains("return _drComplete(MemPoolGet<__frame_Probe_Measure>(), __base, (intptr_t)(f._a_x));", cpp);
+        Assert.Contains("return _drComplete(::MemPoolGet<__frame_Probe_Measure>(), __base, (intptr_t)(f._a_x));", cpp);
         Assert.DoesNotContain("AsyncSpec", cpp);
         Assert.DoesNotContain("_async_epilog", cpp);
         // No macros.
@@ -4722,7 +4722,7 @@ public class TranspilerTests
         Assert.Contains("async_res_t Crunch(_drState __ret, void* __retf, unsigned seed);", header);
         Assert.Contains("friend struct __wk_W_Crunch;", header);
         Assert.Contains("_WkCb __wk; W* __self; unsigned seed;", cpp);
-        Assert.Contains("_wkEnter(MemPoolGet<__wk_W_Crunch>(), __ret, __retf, &__wk_W_Crunch::__body)", cpp);
+        Assert.Contains("_wkEnter(::MemPoolGet<__wk_W_Crunch>(), __ret, __retf, &__wk_W_Crunch::__body)", cpp);
         Assert.Contains("__w->seed = seed;", cpp);
         Assert.Contains("return _drSuspend(&_wkResume, __w, _ASYNC_RES(0, AsyncResult::Sleep));", cpp);
         Assert.Contains("#include <minuteos/worker.h>", cpp);
@@ -4878,7 +4878,7 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // the thrower emits _drThrow; the awaiter keeps both propagation checks
-        Assert.Matches(@"return _drThrow\(MemPoolGet<__frame_W_Risky>\(\), __base, \(intptr_t\)\(f\.x\), ::kernel::ExceptionType\(BusError\)\);", cpp);
+        Assert.Matches(@"return _drThrow\(::MemPoolGet<__frame_W_Risky>\(\), __base, \(intptr_t\)\(f\.x\), ::kernel::ExceptionType\(BusError\)\);", cpp);
         Assert.Contains("if (__r.u.IsException())", cpp);
         Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in))", cpp);
     }
@@ -4907,7 +4907,7 @@ public class TranspilerTests
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("Use(f.x);", cpp);
-        Assert.Contains("return _drThrow(MemPoolGet<__frame_W_M>(), __base, (intptr_t)(f.x + 1), ::kernel::ExceptionType(Fault));", cpp);
+        Assert.Contains("return _drThrow(::MemPoolGet<__frame_W_M>(), __base, (intptr_t)(f.x + 1), ::kernel::ExceptionType(Fault));", cpp);
     }
 
     [Fact]
@@ -4940,7 +4940,7 @@ public class TranspilerTests
         // the expression statement's temps split inside their own brace scope
         Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = W::F\(f\.a\);[\s\S]*?f\.a = __t\d+;\s*\}", cpp);
         // the return terminator's temps wrap too, the complete inside the block
-        Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = W::F\(f\.a\);[\s\S]*?return _drComplete\(MemPoolGet<__frame_W_M>\(\), __base, \(intptr_t\)\(__t\d+\)\);\s*\}", cpp);
+        Assert.Matches(@"\{\s*(?:#line[^\n]*\n)?\s*auto&& __t\d+ = W::F\(f\.a\);[\s\S]*?return _drComplete\(::MemPoolGet<__frame_W_M>\(\), __base, \(intptr_t\)\(__t\d+\)\);\s*\}", cpp);
     }
 
     [Fact]
@@ -5037,7 +5037,7 @@ public class TranspilerTests
         Assert.Contains("int v = __t0;", cpp);
         Assert.DoesNotContain("f.v", cpp);
         // the arm's return closes its block inside the folded braces
-        Assert.Matches(@"if \(__t2\)\s*\{\s*return _drComplete\(MemPoolGet<__frame_W_N>\(\), __base, \(intptr_t\)\(v\)\);\s*\}", cpp);
+        Assert.Matches(@"if \(__t2\)\s*\{\s*return _drComplete\(::MemPoolGet<__frame_W_N>\(\), __base, \(intptr_t\)\(v\)\);\s*\}", cpp);
         // blocks are not state functions: only the entry and the resume exist
         Assert.Contains("static async_res_t s1", cpp);
         Assert.DoesNotContain("static async_res_t s2", cpp);
@@ -5347,7 +5347,7 @@ public class TranspilerTests
         Assert.Matches(@"case 2:\s*case 3:", cpp);
         Assert.Contains("goto __case_0_1;", cpp);
         // the section return closes in place; the declaration keeps the fold
-        Assert.Contains("return _drComplete(MemPoolGet<__frame_W_M>(), __base, (intptr_t)(f.a));", cpp);
+        Assert.Contains("return _drComplete(::MemPoolGet<__frame_W_M>(), __base, (intptr_t)(f.a));", cpp);
         Assert.Contains("int d = W::F(f.a);", cpp);
         Assert.DoesNotContain("static async_res_t s2", cpp);
     }

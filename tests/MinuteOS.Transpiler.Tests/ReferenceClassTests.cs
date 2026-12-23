@@ -100,10 +100,10 @@ public class ReferenceClassTests
             public class Twin { readonly Engine a = new Engine(); public int Sum() { return a.Rpm(); } }
             public class W { static readonly Twin shared = new Twin(); static int F() { Car c = Cars.Make(); return c.Go() + shared.Sum(); } }
             """);
-        Assert.Contains("return new (MemPoolGet<Car>()->Alloc()) Car();", cpp);
-        Assert.Contains("e = new (MemPoolGet<Engine>()->Alloc()) Engine();", cpp);
-        Assert.Contains("inline void Car::__drop(Car* p) { MemPoolGet<Engine>()->Free(p->e); }", cpp);
-        Assert.Contains("static void __release(Car* p) { __drop(p); MemPoolGet<Car>()->Free(p); }", cpp);
+        Assert.Contains("return new (::MemPoolGet<Car>()->Alloc()) Car();", cpp);
+        Assert.Contains("e = new (::MemPoolGet<Engine>()->Alloc()) Engine();", cpp);
+        Assert.Contains("inline void Car::__drop(Car* p) { ::MemPoolGet<Engine>()->Free(p->e); }", cpp);
+        Assert.Contains("static void __release(Car* p) { __drop(p); ::MemPoolGet<Car>()->Free(p); }", cpp);
         Assert.Contains("Car::__release(c);", cpp);
         Assert.Contains("alignas(Twin) char W::shared[sizeof(Twin)];", cpp);
     }

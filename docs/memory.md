@@ -271,7 +271,7 @@ after the owner's death, across calls (checked against callee summaries) and
 across suspensions (the borrow rule below).
 
 **Allocation & release.** The site allocates from a **typed pool**
-(`abi-review.md` item 2's size-class pools — `MemPoolGet<T>()` emitted in
+(`abi-review.md` item 2's size-class pools — `::MemPoolGet<T>()` emitted in
 place, no pre-clear, deterministic, non-fragmenting) and the release is a pool
 `Free` placed at the owner's death, **not** a heap `free()`:
 
@@ -292,10 +292,10 @@ release obligation) relocates with no emitted machinery. A handoff into a
 
 **Pool ABI.** A Tier-1 object uses the same size-class pool a frame does
 (`abi-review.md` item 2; `Kernel.cs`'s `MemPool` = `void* Alloc()` /
-`void Free(void*)`): allocation is `MemPoolGet<T>()->Alloc()` — raw, un-cleared
+`void Free(void*)`): allocation is `::MemPoolGet<T>()->Alloc()` — raw, un-cleared
 memory — with the object **placement-constructed** into it (`Ptr.Construct<T>`,
 the pattern `KernelTask` already uses for a TCB), and release is
-`MemPoolGet<T>()->Free(p)`. `MemPoolGet<T>` resolves to the size class
+`::MemPoolGet<T>()->Free(p)`. `::MemPoolGet<T>` resolves to the size class
 statically, so every alloc/free site names its pool in place — no runtime
 handle. This is exactly the frame lifecycle: `_drEnter` allocates the frame,
 `_drComplete`/`_drThrow`/`_drPropagate` free it. A Tier-1 object is a
@@ -331,7 +331,7 @@ is spec-first — the correctness is in the placement, not the allocation.
    methods. Split in two so the delicate half lands alone:
    - **1a — producer + guarded receipt (shipped).** A `new` (or target-typed
      `new()`) returned from an `[Owned]` member emits
-     `new (MemPoolGet<T>()->Alloc()) T(args)` — the pool alloc + placement
+     `new (::MemPoolGet<T>()->Alloc()) T(args)` — the pool alloc + placement
      construct handing the caller an owner; a pass-through `return Make()`
      between `[Owned]` members transfers ownership onward untouched. Every other
      receipt of an owned result — bound to a local, stored, passed, discarded —
@@ -339,7 +339,7 @@ is spec-first — the correctness is in the placement, not the allocation.
      hoisted-operand render routes): sound, never a silent leak, until 1b emits
      the release. `[Owned]` is the pin (`MemberMarkers.IsOwnedReturn`).
    - **1b — consumer release placement (shipped).** `T? n = Make()` makes `n`
-     the single owner; `MemPoolGet<T>()->Free(n)` lands on every exit of the
+     the single owner; `::MemPoolGet<T>()->Free(n)` lands on every exit of the
      body — each `return` after the receipt and the fall-off (a sync throw is
      already rejected wholesale, so these ARE the exit set). `Free` overwrites
      the block's first word (the freelist link), so a return value that reads

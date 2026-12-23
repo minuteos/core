@@ -62,7 +62,7 @@ public class OwnedTransferTests
 
     [Fact]
     public void AnOverrideOfAProducer_IsAProducerToItsOwnCallers()
-        => Assert.Contains("MemPoolGet<Seg>()->Free(s);", Cpp(Makers + "public class M : Maker { public override Seg Make() { return new Seg(2); } } "
+        => Assert.Contains("::MemPoolGet<Seg>()->Free(s);", Cpp(Makers + "public class M : Maker { public override Seg Make() { return new Seg(2); } } "
             + "public class W { static uint F(M m) { Seg s = m.Make(); return s.n; } }"));
 
     [Theory]
@@ -91,7 +91,7 @@ public class OwnedTransferTests
             [ByVal] public class Node { public int V = 0; }
             [ByVal] public class W { [Owned] static Node? Make() { return new Node(); } }
             """);
-        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("new (::MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
 
     [Fact]
@@ -102,7 +102,7 @@ public class OwnedTransferTests
             [ByVal] public class Node { public Node(int v) {} }
             [ByVal] public class W { [Owned] static Node? Make(int x) { return new Node(x); } }
             """);
-        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node(x)", cpp);
+        Assert.Contains("new (::MemPoolGet<Node>()->Alloc()) Node(x)", cpp);
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public class OwnedTransferTests
             [ByVal] public class Node { public int V = 0; }
             [ByVal] public class W { [Owned] static Node? Make() => new Node(); }
             """);
-        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("new (::MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public class OwnedTransferTests
             [ByVal] public class Node { public int V = 0; }
             [ByVal] public class W { [Owned] static Node? Make() { return new(); } }
             """);
-        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("new (::MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
 
     [Fact]
@@ -154,8 +154,8 @@ public class OwnedTransferTests
                 static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); return n.V; } }
             """);
-        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
-        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+        Assert.Contains("new (::MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(n);", cpp);
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public class OwnedTransferTests
                 static int F() { Node? n = Wrap(); return n.V; } }
             """);
         Assert.Contains("return Make();", cpp);
-        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(n);", cpp);
     }
 
     [Fact]
@@ -218,8 +218,8 @@ public class OwnedTransferTests
                 [Owned] static Node? Make(int n) { if (n == 0) return new Node(); return Make(n - 1); }
                 static int F() { Node? p = Make(3); return p.V; } }
             """);
-        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
-        Assert.Contains("MemPoolGet<Node>()->Free(p);", cpp);
+        Assert.Contains("new (::MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(p);", cpp);
     }
 
     [Fact]
@@ -267,9 +267,9 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); n.V = 1; return n.V; } }
             """);
-        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(n);", cpp);
         int hoist = cpp.IndexOf("int __ret = ");
-        int free = cpp.IndexOf("MemPoolGet<Node>()->Free(n);");
+        int free = cpp.IndexOf("::MemPoolGet<Node>()->Free(n);");
         int ret = cpp.IndexOf("return __ret;");
         Assert.True(0 <= hoist && hoist < free && free < ret, cpp);
     }
@@ -282,7 +282,7 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static void F() { Node? n = Make(); n.V = 1; } }
             """);
-        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(n);", cpp);
     }
 
     [Fact]
@@ -294,7 +294,7 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { if (c == 0) return 0; Node? n = Make(); return n.V; } }
             """);
-        Assert.Equal(1, cpp.Split("MemPoolGet<Node>()->Free(n);").Length - 1);
+        Assert.Equal(1, cpp.Split("::MemPoolGet<Node>()->Free(n);").Length - 1);
     }
 
     [Fact]
@@ -306,7 +306,7 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { Node? n = Make(); n.V = c; if (c > 0) return n.V; return 0; } }
             """);
-        Assert.Equal(2, cpp.Split("MemPoolGet<Node>()->Free(n);").Length - 1);
+        Assert.Equal(2, cpp.Split("::MemPoolGet<Node>()->Free(n);").Length - 1);
     }
 
     [Fact]
@@ -320,7 +320,7 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { Node? n = Make(); switch (c) { case 1: return n.V; case 2: return 7; } return 0; } }
             """);
-        Assert.Matches(@"case 1:\s*\{\s*int __ret = n->V;\s*MemPoolGet<Node>\(\)->Free\(n\);\s*return __ret;\s*\}", cpp);
+        Assert.Matches(@"case 1:\s*\{\s*int __ret = n->V;\s*::MemPoolGet<Node>\(\)->Free\(n\);\s*return __ret;\s*\}", cpp);
     }
 
     [Fact]
@@ -331,8 +331,8 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static int F() { Node? a = Make(); a.V = 1; Node? b = Make(); b.V = 2; return a.V + b.V; } }
             """);
-        Assert.Contains("MemPoolGet<Node>()->Free(a);", cpp);
-        Assert.Contains("MemPoolGet<Node>()->Free(b);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(a);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(b);", cpp);
     }
 
     [Fact]
@@ -345,7 +345,7 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static int F() { Node? n = Make(); Node? m = n; return m.V; } }
             """);
-        Assert.Matches(@"int __ret = m->V;\s+MemPoolGet<Node>\(\)->Free\(n\);\s+return __ret;", cpp);
+        Assert.Matches(@"int __ret = m->V;\s+::MemPoolGet<Node>\(\)->Free\(n\);\s+return __ret;", cpp);
     }
 
     [Fact]
@@ -358,7 +358,7 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 static int F(int c) { if (c > 0) { Node? n = Make(); return n.V; } return 0; } }
             """);
-        Assert.Matches(@"int __ret = n->V;\s+MemPoolGet<Node>\(\)->Free\(n\);\s+return __ret;", cpp);
+        Assert.Matches(@"int __ret = n->V;\s+::MemPoolGet<Node>\(\)->Free\(n\);\s+return __ret;", cpp);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(cpp, @"Free\(n\)"));
     }
 
@@ -377,7 +377,7 @@ public class OwnedTransferTests
                 async Task<int> X() { return 1; }
                 public async Task<int> M() { Node? n = Make(); int r = n.V; await X(); return r; } }
             """);
-        Assert.Contains("MemPoolGet<Node>()->Free(f.n);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(f.n);", cpp);
     }
 
     [Fact]
@@ -416,16 +416,16 @@ public class OwnedTransferTests
                 async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
                 public async Task<int> M() { Node? n = Make(); n.V = 1; int v = await Risky(2); return n.V + v; } }
             """);
-        Assert.Contains("MemPoolGet<Node>()->Free(f.n);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(f.n);", cpp);
         Assert.Contains(
-            "if (__r.u.IsException()) { MemPoolGet<Node>()->Free(f.n); "
-            + "return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
+            "if (__r.u.IsException()) { ::MemPoolGet<Node>()->Free(f.n); "
+            + "return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
         Assert.Contains(
-            "if (_ASYNC_RES_IS_EXCEPTION(__in)) { MemPoolGet<Node>()->Free(f.n); "
-            + "return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __in); }", cpp);
+            "if (_ASYNC_RES_IS_EXCEPTION(__in)) { ::MemPoolGet<Node>()->Free(f.n); "
+            + "return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __in); }", cpp);
         int hoist = cpp.IndexOf("intptr_t __ret = ");
-        int free = cpp.IndexOf("MemPoolGet<Node>()->Free(f.n);", hoist);
-        int complete = cpp.IndexOf("return _drComplete(MemPoolGet<__frame_W_M>(), __base, __ret);");
+        int free = cpp.IndexOf("::MemPoolGet<Node>()->Free(f.n);", hoist);
+        int complete = cpp.IndexOf("return _drComplete(::MemPoolGet<__frame_W_M>(), __base, __ret);");
         Assert.True(0 <= hoist && hoist < free && free < complete, cpp);
     }
 
@@ -438,8 +438,8 @@ public class OwnedTransferTests
                 public async Task<int> M() { Node? n = Make(); n.V = 1; await Async.DelayTicks(1);
                     if (n.V > 0) throw new Fault(n.V); return 0; } }
             """);
-        int free = cpp.IndexOf("MemPoolGet<Node>()->Free(f.n);");
-        int thr = cpp.IndexOf("return _drThrow(MemPoolGet<__frame_W_M>()");
+        int free = cpp.IndexOf("::MemPoolGet<Node>()->Free(f.n);");
+        int thr = cpp.IndexOf("return _drThrow(::MemPoolGet<__frame_W_M>()");
         Assert.True(0 <= free && free < thr, cpp);
     }
 
@@ -455,8 +455,8 @@ public class OwnedTransferTests
                 public async Task<int> M() { int v = await Risky(1); Node? n = Make(); n.V = v;
                     await Risky(2); return n.V; } }
             """);
-        Assert.Contains("if (__r.u.IsException()) return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p);", cpp);
-        Assert.Contains("if (__r.u.IsException()) { MemPoolGet<Node>()->Free(f.n); return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
+        Assert.Contains("if (__r.u.IsException()) return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __r.p);", cpp);
+        Assert.Contains("if (__r.u.IsException()) { ::MemPoolGet<Node>()->Free(f.n); return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
     }
 
     [Fact]
@@ -467,8 +467,8 @@ public class OwnedTransferTests
                 [Owned] static Node? Make() { return new Node(); }
                 public async Task M() { Node? n = Make(); n.V = 1; await Async.DelayTicks(1); n.V = 2; } }
             """);
-        int free = cpp.IndexOf("MemPoolGet<Node>()->Free(f.n);");
-        int complete = cpp.IndexOf("return _drComplete(MemPoolGet<__frame_W_M>(), __base, 0);");
+        int free = cpp.IndexOf("::MemPoolGet<Node>()->Free(f.n);");
+        int complete = cpp.IndexOf("return _drComplete(::MemPoolGet<__frame_W_M>(), __base, 0);");
         Assert.True(0 <= free && free < complete, cpp);
     }
 
@@ -482,7 +482,7 @@ public class OwnedTransferTests
                 async Task<int> Risky(int x) { await Async.DelayTicks(1); if (x < 0) throw new Fault(x); return x; }
                 public async Task<int> M() { Node? n = Make(); n.V = 1; return await Risky(n.V); } }
             """);
-        Assert.True(cpp.Split("MemPoolGet<Node>()->Free(f.n);").Length - 1 >= 2, cpp);
+        Assert.True(cpp.Split("::MemPoolGet<Node>()->Free(f.n);").Length - 1 >= 2, cpp);
     }
 
     [Fact]
@@ -515,7 +515,7 @@ public class OwnedTransferTests
             [ByVal] public class W {
                 [Owned] static Msg? MakeMsg() { return new Msg(); } }
             """);
-        Assert.Contains("payload = new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("payload = new (::MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
 
     [Fact]
@@ -546,12 +546,12 @@ public class OwnedTransferTests
                 static int F() { Msg? m = MakeMsg(); return m.T; } }
             """);
         Assert.Contains("static void __drop(Msg* p);", cpp);
-        Assert.Contains("static void __release(Msg* p) { __drop(p); MemPoolGet<Msg>()->Free(p); }", cpp);
-        Assert.Contains("inline void Msg::__drop(Msg* p) { MemPoolGet<Node>()->Free(p->payload); }", cpp);
+        Assert.Contains("static void __release(Msg* p) { __drop(p); ::MemPoolGet<Msg>()->Free(p); }", cpp);
+        Assert.Contains("inline void Msg::__drop(Msg* p) { ::MemPoolGet<Node>()->Free(p->payload); }", cpp);
         Assert.Contains("Msg::__release(m);", cpp);
         // the consumer names no member and no pool of the container's
         Assert.DoesNotContain("Free(m->payload)", cpp);
-        Assert.DoesNotContain("MemPoolGet<Msg>()->Free(m);", cpp);
+        Assert.DoesNotContain("::MemPoolGet<Msg>()->Free(m);", cpp);
     }
 
     [Fact]
@@ -568,7 +568,7 @@ public class OwnedTransferTests
         var header = files.Single(f => f.RelativePath.EndsWith(".h")).Content;
         var impl = files.Single(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("#include <kernel/async.h>", header);      // the producer is in the header
-        Assert.Contains("MemPoolGet<Node>()->Free(n);", impl);
+        Assert.Contains("::MemPoolGet<Node>()->Free(n);", impl);
 
         var implOnly = _transpiler.Transpile(MakeNode + """
             [ByVal] public class W {
@@ -599,7 +599,7 @@ public class OwnedTransferTests
         Assert.Contains("static int Sink(Node* p);", header);
         Assert.DoesNotContain("return p->V", header);
         Assert.Contains("int __ret = p->V;", impl);
-        int free = impl.IndexOf("MemPoolGet<Node>()->Free(p);");
+        int free = impl.IndexOf("::MemPoolGet<Node>()->Free(p);");
         Assert.True(free > impl.IndexOf("int __ret = p->V;") && free < impl.IndexOf("return __ret;"), impl);
     }
 
@@ -617,7 +617,7 @@ public class OwnedTransferTests
         Assert.Contains("    static Node* Make();", header);
         int def = header.IndexOf("Node* Nodes::Make()");
         Assert.True(def > header.IndexOf("class Node\n"), header);
-        Assert.Contains("return new (MemPoolGet<Node>()->Alloc()) Node();", header[def..]);
+        Assert.Contains("return new (::MemPoolGet<Node>()->Alloc()) Node();", header[def..]);
     }
 
     [Fact]
@@ -635,7 +635,7 @@ public class OwnedTransferTests
         // each level releases its own: Box drops `inner` through Msg's release,
         // which drops `payload` before returning Msg's block
         Assert.Contains("inline void Box::__drop(Box* p) { Msg::__release(p->inner); }", cpp);
-        Assert.Contains("inline void Msg::__drop(Msg* p) { MemPoolGet<Node>()->Free(p->payload); }", cpp);
+        Assert.Contains("inline void Msg::__drop(Msg* p) { ::MemPoolGet<Node>()->Free(p->payload); }", cpp);
         Assert.Contains("Box::__release(b);", cpp);
     }
 
@@ -659,7 +659,7 @@ public class OwnedTransferTests
             """);
         Assert.Contains(
             "if (__r.u.IsException()) { Msg::__release(f.m); "
-            + "return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
+            + "return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __r.p); }", cpp);
     }
 
     [Fact]
@@ -674,8 +674,8 @@ public class OwnedTransferTests
                 [Owned] static Big? MakeBig() { return new Big(); }
                 static void F() { Big? b = MakeBig(); b.T = 1; } }
             """);
-        Assert.Contains("inline void Big::__drop(Big* p) { MemPoolGet<Node>()->Free(p->extra); Msg::__drop(p); }", cpp);
-        Assert.Contains("static void __release(Big* p) { __drop(p); MemPoolGet<Big>()->Free(p); }", cpp);
+        Assert.Contains("inline void Big::__drop(Big* p) { ::MemPoolGet<Node>()->Free(p->extra); Msg::__drop(p); }", cpp);
+        Assert.Contains("static void __release(Big* p) { __drop(p); ::MemPoolGet<Big>()->Free(p); }", cpp);
         Assert.Contains("Big::__release(b);", cpp);
     }
 
@@ -822,7 +822,7 @@ public class OwnedTransferTests
         var cpp = Cpp(SinkScaffold + """
             [ByVal] public class W { static void F() { H.Push(new Node()); } }
             """);
-        Assert.Contains("H::Push(new (MemPoolGet<Node>()->Alloc()) Node())", cpp);
+        Assert.Contains("H::Push(new (::MemPoolGet<Node>()->Alloc()) Node())", cpp);
     }
 
     [Fact]
@@ -832,7 +832,7 @@ public class OwnedTransferTests
             [ByVal] public class W { static void F() { H.Push(new Node()); } }
             """);
         // Push's body frees its parameter at the fall-off.
-        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(n);", cpp);
     }
 
     [Fact]
@@ -859,7 +859,7 @@ public class OwnedTransferTests
             """);
         Assert.DoesNotContain("Free(q)", cpp);
         Assert.Contains("H::Push(q)", cpp);
-        Assert.Contains("MemPoolGet<Node>()->Free(n);", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(n);", cpp);
     }
 
     [Fact]
@@ -871,7 +871,7 @@ public class OwnedTransferTests
             [ByVal] public class W {
                 static int F(int c) { Node? q = H.Make(); if (c > 0) return c; H.Push(q); return 0; } }
             """);
-        Assert.Equal(1, cpp.Split("MemPoolGet<Node>()->Free(q);").Length - 1);
+        Assert.Equal(1, cpp.Split("::MemPoolGet<Node>()->Free(q);").Length - 1);
     }
 
     [Fact]
@@ -999,8 +999,8 @@ public class OwnedTransferTests
                 public static async Task M() { await W.Send(new Node()); } }
             """);
         Assert.Contains("Send(", cpp);
-        Assert.Contains("MemPoolGet<Node>()->Free(f.n);", cpp);
-        Assert.Contains("new (MemPoolGet<Node>()->Alloc()) Node()", cpp);
+        Assert.Contains("::MemPoolGet<Node>()->Free(f.n);", cpp);
+        Assert.Contains("new (::MemPoolGet<Node>()->Alloc()) Node()", cpp);
     }
 
     [Fact]

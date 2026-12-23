@@ -17,6 +17,26 @@ sealed class CppNames
     /// <summary>Refuses, before anything is emitted, two methods one type sees that no name can tell apart.</summary>
     public static void Validate(Compilation compilation) => s_of.GetValue(compilation, c => new CppNames(c));
 
+    /// <summary>Refuses a name the emitted code would not read as C# does: one spelled with `@` or an escape, which
+    /// every check and the emitter read as written, and one that begins with `__`, where the emitted code keeps its own.</summary>
+    public static void ValidateSpelling(SemanticModel model, SyntaxNode root)
+    {
+        foreach (var id in root.DescendantTokens().Where(t => t.IsKind(SyntaxKind.IdentifierToken)))
+        {
+            if (id.Text != id.ValueText)
+                throw new TranspileException($"`{id.Text}` at {id.GetLocation().GetLineSpan()} is not spelled as the name it is (`@`, an escape, "
+                    + "a formatting character), and a name is read as it is written - spell it plainly, or rename it (docs/dialect.md)");
+            if (id.ValueText.StartsWith("__") && model.GetDeclaredSymbol(id.Parent!) is { } declared && !NativeNamed(declared))
+                throw new TranspileException($"`{id.ValueText}` at {id.GetLocation().GetLineSpan()} begins with `__`, where the emitted code keeps "
+                    + "names of its own (`__drop`, `__t0`) - rename it (docs/dialect.md)");
+        }
+    }
+
+    // What the native side names is its own: an `[ExternC]` function (`__aeabi_memcpy`), a `[CppName]`, a native type's member, and their parameters.
+    static bool NativeNamed(ISymbol s)
+        => MemberMarkers.ExternCName(s) != null || MemberMarkers.CppName(s) != null || s.ContainingType is { } holder && ObjectModel.Native(holder)
+            || s is IParameterSymbol { ContainingSymbol: { } of } && NativeNamed(of);
+
     public static string Of(IMethodSymbol method, Compilation compilation)
         => s_of.GetValue(compilation, c => new CppNames(c)).Name(method);
 
@@ -87,6 +107,12 @@ sealed class CppNames
         // where the signature is not enough - an interface's member beside the type's own - the declaring type says the rest
         foreach (var slot in types.SelectMany(t => Slots(t).GroupBy(Name).Where(same => same.Count() > 1).SelectMany(same => same)).Where(Renamable).ToList())
             _names[slot] = $"{slot.Name}__{Signature(slot, declarer: true)}";
+
+        // an `[ExternC]` method is one C function, whichever class declares it
+        foreach (var same in types.SelectMany(t => t.GetMembers().OfType<IMethodSymbol>()).Where(m => MemberMarkers.ExternCName(m) != null)
+                     .GroupBy(m => m.Name).Where(g => g.Count() > 1))
+            throw new TranspileException($"`{same.First().ToDisplayString()}` at {same.First().Locations[0].GetLineSpan()} and "
+                + $"`{same.Last().ToDisplayString()}` are both the C function `{same.Key}` - declare it once (docs/dialect.md)");
 
         foreach (var t in types)
         {

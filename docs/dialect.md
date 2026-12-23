@@ -99,7 +99,23 @@ drove every rule, and `ports/README.md` for validation workflow).
     function - which C# keeps apart and one virtual function cannot; a
     property or field that hides a base class's, which generic code would
     reach where C# reaches the hidden one; two constructors whose tags
-    would be one.
+    would be one; two `[ExternC]` methods of one name, which are one C
+    function whichever classes declare them.
+  - A name is read as it is written. One spelled with `@` or an escape
+    (`@r`, `\u005fx`) is refused: every check and the emitter would read
+    the spelling. A member, type, parameter or local that begins with `__`
+    is refused, since the emitted code keeps its own there (`__drop`,
+    `__ret`, `__t0`) - but for what the native side names: an `[ExternC]`
+    method, a `[CppName]`, a native type's member, and their parameters.
+  - The pool lookup is called from the global scope
+    (`::MemPoolGet<T>()`), so no member of that name takes the call.
+  - *Not reached:* everything else the emitted code names of its floor
+    and of the native side is a plain name (`_drEnter`, `_ASYNC_RES`,
+    `countof`, `AsyncResult`), and so is an `[ExternC]` callee. C++ looks
+    a plain name up in the class first: a program that gives a member, a
+    nested type or an `[ExternC]` function one of those names - or calls
+    an `[ExternC]` function from a class with a member of its name -
+    takes its place, unrefused. Nothing here checks that none did.
   - Arguments are emitted as written, so a named one stands in its
     parameter's position.
   - Owed: what the native side names - a `[CppName]`, `[ExternC]` or
@@ -191,7 +207,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `[Include("h")]` | header a native stub lives in |
 | `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back) |
 | `[ConstPointer]` | parameter is `const T*` |
-| `[Owned]` | static ownership pin (docs/memory.md Tier 1). On a `T?` **return**: the method hands the caller an owner — its `return new T()` pool-allocates (`new (MemPoolGet<T>()->Alloc()) T()`), the receiving local gets `MemPoolGet<T>()->Free` placed on every exit; inferred without the pin when every return is an exact-type `new` or producer call. On a `T?` **parameter**: the callee assumes the release; the argument must carry ownership (fresh `new`, producer call, or a top-level non-awaited handoff of an owner). On a `T?` **field**: the container's teardown frees it; every ctor assigns it exactly once, it is borrow-only elsewhere, and the carrying type cannot travel by value |
+| `[Owned]` | static ownership pin (docs/memory.md Tier 1). On a `T?` **return**: the method hands the caller an owner — its `return new T()` pool-allocates (`new (::MemPoolGet<T>()->Alloc()) T()`), the receiving local gets `::MemPoolGet<T>()->Free` placed on every exit; inferred without the pin when every return is an exact-type `new` or producer call. On a `T?` **parameter**: the callee assumes the release; the argument must carry ownership (fresh `new`, producer call, or a top-level non-awaited handoff of an owner). On a `T?` **field**: the container's teardown frees it; every ctor assigns it exactly once, it is borrow-only elsewhere, and the carrying type cannot travel by value |
 | `[ByVal]` | the class has the value model: `T` is a value that is copied, `T?` a raw pointer the program manages. Without it a class is a reference class (Core contracts). For small values that are copied, hardware register blocks and the kernel's hand-managed nodes. A static class, a `[Collected]` class and a native stub (`[CppName]`) carry none; a class and its base agree. On a partial class it may be repeated on each part |
 | `[Collected]` | Tier 2 (docs/gc.md): the class opts into the precise collector — instances live in the collected arena, may be freely shared and form cycles, and are reclaimed by tracing from the parked tasks' frames and the statics. The domain is closed at the declarations: a collected class is a non-static class whose base chain is collected and whose pointer fields point only at collected objects; `C?` may sit in a local or parameter (not a worker's), a static, or a collected object's field — never by value, as a type argument (`Span<C?>`, `Task<C?>`), an array element, an `object`, a `Ptr`/`Unsafe`/`[CppType]` surface, an address, or an `[Owned]` location; nor may interrupt-reachable code store one (see `[Handler]`). **`new C(args)` may suspend the task**: it is legal only in an async (non-worker) method's own body, where it lowers to the awaitable allocation — the arena bump, or a park-collect-retry when full (the suspension is the collector's safepoint). If a full collection still leaves no room, the allocation raises the kernel's `GcExhausted` exception in the task, which propagates through its awaits and ends it — so a method that allocates a collected type can throw |
 | `[Packed(words)]` | out-of-line methods returning the type get the register-return impl/wrapper split |
