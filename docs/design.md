@@ -26,11 +26,11 @@ What it took in the dialect:
 | piece | expression |
 |---|---|
 | vector table | `[Used, Section(".isr_vector")] static readonly void*[] Vectors = { StackEnd, (void*)(delegate*<void>)&ResetHandler };` — a non-constexpr static array table declares in-class, defines attributed in the `.cpp` |
-| linker symbols | `[CppName("&__data_start"), Include("ld_symbols.h")]` — the address-of expression is the binding; `ld_symbols.h` is lib-arm's existing declaration header for `link.ld` |
+| linker symbols | `[CppName("&__data_start"), Include("ld_symbols.h")]` — the address-of expression is the binding; `ld_symbols.h` is lib-arm's existing declaration header for the linker script |
 | placement | `[Section("name")]` / `[Used]` / `[Weak]` → `__attribute__((...))` on the **definition** |
 | handlers | ordinary static methods; addresses taken with `(delegate*<void>)&Method` |
 
-The native floor that remains: the linker script (`targets/qemu-lm3s6965/link.ld` — not code),
+The native floor that remains: the linker script (`targets/cortex-m/sections.ld`, with a machine's memory in its own `link.ld` — not code),
 the vendor/lib-arm headers, and the semihosting test observer (inline-asm
 `bkpt`, part of the harness, not the OS).
 
