@@ -1,7 +1,7 @@
 # Ownership that changes hands — design study
 
-**Status: A and C are built**, as far as "Sequence" step 1 says; B is
-proposed. Decision 4 is open, the others are taken. It is the design pass `byref.md` (step 5,
+**Status: A and C are built**, as far as "Sequence" step 1 says, and the
+pipe runs on an elastic ring (step 2); B is proposed. Decision 4 is open, the others are taken. It is the design pass `byref.md` (step 5,
 "a segment the writer allocates and the reader frees") and `memory.md`
 ("Intrusive collections") left owing.
 
@@ -25,7 +25,8 @@ something new - and what does that break?**
   the head, `pwseg` points at the link the next segment goes into.
 - The writer allocates from a pool, waiting for memory if it must, and
   links at the tail. The reader, as it advances, unlinks every segment it
-  has passed and releases it.
+  has passed and releases it - the last one too, once it has read all
+  that was written: an empty pipe holds no segment.
 - A span the reader is given points into a segment and is good until the
   reader advances past it.
 - A segment is refcounted, so that one pipe can pass data to another
@@ -303,8 +304,8 @@ compile either: an extension property's accessor called by its metadata
 name with a `ref` receiver (`Ex.get_P(ref c)`). Nor do an `async void`
 member given what a slot holds, and a delegate whose return is `[Owned]`.
 And the check does not ask *which* slot (below), so an object held in a
-slot cannot have a member called that writes a slot of its own: a pipe
-with slots, held in a slot, is not yet usable.
+slot cannot have a member called that writes a slot of its own: take the
+object, call, and put it back.
 
 So `var s = r.Readable(); Parse(s); r.Advance(n);` is accepted, and a use
 of `s` after `Advance` is refused at the use, naming the call that let go.
@@ -421,7 +422,19 @@ Not reached, and not asked for by the pipe:
 2. **The pipe on an elastic ring.** The writer allocates a segment, the
    reader frees it; a view of a segment is refused after `Advance`. Exit:
    the boot passes with the pool watermark rising and falling with the
-   bytes in flight, and falsifying the release fails it.
+   bytes in flight, and falsifying the release fails it. *Shipped:* the
+   ring is four slots, `Writable` makes the segment it hands out, and
+   `Advance` releases each segment the reader leaves - but one the
+   writer has come round into is reused in place - and the one it stands
+   in once nothing is left to read, so a pipe read empty holds none, as
+   in 1.x. Making a segment is a point, so `MoveTo` takes its room
+   before its view. The pool's mark only grows, so the boot shows the
+   fall by reuse, with every freed block of a segment's size held
+   elsewhere: a second pipe fills its whole ring from the blocks a first
+   gave back (`KernelTest.ElasticRound`). A reader that releases
+   nothing, or not its last segment, fails it. *Still owed:* a writer
+   that waits for memory (the pool hangs when it runs out, where a fixed
+   ring could not).
 3. **The link (B)**, when something needs a chain. Not before.
 4. **A queue type**, when a second container needs one.
 
@@ -438,9 +451,12 @@ Not reached, and not asked for by the pipe:
 3. **Which slot a borrow is bound to.** *Taken as recommended: none - any emptying
    statement ends every slot-bound name in the body.* Sound without alias
    analysis; refuses code that reads one container while it advances
-   another, which a new local after the call repairs.
-4. **The queue.** *Recommended: the elastic ring now (sequence 2), the link
-   and a queue type only when a second consumer exists.* The pipe is the
+   another, which a new local after the call repairs. Asking which would
+   not let an object in a slot be shared: no async member is called on
+   what a slot holds, so an object two tasks use - a socket, with its
+   pipes - is immortal, not a slot's.
+4. **The queue.** *The elastic ring is taken (sequence 2). Recommended:
+   the link and a queue type only when a second consumer exists.* The pipe is the
    only consumer today, and it is bounded by design.
 5. **Native members.** *Taken as recommended: trusted not to empty a dialect slot.*
    Otherwise every indexer of a span ends every borrow.
