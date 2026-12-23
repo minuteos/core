@@ -1,7 +1,8 @@
-// Cortex-M architectural surface, C#-first: the vector slot numbers and the
-// SysTick register block. Unlike the ports, this block is *defined* here, not
-// bound to a CMSIS typedef - `volatile` fields carry the MMIO semantics, and
-// the accessor pins the architectural address (same on every Cortex-M).
+// Cortex-M architectural surface, C#-first: the vector slot numbers, the
+// SysTick register block and the interrupt controller's words. Unlike the
+// ports, the block is *defined* here, not bound to a CMSIS typedef -
+// `volatile` fields carry the MMIO semantics, and the accessor pins the
+// architectural address (same on every Cortex-M).
 using MinuteOS.Attributes;
 
 //! Vector table slot numbers (architectural).
@@ -36,6 +37,16 @@ public static class Workers
     public const uint ENABLE = 1 << 0;      // count
     public const uint TICKINT = 1 << 1;     // fire the SysTick exception
     public const uint CLKSOURCE = 1 << 2;   // core clock
+}
+
+//! The interrupt controller's set-enable and set-pending words (architectural), indexed by external interrupt number.
+public static unsafe class Nvic
+{
+    [CppName("((volatile uint32_t*)0xE000E100)")] static uint* SetEnable => null;
+    [CppName("((volatile uint32_t*)0xE000E200)")] static uint* SetPending => null;
+
+    public static void Enable(int irq) { SetEnable[irq / 32] = 1u << irq % 32; }
+    public static void Pend(int irq) { SetPending[irq / 32] = 1u << irq % 32; }
 }
 
 public static unsafe class Cortex

@@ -353,6 +353,14 @@ what each would take:
   `memory.md` gives to the collector and not to a refcount. Either a
   segment becomes `[Collected]`, or a referenced segment is a trusted
   native type a slot holds like any other object. The slot decides neither.
+- **Room lent across a suspension.** The 1.x receivers and transmitters
+  hand an interrupt handler, or a DMA channel, a pointer into the pipe's
+  segments - room the writer has not committed, bytes the reader has not
+  left - and move the pipe as the pointer moves. Rule C follows no
+  pointer into a field, and the reader frees the segment it stands in
+  once the pipe is empty. Lending needs the pipe to keep what it lent -
+  a position the reader does not release past - and a trusted holder of
+  the pointer. Owed for DMA; a handler copies instead (sequence 5).
 - **Waiting for memory.** The 1.x writer parks until the pool has a block.
   A `new` that can wait is a separate question.
 - **A window held in the pipe.** A decompressor that writes into a pipe
@@ -437,6 +445,18 @@ Not reached, and not asked for by the pipe:
    ring could not).
 3. **The link (B)**, when something needs a chain. Not before.
 4. **A queue type**, when a second container needs one.
+5. **A handler's end of a pipe.** A driver's interrupt handler has bytes
+   for a pipe, or wants some, and writes no slot (C). *Shipped:*
+   `ByteRing`, which one side puts into and the other takes from: each
+   count has one writer, and a compiler barrier stands between a byte
+   and its count, so neither side masks the interrupt. A step each way
+   pumps it to a pipe. The boot loops a UART back through an interrupt
+   raised from software (`KernelTest.TaskLoopEnds`). The handler runs
+   only between pump steps there, so an interrupt inside `Put` or `Take`
+   is not in the gate: it was injected once, under QEMU's debugger stub,
+   on each side of the count's store. *Still owed:* a pump parked on an
+   empty ring sees its pipe closed only when a byte comes, so a receiver
+   on a silent line cannot be stopped; lending (above).
 
 ## Decisions
 
