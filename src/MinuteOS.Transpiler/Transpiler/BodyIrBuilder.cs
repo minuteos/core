@@ -680,7 +680,7 @@ sealed class BodyIrBuilder
             case WhileStatementSyntax w: EmitWhile(w); return;
             case DoStatementSyntax d: EmitDo(d); return;
             case ForStatementSyntax fr: EmitFor(fr); return;
-            case ReturnStatementSyntax { Expression: AwaitExpressionSyntax } r: EmitReturnExpr(r.Expression!); return;
+            case ReturnStatementSyntax { Expression: { } returned }: EmitReturnExpr(returned); return;
             default:
                 if (stmt is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax store })
                     CppCodeGenerator.RequireOperator(store);
@@ -2060,12 +2060,6 @@ sealed class BodyIrBuilder
                 return true;
             }
 
-            case ReturnStatementSyntax { Expression: { } re }:
-            {
-                var v = DecomposeTop(re);
-                CloseTerm(new DrComplete(P(new ResultCastPart(v))));
-                return true;
-            }
         }
         return false;
     }

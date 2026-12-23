@@ -36,3 +36,4 @@ refused public class W { [Owned] Seg? cur; public void Put(Seg s) { cur = s; } }
 refused public class W { [Owned] Seg seg; public W(Ring r) { Seg? s = r.Take(); seg = s; } }
 ok public class W { public W([Owned] Seg s) { } public static void Discard([Owned] Seg s) { } public static void F() { Discard(new Seg(1)); Discard(Ring.Make(2)); } [Owned] public static W Mk() { return new W(new Seg(3)); } }
 refused public class B0 { Seg? kept; public B0(Seg? s) { kept = s; } } public class W : B0 { public W([Owned] Seg s) : base(s) { } }
+ok public class W { static async Task<uint> N() { await Task.Yield(); return 3; } static uint Two(uint a, uint b) { return a + b; } public static async Task<uint> A([Owned] Seg s) { return (await N()); } public static async Task<uint> B() { Seg? x = Ring.Make(1); return Two(await N(), x.n); } public static async Task<bool> D([Owned] Seg s) { return await N() > 2; } }
