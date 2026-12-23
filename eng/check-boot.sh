@@ -66,7 +66,8 @@ EOF
     sed -e "s|@REPL@|$ROOT/eng/harness/l4.repl|" -e "s|@ELF@|$img|" \
         -e "s|@DATA@|0x$data_a|" -e "s|@BSS@|0x$bss_a|" -e "s|@SEQ@|0x$seq_a|" -e "s|@RES@|0x$res_a|" \
         "$ROOT/eng/harness/boot.resc.in" > "$prj/boot.resc"
-    r=$(DOTNET_ROLL_FORWARD=Major timeout 120 dotnet "$RENODE" --disable-xwt --console --plain -e "include @$prj/boot.resc" 2>&1 | tr -d '\r')
+    local renode=("$RENODE"); case "$RENODE" in *.dll) renode=(dotnet "$RENODE");; esac
+    r=$(DOTNET_ROLL_FORWARD=Major timeout 120 "${renode[@]}" --disable-xwt --console --plain -e "include @$prj/boot.resc" 2>&1 | tr -d '\r')
     local rdata rbss rseq rres
     rdata=$(echo "$r" | grep -A1 "CHECK DATA" | tail -1); rbss=$(echo "$r" | grep -A1 "CHECK BSS" | tail -1)
     rseq=$(echo "$r" | grep -A1 "CHECK INITSEQ" | tail -1); rres=$(echo "$r" | grep -A1 "CHECK RESULT" | tail -1)
@@ -88,5 +89,5 @@ if command -v clang++ >/dev/null && command -v ld.lld >/dev/null; then
   build_and_boot clang "qemu-lm3s6965, clang" llvm-nm llvm-objdump
   RAN=1
 fi
-[ -n "$RENODE" ] || echo "note: set RENODE=<path to Renode.dll> to also boot on Renode - skipping"
+[ -n "$RENODE" ] || echo "note: set RENODE=<path to Renode.dll or the portable renode> to also boot on Renode - skipping"
 [ "$RAN" = 1 ] || { echo "no cortex-m compiler: need arm-none-eabi-g++, or clang++ with ld.lld" >&2; exit 1; }
