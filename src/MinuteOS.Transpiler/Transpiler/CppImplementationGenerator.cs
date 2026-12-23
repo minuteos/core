@@ -317,7 +317,7 @@ class CppImplementationGenerator : CppCodeGenerator
                             exceptions.Add((ns, str.Identifier.Text));
                         break;
                     }
-                    CollectStruct(str, ns, prefix, methods, ctors);
+                    CollectStruct(str, ns, prefix, methods, ctors, properties, fields, exceptions);
                     break;
             }
         }
@@ -379,11 +379,11 @@ class CppImplementationGenerator : CppCodeGenerator
                             // Members marked [Inline]/[Constexpr] - and generic methods
                             // (templates) - are emitted with their full body in the
                             // header, so they are skipped here.
-                            case MethodDeclarationSyntax method when method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model):
+                            case MethodDeclarationSyntax method when method.Body != null && !MemberMarkers.IsEmptyBody(method, _model) && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model):
                                 methods.Add((ns, className, method));
                                 break;
 
-                            case ConstructorDeclarationSyntax ctor when ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model):
+                            case ConstructorDeclarationSyntax ctor when ctor.Body != null && !MemberMarkers.IsEmptyBody(ctor, _model) && !MemberMarkers.ForcesHeaderBody(ctor, _model):
                                 ctors.Add((ns, className, ctor));
                                 break;
 
@@ -407,7 +407,7 @@ class CppImplementationGenerator : CppCodeGenerator
                             // A nested struct's statement-bodied members also need
                             // out-of-line definitions; reuse the top-level struct path.
                             case StructDeclarationSyntax nestedStruct:
-                                CollectStruct(nestedStruct, ns, className + "::", methods, ctors);
+                                CollectStruct(nestedStruct, ns, className + "::", methods, ctors, properties, fields, exceptions);
                                 break;
 
                             // A C# 14 extension block: its statement-bodied methods are
@@ -415,7 +415,7 @@ class CppImplementationGenerator : CppCodeGenerator
                             case ExtensionBlockDeclarationSyntax ext:
                                 var recv = ext.ParameterList?.Parameters.FirstOrDefault();
                                 foreach (var em in ext.Members.OfType<MethodDeclarationSyntax>())
-                                    if (em.Body is { Statements.Count: > 0 } && em.TypeParameterList == null
+                                    if (em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && em.TypeParameterList == null
                                         && !AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
                                         && !MemberMarkers.ForcesHeaderBody(em, _model) && !MemberMarkers.IsInlinableBody(em, _model) && !MemberMarkers.IsDeferInline(em, _model))
                                     {
@@ -433,16 +433,25 @@ class CppImplementationGenerator : CppCodeGenerator
     private void CollectStruct(
         StructDeclarationSyntax str, string ns, string prefix,
         List<(string, string, MethodDeclarationSyntax)> methods,
-        List<(string, string, ConstructorDeclarationSyntax)> ctors)
+        List<(string, string, ConstructorDeclarationSyntax)> ctors,
+        List<(string, string, PropertyDeclarationSyntax)> properties,
+        List<(string, string, FieldDeclarationSyntax)> fields,
+        List<(string, string)> exceptions)
     {
-        if (MemberMarkers.IsNativeStub(str, _model) || str.TypeParameterList != null) return;
+        // an [Exception] struct is a macro's to define
+        if (MemberMarkers.IsNativeStub(str, _model) || MemberMarkers.IsException(str, _model) || str.TypeParameterList != null) return;
         var structName = prefix + str.Identifier.Text;
         foreach (var m in str.Members)
         {
-            if (m is MethodDeclarationSyntax method && method.Body is { Statements.Count: > 0 } && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model))
+            if (m is MethodDeclarationSyntax method && method.Body != null && !MemberMarkers.IsEmptyBody(method, _model) && !MemberMarkers.IsNativeStub(method, _model)
+                    && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model))
                 methods.Add((ns, structName, method));
-            else if (m is ConstructorDeclarationSyntax ctor && ctor.Body is { Statements.Count: > 0 } && !MemberMarkers.ForcesHeaderBody(ctor, _model))
+            else if (m is ConstructorDeclarationSyntax ctor && ctor.Body != null && !MemberMarkers.IsEmptyBody(ctor, _model) && !MemberMarkers.ForcesHeaderBody(ctor, _model))
                 ctors.Add((ns, structName, ctor));
+            else if (m is StructDeclarationSyntax nested)
+                CollectStruct(nested, ns, structName + "::", methods, ctors, properties, fields, exceptions);
+            else if (m is ClassDeclarationSyntax nestedClass)
+                CollectClass(nestedClass, ns, structName + "::", methods, ctors, properties, fields, exceptions);
         }
     }
 

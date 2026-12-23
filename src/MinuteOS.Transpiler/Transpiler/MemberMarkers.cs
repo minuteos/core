@@ -154,6 +154,11 @@ static class MemberMarkers
         && PackedWords(model.GetTypeInfo(method.ReturnType).Type) is null
         && !method.ParameterList.Parameters.Any(p => model.GetDeclaredSymbol(p) is IParameterSymbol ps && IsOwnedParam(ps));
 
+    /// <summary>A body with nothing to emit: no statement, and no [Owned] parameter, whose release only the built body places.</summary>
+    public static bool IsEmptyBody(BaseMethodDeclarationSyntax member, SemanticModel model)
+        => member.Body is { Statements.Count: 0 }
+        && !member.ParameterList.Parameters.Any(p => model.GetDeclaredSymbol(p) is IParameterSymbol ps && IsOwnedParam(ps));
+
     /// <summary>[Exception]: a kernel exception type (DECLARE/DEFINE_EXCEPTION).</summary>
     public static bool IsException(MemberDeclarationSyntax member, SemanticModel model)
         => HasAttribute(member, model, "MinuteOS.Attributes.ExceptionAttribute");

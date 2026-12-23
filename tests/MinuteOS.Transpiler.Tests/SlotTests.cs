@@ -279,7 +279,7 @@ public class SlotTests
     [InlineData("public void Bad() { Seg? got = Own.Take(ref keep); }", "`Own.Take` takes what a slot holds")]
     [InlineData("public void Bad() { Seg? l = null; Seg? got = Own.Take(ref l); }", "`Own.Take` takes what a slot holds")]
     [InlineData("public void Bad(Ring o) { o.cur = new Seg(1); }", "a slot is filled or emptied on the object that owns it")]
-    [InlineData("public void Bad(Seg s) { cur = s; }", "the source must be a fresh `new Seg` or an [Owned] call of the exact field type, or `null`")]
+    [InlineData("public void Bad(Seg s) { cur = s; }", "the source must be a fresh `new Seg`, an [Owned] call of the exact field type, `null`, or an owner of that type handed over")]
     [InlineData("public Seg? Bad() { return cur = new Seg(1); }", "a slot is filled or emptied on the object that owns it")]
     [InlineData("public async Task Bad() { cur = Wrap(await Num()); } [Owned] static Seg Wrap(uint n) { return new Seg(n); } static async Task<uint> Num() { await Task.Yield(); return 1; }", "filled by a statement that suspends")]
     [InlineData("public void Bad() { keep = new Seg(2); }", "outside its one top-level constructor assignment")]
@@ -419,6 +419,43 @@ public class SlotTests
     public void A_Constexpr_constructor_that_writes_no_slot_is_built_as_before()
         => Assert.Contains("constexpr Cur6(Ring* r) : at(r->View()), n(1)", Cpp("static uint M() { Cur6 c = new Cur6(ring); return c.n; }",
             types: "public ref struct Cur6 { public Span<byte> at; public uint n; [Constexpr] public Cur6(Ring r) { at = r.View(); n = 1; } }"));
+
+    [Fact]
+    public void A_slot_takes_an_owner_handed_over()
+    {
+        var cpp = Cpp("static uint M() { ring.Put(Ring.Make(4)); ring.Stock(); Seg? old = ring.Swap(); return old == null ? 0u : old.n; }",
+            ring: "public void Put([Owned] Seg s) { s.n += 1; cur = s; } public void Stock() { Seg? s = Make(1); s.n = 2; cur = s; } "
+                + "[Owned] public Seg? Swap() { Seg? s = Own.Take(ref cur); cur = new Seg(3); return s; }");
+        // the slot takes the owner: no exit after the handoff releases it
+        Assert.Matches(@"void Ring::Put\(Seg\* s\)\s*\{\s*s->n \+= 1;\s*::_own_put\(cur, s\);\s*\}", Flat(cpp));
+        Assert.Matches(@"Seg\* s = Make\(1\);\s*s->n = 2;\s*::_own_put\(cur, s\);\s*\}", Flat(cpp));
+        // what a producer hands back by name is the caller's, and may be nothing if it was taken
+        Assert.Matches(@"Seg\* s = ::_own_take\(cur\);\s*::_own_put\(cur, new \(::MemPoolGet<Seg>\(\)->Alloc\(\)\) Seg\(3\)\);\s*return s;", Flat(cpp));
+        Assert.Contains("if (auto* __held = old) ::MemPoolGet<Seg>()->Free(__held);", cpp);
+    }
+
+    private static string Flat(string cpp) => System.Text.RegularExpressions.Regex.Replace(
+        System.Text.RegularExpressions.Regex.Replace(cpp, @"#line[^\n]*\n", ""), @"\s+", " ");
+
+    [Theory]
+    [InlineData("public void Bad([Owned] Seg s) { cur = s; s.n = 1; }", "the source must be a fresh")]                    // used after
+    [InlineData("public void Bad([Owned] Seg s, bool c) { if (c) cur = s; }", "the source must be a fresh")]             // not every path
+    [InlineData("public void Bad([Owned] Seg s) { Seg? t = s; cur = s; t.n = 1; }", "the source must be a fresh")]       // under another name
+    [InlineData("public void Bad() { Seg? s = Cur(); cur = s; }", "the source must be a fresh")]                         // a borrow owns nothing
+    [InlineData("public void Bad([Owned] Seg s) { cur = s; cur2 = s; } [Owned] Seg? cur2;", "the source must be a fresh")]
+    public void An_owner_is_handed_to_a_slot_once_for_good(string member, string why)
+        => Assert.Contains(why, Rejected("", ring: member));
+
+    [Fact]
+    public void An_owner_is_handed_over_by_no_statement_that_suspends()
+        => Assert.Contains("carries no ownership to hand over", Rejected(
+            "static uint Use(GcNode? g) { return g.v; } static uint Eat2([Owned] Seg a, uint k) { return a.n + k; } "
+            + "static async Task<uint> Bad() { Seg? x = Ring.Make(5); Eat2(x, Use(new GcNode(3))); await Task.Yield(); return 1; }"));
+
+    [Fact]
+    public void An_owner_that_may_be_nothing_is_handed_to_no_field_that_is_full_for_life()
+        => Assert.Contains("which may hand back nothing", Rejected("",
+            types: "public class Vault { [Owned] Seg keep; public Vault(Maker m) { Seg? s = m.Make(); keep = s; } }"));
 
     [Fact]
     public void A_task_made_with_what_a_slot_holds_is_refused()

@@ -1747,7 +1747,7 @@ class CppCodeGenerator
     }
 
     private bool IsOwnedSink(ExpressionSyntax e)
-        => IsOwnedReturnContext(e) || IsOwnedFieldCtorAssign(e) || IsOwnedParamArg(e)
+        => IsOwnedReturnContext(e) || IsOwnedFieldCtorAssign(e) || OwnedContract.IsOwnedArgument(e, _model)
         || (e.Parent is AssignmentExpressionSyntax store && store.Right == e && OwnedContract.IsSlotStore(store, _model));
 
     // The [Owned]-field definite-assignment write in a constructor of the
@@ -1768,18 +1768,6 @@ class CppCodeGenerator
     public bool PoolAllocates(SyntaxNode body)
         => body.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().Any(c =>
             TargetIsPointer(c) && IsOwnedSink(c));
-
-    // An argument bound to an [Owned] parameter - ownership hands over at the
-    // call, so a fresh `new` pool-allocates here and a producer-call receipt is
-    // sanctioned (docs/memory.md slice 4); OwnedContract has already enforced
-    // argument legality, so recognizing the binding here is sound.
-    private bool IsOwnedParamArg(ExpressionSyntax e)
-        => e.Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.None } arg
-        && arg.Parent is BaseArgumentListSyntax list
-        && _model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol callee
-        && TacEscape.ParamIndex(arg, list, callee) is int idx
-        && idx >= 0 && idx < callee.Parameters.Length
-        && MemberMarkers.IsOwnedParam(callee.Parameters[idx]);
 
     /// <summary>A birth site's placement construction, or null for any other
     /// `new`: only a built body knows its sites (docs/byref.md).</summary>

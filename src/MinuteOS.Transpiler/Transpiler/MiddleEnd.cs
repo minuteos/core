@@ -367,8 +367,8 @@ sealed class MiddleEnd
 
     /// <summary>Whether a call to this method hands the caller an owner: pinned
     /// by [Owned], or INFERRED - every return of a pointer-returning sync body
-    /// is a fresh `new` of the exact return type or a call to another owning
-    /// method of the same type (docs/memory.md Tier 1 slice 5). Bottom-up over
+    /// is a fresh `new` of the exact return type, a call to another owning
+    /// method of the same type or an owner it holds by name (docs/memory.md Tier 1 slice 5). Bottom-up over
     /// the call graph; a cycle is pessimistically not owning (recursion keeps
     /// the explicit pin), so inference only ever legalizes programs that today
     /// fail loud - it never changes a compiling program's meaning.</summary>
@@ -434,8 +434,10 @@ sealed class MiddleEnd
             var model = Model(syntax.SyntaxTree);
             var returned = arrow != null ? [arrow]
                 : body!.DescendantNodes().OfType<ReturnStatementSyntax>().Where(r => !TacEscape.InNestedCallable(r, body)).Select(r => r.Expression);
-            if (returned.Any(e => e is InvocationExpressionSyntax && model.GetSymbolInfo(e).Symbol is IMethodSymbol callee
-                    && OwnsReturn(callee) && OwnsNothing(callee, chain)))
+            // an owner handed back by name is what its receipt was given
+            if (returned.Select(e => e is IdentifierNameSyntax && model.GetSymbolInfo(e).Symbol is ILocalSymbol l ? OwnedContract.Receipt(l, model) : e)
+                    .Any(e => e is InvocationExpressionSyntax && model.GetSymbolInfo(e).Symbol is IMethodSymbol callee
+                        && OwnsReturn(callee) && OwnsNothing(callee, chain)))
                 return true;
         }
         return false;

@@ -68,8 +68,9 @@ static class OwnedContract
     }
 
     /// <summary>Whether one return expression conforms as an owned handout: a
-    /// fresh `new` of the exact return type or a call to an owning method of
-    /// the same type. Shared with the inference (MiddleEnd.OwnsReturn), so a
+    /// fresh `new` of the exact return type, a call to an owning method of
+    /// the same type, or an owner of that type the member holds by name.
+    /// Shared with the inference (MiddleEnd.OwnsReturn), so a
     /// pinned producer and an inferred one obey the same shape.</summary>
     internal static bool ConformsAsOwnedReturn(ExpressionSyntax e, IMethodSymbol m, SemanticModel model,
         Func<IMethodSymbol, bool> owns)
@@ -80,8 +81,31 @@ static class OwnedContract
             InvocationExpressionSyntax inv
                 => model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && owns(callee)
                     && SymbolEqualityComparer.Default.Equals(callee.ReturnType, m.ReturnType),
+            IdentifierNameSyntax id => IsOwner(model.GetSymbolInfo(id).Symbol, m.ReturnType, m, model, owns),
             _ => false,
         };
+
+    /// <summary>An owner a body holds by name: a Tier-1 receipt local (`T? x = <owned call>;`) or the member's
+    /// own [Owned] parameter, of exactly this type - the type names the pool it is released to.</summary>
+    internal static bool IsOwner(ISymbol? sym, ITypeSymbol type, ISymbol? member, SemanticModel model, Func<IMethodSymbol, bool> owns)
+        => sym switch
+        {
+            // one of the member's own: a nested function that names it has captured another body's owner
+            ILocalSymbol l => SymbolEqualityComparer.Default.Equals(l.ContainingSymbol, member)
+                && Receipt(l, model) is { } rcv && model.GetSymbolInfo(rcv).Symbol is IMethodSymbol prod && owns(prod)
+                && SymbolEqualityComparer.Default.Equals(l.Type, type),
+            IParameterSymbol p => MemberMarkers.IsOwnedParam(p) && SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, member)
+                && SymbolEqualityComparer.Default.Equals(p.Type, type),
+            _ => false,
+        };
+
+    /// <summary>The call a pointer local is declared with, as a statement of a block: its receipt, if the call owns.</summary>
+    internal static InvocationExpressionSyntax? Receipt(ILocalSymbol l, SemanticModel model)
+        => l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax
+            {
+                Initializer.Value: InvocationExpressionSyntax rcv,
+                Parent: VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax { Parent: BlockSyntax } } d,
+            } && ObjectModel.IsPointer(d.Type, model) ? rcv : null;
 
     static void ValidateReturnValue(ExpressionSyntax e, IMethodSymbol m, SemanticModel model,
         Func<IMethodSymbol, bool> owns)
@@ -90,9 +114,9 @@ static class OwnedContract
             return;
         throw new TranspileException(
             $"[Owned] `{m.Name}` returns `{e}` at {e.GetLocation().GetLineSpan()} - an [Owned] member must "
-            + $"return a fresh `new {ObjectModel.Pointee(m.ReturnType).ToDisplayString()}` "
-            + "or forward an [Owned] call of the same return type; the caller's release names the pool by this "
-            + "type (docs/memory.md)");
+            + $"return a fresh `new {ObjectModel.Pointee(m.ReturnType).ToDisplayString()}`, "
+            + "forward an [Owned] call of the same return type, or hand back an owner of that type it holds by name - "
+            + "an owned local or its own [Owned] parameter; the caller's release names the pool by this type (docs/memory.md)");
     }
 
     // A return belonging to the member itself, not to a lambda or local
@@ -392,13 +416,19 @@ static class OwnedContract
         }
     }
 
-    // The one legal owned-field source: a fresh `new` of the exact field type,
-    // or an [Owned] producer of the exact type - the teardown frees through the
-    // pool this type names.
+    // The teardown frees through the pool the field's type names: the source is of exactly that type.
     static void ValidateOwnedFieldSource(ExpressionSyntax rhs, IFieldSymbol f, SemanticModel model,
         Func<IMethodSymbol, bool> owns, Func<IMethodSymbol, bool> nothing)
     {
         bool slot = MemberMarkers.IsSlot(f);
+        void Full(IMethodSymbol maker)
+        {
+            if (!slot && nothing(maker))
+                throw new TranspileException(
+                    $"[Owned] field `{f.Name}` is assigned `{rhs}` at {rhs.GetLocation().GetLineSpan()}, which may "
+                    + $"hand back nothing - the field is full for its container's life and released without a check; "
+                    + $"declare it `{ObjectModel.Pointee(f.Type).ToDisplayString()}?` to make it a slot (docs/handoff.md)");
+        }
         switch (rhs)
         {
             case LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression } when slot:
@@ -409,17 +439,18 @@ static class OwnedContract
             case InvocationExpressionSyntax inv
                 when model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee && owns(callee)
                     && SymbolEqualityComparer.Default.Equals(callee.ReturnType, f.Type):
-                if (!slot && nothing(callee))
-                    throw new TranspileException(
-                        $"[Owned] field `{f.Name}` is assigned `{rhs}` at {rhs.GetLocation().GetLineSpan()}, which may "
-                        + $"hand back nothing - the field is full for its container's life and released without a check; "
-                        + $"declare it `{ObjectModel.Pointee(f.Type).ToDisplayString()}?` to make it a slot (docs/handoff.md)");
+                Full(callee);
+                return;
+            case IdentifierNameSyntax id when SanctionedTransferStatement(id, model, owns) != null:
+                if (model.GetSymbolInfo(id).Symbol is ILocalSymbol held && model.GetSymbolInfo(Receipt(held, model)!).Symbol is IMethodSymbol maker)
+                    Full(maker);
                 return;
         }
         throw new TranspileException(
             $"[Owned] field `{f.Name}` is assigned `{rhs}` at {rhs.GetLocation().GetLineSpan()} - the source "
-            + $"must be a fresh `new {ObjectModel.Pointee(f.Type).ToDisplayString()}` "
-            + $"or an [Owned] call of the exact field type{(slot ? ", or `null`" : "")} (docs/memory.md)");
+            + $"must be a fresh `new {ObjectModel.Pointee(f.Type).ToDisplayString()}`, "
+            + $"an [Owned] call of the exact field type{(slot ? ", `null`," : "")} or an owner of that type handed over: an owned "
+            + "local or [Owned] parameter, in a top-level statement with no later use (docs/memory.md)");
     }
 
     /// <summary>Whether a statement fills or empties a slot (docs/handoff.md): `f = source;` on the object the body runs on.</summary>
@@ -614,19 +645,26 @@ static class OwnedContract
             throw new TranspileException(
                 $"[Owned] parameter `{p.Name}` {at} is a `this` receiver - a call hands it over where no argument stands, "
                 + "and nothing checks what is handed there: take it as an ordinary parameter (docs/memory.md)");
+        // what a base or another constructor does with it runs outside the body the release is placed in
+        if (ps.Parent?.Parent is ConstructorDeclarationSyntax { Initializer: { } chained }
+            && chained.DescendantNodes().OfType<IdentifierNameSyntax>().Any(n => n.Identifier.ValueText == p.Name))
+            throw new TranspileException(
+                $"[Owned] parameter `{p.Name}` {at} is named in the constructor's initializer - not yet supported: "
+                + "the constructor it is given to would keep or release it unseen (docs/memory.md)");
         // A native callee is a trust boundary - the attribute documents that the
         // native side frees; everything transpiled must have a body the middle
         // end builds, or the release machinery cannot place the frees.
         if (MemberMarkers.CppName(m) != null || MemberMarkers.ExternCName(m) != null)
             return;
-        if (ps.Parent?.Parent is not MethodDeclarationSyntax { Body: not null }
-            || m.MethodKind != MethodKind.Ordinary
+        if (ps.Parent?.Parent is not BaseMethodDeclarationSyntax { Body: not null }
+            || m.MethodKind is not (MethodKind.Ordinary or MethodKind.Constructor)
+            || m.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.OperatorAttribute")
             || m.IsAbstract || m.IsVirtual || m.IsOverride
             || m.ContainingType?.TypeKind == TypeKind.Interface)
             throw new TranspileException(
-                $"[Owned] parameter `{p.Name}` {at} needs a non-virtual ordinary method with a block body - "
+                $"[Owned] parameter `{p.Name}` {at} needs a non-virtual ordinary method or a constructor, with a block body - "
                 + "the callee owes the release on every exit, which the middle end can only place there; "
-                + "accessors, constructors, operators and local functions are not yet supported "
+                + "accessors, operators and local functions are not yet supported "
                 + "(docs/memory.md)");
     }
 
@@ -661,14 +699,15 @@ static class OwnedContract
         throw new TranspileException(
             $"argument `{arg.Expression}` to [Owned] parameter `{p.Name}` at {arg.GetLocation().GetLineSpan()} "
             + "carries no ownership to hand over - pass a fresh `new` of the exact parameter type, an [Owned] "
-            + "call of the exact type, or transfer an owned local/parameter as a top-level, non-awaited "
-            + "statement with no later use (docs/memory.md)");
+            + "call of the exact type, or transfer an owned local/parameter as a top-level statement that "
+            + "does not suspend and names it once, with no later use (docs/memory.md)");
     }
 
     /// <summary>The sanctioned lexical handoff of an existing owner to an
-    /// [Owned] parameter, or null. The shape makes the placement sound with
-    /// pure lexical reasoning: the transfer is a top-level, non-awaited
-    /// expression statement of the member body (every path crosses it - exits
+    /// [Owned] parameter or into an owned field of the object the body runs
+    /// on (docs/handoff.md, A), or null. The shape makes the placement sound with
+    /// pure lexical reasoning: the transfer is a top-level expression
+    /// statement of the member body that does not suspend (every path crosses it - exits
     /// before it still free the owner, exits after it must not), the owner is
     /// a Tier-1 receipt local or the member's own [Owned] parameter of the
     /// exact target type, and nothing references the owner after the statement.
@@ -676,51 +715,56 @@ static class OwnedContract
     internal static ExpressionStatementSyntax? SanctionedTransferStatement(IdentifierNameSyntax id, SemanticModel model,
         Func<IMethodSymbol, bool> owns)
     {
-        if (id.Parent is not ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.None } arg
-            || arg.Parent is not BaseArgumentListSyntax { Parent: InvocationExpressionSyntax inv } list
-            || model.GetSymbolInfo(inv).Symbol is not IMethodSymbol callee)
+        if (Sink(id, model) is not { } sink
+            || sink.Use.Parent is not ExpressionStatementSyntax { Parent: BlockSyntax { Parent: BaseMethodDeclarationSyntax member } } es)
             return null;
-        int idx = TacEscape.ParamIndex(arg, list, callee);
-        if (idx < 0 || idx >= callee.Parameters.Length || !MemberMarkers.IsOwnedParam(callee.Parameters[idx]))
-            return null;
-        if (inv.Parent is not ExpressionStatementSyntax
-            { Parent: BlockSyntax { Parent: BaseMethodDeclarationSyntax member } } es)
-            return null;
-        // An await anywhere in the statement routes it through the decomposed
+        var target = sink.Type;
+        // A suspension anywhere in the statement routes it through the decomposed
         // lowering, which never crosses the handoff bookkeeping - the caller
         // would keep freeing an owner the callee already freed.
-        if (es.DescendantNodes().OfType<AwaitExpressionSyntax>().Any())
+        if (BodyIrBuilder.ContainsSuspension(es, model))
             return null;
-        var target = callee.Parameters[idx];
         var sym = model.GetSymbolInfo(id).Symbol;
-        bool owner = sym switch
-        {
-            // a Tier-1 receipt: `T? x = <owned call>` at top level of this body
-            ILocalSymbol l => l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
-                    is VariableDeclaratorSyntax
-                    {
-                        Initializer.Value: InvocationExpressionSyntax rcv,
-                        Parent: VariableDeclarationSyntax d
-                    }
-                && ObjectModel.IsPointer(d.Type, model)
-                && d.Parent is LocalDeclarationStatementSyntax { Parent: BlockSyntax declBlock }
-                && declBlock == es.Parent
-                && model.GetSymbolInfo(rcv).Symbol is IMethodSymbol prod && owns(prod)
-                && SymbolEqualityComparer.Default.Equals(l.Type, target.Type),
-            // the member's own [Owned] parameter, transferred onward
-            IParameterSymbol pp => MemberMarkers.IsOwnedParam(pp)
-                && SymbolEqualityComparer.Default.Equals(pp.ContainingSymbol, model.GetDeclaredSymbol(member))
-                && SymbolEqualityComparer.Default.Equals(pp.Type, target.Type),
-            _ => false,
-        };
-        if (!owner) return null;
+        // a receipt is one of this body's top level, so every path that reaches the handoff holds it
+        if (!IsOwner(sym, target, model.GetDeclaredSymbol(member), model, owns)
+            || sym is ILocalSymbol l && Receipt(l, model)!.FirstAncestorOrSelf<BlockSyntax>() != es.Parent)
+            return null;
         // No use after the handoff, under any name - the owner is dead; a later
         // borrow would read through a pointer the callee may already have freed.
         var names = TacEscape.Names(sym!, model);
         foreach (var use in member.DescendantNodes().OfType<SimpleNameSyntax>())
             if (use.SpanStart > es.Span.End && model.GetSymbolInfo(use).Symbol is { } used && names.Contains(used))
                 return null;
+        // nor again within it: a second sink would release it twice, and a borrow beside it is read by a callee that has let it go
+        if (es.DescendantNodes().OfType<SimpleNameSyntax>().Any(other => other != id
+                && model.GetSymbolInfo(other).Symbol is { } again && names.Contains(again)))
+            return null;
         return es;
+    }
+
+    /// <summary>Whether an expression is the argument of an [Owned] parameter: ownership hands over at the call, so a
+    /// fresh `new` pool-allocates there and a producer call is received by the callee (docs/memory.md slice 4).</summary>
+    internal static bool IsOwnedArgument(ExpressionSyntax e, SemanticModel model)
+        => e.Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.None } arg
+        && arg.Parent is BaseArgumentListSyntax list
+        && model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol callee
+        && TacEscape.ParamIndex(arg, list, callee) is int idx
+        && idx >= 0 && idx < callee.Parameters.Length
+        && MemberMarkers.IsOwnedParam(callee.Parameters[idx]);
+
+    // The type names the pool the sink releases to: an [Owned] parameter's, or that of an owned field of the object the body runs on.
+    static (ExpressionSyntax Use, ITypeSymbol Type)? Sink(IdentifierNameSyntax id, SemanticModel model)
+    {
+        if (id.Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.None } arg
+            && arg.Parent is BaseArgumentListSyntax { Parent: InvocationExpressionSyntax inv } list
+            && model.GetSymbolInfo(inv).Symbol is IMethodSymbol callee
+            && TacEscape.ParamIndex(arg, list, callee) is var idx && idx >= 0 && idx < callee.Parameters.Length
+            && MemberMarkers.IsOwnedParam(callee.Parameters[idx]))
+            return (inv, callee.Parameters[idx].Type);
+        if (id.Parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } a && a.Right == id
+            && HeldFieldOfThis(a.Left, model) is { } f && MemberMarkers.IsOwnedField(f))
+            return (a, f.Type);
+        return null;
     }
 
     /// <summary>The [Collected] contract (docs/gc.md fences; memory.md Tier 2

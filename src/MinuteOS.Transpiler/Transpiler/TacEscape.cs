@@ -33,11 +33,12 @@ static class TacEscape
     /// callee?" - position -1 is the receiver.</summary>
     public static SyntaxNode? FirstEscape(ILocalSymbol local, SemanticModel model,
         EscapeOracle escapes)
-    {
-        if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not { } decl)
-            return null;
-        return FirstTrackedEscape(local, Callable(decl), model, escapes);
-    }
+        => Escapes(local, model, escapes).FirstOrDefault();
+
+    /// <summary>Every escaping use of <paramref name="local"/>, in source order.</summary>
+    public static IEnumerable<SyntaxNode> Escapes(ILocalSymbol local, SemanticModel model, EscapeOracle escapes)
+        => local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is { } decl
+            ? TrackedEscapes(local, Callable(decl), model, escapes) : [];
 
     static SyntaxNode Callable(SyntaxNode node)
         => node.Ancestors().FirstOrDefault(a =>
@@ -118,27 +119,22 @@ static class TacEscape
     /// (method, position>=0) summary case.</summary>
     public static bool ParameterEscapesBody(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
         EscapeOracle escapes)
-        => FirstTrackedEscape(parameter, body, model, escapes) != null;
+        => TrackedEscapes(parameter, body, model, escapes).Any();
 
     /// <summary>The first escaping use of an [Owned] parameter inside its own
     /// body - the callee owns it, so its uses classify exactly like an owned
     /// local's (docs/memory.md Tier 1 slice 4).</summary>
-    public static SyntaxNode? FirstEscape(IParameterSymbol parameter, SyntaxNode body, SemanticModel model,
-        EscapeOracle escapes)
-        => FirstTrackedEscape(parameter, body, model, escapes);
+    public static IEnumerable<SyntaxNode> Escapes(IParameterSymbol parameter, SyntaxNode body, SemanticModel model, EscapeOracle escapes)
+        => TrackedEscapes(parameter, body, model, escapes);
 
-    static SyntaxNode? FirstTrackedEscape(ISymbol tracked, SyntaxNode scope, SemanticModel model,
+    static IEnumerable<SyntaxNode> TrackedEscapes(ISymbol tracked, SyntaxNode scope, SemanticModel model,
         EscapeOracle escapes)
-    {
-        foreach (var id in scope.DescendantNodes().OfType<IdentifierNameSyntax>())
-            if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, tracked)
-                // A lambda/local function captures by reference ([&]) and may
-                // outlive the frame, so any use of the pointer inside a closure
-                // escapes - the same rule the receiver walk applies.
-                && (InClosure(id, scope) || RefEscapes(id, model) || PointerUseEscapes(id, model, escapes)))
-                return id;
-        return null;
-    }
+        => scope.DescendantNodes().OfType<IdentifierNameSyntax>().Where(id =>
+            SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, tracked)
+            // A lambda/local function captures by reference ([&]) and may
+            // outlive the frame, so any use of the pointer inside a closure
+            // escapes - the same rule the receiver walk applies.
+            && (InClosure(id, scope) || RefEscapes(id, model) || PointerUseEscapes(id, model, escapes)));
 
     // A `ref` that mentions the object may reach into it: a ref local taking it is one more name (Names).
     static bool RefEscapes(SyntaxNode use, SemanticModel model)

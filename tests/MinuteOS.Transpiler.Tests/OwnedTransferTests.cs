@@ -45,6 +45,87 @@ public class OwnedTransferTests
         => Assert.Contains("[Owned] field `a` at W.cs: (0,", Assert.Throws<TranspileException>(() => Cpp(Makers
             + "[Union] public class M { [Owned] Seg a; uint raw; public M() { a = new Seg(1); } }")).Message);
 
+    private static string Flat(string cpp) => System.Text.RegularExpressions.Regex.Replace(
+        System.Text.RegularExpressions.Regex.Replace(cpp, @"#line[^\n]*\n", ""), @"\s+", " ");
+
+    [Fact]
+    public void AConstructor_TakesAnOwner_IntoItsField_OrReleasesIt()
+    {
+        var cpp = Flat(Cpp(Makers + "public class Box { [Owned] Seg seg; uint k; public Box([Owned] Seg s) { k = s.n; seg = s; } } "
+            + "public class Peek { uint k; public Peek([Owned] Seg s, bool c) { if (c) return; k = s.n; } } "
+            + "public class W { [Owned] static Box Mk() { return new Box(new Seg(1)); } }"));
+        Assert.Contains("Box::Box(Seg* s) { k = s->n; seg = s; }", cpp);
+        Assert.Contains("if (c) { ::MemPoolGet<Seg>()->Free(s); return; } k = s->n; ::MemPoolGet<Seg>()->Free(s); }", cpp);
+        Assert.Contains("new (::MemPoolGet<Box>()->Alloc()) Box(new (::MemPoolGet<Seg>()->Alloc()) Seg(1))", cpp);
+    }
+
+    [Fact]
+    public void AnEmptyBody_StillReleasesWhatItWasHanded()
+    {
+        var cpp = Flat(Cpp(Makers + "public class Drop { public Drop([Owned] Seg s) { } public static void Discard([Owned] Seg s) { } }"));
+        Assert.Contains("Drop::Drop(Seg* s) { ::MemPoolGet<Seg>()->Free(s); }", cpp);
+        Assert.Contains("void Drop::Discard(Seg* s) { ::MemPoolGet<Seg>()->Free(s); }", cpp);
+        // a struct nested in a struct is defined like any other
+        Assert.Contains("void Outer::Inner::Give(Seg* a) { ::MemPoolGet<Seg>()->Free(a); }", Flat(Cpp(Makers
+            + "public struct Outer { public uint k; public struct Inner { public uint j; public void Give([Owned] Seg a) { } } }")));
+        Assert.Contains("void Outer::In::Give(Seg* a) { ::MemPoolGet<Seg>()->Free(a); }", Flat(Cpp(Makers
+            + "public struct Outer { public uint k; public class In { public uint j; public void Give([Owned] Seg a) { } } }")));
+        // a native stub is the native side's to define
+        Assert.DoesNotContain("NS::Give", Cpp(Makers + "public struct NS { public uint k; [CppName(\"native_give\")] public static void Give([Owned] Seg a) { } }"));
+    }
+
+    [Fact]
+    public void AnOwnedCall_ThatSuspendsAmongItsArguments_GoesStraightToItsSink()
+    {
+        var cpp = Flat(Cpp(Makers + "public class W { [Owned] static Seg Mk(uint n) { return new Seg(n); } "
+            + "static async System.Threading.Tasks.Task<uint> N() { await System.Threading.Tasks.Task.Yield(); return 1; } "
+            + "static uint Sink([Owned] Seg s) { return s.n; } static uint Both([Owned] Seg s, uint k) { return s.n + k; } "
+            + "static async System.Threading.Tasks.Task<uint> F() { return Sink(Mk(await N())); } "
+            + "static async System.Threading.Tasks.Task<uint> G() { return Both(Mk(await N()), await N()); } }"));
+        Assert.Contains("W::Sink(W::Mk(f.", cpp);
+        // made in the call itself, after every wait: it is never held in the frame
+        Assert.Contains("W::Both(W::Mk(f.", cpp);
+    }
+
+    [Fact]
+    public void AProducer_HandsBack_AnOwnerItHolds()
+    {
+        var cpp = Flat(Cpp(Makers + "public class W { [Owned] static Seg Mk() { return new Seg(1); } "
+            + "[Owned] static Seg Two(bool c) { Seg? a = Mk(); Seg? b = Mk(); if (c) return a; b.n = 2; return b; } "
+            + "[Owned] static Seg Pass([Owned] Seg s) { s.n = 5; return s; } "
+            + "static Seg? Get() { Seg? s = Mk(); s.n = 1; return s; } static uint F() { Seg? x = Get(); return x.n; } }"));
+        // the exit that hands one back releases the other
+        Assert.Contains("if (c) { ::MemPoolGet<Seg>()->Free(b); return a; } b->n = 2; ::MemPoolGet<Seg>()->Free(a); return b; }", cpp);
+        Assert.Contains("Seg* W::Pass(Seg* s) { s->n = 5; return s; }", cpp);
+        // a member that hands back its receipt is a producer by inference: its caller releases
+        Assert.Contains("Seg* x = Get(); { unsigned __ret = x->n; ::MemPoolGet<Seg>()->Free(x); return __ret; } }", cpp);
+    }
+
+    [Theory]
+    [InlineData("public class W { [Owned] static Seg Mk() { return new Seg(1); } [Owned] static Seg Bad(bool c) { Seg? a = Mk(); if (c) return a; Hold.kept = a; return Mk(); } }",
+        "owned local `a` at W.cs: (0,")]
+    [InlineData("public class W { [Owned] static Seg Mk() { return new Seg(1); } [Owned] static Seg Bad() { Seg? a = Mk(); Seg? t = a; return t; } }", "[Owned] `Bad` returns `t`")]
+    [InlineData("public class W { [Owned] static Seg Bad(Seg s) { return s; } }", "[Owned] `Bad` returns `s`")]
+    [InlineData("public class Base { public Base(Seg? s) { } } public class Box : Base { public Box([Owned] Seg s) : base(s) { } }", "is named in the constructor's initializer")]
+    [InlineData("public class W { [Owned] static Seg Mk() { return new Seg(1); } static uint Peek([Owned] Seg a, Seg? b) { return b.n; } "
+        + "static void Bad() { Seg? x = Mk(); Peek(x, x); } }", "carries no ownership to hand over")]
+    [InlineData("public class W { [Owned] static Seg Mk(uint n) { return new Seg(n); } static async System.Threading.Tasks.Task<uint> N() { await System.Threading.Tasks.Task.Yield(); return 1; } "
+        + "static async System.Threading.Tasks.Task<uint> Bad() { Seg? x = Mk(await N()); return x.n; } }", "suspends among its arguments")]
+    [InlineData("public class W { [Owned] static Seg Mk(uint n) { return new Seg(n); } static async System.Threading.Tasks.Task<uint> N() { await System.Threading.Tasks.Task.Yield(); return 1; } "
+        + "static uint Look(Seg? s) { return s.n; } static async System.Threading.Tasks.Task<uint> Bad() { return Look((Mk(await N()))); } }", "suspends among its arguments")]
+    [InlineData("public class W { [Owned] static Seg Mk(uint n) { return new Seg(n); } static async System.Threading.Tasks.Task<uint> N() { await System.Threading.Tasks.Task.Yield(); return 1; } "
+        + "static uint Both([Owned] Seg s, uint k) { return s.n + k; } static async System.Threading.Tasks.Task<uint> Bad() { return Both(Mk(1), await N()); } }",
+        "hands over an owner ahead of a suspension in the same statement")]
+    [InlineData("public class W { [Owned] static Seg Mk(uint n) { return new Seg(n); } static async System.Threading.Tasks.Task<uint> N() { await System.Threading.Tasks.Task.Yield(); return 1; } "
+        + "static uint Both(uint k, [Owned] Seg s) { return s.n + k; } static async System.Threading.Tasks.Task<uint> Bad() { return Both(await N(), Mk(1)) + await N(); } }",
+        "hands over an owner ahead of a suspension in the same statement")]
+    [InlineData("public struct O { public uint k; [Operator(\"<<\")] public static void Shl(O o, [Owned] Seg a) { } }", "needs a non-virtual ordinary method or a constructor")]
+    [InlineData("public class Box { [Owned] Seg seg; public Box([Owned] Seg s) { seg = s; s.n = 1; } }", "[Owned] field `seg` is assigned `s`")]
+    [InlineData("public class W { [Owned] static Seg Mk() { return new Seg(1); } static uint Both([Owned] Seg a, [Owned] Seg b) { return a.n + b.n; } "
+        + "static void Bad() { Seg? x = Mk(); Both(x, x); } }", "carries no ownership to hand over")]
+    public void AnOwner_IsHandedOn_OnlyWhereItIsLetGo(string src, string why)
+        => Assert.Contains(why, Assert.Throws<TranspileException>(() => Cpp(Makers + src)).Message);
+
     [Fact]
     public void AReceiver_HandsOverNoOwner()
         => Assert.Contains("[Owned] parameter `s` at W.cs: (0,", Assert.Throws<TranspileException>(() => Cpp(Makers
