@@ -234,11 +234,3 @@ public class PipeReader
     public async Task<uint> RequireUntil(byte end) { return await pipe.RequireUntil(end); }
     public async Task<uint> MoveTo(PipeWriter to, uint count) { return await pipe.MoveTo(to, count); }
 }
-
-public static class Pipes
-{
-    public static readonly Pipe shared = new Pipe();
-    public static readonly Pipe wire = new Pipe();
-    public static readonly Pipe socket = new Pipe();
-    public static Pipe Make() { return new Pipe(); }
-}

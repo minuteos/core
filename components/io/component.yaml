@@ -1,0 +1,4 @@
+# Byte streams between tasks: the pipe (the 1.x io::Pipe in reference style,
+# docs/byref.md step 5; its segments are owned slots, docs/handoff.md) and its
+# two ends.
+requires: [kernel]
