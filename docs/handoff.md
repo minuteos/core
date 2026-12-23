@@ -25,8 +25,8 @@ something new - and what does that break?**
   the head, `pwseg` points at the link the next segment goes into.
 - The writer allocates from a pool, waiting for memory if it must, and
   links at the tail. The reader, as it advances, unlinks every segment it
-  has passed and releases it - the last one too, once it has read all
-  that was written: an empty pipe holds no segment.
+  has passed and releases it. A segment's length is what was allocated,
+  so one the writer is still filling stays, whatever was read of it.
 - A span the reader is given points into a segment and is good until the
   reader advances past it.
 - A segment is refcounted, so that one pipe can pass data to another
@@ -426,11 +426,11 @@ Not reached, and not asked for by the pipe:
    ring is four slots, `Writable` makes the segment it hands out, and
    `Advance` releases each segment the reader leaves - but one the
    writer has come round into is reused in place - and the one it stands
-   in once nothing is left to read, so a pipe read empty holds none, as
-   in 1.x. Making a segment is a point, so `MoveTo` takes its room
-   before its view. The pool's mark only grows, so the boot shows the
-   fall by reuse, with every freed block of a segment's size held
-   elsewhere: a second pipe fills its whole ring from the blocks a first
+   in once nothing is left to read, so a pipe read empty holds none
+   (1.x keeps the one its writer is filling). Making a segment is a
+   point, so `MoveTo` takes its room before its view. The pool's mark
+   only grows, so the boot shows the fall by reuse, with every freed
+   block of a segment's size held elsewhere: a second pipe fills its whole ring from the blocks a first
    gave back (`KernelTest.ElasticRound`). A reader that releases
    nothing, or not its last segment, fails it. *Still owed:* a writer
    that waits for memory (the pool hangs when it runs out, where a fixed
