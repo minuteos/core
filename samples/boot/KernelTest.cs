@@ -593,6 +593,79 @@ public class KernelTest
         doneCount += 1;
     }
 
+    //! A UART looped back: the handler of an interrupt raised from software moves the bytes one pump put to where the other takes them.
+    static readonly ByteRing loopTx = new ByteRing();
+    static readonly ByteRing loopRx = new ByteRing();
+
+    [Handler(Vec.Irq0)] public static void LoopHandler()
+    {
+        while (loopTx.Count != 0 && loopRx.Count != ByteRing.Size) loopRx.Put(loopTx.Take());
+    }
+
+    public async Task TaskLoopTx()
+    {
+        PipeReader from = new PipeReader(Pipes.loopOut);
+        while (await loopTx.FillFrom(from)) Nvic.Pend(0);
+        doneCount += 1;
+    }
+
+    public async Task TaskLoopRx()
+    {
+        PipeWriter to = new PipeWriter(Pipes.loopIn);
+        while (await loopRx.DrainTo(to)) Nvic.Pend(0);     // the handler stopped where this ring was full
+        doneCount += 1;
+    }
+
+    public async Task TaskLoopEnds()
+    {
+        PipeWriter w = new PipeWriter(Pipes.loopOut);
+        PipeReader r = new PipeReader(Pipes.loopIn);
+        Nvic.Enable(0);
+        Send(w, 0, 5);          // puts the pipe's segments out of step with the ring, so a pump meets a full ring mid-segment
+        uint bad = await Expect(r, 0, 5);
+        Send(w, 5, 125);
+        await r.Require(125);
+        Send(w, 130, 40);
+        await r.Require(SegmentRing.Capacity);
+        await Async.Yield();    // the reader lags a whole ring: the pump has bytes and waits for room
+        bad += await Expect(r, 5, 165);
+        Pipes.loopIn.Close();
+        Send(w, 170, 1);        // a pump sees its pipe closed only when a byte has come
+        w.Close();
+        if (bad == 0 && r.Available == 0) verdict |= 32768;
+        doneCount += 1;
+    }
+
+    //! Writes `count` bytes of the loop's pattern, which starts at `from`: the pipe has room for them.
+    static void Send(PipeWriter w, uint from, uint count)
+    {
+        uint done = 0;
+        while (done < count)
+        {
+            Span<byte> room = w.Writable();
+            uint n = count - done;
+            if (n > room.Length) n = (uint)room.Length;
+            for (uint k = 0; k < n; k++) room[k] = (byte)((from + done + k) * 3 + 1);
+            w.Commit(n);
+            done += n;
+        }
+    }
+
+    //! Reads `count` bytes; how many differ from the loop's pattern at `from`, all of them once the pipe is closed.
+    static async Task<uint> Expect(PipeReader r, uint from, uint count)
+    {
+        uint bad = 0, got = 0;
+        while (got < count)
+        {
+            if (await r.Require(1) == 0) return count;
+            ReadOnlySpan<byte> bytes = r.Readable();
+            for (uint k = 0; k < bytes.Length; k++) if (bytes[k] != (byte)((from + got + k) * 3 + 1)) bad += 1;
+            got += (uint)bytes.Length;
+            r.Advance((uint)bytes.Length);
+        }
+        return bad;
+    }
+
     //! Spawns the tasks and runs the kernel until they all complete.
     public static bool RunAll()
     {
@@ -612,8 +685,11 @@ public class KernelTest
         KernelTask.Run(p, p.TaskWire);
         KernelTask.Run(p, p.TaskModem);
         KernelTask.Run(p, p.TaskSocket);
+        KernelTask.Run(p, p.TaskLoopTx);
+        KernelTask.Run(p, p.TaskLoopRx);
+        KernelTask.Run(p, p.TaskLoopEnds);
         Kernel.Run();
-        return verdict == 0x7FFF && doneCount == 16;   // Hog never completes: GcExhausted ends it
+        return verdict == 0xFFFF && doneCount == 19;   // Hog never completes: GcExhausted ends it
     }
 }
 
@@ -758,5 +834,7 @@ public static class Pipes
     public static readonly Pipe shared = new Pipe();
     public static readonly Pipe wire = new Pipe();
     public static readonly Pipe socket = new Pipe();
+    public static readonly Pipe loopOut = new Pipe();
+    public static readonly Pipe loopIn = new Pipe();
     public static Pipe Make() { return new Pipe(); }
 }
