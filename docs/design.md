@@ -111,10 +111,12 @@ touch flash at runtime and want the RAM back).
    QEMU runs with `-icount shift=6,sleep=off`: emulated time advances with
    executed instructions (64 ns each, against the 80 ns SysTick clock), never
    with host time, so the kernel test's windows are budgets in instructions.
-2. **Renode** (`RENODE=<Renode.dll>`): the same image boots on the modelled
-   Cortex-M and the script reads the test variables straight out of modelled
-   RAM (`0xDEADBEF0` at the `.data` base, `2` in `.bss`) — no semihosting in
-   the loop.
+2. **Renode** (`RENODE=<Renode.dll>`, or the portable build's `renode`):
+   the same image boots on the modelled Cortex-M and the script reads the
+   test variables straight out of modelled RAM (`0xDEADBEF0` at the `.data`
+   base, `2` in `.bss`) — no semihosting in the loop. The platform keeps
+   QEMU's pace of 1.25 instructions per SysTick clock, which the kernel
+   test's windows are budgeted in.
 
 Both builds go through the **mn driver** with the same project; the two
 toolchains are peers. The image links `-nostdlib` — no libc, libgcc or startup

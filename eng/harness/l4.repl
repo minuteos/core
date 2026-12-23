@@ -1,11 +1,15 @@
 // Minimal STM32L4-style platform for the GPIO Configure check: a Cortex-M4 with
 // Renode's real STM32 GPIO peripheral model at the L4 GPIOA address, plus a
 // memory-backed RCC block so the clock-enable read-modify-write is observable.
+// The kernel test's timeouts are tuned to QEMU's pace, 1.25 instructions per SysTick
+// clock (check-boot's -icount shift=6 against the board's 12.5 MHz): keep that ratio.
 cpu: CPU.CortexM @ sysbus
     cpuType: "cortex-m4"
+    PerformanceInMips: 125
     nvic: nvic
 
 nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    systickFrequency: 100000000
     -> cpu@0
 
 flash: Memory.MappedMemory @ sysbus 0x00000000
