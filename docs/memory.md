@@ -372,10 +372,9 @@ is spec-first — the correctness is in the placement, not the allocation.
    widens beyond returns:
    - each `return` (value hoisted into an `intptr_t` result-word temp when it
      reads an owner — the cast happens anyway), incl. both completion paths
-     of `return await`. *Owed:* a `return` whose value awaits in any other
-     shape (`return (await N());`, `return F(await N());`) goes through
-     the expression decomposition, which places no release: an owner the
-     body still holds there leaks;
+     of `return await`, and a `return` whose value awaits in any other
+     shape (`return (await N());`, `return F(await N());`), which the
+     expression decomposition lowers;
    - the `DrThrow` close (a statement-position `throw`), its value hoisted
      under the same rule;
    - **every awaited child's exception-propagate path**: the `ExcInline` and

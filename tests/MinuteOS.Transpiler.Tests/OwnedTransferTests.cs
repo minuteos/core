@@ -88,6 +88,23 @@ public class OwnedTransferTests
     }
 
     [Fact]
+    public void AReturn_WhoseValueAwaits_ReleasesWhatTheBodyHolds()
+    {
+        const string t = "System.Threading.Tasks.Task";
+        var cpp = Flat(Cpp(Makers + "public class W { [Owned] static Seg Mk() { return new Seg(1); } "
+            + $"static async {t}<uint> N() {{ await {t}.Yield(); return 3; }} static uint Two(uint a, uint b) {{ return a + b; }} "
+            + $"static async {t}<uint> A([Owned] Seg s) {{ return (await N()); }} "
+            + $"static async {t}<uint> B() {{ Seg? x = Mk(); return Two(await N(), x.n); }} "
+            + $"static async {t}<uint> C(uint k) {{ return Two(await N(), k); }} }}"));
+        Assert.Contains("::MemPoolGet<Seg>()->Free(f.s); return _drComplete(::MemPoolGet<__frame_W_A>(), __base, (intptr_t)(f.__x0));", cpp);
+        // the value reads the owner: it is taken before the release
+        Assert.Contains("intptr_t __ret = (intptr_t)(W::Two(f.__x0, f.x->n)); ::MemPoolGet<Seg>()->Free(f.x); "
+            + "return _drComplete(::MemPoolGet<__frame_W_B>(), __base, __ret);", cpp);
+        // with nothing held, the exit is what it was
+        Assert.Contains("return _drComplete(::MemPoolGet<__frame_W_C>(), __base, (intptr_t)(W::Two(f.__x0, f.k)));", cpp);
+    }
+
+    [Fact]
     public void AProducer_HandsBack_AnOwnerItHolds()
     {
         var cpp = Flat(Cpp(Makers + "public class W { [Owned] static Seg Mk() { return new Seg(1); } "
