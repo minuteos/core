@@ -713,7 +713,7 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine($"async_res_t {className}::{name}({entrySig})");
         WriteLine("{");
         _indent++;
-        WriteLine($"auto* __f = ({frameType}*)_drEnter(MemPoolGet<{frameType}>(), __ret, __retf{(gcMap != null ? ", " + gcMap : "")});");
+        WriteLine($"auto* __f = ({frameType}*)_drEnter(::MemPoolGet<{frameType}>(), __ret, __retf{(gcMap != null ? ", " + gcMap : "")});");
         if (!isStatic) WriteLine("__f->__self = this;");
         var seeded = new HashSet<string>();
         foreach (var p in method.ParameterList.Parameters)
@@ -820,7 +820,7 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine($"async_res_t {className}::{name}({entrySig})");
         WriteLine("{");
         _indent++;
-        WriteLine($"auto* __w = ({wkType}*)_wkEnter(MemPoolGet<{wkType}>(), __ret, __retf, &{wkType}::__body);");
+        WriteLine($"auto* __w = ({wkType}*)_wkEnter(::MemPoolGet<{wkType}>(), __ret, __retf, &{wkType}::__body);");
         if (!isStatic) WriteLine("__w->__self = this;");
         foreach (var p in method.ParameterList.Parameters)
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps)
@@ -1079,7 +1079,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // own class (docs/memory.md).
         OwnedFreeLine fr => P(MemberMarkers.NeedsDrop(fr.Type)
                 ? $"{_typeMapper.MapObject(fr.Type)}::__release("
-                : $"MemPoolGet<{_typeMapper.MapObject(fr.Type)}>()->Free(",
+                : $"::MemPoolGet<{_typeMapper.MapObject(fr.Type)}>()->Free(",
             _frameLocals.Contains(fr.Sym) ? new SlotPart(fr.Raw, false) : (object)fr.Raw, ");"),
         AddrOfPart a => P(_framedOwned.Contains(a.Name) ? $"&f.{a.Name}" : $"&{a.Name}"),
         SiteStorageLine s => P(_framedOwned.Contains(s.Name) ? ""
@@ -1203,13 +1203,13 @@ class CppImplementationGenerator : CppCodeGenerator
                 RenderLine(P("return _ASYNC_RES(", c.Value, ", AsyncResult::Complete);").ToArray(), src);
                 break;
             case DrComplete c:
-                RenderLine(P($"return _drComplete(MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
+                RenderLine(P($"return _drComplete(::MemPoolGet<{_frameType}>(), __base, ", c.Value, ");").ToArray(), src);
                 break;
             case DrThrow t when _workerType != null || _framelessAsync:
                 RenderLine(P("return _ASYNC_RES(", t.Value, $", (AsyncResult)::kernel::ExceptionType({MapObject(t.Type)}));").ToArray(), src);
                 break;
             case DrThrow t:
-                RenderLine(P($"return _drThrow(MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({MapObject(t.Type)}));").ToArray(), src);
+                RenderLine(P($"return _drThrow(::MemPoolGet<{_frameType}>(), __base, ", t.Value, $", ::kernel::ExceptionType({MapObject(t.Type)}));").ToArray(), src);
                 break;
             case DrSuspend s when _framelessAsync:
                 // the tail-only realization: nothing runs after this suspend, so
@@ -1743,8 +1743,8 @@ class CppImplementationGenerator : CppCodeGenerator
 
 
 
-    private string Complete(string value) => $"return _drComplete(MemPoolGet<{_frameType}>(), __base, {value});";
-    private string Propagate(string res) => $"return _drPropagate(MemPoolGet<{_frameType}>(), __base, {res});";
+    private string Complete(string value) => $"return _drComplete(::MemPoolGet<{_frameType}>(), __base, {value});";
+    private string Propagate(string res) => $"return _drPropagate(::MemPoolGet<{_frameType}>(), __base, {res});";
 
 
 

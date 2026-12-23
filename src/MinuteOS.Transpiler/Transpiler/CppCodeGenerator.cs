@@ -1704,7 +1704,7 @@ class CppCodeGenerator
     private CppExpr PoolNew(BaseObjectCreationExpressionSyntax creation)
     {
         RejectKeptThis(creation);
-        return new CppNew(Atom($"MemPoolGet<{_typeMapper.MapObject(_model.GetTypeInfo(creation).Type!)}>()->Alloc()"),
+        return new CppNew(Atom($"::MemPoolGet<{_typeMapper.MapObject(_model.GetTypeInfo(creation).Type!)}>()->Alloc()"),
             Constructed(creation));
     }
 

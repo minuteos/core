@@ -206,7 +206,7 @@ public class EvaluationOrderTests
     [InlineData("int r = Copy(new Item(Next()), Next()); n = r;",
         "auto&& __t0 = Next(); auto __t1 = Item(__t0); auto&& __t2 = Next(); int r = Copy(__t1, __t2); n = r;")]
     [InlineData("int r = Take(new Item(Next()), Next()); n = r;",
-        "auto&& __t0 = Next(); auto __t1 = new (MemPoolGet<Item>()->Alloc()) Item(__t0); auto&& __t2 = Next(); int r = Take(__t1, __t2); n = r;")]
+        "auto&& __t0 = Next(); auto __t1 = new (::MemPoolGet<Item>()->Alloc()) Item(__t0); auto&& __t2 = Next(); int r = Take(__t1, __t2); n = r;")]
     [InlineData("int r = Borrow(new(Next()), Next() + 1); n = r;",
         "auto&& __t0 = Next(); auto __t1 = Item(__t0); auto&& __t2 = Next(); auto&& __t3 = __t2 + 1; int r = Borrow(&__t1, __t3); n = r;")]
     [InlineData("Item? it = new Item(n, Next()); n = it.v;",
@@ -292,7 +292,7 @@ public class EvaluationOrderTests
     [InlineData("static void One() => n = Use(n, Next());", "static void One() { auto __t0 = n; auto&& __t1 = Next(); n = Use(__t0, __t1); return; }")]
     // a body the header defers below its class
     [InlineData("static Item? One() => new Item(Use(n, Next()));",
-        "inline Item* W::One() { auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); return new (MemPoolGet<Item>()->Alloc()) Item(__t2); }")]
+        "inline Item* W::One() { auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); return new (::MemPoolGet<Item>()->Alloc()) Item(__t2); }")]
     // an extension's, in a block or with a `this` parameter
     [InlineData("", "static int Tick(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]
     [InlineData("", "static int Tock(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]

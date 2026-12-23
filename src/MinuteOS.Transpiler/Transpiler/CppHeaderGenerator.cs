@@ -1170,7 +1170,7 @@ class CppHeaderGenerator
         WriteLine("public:");
         _indent++;
         WriteLine($"static void __drop({name}* p);");
-        WriteLine($"static void __release({name}* p) {{ __drop(p); MemPoolGet<{name}>()->Free(p); }}");
+        WriteLine($"static void __release({name}* p) {{ __drop(p); ::MemPoolGet<{name}>()->Free(p); }}");
         _indent--;
 
         var frees = new List<string>();
@@ -1186,7 +1186,7 @@ class CppHeaderGenerator
             var mapped = _typeMapper.MapObject(elem);
             frees.Add(MemberMarkers.NeedsDrop(elem)
                 ? $"{mapped}::__release(p->{f.Name});"
-                : $"MemPoolGet<{mapped}>()->Free(p->{f.Name});");
+                : $"::MemPoolGet<{mapped}>()->Free(p->{f.Name});");
         }
         if (MemberMarkers.NeedsDrop(type.BaseType))
             frees.Add($"{_typeMapper.MapObject(type.BaseType!)}::__drop(p);");

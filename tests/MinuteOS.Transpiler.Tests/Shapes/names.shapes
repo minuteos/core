@@ -55,3 +55,7 @@ ok public class Thing { public uint a; public ref uint At(uint i) { return ref a
 refused public struct Pt { public int v; public void Set(int x) { v = x; } } public class W { static void Poke(ref readonly Pt p) { p.Set(1); } public static int F() { Pt p = default; Poke(in p); return p.v; } }
 ok public struct Pt { public int v; public readonly int Get() { return v; } } public class W { static int g; static int Watch(ref readonly int a) { g = 7; return a; } static int Sum(ref readonly Pt p) { return p.v + p.Get(); } public static int F(Pt p) { return Watch(ref g) + Sum(in p); } }
 refused public struct Walk { public Walk GetEnumerator() { return this; } public bool MoveNext() { return false; } public uint Current { get { return 0; } } public uint begin() { return 1; } public uint end() { return 1; } } public class W { public static uint F(Walk w) { uint t = 0; foreach (uint x in w) { t += x; } return t; } }
+refused public class W { public static uint F(uint @x) { return @x; } }
+refused public class W { public static uint __x; }
+refused public class A { [ExternC] public static void hook() { } } public class B { [ExternC] public static void hook() { } }
+ok public class Pl { public void Free(Seg? p) { } } public class W { [Owned] Seg seg; public W() { seg = new Seg(); } static Pl? MemPoolGet<T>() { return null; } }

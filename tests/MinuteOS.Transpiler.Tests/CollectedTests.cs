@@ -114,7 +114,7 @@ public class CollectedTests
             """);
         Assert.Contains("static const uint16_t __frame_W_M_gcrefs[] = { offsetof(__frame_W_M, p), offsetof(__frame_W_M, n) };", cpp);
         Assert.Contains("static const GcFrameMap __frame_W_M_gcmap = { 2, __frame_W_M_gcrefs };", cpp);
-        Assert.Contains("_drEnter(MemPoolGet<__frame_W_M>(), __ret, __retf, &__frame_W_M_gcmap);", cpp);
+        Assert.Contains("_drEnter(::MemPoolGet<__frame_W_M>(), __ret, __retf, &__frame_W_M_gcmap);", cpp);
         Assert.Contains("__f->p = p;", cpp);
         Assert.Contains("__f->n = nullptr;", cpp);
         Assert.DoesNotContain("__f->p = nullptr;", cpp);
@@ -182,12 +182,12 @@ public class CollectedTests
                 static async Task<int> M() { int a = await Make(); int b = await Quiet(); return a + b; }
                 static async Task<int> Owner() { Box? b = MakeBox(); Node? n = new Node(); n.V = b.B; await Async.DelayTicks(1); return n.V + b.B; } }
             """);
-        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in)) return _drPropagate(MemPoolGet<__frame_W_Make>(), __base, __in);", cpp);
+        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in)) return _drPropagate(::MemPoolGet<__frame_W_Make>(), __base, __in);", cpp);
         // M: one inline and one resume check, both for the await of Make
-        Assert.Contains("if (__r.u.IsException()) return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p);", cpp);
-        Assert.Equal(1, cpp.Split("return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __r.p);").Length - 1);
-        Assert.Equal(1, cpp.Split("return _drPropagate(MemPoolGet<__frame_W_M>(), __base, __in);").Length - 1);
-        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in)) { MemPoolGet<Box>()->Free(f.b); return _drPropagate(MemPoolGet<__frame_W_Owner>(), __base, __in); }", cpp);
+        Assert.Contains("if (__r.u.IsException()) return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __r.p);", cpp);
+        Assert.Equal(1, cpp.Split("return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __r.p);").Length - 1);
+        Assert.Equal(1, cpp.Split("return _drPropagate(::MemPoolGet<__frame_W_M>(), __base, __in);").Length - 1);
+        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in)) { ::MemPoolGet<Box>()->Free(f.b); return _drPropagate(::MemPoolGet<__frame_W_Owner>(), __base, __in); }", cpp);
     }
 
     [Fact]
@@ -247,7 +247,7 @@ public class CollectedTests
             [ByVal] public class W {
                 static async Task<int> M() { int n = 1; await Async.DelayTicks(1); return n; } }
             """);
-        Assert.Contains("_drEnter(MemPoolGet<__frame_W_M>(), __ret, __retf);", cpp);
+        Assert.Contains("_drEnter(::MemPoolGet<__frame_W_M>(), __ret, __retf);", cpp);
         Assert.DoesNotContain("gcmap", cpp);
     }
 

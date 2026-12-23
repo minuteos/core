@@ -296,6 +296,31 @@ public class CppNameTests
         => Assert.Contains(what, Rejected("public struct Walk { public Walk GetEnumerator() { return this; } public bool MoveNext() { return false; } public uint Current => 0; } "
             + "[CppName(\"NList\")] public class Near { public Walk GetEnumerator() { return default; } } [ByVal] public class Far : Near { } public class W { " + member + " }"));
 
+    [Theory]
+    [InlineData("public class W { static uint F(uint @x) { return @x; } }", "`@x` at W.cs: (3,")]
+    [InlineData("public class W { static uint F(uint x) { return x; } static uint G() { return F(@x: 1); } }", "`@x` at W.cs: (3,")]
+    [InlineData("public class W { static uint a\\u0062c; }", "is not spelled as the name it is")]
+    [InlineData("public class W { static uint __x; }", "`__x` at W.cs: (3,")]
+    [InlineData("public class W { static uint F() { uint __t0 = 1; return __t0; } }", "begins with `__`")]
+    [InlineData("public class W { static extern void __drop(W p); }", "begins with `__`")]
+    [InlineData("public class A { [ExternC] public static void hook() { } } public class B { [ExternC] public static void hook() { } }", "are both the C function `hook`")]
+    public void A_name_is_what_it_is_written_as(string src, string why)
+        => Assert.Contains(why, Rejected(src));
+
+    [Fact]
+    public void The_pool_is_the_global_one_and_the_native_side_keeps_its_names()
+    {
+        var cpp = Cpp("public class Seg { public uint n; } public class Pl { public void Free(Seg? p) { } } "
+            + "[CppName(\"NativeRegs\")] public class N { public uint __pad; } [CppName(\"NativeE\")] public enum E { __first } "
+            + "public class W { [Owned] Seg seg; public W() { seg = new Seg(); } static Pl? MemPoolGet<T>() { return null; } "
+            + "[ExternC] public static void __aeabi_x() { } [CppName(\"__WFI\")] static extern void __Wfi(uint __x); [CppName(\"__nat\")] static uint __n; "
+            + "static uint F(N? n) { __Wfi(__n); return n.__pad + (uint)E.__first; } }");
+        Assert.Contains("::MemPoolGet<Seg>()->Free(p->seg);", cpp);
+        Assert.Contains("extern \"C\" void __aeabi_x();", cpp);
+        Assert.Contains("__WFI(__nat);", cpp);
+        Assert.Contains("n->__pad", cpp);
+    }
+
     [Fact]
     public void A_foreach_walks_an_array_a_span_and_a_native_type()
         => Assert.Contains("for (auto x : s)", Cpp("public struct It { public bool MoveNext() { return false; } public uint Current => 0; } "

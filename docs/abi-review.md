@@ -25,7 +25,7 @@ items and their verdicts:
    from a shared watermark over the linker-provided
    `__heap_start`/`__heap_end` region. With frame dissolution (item 4) the
    pool is **statically known at every alloc/free/throw site**
-   (`MemPoolGet<Frame>()` emitted in place; `AsyncSpec.pool` no longer
+   (`::MemPoolGet<Frame>()` emitted in place; `AsyncSpec.pool` no longer
    exists). Heuristic per-pool *sizing* only matters for a future fixed-arena
    (no-heap) target profile — deferred until such a target exists.
 

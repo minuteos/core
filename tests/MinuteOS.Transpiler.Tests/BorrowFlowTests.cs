@@ -242,7 +242,7 @@ public class BorrowFlowTests
     {
         // the return names only the borrow, and the free overwrites the block
         var cpp = Cpp(Engines + "[ByVal] public class W { static int F() { Engine? e = Util.Make(); Engine? g = e; return g.Rpm(); } }");
-        Assert.Matches(@"int __ret = [^;]*;\s+MemPoolGet<Engine>\(\)->Free\(e\);\s+return __ret;", cpp);
+        Assert.Matches(@"int __ret = [^;]*;\s+::MemPoolGet<Engine>\(\)->Free\(e\);\s+return __ret;", cpp);
     }
 
     [Fact]
@@ -258,7 +258,7 @@ public class BorrowFlowTests
     public void RefLocal_IntoAnOwner_IsReadBeforeTheRelease()
     {
         var cpp = Cpp(Engines + "[ByVal] public class W { static int F() { Engine? e = Util.Make(); ref int r = ref e.rpm; return r; } }");
-        Assert.Matches(@"int __ret = r;\s+MemPoolGet<Engine>\(\)->Free\(e\);\s+return __ret;", cpp);
+        Assert.Matches(@"int __ret = r;\s+::MemPoolGet<Engine>\(\)->Free\(e\);\s+return __ret;", cpp);
     }
 
     [Fact]
@@ -399,7 +399,7 @@ public class BorrowFlowTests
     public void Temporary_ForAnOwnedParameter_IsStillAPoolBlock()
     {
         var cpp = Cpp(Engines + "[ByVal] public class W { static int F() { return Util.Sink(new Engine()); } }");
-        Assert.Contains("Util::Sink(new (MemPoolGet<Engine>()->Alloc()) Engine())", cpp);
+        Assert.Contains("Util::Sink(new (::MemPoolGet<Engine>()->Alloc()) Engine())", cpp);
     }
 
     [Theory]
@@ -437,7 +437,7 @@ public class BorrowFlowTests
         var cpp = Cpp(Engines + """
             [ByVal] public class W { static int F(bool c) { int s = 0; if (c) { Engine? x = Util.Make(); s = x.Rpm(); } return s; } }
             """);
-        Assert.Matches(@"s = x->Rpm\(\);\s+MemPoolGet<Engine>\(\)->Free\(x\);\s+\}\s+(#line[^\n]*\s+)?return s;", cpp);
+        Assert.Matches(@"s = x->Rpm\(\);\s+::MemPoolGet<Engine>\(\)->Free\(x\);\s+\}\s+(#line[^\n]*\s+)?return s;", cpp);
         Assert.Equal(1, Count(cpp, "Free(x)"));
     }
 
@@ -461,8 +461,8 @@ public class BorrowFlowTests
                 }
             }
             """);
-        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?continue;", cpp);
-        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?break;", cpp);
+        Assert.Matches(@"::MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?continue;", cpp);
+        Assert.Matches(@"::MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?break;", cpp);
         Assert.Equal(3, Count(cpp, "Free(x)"));
     }
 
@@ -480,9 +480,9 @@ public class BorrowFlowTests
                 }
             }
             """);
-        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(e\);\s+MemPoolGet<Engine>\(\)->Free\(o\);\s+return __ret;", cpp);
+        Assert.Matches(@"::MemPoolGet<Engine>\(\)->Free\(e\);\s+::MemPoolGet<Engine>\(\)->Free\(o\);\s+return __ret;", cpp);
         // after the loop only the outer owner is left
-        Assert.Matches(@"int __ret_2 = o->Rpm\(\);\s+MemPoolGet<Engine>\(\)->Free\(o\);\s+return __ret_2;", cpp);
+        Assert.Matches(@"int __ret_2 = o->Rpm\(\);\s+::MemPoolGet<Engine>\(\)->Free\(o\);\s+return __ret_2;", cpp);
     }
 
     [Fact]
@@ -504,7 +504,7 @@ public class BorrowFlowTests
             """);
         // the block's end, and the inline and resumed exception paths of the
         // await inside it; the await after the block owes nothing
-        Assert.Equal(3, Count(cpp, "MemPoolGet<Engine>()->Free(f.e)"));
+        Assert.Equal(3, Count(cpp, "::MemPoolGet<Engine>()->Free(f.e)"));
         Assert.Contains("if (__r.u.IsException()) return _drPropagate(", cpp);
     }
 
@@ -523,7 +523,7 @@ public class BorrowFlowTests
                 }
             }
             """);
-        Assert.Matches(@"s = x->Rpm\(\);\s+(#line[^\n]*\s+)?MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?break;", cpp);
+        Assert.Matches(@"s = x->Rpm\(\);\s+(#line[^\n]*\s+)?::MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?break;", cpp);
         Assert.Equal(1, Count(cpp, "Free(x)"));
     }
 
@@ -547,7 +547,7 @@ public class BorrowFlowTests
             }
             """);
         // the continue leaves the loop body; the switch's own break leaves nothing of x's
-        Assert.Matches(@"MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?continue;", cpp);
+        Assert.Matches(@"::MemPoolGet<Engine>\(\)->Free\(x\);\s+(#line[^\n]*\s+)?continue;", cpp);
         Assert.Equal(2, Count(cpp, "Free(x)"));
     }
 
