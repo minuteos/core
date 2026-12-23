@@ -122,11 +122,12 @@ its accessors would be the slot's writes and reads.
 - **Fill.** `f = source;` as a statement, on the object the body runs on,
   where the source is a fresh `new` or an owned call of the exact type.
   The slot takes the new owner once that exists, then releases the one it
-  held. A statement that suspends does not fill a slot. *Proposed, not
-  built:* an owner handed over as the source (a
-  receipt local or an `[Owned]` parameter with no later use: the
-  sanctioned handoff, with a field as the sink), and an initializer that
-  fills.
+  held. A statement that suspends does not fill a slot. The source may
+  also be an owner the body holds by name - a receipt local or its own
+  `[Owned]` parameter - handed over for good: the sanctioned handoff
+  (`memory.md`, slice 4) with a field as the sink, so a top-level
+  statement and no use of the name after it. *Proposed, not built:* an
+  initializer that fills.
 - **Empty.** `f = null;` releases what the slot holds.
 - **Take.** `T? x = Own.Take(ref f);` returns what a slot holds - its own
   object's or another's - as an owner and leaves it empty. `Own.Take` is an owned call like any producer,
@@ -408,12 +409,15 @@ Not reached, and not asked for by the pipe:
    watermark; a use after the emptying statement, and across an `await`, is
    refused. *Shipped:* A as it stands above, and rule C. The boot sample
    fills, refills, takes, moves and empties two slots under a steady
-   watermark (`KernelTest.SlotRound`). *Still owed:* an owner that exists
-   handed into a field (spellings 3 to 5: an `[Owned]` parameter or a
-   receipt as a fill's source, an `[Owned]` parameter on a constructor, a
-   producer that returns its receipt); an initializer that fills; a write
-   of another object's slot; an owner that may be nothing handed to an
-   `[Owned]` parameter; a slot of a `[ByVal]` class.
+   watermark (`KernelTest.SlotRound`). An owner that exists is handed into
+   a field (spellings 3 to 5): an `[Owned]` parameter or a receipt as a
+   fill's source, an `[Owned]` parameter on a constructor, a producer that
+   returns the owner it holds (`KernelTest.HandRound`). *Still owed:* an
+   owner handed to a constructor from a local (`new Box(x)`: only a fresh
+   `new` or an owned call is its argument today) or through `: base(x)`;
+   an initializer that fills; a write of another object's slot; an owner
+   that may be nothing handed to an `[Owned]` parameter; a slot of a
+   `[ByVal]` class.
 2. **The pipe on an elastic ring.** The writer allocates a segment, the
    reader frees it; a view of a segment is refused after `Advance`. Exit:
    the boot passes with the pool watermark rising and falling with the

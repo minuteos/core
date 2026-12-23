@@ -372,7 +372,10 @@ is spec-first — the correctness is in the placement, not the allocation.
    widens beyond returns:
    - each `return` (value hoisted into an `intptr_t` result-word temp when it
      reads an owner — the cast happens anyway), incl. both completion paths
-     of `return await`;
+     of `return await`. *Owed:* a `return` whose value awaits in any other
+     shape (`return (await N());`, `return F(await N());`) goes through
+     the expression decomposition, which places no release: an owner the
+     body still holds there leaks;
    - the `DrThrow` close (a statement-position `throw`), its value hoisted
      under the same rule;
    - **every awaited child's exception-propagate path**: the `ExcInline` and
@@ -406,7 +409,8 @@ is spec-first — the correctness is in the placement, not the allocation.
      lexical dominance, no conditional assignment, no `return` ahead of it,
      no `: this(...)` delegation, no use of the field before the assignment
      completes, RHS included), from a fresh `new` of the exact field type (pool-allocated and
-     placement-constructed like a producer return) or an `[Owned]` producer
+     placement-constructed like a producer return), an owner handed over
+     (slice 4) or an `[Owned]` producer
      call of the exact type. A type with owned fields and no constructor is
      rejected. Teardown then frees unconditionally — no guard, no null.
    - **Storage of its own.** Not in a `[Union]`: teardown would free whatever
@@ -451,12 +455,23 @@ is spec-first — the correctness is in the placement, not the allocation.
    arrays/collections, partial classes assumed single-declaration.
 4. **Parameter transfer (shipped).** `[Owned]` parameter: the callee assumes
    the argument's release obligation.
+   - **An owner is not made across a suspension.** `Make(await N())`, or
+     one with a `[Collected]` `new` among its arguments, is refused unless
+     it is itself the argument of an `[Owned]` parameter
+     (`Sink(Make(await N()))`): the lowering renders such a call apart
+     from whatever else receives it, where no release is placed. And an
+     argument that hands an owner over is followed by no suspension in its
+     statement (`Sink2(Make(1), await N())`), unless it suspends itself:
+     hoisted, it would wait in the frame, and if the wait fails nothing
+     releases it.
    - **Callee side is free.** The parameter joins the owner list from entry,
      and the whole placement machinery of slices 1b–3 applies verbatim: freed
      (with its recursive field teardown) on every return, fall-off, `DrThrow`
      and exception-propagate path, framed when it crosses a suspension.
-     Placement scope as before — sync or framed async block bodies;
-     workers/forwarders/packed/goto bodies, accessors, ctors, operators,
+     Placement scope as before — sync or framed async block bodies, a
+     constructor's included (its initializer is not: an `[Owned]` parameter
+     named in `: base(...)` or `: this(...)` is refused);
+     workers/forwarders/packed/goto bodies, accessors, operators,
      local functions and virtual/abstract members fail loud. A native-mapped
      callee ([CppName]/[ExternC]) is a trust boundary: the attribute documents
      that the native side frees.
@@ -471,9 +486,15 @@ is spec-first — the correctness is in the placement, not the allocation.
      `[Owned] this`: a receiver is no argument, and none of this would
      check it.
    - **The handoff** (`SanctionedTransferStatement`, shared between validation
-     and the builder so they cannot drift): a top-level, non-awaited
-     expression statement whose argument is a receipt local or the member's
-     own `[Owned]` parameter, with **no use of the owner after it**. Lexical
+     and the builder so they cannot drift): a top-level expression statement
+     that does not suspend that gives a receipt local or the member's own
+     `[Owned]` parameter away - as an argument to an `[Owned]` parameter, or
+     as the source of `f = x;` into an owned field of the object the body
+     runs on (a slot, `handoff.md`; or a constructor's one assignment of a
+     field that is full for life, which takes no owner that may be
+     nothing) - with **no use of the owner after it, and no other in the
+     statement**: a second sink would release it twice, and a borrow passed
+     beside it is read by a callee that has let it go. Lexical
      order is dominance, so exits before the statement still free the owner
      and exits after it do not — the walk drops the owner as it crosses the
      statement. A conditional or awaited handoff (leak on the untaken path /
@@ -482,9 +503,15 @@ is spec-first — the correctness is in the placement, not the allocation.
    - In the caller's escape analysis an `[Owned]`-parameter argument is an
      unconditional escape, which keeps Tier-0 stack backings out of callee
      frees for free.
+   - **Handing back.** A sync producer's `return x;`, where `x` is a receipt
+     local or its own `[Owned]` parameter of the exact return type, gives
+     the owner to the caller: that exit releases every owner but `x`. It
+     may stand in a branch - each exit is its own - and it is the one
+     escaping use an owner has besides the handoff.
 5. **Summary inference (shipped — returns).** `MiddleEnd.OwnsReturn`: a method
-   whose every own return is a fresh `new` of the exact return type or a call
-   to an owning method of the same type **is a producer, no pin needed** —
+   whose every own return is a fresh `new` of the exact return type, a call
+   to an owning method of the same type or an owner of that type handed
+   back by name **is a producer, no pin needed** —
    bottom-up over the call graph, memoized, sharing the exact conformance
    predicate with the pinned-producer validation
    (`OwnedContract.ConformsAsOwnedReturn`) so the two cannot drift. The

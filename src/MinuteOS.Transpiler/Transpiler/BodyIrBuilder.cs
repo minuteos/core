@@ -261,6 +261,7 @@ sealed class BodyIrBuilder
         _ownedConsumers.Clear();
         _ownedReceipts.Clear();
         _ownedTransfers.Clear();
+        _handbacks.Clear();
         _retN = 0;
         SwitchTo(NewState());   // state 0
         if (body != null)
@@ -970,8 +971,7 @@ sealed class BodyIrBuilder
                 + $"`{producer.ReturnType.ToDisplayString()}` - the declared type names the release pool and must "
                 + "match exactly (docs/memory.md)");
         RejectRebirth(recv);
-        if (TacEscape.FirstEscape(recv, _model, _middleEnd.Escapes) is { } escape
-            && !TryRecordTransfer(escape, recv))
+        if (TacEscape.Escapes(recv, _model, _middleEnd.Escapes).FirstOrDefault(e => !HandsOn(e, recv)) is { } escape)
             throw new TranspileException(
                 $"owned local `{v.Identifier.Text}` {at} escapes via `{escape}` at "
                 + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - an escaping owner needs a later "
@@ -1020,8 +1020,7 @@ sealed class BodyIrBuilder
                     $"[Owned] parameter {at} in a goto-carrying body - a jump can bypass the placed "
                     + "release, not yet supported (docs/memory.md)");
             RejectRebirth(p);
-            if (TacEscape.FirstEscape(p, body, _model, _middleEnd.Escapes) is { } escape
-                && !TryRecordTransfer(escape, p))
+            if (TacEscape.Escapes(p, body, _model, _middleEnd.Escapes).FirstOrDefault(e => !HandsOn(e, p)) is { } escape)
                 throw new TranspileException(
                     $"[Owned] parameter {at} escapes via `{escape}` at "
                     + $"{escape.GetLocation().GetLineSpan().StartLinePosition}{TacEscape.Kept(escape, _model)} - an escaping owner needs a "
@@ -1054,6 +1053,23 @@ sealed class BodyIrBuilder
         return true;
     }
 
+    // A producer's sync `return x;` hands the owner `x` to its caller: that exit does not release it.
+    private readonly Dictionary<ReturnStatementSyntax, ISymbol> _handbacks = new();
+
+    // An owner leaves a body only where its release goes with it: the sanctioned transfer, or its return from a producer.
+    private bool HandsOn(SyntaxNode escape, ISymbol owner)
+    {
+        if (TryRecordTransfer(escape, owner)) return true;
+        if (!_syncBody || _packed || escape is not IdentifierNameSyntax { Parent: ReturnStatementSyntax back }
+            || back.FirstAncestorOrSelf<SyntaxNode>(a => a is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax
+                or AccessorDeclarationSyntax) is not { } within
+            || _model.GetDeclaredSymbol(within) is not IMethodSymbol producer || !_middleEnd.OwnsReturn(producer)
+            || !OwnedContract.IsOwner(owner, producer.ReturnType, producer, _model, _middleEnd.OwnsReturn))
+            return false;
+        _handbacks[back] = owner;
+        return true;
+    }
+
     // The walk crossed a sanctioned handoff: the listed owners' obligations
     // now live in the callee; exits emitted from here on must not free them.
     private void DropTransferred(ExpressionStatementSyntax es)
@@ -1064,8 +1080,10 @@ sealed class BodyIrBuilder
 
     private void EmitOwnedReleases(SyntaxNode? src, SyntaxNode? within = null)
     {
+        var back = src is ReturnStatementSyntax r ? _handbacks.GetValueOrDefault(r) : null;
         foreach (var fr in OwnedReleasesFor(_curState, within) ?? Array.Empty<OwnedFreeLine>())
-            EmitParts(P(fr), src: src);
+            if (!SymbolEqualityComparer.Default.Equals(fr.Sym, back))
+                EmitParts(P(fr), src: src);
     }
 
     // The owners live at an exit emitted into `state`, as release parts (reverse
@@ -1094,7 +1112,8 @@ sealed class BodyIrBuilder
         List<object>? value = null;
         if (r.Expression is { } expr)
         {
-            if (ReferencesOwned(expr))
+            // an owner handed back is a name: no release reads through it
+            if (ReferencesOwned(expr) && !_handbacks.ContainsKey(r))
             {
                 var retType = ReturnTypeOf(r) ?? throw new TranspileException(
                     $"return at {r.GetLocation().GetLineSpan()} reads an owned local but its enclosing return "
@@ -1842,7 +1861,7 @@ sealed class BodyIrBuilder
     private bool ExprContainsAwait(ExpressionSyntax e) => ContainsSuspension(e, _model);
     internal static bool IsCollectedNew(SyntaxNode n, SemanticModel model)
         => n is BaseObjectCreationExpressionSyntax oc && MemberMarkers.IsCollected(model.GetTypeInfo(oc).Type);
-    private static bool ContainsSuspension(SyntaxNode n, SemanticModel model)
+    internal static bool ContainsSuspension(SyntaxNode n, SemanticModel model)
         => n is AwaitExpressionSyntax || IsCollectedNew(n, model)
         || n.DescendantNodes(DescendInto).Any(d => d is AwaitExpressionSyntax || IsCollectedNew(d, model));
     // Emit `tmp = rhs;` for a synthesized frame temp as a deferred line: the temp
@@ -1953,11 +1972,21 @@ sealed class BodyIrBuilder
                 if (ExprContainsAwait(call.Expression))
                     throw new TranspileException(
                         $"await in the callee of a call is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
+                // unless an [Owned] parameter takes it where it stands, it is rendered apart from whatever receives it: past the receipt guard and the release placement
+                if (_model.GetSymbolInfo(call).Symbol is IMethodSymbol made && _middleEnd.OwnsReturn(made) && !OwnedContract.IsOwnedArgument(call, _model))
+                    throw new TranspileException(
+                        $"owned call `{call.Expression}` at {call.GetLocation().GetLineSpan()} suspends among its arguments - "
+                        + "not yet supported: evaluate them into locals first (docs/memory.md)");
                 var parts = new List<object>();
                 var args = call.ArgumentList.Arguments;
                 for (int i = 0; i < args.Count; i++)
                 {
                     bool later = awaitsFollow || args.Skip(i + 1).Any(a => ExprContainsAwait(a.Expression));
+                    // hoisted, it waits in the frame for a suspension that may fail, and then the callee never takes it; one that suspends itself is rendered in the call
+                    if (later && !ExprContainsAwait(args[i].Expression) && OwnedContract.IsOwnedArgument(args[i].Expression, _model))
+                        throw new TranspileException(
+                            $"argument `{args[i]}` at {args[i].GetLocation().GetLineSpan()} hands over an owner ahead of a suspension in the same "
+                            + "statement - not yet supported: evaluate what suspends into a local first (docs/memory.md)");
                     parts.Add(Decompose(args[i].Expression, later));
                 }
                 // The callee renders in the final state (after all argument awaits),

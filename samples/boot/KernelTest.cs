@@ -317,6 +317,18 @@ public class KernelTest
         return none + taken + empty + moved + tray.Read() + tray.Sum() + tray.Puts;     // 5i + 13
     }
 
+    //! An owner that exists is handed on (docs/handoff.md, A): into a slot, into a constructor, back from a producer.
+    static uint HandRound(uint i)
+    {
+        Tray tray = Parts.MakeTray();
+        tray.Give(Parts.Make(i));               // an [Owned] parameter fills the slot
+        Part? old = tray.Swap(i + 1);           // handed back by name: this body's to release
+        uint first = old == null ? 100u : old.v;    // i
+        tray.Stock(i + 2);                      // a received owner fills it: the part it held is released
+        Chest chest = Parts.MakeChest(i + 3);   // a constructor takes an owner into its field
+        return first + tray.Read() + chest.Read();   // 3i + 5
+    }
+
     async Task<uint> SlotRoundAsync(uint i)
     {
         Tray tray = Parts.MakeTray();
@@ -338,10 +350,10 @@ public class KernelTest
     {
         tierGate = 1;   // open (set here: a field initializer on a static object is a dynamic initializer)
         uint warm = TierRound(0) + FlowRound(0) + OrderRound(0) + await TierRoundAsync(0);   // first use carves the blocks
-        warm += SlotRound(0) + await SlotRoundAsync(0);
+        warm += SlotRound(0) + await SlotRoundAsync(0) + HandRound(0);
         nuint mark = PoolMark;
         uint sum = 0, flow = 0, slots = 0;
-        for (uint i = 0; i < 50; i++) { sum += TierRound(i); flow += FlowRound(i) + OrderRound(i); slots += SlotRound(i); }
+        for (uint i = 0; i < 50; i++) { sum += TierRound(i); flow += FlowRound(i) + OrderRound(i); slots += SlotRound(i) + HandRound(i); }
         for (uint i = 0; i < 20; i++) { sum += await TierRoundAsync(i); slots += await SlotRoundAsync(i); }
         bool steady = mark == PoolMark;
         // once more across a real suspension: the frame, its backing and its
@@ -351,7 +363,7 @@ public class KernelTest
         uint parked = await TierRoundAsync(7);
         // the static object holds its constructor's 100 only if minuteos_init built it
         bool tallied = Parts.Tick() == 101 && Parts.Tick() == 102;
-        if (warm == 9 + 8 + 40 + 17 + 13 + 3 && sum == 11475 + 1480 && flow == 10225 + 3225 && slots == 6775 + 440 && steady && parked == 59 && tallied) verdict |= 2048;
+        if (warm == 9 + 8 + 40 + 17 + 13 + 3 + 5 && sum == 11475 + 1480 && flow == 10225 + 3225 && slots == 6775 + 440 + 3925 && steady && parked == 59 && tallied) verdict |= 2048;
         doneCount += 1;
     }
 
@@ -660,8 +672,18 @@ public class Tray
     public void Clear() { held = null; }
     [Owned] public Part? Take() { return Own.Take(ref held); }
     public void From(Tray other) { held = Own.Take(ref other.held); }
+    public void Give([Owned] Part p) { held = p; }
+    public void Stock(uint v) { Part? p = Parts.Make(v); held = p; }
+    [Owned] public Part? Swap(uint v) { Part? old = Own.Take(ref held); held = new Part(v); return old; }
     public uint Read() { return held == null ? 0 : held.v; }
     public uint Sum() { return pair == null ? 0 : pair.Sum(); }
+}
+
+public class Chest
+{
+    [Owned] Part part;
+    public Chest([Owned] Part p) { part = p; }
+    public uint Read() { return part.v; }
 }
 
 public static class Parts
@@ -670,6 +692,7 @@ public static class Parts
     static uint step;
     public static Part Make(uint v) { return new Part(v); }
     public static Pair MakePair(uint x) { return new Pair(x); }
+    public static Chest MakeChest(uint v) { return new Chest(new Part(v)); }
     public static Rig MakeRig(uint x) { return new Rig(x); }
     public static Tray MakeTray() { return new Tray(); }
     public static uint Sink([Owned] Part p) { return p.v; }

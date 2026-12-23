@@ -1101,7 +1101,7 @@ class CppHeaderGenerator
                 var expr = TranslateExpression(method.ExpressionBody.Expression);
                 WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
             }
-            else if (method.Body is { Statements.Count: 0 })
+            else if (MemberMarkers.IsEmptyBody(method, _model))
             {
                 WriteLine($"{head} {{ }}");
             }
@@ -1242,7 +1242,7 @@ class CppHeaderGenerator
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
         var sig = $"{inlineKw}{constexprKw}{SimpleName(className)}({parms})";
 
-        if (ctor.ExpressionBody != null || ctor.Body is { Statements.Count: 0 })
+        if (ctor.ExpressionBody != null || MemberMarkers.IsEmptyBody(ctor, _model))
         {
             var bodyStr = ctor.ExpressionBody != null ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "";
             WriteLine($"{sig}{init} {{ {bodyStr} }}");
