@@ -166,6 +166,15 @@ clock-enable RMW at offset `0x4c`. W1C/read-sensitive registers are handled by
 opt-in: only registers listed in the hwgen invocation get views, so RMW sugar never
 appears on a register the porter didn't vouch for.
 
+## Where chip support went
+
+It lives in its own package, `minuteos/pal`, and takes another route to
+the register block: `pal` generates it from the vendor's SVD and writes
+it out in C#, the way `Cortex.cs` writes SysTick's, so no vendor header
+is in a build (`pal`, `docs/hw.md`). What this document describes - the
+CMSIS binding, `[Peripheral]`, the `[RegisterFields]` views, `tools/hwgen`
+- stays as the spike left it; no driver is built on it.
+
 ## Net: what a hardware library needs from the transpiler
 
 Everything load-bearing is in place, and GPIO — the hardest register-support driver

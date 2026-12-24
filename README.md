@@ -20,7 +20,7 @@ under QEMU/Renode).
 | `samples/boot/` | the boot/kernel test payload (also the smallest example app) |
 | `src/` | .NET tooling: the transpiler (`MinuteOS.Transpiler{,.Cli}` → `minute-cs`) and the build-driver/debug stack (`MinuteOS.Build{,.Abstractions}`, `MinuteOS.Cli` → `mn`, `MinuteOS.Debug`) |
 | `tests/` | test suites for the tooling |
-| `tools/hwgen/` | CMSIS-header → C# register-block generator |
+| `tools/hwgen/` | CMSIS-header → C# register-block generator (a spike; chip support lives in `minuteos/pal`) |
 | `docs/` | design contracts: `design.md`, `dialect.md`, `emit-policy.md`, `async-lowering/`, `abi-review.md`, `build.md`, `components.md`, `memory.md`, `tac-ir.md`, `workers.md`; `driver/` holds the build-driver design records |
 | `eng/` | repo engineering: `check-boot.sh` (the verification gate), `size-compare.sh`, emulator harness files |
 
