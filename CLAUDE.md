@@ -23,7 +23,8 @@ Run all of these before committing transpiler/emission changes:
    names another binary of it).
 2. `eng/check-boot.sh` — QEMU boot `RESULT:PASS` on every installed toolchain
    (gcc `arm-none-eabi-` and/or clang/LLVM; both build the same `-nostdlib`
-   image through mn).
+   image through mn). With `RENODE` set (`docs/design.md`, "Verification")
+   it boots on Renode too, and `eng/check-usart.sh` runs the driver gate.
 3. Host g++ `-fsyntax-only` over a transpiled `components samples/boot` tree
    (same include set as check-boot).
 4. `CHECK_REFS=1` transpile of the same tree — the ref self-validation

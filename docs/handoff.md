@@ -454,7 +454,10 @@ Not reached, and not asked for by the pipe:
    raised from software (`KernelTest.TaskLoopEnds`). The handler runs
    only between pump steps there, so an interrupt inside `Put` or `Take`
    is not in the gate: it was injected once, under QEMU's debugger stub,
-   on each side of the count's store. *Still owed:* a pump parked on an
+   on each side of the count's store. Its first client is the STM32
+   USART (`components/stm32-usart`), run on Renode's model of one
+   (`eng/check-usart.sh`); the model is fed between runs, so no interrupt
+   lands inside `Put` or `Take` there either. *Still owed:* a pump parked on an
    empty ring sees its pipe closed only when a byte comes, so a receiver
    on a silent line cannot be stopped; lending (above).
 

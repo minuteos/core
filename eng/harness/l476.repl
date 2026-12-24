@@ -1,0 +1,17 @@
+// An STM32L476 as far as the USART echo needs one: core, memories, USART2.
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4"
+    nvic: nvic
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    -> cpu@0
+
+flash: Memory.MappedMemory @ sysbus 0x08000000
+    size: 0x00100000
+
+sram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x00018000
+
+usart2: UART.STM32F7_USART @ sysbus 0x40004400
+    frequency: 72000000
+    IRQ -> nvic@38

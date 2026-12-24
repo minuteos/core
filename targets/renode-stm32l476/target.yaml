@@ -1,0 +1,6 @@
+# An STM32L476 as Renode models it (eng/harness/l476.repl): the part's memory,
+# and the emulation platform's SysTick time in place of its clock tree.
+requires: [stm32l4]
+components: [platform-emu]
+settings:
+  gcc.ld-script: link.ld

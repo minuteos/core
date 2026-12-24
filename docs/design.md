@@ -118,6 +118,16 @@ touch flash at runtime and want the RAM back).
    QEMU's pace of 1.25 instructions per SysTick clock, which the kernel
    test's windows are budgeted in.
 
+A driver has a gate of its own, `eng/check-usart.sh` (Renode only): the
+`samples/usart` echo, built for an STM32L476, runs on Renode's model of one
+(`eng/harness/l476.repl`) while the script feeds USART2 and compares what it
+sends back - bytes in through the peripheral's interrupt, out through it
+again, two pipes between. The model queues what it is fed, never raises
+an overrun and ignores the divider: the gate measures the handler's and
+the pumps' paths, not a line's timing. The port's clock and pins are its
+owner's to switch on: there is no RCC or GPIO component yet, and Renode
+asks for neither.
+
 Both builds go through the **mn driver** with the same project; the two
 toolchains are peers. The image links `-nostdlib` — no libc, libgcc or startup
 objects — and the C#-authored `cs-libc` component (`[ExternC]` mem*/`__aeabi_` —

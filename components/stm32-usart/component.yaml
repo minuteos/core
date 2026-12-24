@@ -1,0 +1,7 @@
+# The STM32 USART (the register layout of the L0, L4 and F7 families) as an
+# asynchronous serial port between two pipes: an interrupt handler and two
+# tasks around the io component's byte rings. A family's target brings the
+# register block and where its USARTs are (targets/<family>, generated from
+# the family's SVD by tools/hwgen). The port's clock and pins are its owner's
+# to switch on: there is no RCC or GPIO component yet.
+requires: [io]
