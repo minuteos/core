@@ -166,6 +166,48 @@ clock-enable RMW at offset `0x4c`. W1C/read-sensitive registers are handled by
 opt-in: only registers listed in the hwgen invocation get views, so RMW sugar never
 appears on a register the porter didn't vouch for.
 
+## From an SVD: the block itself, in C# (spike)
+
+Everything above binds a vendor's CMSIS header, so that header and its
+chain are in every build. `hwgen svd <device.svd> <out> <PERIPH>` reads
+the device's CMSIS-SVD description instead and emits the block as C#, the
+way `Cortex.cs` writes SysTick's by hand: a `[ByVal]` class of `volatile`
+fields at the SVD's offsets, a mask constant per field (`REG_FIELD`, with
+`REG_FIELD_Pos` for a field wider than a bit), and for the named
+peripheral and each one the SVD derives from it an accessor at its base
+address and the interrupt numbers the SVD lists there. No vendor header
+is included, and the SVD is not in the repository: the generated file is,
+and names the SVD and its version.
+
+The padding between registers is public like the registers: the emitted
+struct keeps declaration order only among members of one access.
+
+What it cannot emit faithfully it refuses: registers that share an
+offset (a timer's capture and compare), register arrays and clusters, a
+register or field derived from another, a derived peripheral that changes
+its registers, a register not aligned to its width, two members of one
+name. A block that compiles and sits at the wrong offsets is worse than
+none.
+
+Measured on `STM32L4x6.svd` 1.5. The first driver
+(`components/stm32-usart`) is built on its USART: 11 registers, 5
+instances, 115 fields. Against the CMSIS header of the STM32L476, 97 of
+those fields match in name, position and width and none differs; 18 go by
+another name - single bits of a field (`DEDT0`...), a renamed one (`NF`
+for `NE`), one misspelt (`TAINV` for `DATAINV`). Nine blocks of the file
+were generated and transpiled (`GPIOA`, `RCC`, `RTC`, `I2C1`, `SPI1`,
+`DMA1`, `ADC1`, `LPUART1`, `FMC`), and each of their 196 registers sits
+at its SVD offset in the C++ built for the part. Over six of them 905
+fields were compared with the header: one differs, `RCC.ICSCR.HSITRIM`,
+seven bits in the SVD and five on the L476 - the file also covers a
+larger sibling. So an SVD is as right as its vendor made it, and a driver
+names what the SVD names.
+
+Not there: the `[RegisterFields]` views (they lower through CMSIS
+defines), clock enables (the SVD has the `RCC` bit by name only, not tied
+to the peripheral), DMA requests, and a test of the mode itself. Which
+route a driver takes - this or the bound header - is open.
+
 ## Net: what a hardware library needs from the transpiler
 
 Everything load-bearing is in place, and GPIO — the hardest register-support driver
