@@ -1,0 +1,4 @@
+requires: [cortex-m]
+settings:
+  gcc.arch-flags: [-mcpu=cortex-m4, -mthumb]
+  clang.arch-flags: [--target=armv7em-none-eabi, -mcpu=cortex-m4, -mthumb]
