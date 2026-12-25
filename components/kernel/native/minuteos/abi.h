@@ -49,7 +49,7 @@ enum struct AsyncResult : intptr_t
 {
     Complete,
     Sleep,      //!< stay active; the value bounds the idle sleep (raw Timeout)
-    Delay,      //!< park until the deadline (raw Timeout)
+    Delay,      //!< park until the deadline (raw Timeout; 0 is due now)
 
     _WaitInvertedMask = 0x1,
     _WaitAcquireMask = 0x2,

@@ -30,6 +30,7 @@ public class KernelTest
         if (Platform.Mono() - t0 >= 50000) verdict |= 1;
         sigAB = 1;
         await Async.WaitMaskNot(ref sigBA, ~0u, 0u);
+        await Async.DelayTicks(sigBA - 1);   // no ticks: comes back on the next pass, as in 1.x
         verdict |= 2;
         doneCount += 1;
     }
