@@ -56,7 +56,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `bcl` | a library call with no mapping passes through as written: a member of a primitive or of a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
 | `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
-| `mapped-include` | a mapped function whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>` | |
+| `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
 | `declaration-order` | a one-line body or a fixed buffer's size in the header names a class declared after it | |

@@ -58,6 +58,18 @@ static class AsyncClassifier
         => model.GetDeclaredSymbol(method) is IMethodSymbol m
         && options.TypeMap.SuspendIntrinsics.ContainsKey($"{m.ContainingType.ToDisplayString()}.{m.Name}");
 
+    /// <summary>Zero is how a Timeout says "none" (docs/abi-review.md), so a factory given a constant zero has written Infinite by another name.</summary>
+    public static void ValidateTimeouts(SemanticModel model, SyntaxNode root)
+    {
+        foreach (var inv in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+            if (inv.ArgumentList.Arguments is [var ticks] && model.GetConstantValue(ticks.Expression) is { HasValue: true, Value: 0 or 0u or (byte)0 or (ushort)0 or '\0' }
+                && model.GetSymbolInfo(inv).Symbol is IMethodSymbol { Name: "Ticks" or "Ms" or "Sec", ContainingType: var on }
+                && on.ToDisplayString() == "MinuteOS.Timeout")
+                throw new TranspileException(
+                    $"`{inv}` at {inv.GetLocation().GetLineSpan()} is no timeout: zero encodes `Timeout.Infinite` - "
+                    + "write `Timeout.Infinite`, or leave the timeout out (docs/abi-review.md)");
+    }
+
     public static string SuspendKind(InvocationExpressionSyntax inv, SemanticModel model, TranspilerOptions options)
     {
         var m = (IMethodSymbol)model.GetSymbolInfo(inv).Symbol!;

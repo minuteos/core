@@ -93,3 +93,9 @@ refused public async Task<int> M(int a) { switch (a) { case 1: await Task.Yield(
 ok public async Task<int> M(string s) { await Task.Yield(); return s.Length; }
 gap(extension-await) public async Task<int> M(int a) { return await at.PlusAsync(a); }
 gap(extension-await) public async Task<int> M(int a) { return at.Plus(await Leaf(a)); }
+
+ok uint st; public async Task<bool> M() { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Infinite); }
+ok uint st; public async Task<bool> M() { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Absolute(0)); }
+ok public async Task M(uint n) { await MinuteOS.Async.DelayTicks(n); await MinuteOS.Async.DelayTicks(0); await MinuteOS.Async.DelayMs(0); }
+refused uint st; public async Task<bool> M() { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Ticks(0)); }
+ok uint st; public async Task<bool> M(uint n) { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Ticks(n)); }
