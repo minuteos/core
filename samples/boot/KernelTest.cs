@@ -45,11 +45,13 @@ public class KernelTest
     }
 
     //! ISR-driven wake: wait until the SysTick wrap handler moves the pulse word.
+    //! That first rollover is mono time's 2^32 wrap, and the wait's deadline lies
+    //! beyond it: a wait that ends on the deadline has compared across the wrap wrongly.
     public async Task TaskTick()
     {
         uint snap = Platform.isrPulse;
-        await Async.WaitMaskNot(ref Platform.isrPulse, ~0u, snap);
-        verdict |= 8;
+        if (await Async.WaitMaskNot(ref Platform.isrPulse, ~0u, snap, Timeout.Absolute(Platform.Mono() + 0x01100000)))
+            verdict |= 8;
         doneCount += 1;
     }
 

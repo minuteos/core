@@ -80,7 +80,10 @@ items and their verdicts:
 - **`mono_t` is uint32, enforced.** At the canonical 32768 Hz RTC-crystal
   rate the counter wraps at ~36.4 h and a single timeout spans up to ~18.2 h
   (31 bits after Timeout's absolute/relative tag bit); even at a
-  hypothetical-extreme 1 MHz that's still ~71.6 min / ~35.8 min. Nothing on an
+  hypothetical-extreme 1 MHz that's still ~71.6 min / ~35.8 min. An
+  absolute timeout spans half of that (~9.1 h / ~17.9 min): the tag takes the instant's
+  top bit, so the scheduler reads it as a distance from now within 2^30
+  ticks either way (`Kernel.FromNow`, 1.x `Timeout::Relative`). Nothing on an
   MCU should ride mono time longer — such designs must use a different
   mechanism. The wraparound figures belong in user-facing docs as a notice.
 
