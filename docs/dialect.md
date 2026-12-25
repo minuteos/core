@@ -240,7 +240,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 - `MinuteOS.Async` - suspend intrinsics (Delay*/Sleep*/Yield/`*Timeout`) and
   the masked-wait family (`WaitMask[Not]`, `AcquireMask*`, `WaitSignal*`).
-- `MinuteOS.Timeout` - the native `::Timeout` (factories + MakeAbsolute etc.).
+- `MinuteOS.Timeout` - the native `::Timeout`: its factories and `Infinite`.
 - `MinuteOS.Ptr` - typed-pointer casts C# cannot express: `Cast<T>(void*)` =
   `(T*)p`, `Of(T?)` = the pointer itself, `Construct<T,...>(mem, args)` =
   placement new.

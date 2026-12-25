@@ -215,11 +215,7 @@ public partial class TranspilerDriver
             [CppName("::Timeout::Seconds")] public static Timeout Sec(uint sec) => default;
             [CppName("::Timeout::Ticks")] public static Timeout Ticks(uint ticks) => default;
             [CppName("::Timeout::Absolute")] public static Timeout Absolute(uint instant) => default;
-            [CppName("::Timeout::Infinite")] public static Timeout Infinite => default;
-
-            public Timeout MakeAbsolute() => default;
-            public bool Elapsed() => default;
-            public bool Pending() => default;
+            [CppName("::Timeout::Infinite()")] public static Timeout Infinite => default;
         }
 
         public static class Async
@@ -358,9 +354,12 @@ public partial class TranspilerDriver
                         + "declare the constructor and the fields it fills");
             }
 
-        // reads the operator declarations the rewrite turns into methods
+        // ahead of the rewrite: ObjectModel reads the operator declarations it turns into methods, and a location must be the source's
         foreach (var tree in trees)
+        {
             ObjectModel.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());
+            AsyncClassifier.ValidateTimeouts(compilation.GetSemanticModel(tree), tree.GetRoot());
+        }
         compilation = BoundNames.Lower(compilation, trees);
 
         // Whole-program middle end: the can-throw closure lets await sites

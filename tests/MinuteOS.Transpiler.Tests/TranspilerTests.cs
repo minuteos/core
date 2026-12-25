@@ -1527,6 +1527,22 @@ public class TranspilerTests
         Assert.Contains(message, ex.Message);
     }
 
+    [Theory]
+    [InlineData("MinuteOS.Timeout.Ticks(0)")]
+    [InlineData("MinuteOS.Timeout.Ms(0u)")]
+    [InlineData("MinuteOS.Timeout.Sec(K - K)")]
+    [InlineData("MinuteOS.Timeout.Ticks((byte)0)")]
+    [InlineData("MinuteOS.Timeout.Ticks(S)")]
+    [InlineData("MinuteOS.Timeout.Ticks('\\0')")]
+    public void Transpile_ConstantZeroTimeout_FailsLoud(string timeout)
+    {
+        var source = "public struct V { public static V operator +(V a, V b) => a; } public class W { const uint K = 2; const ushort S = 0; "
+            + "static V G(V a) { return a + a; } static MinuteOS.Timeout F() { return " + timeout + "; } }";
+        var at = source.IndexOf(timeout);
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"`{timeout}` at G.cs: (0,{at})-(0,{at + timeout.Length}) is no timeout: zero encodes `Timeout.Infinite`", ex.Message);
+    }
+
     [Fact]
     public void Transpile_StaticConstructor_FailsLoud()
     {
@@ -2590,7 +2606,7 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // The Timeout stub maps to the native constexpr factories.
         Assert.Contains("WaitMask(__self->status, 0xFFu, 5u, ::Timeout::Milliseconds(2))", cpp);
-        Assert.Contains("return AcquireMask(status, 1u, ::Timeout::Infinite);", cpp);
+        Assert.Contains("return AcquireMask(status, 1u, ::Timeout::Infinite());", cpp);
     }
 
     [Fact]
