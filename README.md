@@ -1,62 +1,69 @@
 # minuteOS 2
 
-The minuteOS 2 monorepo: an operating system for microcontrollers **authored in
-C#** and transpiled to MCU-friendly C++ — no GC, no runtime, no .NET on the
-device. The whole image (startup, vector tables, scheduler, tasks, drivers,
-application) is written in the minute-cs dialect; the transpiler sees the whole
-program and emits direct, deterministic C++ that a stock GNU/clang embedded
-toolchain compiles.
+An operating system for microcontrollers, written in C#.
 
-Start with [`docs/design.md`](docs/design.md) — the design narrative, verified
-end-to-end by `eng/check-boot.sh` (a fully C#-authored Cortex-M image booting
-under QEMU/Renode).
+There is no .NET runtime on the device and no interpreter. A transpiler
+reads the whole program (startup code, kernel, drivers, your application)
+and writes plain C++, which a stock GCC or clang embedded toolchain
+compiles. An `async` method becomes a small state machine. Where each object
+lives, and where it is freed, is decided at build time.
 
-## Layout
-
-| path | contents |
-|---|---|
-| `components/` | the OS source tree, one dir per component (`kernel/`, `cortex-m/`, `platform-emu/`; `kernel/native/` is the ABI floor) — see `docs/components.md` |
-| `targets/` | codeless target composition nodes (`cortex-m` → `cortex-m3` → `qemu-lm3s6965`): manifests + machine assets (linker scripts, `ld_symbols.h`) |
-| `samples/boot/` | the boot/kernel test payload (also the smallest example app) |
-| `src/` | .NET tooling: the transpiler (`MinuteOS.Transpiler{,.Cli}` → `minute-cs`) and the build-driver/debug stack (`MinuteOS.Build{,.Abstractions}`, `MinuteOS.Cli` → `mn`, `MinuteOS.Debug`) |
-| `tests/` | test suites for the tooling |
-| `tools/hwgen/` | CMSIS-header → C# register-block generator (a spike; chip support lives in `minuteos/pal`) |
-| `docs/` | design contracts: `design.md`, `dialect.md`, `emit-policy.md`, `async-lowering/`, `abi-review.md`, `build.md`, `components.md`, `memory.md`, `tac-ir.md`, `workers.md`; `driver/` holds the build-driver design records |
-| `eng/` | repo engineering: `check-boot.sh` (the verification gate), `size-compare.sh`, emulator harness files |
-
-## Building & verifying
-
-Prerequisites: .NET SDK 10, `gcc-arm-none-eabi` (with newlib/`nosys.specs`),
-`qemu-system-arm`; optional: `clang` (cross-check pass), Renode.
-
-```sh
-dotnet build MinuteOS.slnx     # tooling
-dotnet test                    # tooling test suites
-eng/check-boot.sh              # transpile → link → boot under QEMU → RESULT:PASS
+```csharp
+async Task Ticker()
+{
+    for (uint i = 0; i < 3; i++)
+    {
+        await Async.DelayTicks(100000);
+        Print("tick\n");
+    }
+}
 ```
 
-## Status
+That task, the kernel that runs it and the startup code around them make
+a Cortex-M3 image of 1.3 KB.
 
-Seed stage. Working: the transpiler (dialect per `docs/dialect.md`), the
-C#-authored boot + cooperative kernel booting on QEMU/Renode. In design/rework:
-the ABI floor (`docs/abi-review.md`), the `mn` build driver (`docs/build.md`),
-the v2 component/target model (`docs/components.md`). The v2 standard library
-will be written fresh in the dialect — nothing is ported from v1.
+## Try it
 
-## Provenance
+You need the .NET SDK 10, a Cortex-M toolchain (`gcc-arm-none-eabi`, or
+`clang` with `lld` and `llvm`), `qemu-system-arm`, and a host `g++` for
+the tests.
 
-History grafted with `git filter-repo` from
-[minuteos/cs-transpiler](https://github.com/minuteos/cs-transpiler)@10ce1fb2
-(paths: `docs` sans pilot, `src`, `tests`, `tools`) and
-[minuteos/cli](https://github.com/minuteos/cli)@cbf30111 (paths: `src`,
-`tests`, `eng`, `docs` → `docs/driver`), merged as unrelated histories. The
-`components/` tree is adapted from the cs-transpiler `minuteos2/` spike; those repos
-remain the full-history archives. minuteOS 1.x lives in
-[minuteos/lib](https://github.com/minuteos/lib) /
-[minuteos/lib-arm](https://github.com/minuteos/lib-arm); no v1 code remains in
-the tree apart from the owned copy of `ld_symbols.h`
-(see `components/kernel/native/README.md`).
+```sh
+dotnet build MinuteOS.slnx
+dotnet test
+eng/check-boot.sh        # builds the sample image and boots it under QEMU
+```
+
+To build a project of your own, follow
+[Getting started](docs/driver/getting-started.md).
+
+## Where it stands
+
+Early, and moving. Everything runs on emulators today (QEMU and Renode);
+nothing has been run on a real chip yet.
+
+| | |
+|---|---|
+| [The transpiler and the dialect](docs/status/transpiler.md) | builds and boots the whole sample image, with gcc and clang |
+| [Memory](docs/status/memory.md) | where an object lives and dies is decided at build time; a borrow checker refuses what it cannot prove |
+| [The garbage collector](docs/status/gc.md) | opt-in, for the objects that need to be shared |
+| [Async, the kernel and workers](docs/status/async.md) | cooperative tasks, waits and interrupts, in a kernel of under 1 KB |
+| [Byte streams](docs/status/io.md) | the pipe that the drivers are built on |
+| [The build driver](docs/status/build.md) | `mn` builds a project and runs it in an emulator |
+| [Hardware](docs/status/hardware.md) | Cortex-M3 and M4; chip support lives in [`pal`](https://github.com/minuteos/pal) |
+
+Each page lists what works, the known limitations and what is not there
+yet. The [documentation index](docs/README.md) has the design records
+behind them.
+
+## Related
+
+- [`minuteos/pal`](https://github.com/minuteos/pal): platform support,
+  with register blocks generated from vendor SVD files and the first
+  driver.
+- [`minuteos/lib`](https://github.com/minuteos/lib): minuteOS 1.x, in
+  C++. Version 2 is written fresh in C#; nothing is ported.
 
 ## License
 
-MIT — see [LICENSE.txt](LICENSE.txt).
+MIT. See [LICENSE.txt](LICENSE.txt).

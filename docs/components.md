@@ -139,6 +139,5 @@ are deleted. A project consisting of a `minuteos.yaml` (core implicit,
 `target: qemu-lm3s6965`, `components: [kernel]`) and the app sources builds
 with `mn build` into the QEMU-bootable image — the kernel's `component.yaml`
 carries the transpile settings, the target chain carries the toolchain.
-`eng/check-boot.sh` remains the driver-independent gate (explicit roots via
-`minute-cs`). Still open here: platform contracts (deferred) and the
+`eng/check-boot.sh` is the boot gate, and builds through `mn`. Still open here: platform contracts (deferred) and the
 distribution/registry future.
