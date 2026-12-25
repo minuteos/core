@@ -27,8 +27,7 @@ public sealed class GccScanStep : IGraphStep
 
         // Sources already exist on disk; the scan just publishes them. Plan
         // re-enumerates every build, so a skipped action still yields the current
-        // set (added/removed files are reflected); AlwaysRun keeps it cheap and
-        // its outputs fingerprinted for orphan tracking.
+        // set (added/removed files are reflected).
         yield return new BuildAction("scan", [], sources, _ => Task.FromResult(ActionResult.Ok()))
         {
             AlwaysRun = true,

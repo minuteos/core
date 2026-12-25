@@ -98,6 +98,33 @@ public class BuildEngineTests : IDisposable
         Assert.False(await engine.RunAsync([step], FakeConfig(), CancellationToken.None, quiet: true));
     }
 
+    [Fact]
+    public async Task Engine_DeletesOrphansUnderTheOutputRootOnly()
+    {
+        var config = FakeConfig();
+        var source = config.OutputRoot + "2/a.cpp";
+        var obj = Path.Combine(config.OutputRoot, "obj", "a.o");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        File.WriteAllText(source, "");
+
+        // what the scan steps do: a source that is already there, published as an output
+        var scan = new FakeStep("scan", consumes: [], produces: [[("kind", "source")]],
+            plan: _ => [Action("scan", [], [Artifact.File(source, ("kind", "source"))])]);
+        var compile = new FakeStep("compile", consumes: [Selector.Of(("kind", "source"))], produces: [[("kind", "object")]],
+            plan: ctx => ctx.Inputs.Select(s => new BuildAction("o", [s], [Artifact.File(obj, ("kind", "object"))],
+                _ => { File.WriteAllText(obj, ""); return Task.FromResult(ActionResult.Ok()); })).ToList());
+        var none = new FakeStep("scan", consumes: [], produces: [[("kind", "source")]], plan: _ => [Action("scan", [], [])]);
+
+        var engine = new BuildEngine(new Toolchain("", NullLogger.Instance), NullLogger.Instance);
+        Assert.True(await engine.RunAsync([scan, compile], config, CancellationToken.None, quiet: true));
+        Assert.True(File.Exists(obj));
+
+        // the source leaves the build: its object goes, the source stays
+        Assert.True(await engine.RunAsync([none, compile], config, CancellationToken.None, quiet: true));
+        Assert.False(File.Exists(obj));
+        Assert.True(File.Exists(source));
+    }
+
     private static BuildAction Action(string label, IReadOnlyList<Artifact> ins, IReadOnlyList<Artifact> outs) =>
         new(label, ins, outs, _ => Task.FromResult(ActionResult.Ok())) { AlwaysRun = true };
 

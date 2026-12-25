@@ -104,10 +104,7 @@ disabling`; ignore it.
 
 `mn restore` takes the current `core` from GitHub, which can be newer
 than your checkout. To build against the checkout, put
-`sources: { core: <core> }` in `minuteos.yaml` before the first build and
-skip `mn restore`. Do not switch between the two later without `mn clean`:
-a defect in `mn` then deletes source files
-([build status](../status/build.md)).
+`sources: { core: <core> }` in `minuteos.yaml` and skip `mn restore`.
 
 ## Commands
 

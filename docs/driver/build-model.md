@@ -74,7 +74,8 @@ then fans out over.
 - **Flag/define change** rebuilds (the command line is fingerprinted).
 - **Removed source** drops its object and relinks.
 - **Orphan cleanup** — outputs no longer produced (e.g. after deleting a `.cs`)
-  are deleted.
+  are deleted, under `out/<configuration>/` only: a build deletes nothing
+  outside its output directory.
 - **Fingerprint strategy** is pluggable: mtime+size by default (fast), or
   content-hash (`build --hash`) so a touch-without-change doesn't rebuild.
 

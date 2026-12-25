@@ -225,7 +225,9 @@ So dynamic **outputs** (`ProducedArtifacts` + lazy fan-out) answer "which `.cpp`
 exist," and dynamic **inputs** (`.d`) answer "which must recompile when a shared
 generated header changes." The one extra obligation this places on the engine is
 **orphan cleanup**: when the produced set shrinks, delete the now-unproduced
-`.cpp`/`.o` so a stale object is never linked.
+`.cpp`/`.o` so a stale object is never linked. It deletes under the output
+root only: a scan step publishes sources as its outputs, and a source that
+leaves the build is not the engine's to delete.
 
 ## Parallelism
 

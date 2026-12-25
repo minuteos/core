@@ -113,7 +113,7 @@ public sealed class BuildCache
             _entries.Remove(label);
     }
 
-    /// <summary>Output files produced before but no longer produced - safe to delete.</summary>
+    /// <summary>Output files recorded before and no longer produced. A scan records sources too: the caller decides what is its to delete.</summary>
     public IEnumerable<string> Orphans()
     {
         var current = _entries.Values.SelectMany(e => e.Outputs).ToHashSet(StringComparer.Ordinal);
