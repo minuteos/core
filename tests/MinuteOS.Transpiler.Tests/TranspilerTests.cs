@@ -1511,6 +1511,22 @@ public class TranspilerTests
         Assert.Contains("Level(level);", cpp);
     }
 
+    [Theory]
+    [InlineData("public class P(uint v) { public uint V => v; }", "primary constructor of `P` at G.cs: (0,14)-(0,22) is not supported")]
+    [InlineData("public struct P(uint v) { public uint V => v; }", "primary constructor of `P` at G.cs: (0,15)-(0,23) is not supported")]
+    [InlineData("public record R(uint v);", "member kind 'RecordDeclaration' is not supported at G.cs: (0,0)-(0,24)")]
+    [InlineData("public delegate uint Fn(uint x);", "member kind 'DelegateDeclaration' is not supported at G.cs: (0,0)-(0,32)")]
+    [InlineData("public class W { public record R(uint v); }", "member kind 'RecordDeclaration' is not supported at G.cs: (0,17)-(0,41)")]
+    [InlineData("public interface I { delegate uint Fn(uint x); uint F(); }", "member kind 'DelegateDeclaration' is not supported at G.cs: (0,21)-(0,46)")]
+    [InlineData("public class W { ~W() { } }", "member kind 'DestructorDeclaration' is not supported at G.cs: (0,17)-(0,25)")]
+    [InlineData("public record class R(uint X); public record class R2(uint X, uint Y) : R(X);", "member kind 'RecordDeclaration' is not supported at G.cs: (0,0)-(0,30)")]
+    [InlineData("public class P(uint v) { public uint V => v; } public class W { static uint F() { P p = new P(3); return p.V; } }", "primary constructor of `P` at G.cs: (0,14)-(0,22) is not supported")]
+    public void Transpile_TypeFormWithNoLowering_FailsLoud(string source, string message)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains(message, ex.Message);
+    }
+
     [Fact]
     public void Transpile_StaticConstructor_FailsLoud()
     {

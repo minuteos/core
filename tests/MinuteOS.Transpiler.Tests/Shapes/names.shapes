@@ -60,3 +60,35 @@ refused public class W { public static uint F(uint @x) { return @x; } }
 refused public class W { public static uint __x; }
 refused public class A { [ExternC] public static void hook() { } } public class B { [ExternC] public static void hook() { } }
 ok public class Pl { public void Free(Seg? p) { } } public class W { [Owned] Seg seg; public W() { seg = new Seg(); } static Pl? MemPoolGet<T>() { return null; } }
+
+ok namespace N1 { public class C { public uint v; } public class W { static uint F(C c) { return c.v; } } }
+ok namespace N1 { public class C { public uint v; } } namespace N1.Inner { public class W { static uint F(C c) { return c.v; } } }
+ok namespace N1 { public static class U { public static uint One() { return 1; } } } public class W { static uint F() { return N1.U.One(); } }
+gap(namespace) namespace N1 { public class C { public uint v; } } public class W { static uint F(N1.C c) { return c.v; } }
+gap(namespace) namespace N1 { public class C { public uint v; } } namespace N2 { public class W { static uint F(N1.C c) { return c.v; } } }
+gap(namespace) namespace N1 { public struct S { public uint v; } } public class W { static uint F(N1.S c) { return c.v; } }
+gap(namespace) namespace N1 { public enum E { A, B } } public class W { static N1.E F() { return N1.E.B; } }
+
+ok public interface ISink { uint Put(uint s); } public class W { static uint M(ISink? k) { return k.Put(1); } }
+gap(interface-value) public interface ISink { uint Put(uint s); } public class W { static uint M(ISink k) { return k.Put(1); } }
+gap(nested-interface) public class W { public interface IN { uint F(); } static uint G(IN? i) { return i.F(); } }
+gap(interface-value) public interface ISink { uint Put(uint s); } public class W { ISink sink; public W(ISink s) { sink = s; } public uint Go() { return sink.Put(1); } }
+gap(interface-value) public interface ISink { uint Put(uint s); } public class K : ISink { public uint Put(uint s) { return s; } } public class W { static readonly K k = new K(); static ISink Get() { return k; } }
+gap(interface-value) public interface ISink { uint Put(uint s); } public class K : ISink { public uint Put(uint s) { return s; } } public class W { static readonly K k = new K(); static uint N() { ISink s = k; return s.Put(1); } }
+
+ok public enum F0 { X = 1, Y = 2 } public class W { static uint Get(F0 f) { return (uint)f + 1; } static F0 To(uint v) { return (F0)v; } }
+gap(enum-operator) public enum F0 { X = 1, Y = 2 } public class W { static bool Get(F0 f) { return (f & F0.Y) != 0; } }
+gap(enum-operator) public enum F0 { X = 1, Y = 2 } public class W { static F0 Or(F0 a) { return a | F0.X; } }
+gap(enum-operator) public enum F0 { X = 1, Y = 2 } public class W { static F0 Not(F0 a) { return ~a; } }
+gap(flags) [System.Flags] public enum F0 { X = 1, Y = 2 }
+gap(exception) [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
+
+ok [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o) { Handle h = default; h.p = data + o; return h; } }
+gap(packed-default) [Packed] [ByVal] public unsafe class Handle { internal Pool? pool; internal byte* p; [Constexpr] internal Handle(Pool? pool, byte* p) { this.pool = pool; this.p = p; } } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint offset) { return new Handle(this, data + offset); } }
+
+refused public class P(uint v) { public uint V => v; }
+refused public struct P(uint v) { public uint V => v; }
+refused public record R(uint v);
+refused public record struct R(uint v);
+refused public delegate uint Fn(uint x);
+refused public interface I { delegate uint Fn(uint x); uint F(); }

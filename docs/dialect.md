@@ -150,7 +150,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   constructor that does work: the image runs no static constructors, so a
   static that needs one is a link error - initialize it from an `[Init]`
   method, or declare it as a static inline member (next). A C# static
-  constructor fails loud for the same reason.
+  constructor fails loud for the same reason. So do a record, a primary
+  constructor and a delegate declaration: none has a lowering.
 - **A property is a getter and a setter function** (`P()`, `P(value)`; an
   `init` accessor is a setter). A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches

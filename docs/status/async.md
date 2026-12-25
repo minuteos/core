@@ -74,7 +74,7 @@ The kernel is 752 bytes of code for a Cortex-M3 with gcc, optimised for size, in
 
 ## How it is checked
 
-- **`dotnet test`**: 1403 transpiler tests and 220 build-driver tests pass. The async lowering is pinned as exact emitted text in `tests/MinuteOS.Transpiler.Tests/TranspilerTests.cs`: frames, frameless methods, awaits in conditions and expressions, waits and timeouts, task start, workers, throw checks, and most of the refusals above.
+- **`dotnet test`**: 1411 transpiler tests and 220 build-driver tests pass. The async lowering is pinned as exact emitted text in `tests/MinuteOS.Transpiler.Tests/TranspilerTests.cs`: frames, frameless methods, awaits in conditions and expressions, waits and timeouts, task start, workers, throw checks, and most of the refusals above.
 - **Boot gate**, `eng/check-boot.sh`: builds `samples/boot` with gcc and with clang and boots each image under QEMU. It must print `RESULT:PASS`. The kernel test starts 18 tasks, which start three more. It requires 16 checks and 19 completions. The checks for this page are: delay length against the clock, mask waits between two tasks, a wake from the SysTick handler, awaits as `while` and `for` conditions with timeouts, a four-await expression with short-circuit, a worker, and results passed through an `await`.
 - **Renode**: the same script boots the image on Renode when `RENODE` is set.
 - **CI** runs both: one job builds and tests, one boots the gcc and the clang image and fails if either is missing.

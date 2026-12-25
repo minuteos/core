@@ -12,7 +12,7 @@ limitations, and what is not there yet.
 
 | Effort | In short |
 |---|---|
-| [The transpiler and the dialect](transpiler.md) | Builds the whole sample image, and that image boots with gcc and clang. The dialect is a deliberate subset of C#, and what the OS itself uses is what is well tested; off that path there are holes, 70 of them on record. |
+| [The transpiler and the dialect](transpiler.md) | Builds the whole sample image, and that image boots with gcc and clang. The dialect is a deliberate subset of C#, and what the OS itself uses is what is well tested; off that path there are holes, 93 of them on record. |
 | [Memory: ownership and the borrow checker](memory.md) | Stack objects, objects embedded in others, single-owner pool objects and the owned slot are built and run in the boot test. Linked structures and collections of owned objects are not built. Null safety is not checked. |
 | [The garbage collector](gc.md) | Opt-in per class, wired end to end, and passes its host test and the boot test. Small and strict: a fixed 2 KB arena, and firm rules about where a collected reference may be kept. |
 | [Async, the kernel and workers](async.md) | The core path works: tasks, delays, waits on a word, interrupt handlers, workers. Timeouts have sharp edges, and user exceptions do not build yet. Preemption and interrupt handlers registered at run time are not built. |

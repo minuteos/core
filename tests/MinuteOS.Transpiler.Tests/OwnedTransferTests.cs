@@ -883,7 +883,7 @@ public class OwnedTransferTests
                 [Owned] public static B? Make() { return new B(); } }
             public static class A2 { [Owned] public static A? Make() { return new A(); } }
             """));
-        Assert.Contains("cycle", ex.Message);
+        Assert.Contains("[Owned] field `B.a` at W.cs: (3,22)-(3,23) closes an ownership cycle", ex.Message);
     }
 
     [Fact]

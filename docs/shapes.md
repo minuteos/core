@@ -53,16 +53,16 @@ whoever filed the row; the gate checks only that this table names it:
 | `property-place` | a parenthesized property is not seen as the target it is | |
 | `value-init` | `{}` as an argument C++ cannot deduce from: a generic callee, an overloaded constructor, a temp the argument is taken into, `Task.FromResult` | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
-| `bcl` | a member of a primitive or of a string literal passes through unmapped | |
+| `bcl` | a library call with no mapping passes through as written: a member of a primitive or of a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
-| `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have | |
-| `mapped-include` | a mapped function whose header nothing includes | |
+| `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
+| `mapped-include` | a mapped function whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>` | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
 | `declaration-order` | a one-line body or a fixed buffer's size in the header names a class declared after it | |
 | `member-named-as-type` | a member named like its own type (`Engine Engine`) changes what the name means in the C++ class | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
-| `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
+| `string` | a `string` chosen by a conditional, compared with `==`, joined with `+` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `extension-await` | an extension method that is awaited, or called with an awaited argument, prints as a member of its receiver | |
@@ -70,6 +70,15 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
 | `volatile-slot` | a `volatile` slot is no reference the slot floor takes | `handoff.md` |
+| `namespace` | a type named from outside its namespace is emitted without the qualifier | |
+| `interface-value` | an interface type written without `?` is emitted as a value of the abstract class | `byref.md` keeps `I?` as the spelling; the plain form is owed a refusal or the reference model |
+| `nested-interface` | an interface declared in a class is not emitted, and its name stays in use | |
+| `enum-operator` | an enum is an `enum class`, which has no `&`, `\|` or `~` | |
+| `flags` | `[Flags]` includes `base/enums.h` for its operators, and this tree has no such header | |
+| `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |
+| `packed-default` | the register-return wrapper of a `[Packed]` type declares one with no arguments, which a declared constructor takes away | |
+| `params` | a call that passes a `params` array element by element is emitted with those elements as arguments | |
+| `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`

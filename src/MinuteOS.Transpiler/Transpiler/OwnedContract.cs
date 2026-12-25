@@ -283,7 +283,7 @@ static class OwnedContract
         var elem = HeldType(f)!;
         if (!stack.Add(elem))
             throw new TranspileException(
-                $"{Kind(f)} `{f.ContainingType.Name}.{f.Name}` closes an ownership cycle through "
+                $"{Kind(f)} `{f.ContainingType.Name}.{f.Name}` at {f.Locations[0].GetLineSpan()} closes an ownership cycle through "
                 + $"`{elem.ToDisplayString()}` - a cycle has no layout and no teardown order"
                 + (MemberMarkers.IsOwnedField(f) ? "; break it with a borrowed edge (docs/memory.md Tier 2)" : " (docs/byref.md)"));
         for (var t = elem; t != null; t = t.BaseType)

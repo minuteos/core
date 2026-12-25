@@ -820,13 +820,6 @@ class CppHeaderGenerator
             case OperatorDeclarationSyntax { ExpressionBody.Expression: var forward } op when !op.OperatorToken.IsKind(SyntaxKind.TrueKeyword) && !op.OperatorToken.IsKind(SyntaxKind.FalseKeyword):
                 WriteLine($"friend {MapType(op.ReturnType)} operator{op.OperatorToken.Text}({GenerateParameterList(op.ParameterList)}) {{ return {TranslateExpression(forward)}; }}");
                 break;
-
-            // Delegate declarations, destructors, and anything else have no minuteOS
-            // lowering; fail loud rather than silently emitting nothing.
-            case DelegateDeclarationSyntax:
-            case DestructorDeclarationSyntax:
-                throw new TranspileException(
-                    $"member kind '{member.Kind()}' is not supported at {member.GetLocation().GetLineSpan()}");
         }
     }
 

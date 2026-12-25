@@ -346,6 +346,18 @@ public partial class TranspilerDriver
             throw new TranspileException(FormatDiagnostics(
                 "C# did not compile - cannot transpile without full semantic resolution", errors));
 
+        // ahead of every check: one that reads a type these forms declare would answer for them
+        foreach (var node in trees.SelectMany(t => t.GetRoot().DescendantNodes()))
+            switch (node)
+            {
+                case RecordDeclarationSyntax or DelegateDeclarationSyntax or DestructorDeclarationSyntax:
+                    throw new TranspileException($"member kind '{node.Kind()}' is not supported at {node.GetLocation().GetLineSpan()}");
+                case (ClassDeclarationSyntax or StructDeclarationSyntax) and TypeDeclarationSyntax { ParameterList: { } primary } type:
+                    throw new TranspileException(
+                        $"primary constructor of `{type.Identifier.Text}` at {primary.GetLocation().GetLineSpan()} is not supported - "
+                        + "declare the constructor and the fields it fills");
+            }
+
         // reads the operator declarations the rewrite turns into methods
         foreach (var tree in trees)
             ObjectModel.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());
