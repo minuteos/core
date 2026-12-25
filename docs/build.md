@@ -53,8 +53,8 @@ per build). Two consequences, both measured:
   `dotnet`, NativeAOT, and tests — no dependency on the host's
   TRUSTED_PLATFORM_ASSEMBLIES.
 
-The `minute-cs` CLI remains as the standalone/scripting front-end
-(`eng/check-boot.sh` uses it); both front-ends share the library.
+The `minute-cs` CLI remains as the standalone/scripting front-end; both
+front-ends share the library.
 
 ## What the driver inherits
 

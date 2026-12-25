@@ -1,98 +1,135 @@
 # Getting started
 
-## Install
+A first project: one task that prints three times, built for the
+Cortex-M3 board QEMU emulates and run there.
 
-The CLI is a .NET tool:
+## What you need
 
-```bash
-dotnet tool install --global minuteos
+- Linux (nothing else has been tried)
+- .NET SDK 10
+- a Cortex-M toolchain: `gcc-arm-none-eabi`, or `clang` with `lld` and
+  `llvm`
+- `qemu-system-arm`
+- `git`
+- a checkout of this repository, built: `dotnet build MinuteOS.slnx`
+
+There is no installed `mn` yet, so run it from the checkout. An alias
+keeps the commands below short:
+
+```sh
+alias mn='dotnet <core>/src/MinuteOS.Cli/bin/Debug/net10.0/mn.dll'
 ```
 
-Or run it from a checkout:
+## The project
 
-```bash
-dotnet run --project src/MinuteOS.Cli -- <command>
+`mn new` makes a directory with a `minuteos.yaml` and a `src/` folder.
+What it puts there is a C++ "hello" for the build machine, so replace
+the source file and the project file:
+
+```sh
+mn new mini && cd mini
+rm src/main.cpp
+cp <core>/eng/harness/semihosting.h src/    # lets the program print through QEMU, and exit
 ```
 
-Requirements: a `gcc`/`g++` on `PATH` for host builds; a cross toolchain (e.g.
-`arm-none-eabi-gcc`) and an emulator (`qemu-system-arm`) for embedded targets.
-
-## A first project
-
-A project is a directory with a `minuteos.yaml` and a `src/` folder:
-
-```
-hello/
-├── minuteos.yaml
-└── src/
-    └── main.cpp
-```
+`minuteos.yaml`:
 
 ```yaml
-# minuteos.yaml
-name: hello
+name: mini
+components: [kernel]
 configurations:
-  host:
-    target: host        # compile/link for the build machine (plain gcc/g++)
-    components: []
+  qemu:
+    targets: [qemu-lm3s6965]
+    steps:
+      - name: qemu
+        phase: Run
+        config:
+          args: '-machine lm3s6965evb -monitor null -serial null -nographic -icount shift=6,sleep=off -semihosting -kernel "{image}"'
 ```
 
-```cpp
-// src/main.cpp
-#include <cstdio>
-int main() { std::printf("Hello!\n"); return 0; }
+- `components` names what the project is built from. `kernel` brings
+  the scheduler and what it needs.
+- `targets` names the machine. `qemu-lm3s6965` brings the Cortex-M3
+  settings, the startup code and a linker script. Add `clang` to the
+  list to build with clang; with no `arm-none-eabi-g++` installed you
+  must.
+- The `qemu` step tells `mn run` how to start the image.
+
+`src/Program.cs`:
+
+```csharp
+using System.Threading.Tasks;
+using MinuteOS;
+using MinuteOS.Attributes;
+
+public class Program
+{
+    static readonly Program inst = new Program();
+
+    [CppName("sh_write0"), Include("semihosting.h")] static void Print(string s) { }
+    [CppName("sh_exit"), Include("semihosting.h")] static void Exit(int code) { }
+
+    async Task Ticker()
+    {
+        for (uint i = 0; i < 3; i++)
+        {
+            await Async.DelayTicks(100000);
+            Print("tick\n");
+        }
+        Exit(0);
+    }
+
+    public static void Main()
+    {
+        KernelTask.Run(inst, inst.Ticker);
+        Kernel.Run();
+    }
+}
 ```
 
-Build and run it:
+The bodies of `Print` and `Exit` are never used: `[CppName]` binds each
+to a C function from the header `[Include]` names. An editor will not
+resolve `using MinuteOS;` yet; there is no project file for it.
 
-```bash
-minuteos build -c host      # -> out/host/hello.elf
-minuteos run   -c host      # build, then execute
+## Build and run
+
+```sh
+mn restore     # fetches the core package from GitHub, pins it in minuteos.lock
+mn build       # -> out/qemu/mini.elf
+mn run         # tick, tick, tick
 ```
 
-(This is the [`hello-host`](../examples/hello-host) example.)
+The image is 1.3 KB of code. QEMU also prints `Timer with period zero,
+disabling`; ignore it.
+
+`mn restore` takes the current `core` from GitHub, which can be newer
+than your checkout. To build against the checkout, put
+`sources: { core: <core> }` in `minuteos.yaml` before the first build and
+skip `mn restore`. Do not switch between the two later without `mn clean`:
+a defect in `mn` then deletes source files
+([build status](../status/build.md)).
 
 ## Commands
 
+`mn --help` lists them all. The ones a first project meets:
+
 | Command | What it does |
-|---------|--------------|
-| `build [-c <cfg>]` | Build a configuration (all, if omitted). `-j N` parallelism, `--hash` content-hash incrementality, `-n`/`--dry-run` show what would run and why, `--explain` log stale reasons, `-w`/`--watch` rebuild on change. |
-| `run -c <cfg>` | Build, then execute the image — directly (host) or via the target's `run` step (emulator). |
-| `test [-c <cfg>]` | Discover and run test suites (`-f` filter cases, `-s` filter suites, `--junit <file>` CI report). |
-| `info [-c <cfg>]` | Show the resolved configuration (targets, components, settings). |
-| `flash` / `erase` / `debug` / `power` | Device operations — synthesized from `debug.server: bmp` or `jlink.device`, or explicit `Device` steps; SMU power control (see [device management](device.md)). |
-| `vscode` | Generate `.vscode/` (minute-debug / Cortex-Debug launch configs, build tasks, IntelliSense). |
-| `restore` | Restore external dependencies (`--frozen`: use only locked commits). |
-| `graph [-c <cfg>]` | Show the build step graph (steps, artifact edges, order). |
-| `migrate` | Convert legacy Make `Include.mk` files to YAML. |
-| `new`, `init`, `clean` | Scaffold / initialize / clean. |
+|---|---|
+| `mn new <name>` | makes a project directory |
+| `mn restore` | fetches the packages the project names |
+| `mn build [-c <configuration>]` | builds one configuration, or all of them |
+| `mn run [-c <configuration>]` | builds, then starts the image |
+| `mn info` | shows the resolved targets, components and settings |
+| `mn clean` | deletes `out/` |
 
-`-v` raises log verbosity (`-vv` shows every toolchain command line); `-q` lowers it.
+A second `mn build` with nothing changed runs no compiler.
 
-## Multiple configurations
+## Where next
 
-A project usually has several configurations — e.g. a host build for fast test
-iteration and an embedded target:
-
-```yaml
-configurations:
-  host:
-    target: host
-    components: [kernel]
-  qemu:
-    target: qemu-arm      # inherits cortex-m3 -> cortex-m -> cmsis
-    config: Release
-    components: [kernel]
-```
-
-```bash
-minuteos test -c host      # fast host test loop
-minuteos test -c qemu      # same suites under QEMU
-```
-
-## Incremental builds
-
-Builds are incremental with no configuration. A no-op rebuild runs no compiler;
-editing a header recompiles exactly the translation units that include it;
-changing a flag or removing a source triggers the right relink. See
-[the build model](build-model.md).
+- [The build driver's status](../status/build.md): what works and what
+  to watch out for.
+- [`configuration.md`](configuration.md): the project file. Partly out of
+  date: `dependencies:` no longer loads, and steps on a target are
+  ignored.
+- [`packages.md`](packages.md): where components and targets come from.
+- [The dialect's status](../status/transpiler.md): which C# is accepted.

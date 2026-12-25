@@ -1,6 +1,6 @@
 # A precise collector for the ownership residue — design study
 
-**Status: the Tier 2 decision (`memory.md`), wiring in progress.** Instead
+**Status: the Tier 2 decision (`memory.md`), built and wired (slices 1 to 5 below).** Instead
 of non-atomic refcounts for the lifetimes Tier 1 fails loud on, a precise,
 non-moving, stop-the-world mark-sweep collector covering exactly that
 residue. The runtime lives in the kernel floor (slice 1, below); the host
