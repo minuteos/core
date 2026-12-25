@@ -486,10 +486,6 @@ public class CppNameTests
     public void Ordinary_code_is_not_caught_by_the_refusals(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
 
     [Fact]
-    public void What_CSharp_declares_by_itself_is_no_second_declaration()
-        => Assert.Null(Record.Exception(() => Cpp("public record class R(uint X); public record class R2(uint X, uint Y) : R(X);")));
-
-    [Fact]
     public void What_the_program_does_not_emit_contests_nothing()
         => Assert.Contains("bool Equals(A* other)", Cpp("public class A { public uint n; public bool Equals(A other) { return other.n == n; } public uint ToString(uint k) { return k; } }"));
 

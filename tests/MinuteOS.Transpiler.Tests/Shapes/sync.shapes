@@ -500,3 +500,14 @@ ok static int M() { Pt s = default(Pt); return s.Plus(Next()) + 1; }
 ok static int M(bool c) { Pt s = default(Pt); return c ? s.Plus(Next()) : 0; }
 ok static int M(int i) { return Holder.pts[i].Plus(Next()) + Holder.pts[i].Plus(Next()); }
 ok static int M() { Pt s = default(Pt); return s.Plus(s.Plus(Next())); }
+
+ok static int M(uint x) { return System.Numerics.BitOperations.LeadingZeroCount(x); }
+gap(mapped-include) static int M(int a) { return System.Math.Abs(a); }
+gap(mapped-include) static float M(float x) { return System.MathF.Sqrt(x); }
+gap(bcl) static double M(double x) { return System.Math.Sqrt(x); }
+gap(bcl) static int M(uint x) { return System.Numerics.BitOperations.PopCount(x); }
+gap(string) static string M(string a) { return a + "x"; }
+gap(array-length) static readonly uint[] tbl = { 1, 2, 3 }; static int M() { return tbl.Length; }
+ok static uint Pv(params uint[] a) { return a[0]; }
+gap(params) static uint Pv(params uint[] a) { return a[0]; } static uint M() { return Pv(1, 2); }
+gap(boxing) static bool M(uint x) { object o = x; return o != null; }

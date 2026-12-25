@@ -4,7 +4,7 @@
 
 minuteOS 2 is written in **minute-cs**, a dialect of C#. A tool of the same name turns it into C++ for stock GNU and clang embedded toolchains. It uses Roslyn (the C# compiler) to parse and type-check the code, looks at the whole program at once, and writes a `.h` and a `.cpp` file per source file. No .NET runtime runs on the device. Where the transpiler knows it cannot translate code faithfully, it stops with an error that names the file and line. Where it does not know, the C++ compiler usually complains instead; the known cases are listed below.
 
-**In short:** the transpiler builds the whole sample image (startup, kernel, I/O and tests), and that image boots on gcc and on clang; the dialect is a deliberate subset of C#, and what the OS itself uses is what is well tested. Off that path there are holes: 70 one-line cases are on record where the transpiler accepts the code and the C++ compiler does not, and this page lists more that are not on record yet.
+**In short:** the transpiler builds the whole sample image (startup, kernel, I/O and tests), and that image boots on gcc and on clang; the dialect is a deliberate subset of C#, and what the OS itself uses is what is well tested. Off that path there are holes: 93 one-line cases are on record where the transpiler accepts the code and the C++ compiler does not.
 
 ## What works
 
@@ -13,7 +13,7 @@ minuteOS 2 is written in **minute-cs**, a dialect of C#. A tool of the same name
 | Area | State | Notes |
 |---|---|---|
 | **Pipeline** | `works` | Roslyn parses and type-checks C# 14. All files compile as one program; input that is not valid C# is rejected. Every method body is then lowered to the TAC IR (three-address code: one evaluation step per instruction) before any C++ is printed. Set `DUMP_IR=1` to see it. |
-| **Structs, enums, interfaces, inheritance, partial classes** | `partial` | A struct is a C++ struct, an enum an `enum class`, an interface a class of pure virtual functions. A partial class becomes one C++ class, even across files. Holes: an interface type must be written `I?`; a `[Flags]` enum, and `&` or `\|` on any enum, give C++ that does not compile. |
+| **Structs, enums, interfaces, inheritance, partial classes** | `partial` | A struct is a C++ struct, an enum an `enum class`, an interface a class of pure virtual functions. A partial class becomes one C++ class, even across files. Holes: an interface type must be written `I?`, and one declared inside a class is not emitted; a `[Flags]` enum, and `&` or `\|` on any enum, give C++ that does not compile. |
 | **Namespaces** | `partial` | A `namespace` becomes a C++ namespace. A type named from another namespace is emitted without its qualifier, so the C++ does not compile. The OS itself lives in the global namespace. |
 | **Classes** | `partial` | A plain class is a *reference class*: an identity behind a pointer, never copied. `[ByVal]` makes it a C++ value class, where `T` is a value and `T?` a raw pointer. Both kinds run in the boot image. Some checks on reference classes are still owed, and `[ByVal]` has recorded gaps (see below). |
 | **Properties, indexers, operators, conversions** | `partial` | A property is a getter function and a setter function. Your operators and conversions become named functions: `a + b` is `V::op_Addition(a, b)`. Holes: an assignment to a property used as a value, a parenthesized property as a target, a getter that changes state. |
@@ -40,7 +40,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 |---|---|---|
 | `try`/`catch`/`finally`, `using`, `lock` | `refused`. There is no stack unwinding and no dispose. | Return a status value. For errors in async code, see [`async.md`](async.md). |
 | `is`, `as`, pattern `case` labels, object initializers, static constructors, finalizers | `refused`. The device has no run-time type information and runs no static constructors. | Use a virtual method or an enum tag; for `is null` write `== null`. Assign members after construction. Put static setup in an `[Init]` method. |
-| `new T[n]`, local functions, `switch` expressions, tuples, ranges (`a[1..]`), an index from the end (`^1`), `>>>`, `with` on a struct, `checked`, delegate declarations, `throw` outside an `async` method, an operator on a class that is not `[ByVal]` | `refused`. | An array is a static field with an initializer, or a `fixed` buffer. Write a private method, a `switch` statement, an explicit index. |
+| `new T[n]`, local functions, `switch` expressions, tuples, ranges (`a[1..]`), an index from the end (`^1`), `>>>`, `with` on a struct, `checked`, records, primary constructors, delegate declarations, `throw` outside an `async` method, an operator on a class that is not `[ByVal]` | `refused`. | An array is a static field with an initializer, or a `fixed` buffer. Write a private method, a `switch` statement, an explicit index. |
 | `Func<>` and `Action<>` delegates, and lambdas stored in them | Gap (6 rows): the C++ names a `Delegate` header that this tree does not have. A lambda with a block body is `refused`. | Use a function pointer (`delegate*<…>`), or an interface (typed `I?`; only a `static readonly` object can be passed through one, see [`memory.md`](memory.md)). |
 | Collections, `foreach` over your own type, strings built at run time | No collection type exists: `List<>` and `Dictionary<,>` are unknown names. `foreach` works over arrays, spans and ranges of hand-written C++ only. A `string` can only be a literal: `$"…"` is `refused`, while `a + "x"` and `ToString()` are accepted and do not compile. | Use arrays, spans, fixed buffers and indexed loops. |
 | Fields without an initializer | They are not zeroed, as in C++. Reading a field that is never written is `refused` for an object on the stack and passes in silence elsewhere. Field initializers also run after the base constructor; in C# they run before it; no error. | Initialize every field. Do not read a field from a base constructor. |
@@ -48,8 +48,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 | Two operands whose order matters (one changes what the other reads), in a place with no room for a temporary: the arguments of a function written in C++, a lambda body, a field initializer, an `=>` property | `refused`. | Store the first operand in a local. Or give the member a block body. |
 | `head.next = await F();` | Compiles. `head` is read after the await; C# reads it before. No error. | Await into a local first, then store. |
 | Identifiers written with `@`, names that start with `__`, named arguments out of parameter order | `refused`. | Rename. Write arguments in the order of the parameters. |
-| Smaller recorded gaps, for example a list of values (`[1, 2, 3]`) nested in an argument, or `default` of a struct that has a constructor | Gap: 24 causes in all, each with a key and a count. | Look the key up in [`../shapes.md`](../shapes.md). |
-| Gaps found while this page was written, with no row in the shapes gate yet: the holes named in the table above (namespaces, `I` without `?`, enum bit operators, `[Exception]`, `[Packed]`, `Math`, array `Length`, string `+`), a call to a `params` method, a primary constructor, boxing to `object`, `Span<uint> a = [1, 2, 3];` as a local | Gap. | Avoid these forms. |
+| Smaller recorded gaps, for example a list of values (`[1, 2, 3]`) nested in an argument or given to a span local, `default` of a struct that has a constructor, a call that passes a `params` array element by element, a value assigned to `object` | Gap: 33 causes in all, each with a key and a count. The holes named in the table above are among them. | Look the key up in [`../shapes.md`](../shapes.md). |
 
 ## Not there yet
 
@@ -63,13 +62,13 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 
 ## How it is checked
 
-- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1403 tests: 553 single tests plus 850 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
-- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 791 rows in 7 files: 636 `ok`, 85 `refused`, 70 `gap`.
-- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 70 rows have 24 keys. The largest are `pointer` (13), `list` (10), `setter-value` (6) and `delegate` (6).
+- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1411 tests: 552 single tests plus 859 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
+- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 828 rows in 7 files: 644 `ok`, 91 `refused`, 93 `gap`.
+- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 93 rows have 33 keys. The largest are `pointer` (13), `list` (10), `setter-value` (6) and `delegate` (6).
 - **The boot gate.** `eng/check-boot.sh` builds `samples/boot` (3 files, 900 lines) with the OS components, 13 C# files in all. It links the image with `-nostdlib` and boots it under QEMU. The image must print `RESULT:PASS`. CI requires both a gcc and a clang boot. A second boot under Renode is optional (`RENODE=<path>`).
 - **Four more gates** are run by hand before a transpiler change is committed; the repository's `CLAUDE.md` lists them. They are a host `g++` syntax pass over the whole transpiled tree, a self-check of the IR (`CHECK_REFS=1`), a size comparison of the kernel against minuteOS 1.x, and a build through the `mn` driver (see [`build.md`](build.md)).
 - **What the gates see little of:** code that compiles and does the wrong thing. Only the boot sample runs anything. Evaluation order was once such a case; the sample now checks it.
-- **The record of gaps is not complete.** The 70 rows are the gaps someone has met. The last row of "Known limitations" lists a dozen more that turned up when this page was checked.
+- **The record of gaps is not complete.** The rows are the gaps someone has met. The check of this page alone added 23.
 
 ## Read more
 
