@@ -669,6 +669,9 @@ public class KernelTest
         return bad;
     }
 
+    //! Nothing follows its one suspension, so it has no frame: started as a task, only the task can hold the resume.
+    public async Task TailOnly() { await Async.DelayTicks(1000); }
+
     //! Spawns the tasks and runs the kernel until they all complete.
     public static bool RunAll()
     {
@@ -691,6 +694,7 @@ public class KernelTest
         KernelTask.Run(p, p.TaskLoopTx);
         KernelTask.Run(p, p.TaskLoopRx);
         KernelTask.Run(p, p.TaskLoopEnds);
+        KernelTask.Run(p, p.TailOnly);
         Kernel.Run();
         return verdict == 0xFFFF && doneCount == 19;   // Hog never completes: GcExhausted ends it
     }

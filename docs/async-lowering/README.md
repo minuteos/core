@@ -39,7 +39,10 @@ kernel's only view of an activation is the TCB.
   plain return while the caller is on the stack, else `_drComplete/_drPropagate`
   trampoline the task to the linkage target (`AsyncResult::Continue`, result in
   `TCB.res`). Suspension registers the resume state via `_drSuspend(&sN, frame,
-  wait)`; transitions are tail calls forwarding `in`.
+  wait)`; transitions are tail calls forwarding `in`. A frameless method that
+  suspends (a tail suspend, or a forward ending in one) registers nothing: its
+  awaiter does. A task's root has no awaiter, so a task is born with
+  `{_Terminate, tcb}` as its resume (`Kernel._SpawnBegin`).
 - The wait family (`WaitMask` &co) is **frameless**: the subscription (word,
   mask/expect, mode bits, raw timeout) goes straight into the TCB at prepare
   time, and the outcome comes back through `in`.

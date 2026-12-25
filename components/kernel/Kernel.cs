@@ -119,6 +119,9 @@ public static unsafe class Kernel
     {
         var t = Ptr.Construct<TCB>(TaskPool().Alloc());
         t.res = Res(0, AsyncResult.Complete);   // defined value for the first resume
+        // a frameless method that suspends registers no resume (docs/async-lowering/README.md): the task resumes into its own end
+        t.fn = &_Terminate;
+        t.arg = Ptr.Of(t);
         t.until = 0;                            // first relative deadline chains from now
         return t;
     }
@@ -127,8 +130,9 @@ public static unsafe class Kernel
     public static TCB? _CurrentSwap(TCB? t) { var prev = current; current = t; return prev; }
 
     //! Finishes a spawn: drop the task if the method ran to completion inline,
-    //! else park it exactly as the scheduler would - the leaf resume is already
-    //! registered (_SuspendLeaf) and the wake path delivers the result into it.
+    //! else park it exactly as the scheduler would - the resume is already on
+    //! the task (_SuspendLeaf, or _SpawnBegin's for a method with no frame) and
+    //! the wake path delivers the result into it.
     public static TCB? _SpawnFinish(TCB? t, AsyncRes res)
     {
         var type = ResType(res);
@@ -146,7 +150,8 @@ public static unsafe class Kernel
     }
 
     //! The spawned method's linkage target: its completion result (or unhandled
-    //! exception) is terminal - hand it to the scheduler as-is.
+    //! exception) is terminal - hand it to the scheduler as-is. Also a frameless
+    //! root's resume, which ends the task only because a wake delivers Complete.
     public static AsyncRes _Terminate(void* opaque, AsyncRes res)
     {
         return res;
