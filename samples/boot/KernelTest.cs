@@ -672,6 +672,33 @@ public class KernelTest
     //! Nothing follows its one suspension, so it has no frame: started as a task, only the task can hold the resume.
     public async Task TailOnly() { await Async.DelayTicks(1000); }
 
+    //! A method with no frame that suspends resumes its awaiter, whichever body ran: a wait returned from a block,
+    //! a forwarder with a frameless and a framed end, an override framed where its base is not and the reverse.
+    uint leafWord, leafSteps;
+    static readonly Pace walk = new Pace();
+    static readonly Pace run = new Stride();
+    static readonly Stride trot = new Trot();
+    Task<bool> LeafWait() { return Async.WaitMask(ref leafWord, 1u, 1u, Timeout.Ticks(300)); }
+    Task<bool> LeafPulse(uint seen) { return Async.WaitMaskNot(ref Platform.isrPulse, ~0u, seen); }
+    async Task LeafFramed() { await Async.DelayTicks(100); leafSteps += 1; await Async.DelayTicks(100); }
+    Task LeafEither(bool tail) { if (tail) return Async.DelayTicks(200); return LeafFramed(); }
+    public async Task TaskLeaf()
+    {
+        if (!await LeafWait()) leafSteps += 1;   // times out
+        await LeafEither(true);
+        leafSteps += 1;
+        await LeafEither(false);                 // LeafFramed steps once
+        leafSteps += 1;
+        await walk.Go();
+        leafSteps += walk.steps + 1;             // 0 + 1
+        await run.Go();
+        leafSteps += run.steps + 1;              // 1 + 1
+        await trot.Go();
+        leafSteps += trot.steps + 1;             // 0 + 1
+        if (await LeafPulse(Platform.isrPulse)) leafSteps += 1;   // the SysTick wrap satisfies it
+        if (leafSteps == 9) doneCount += 1;
+    }
+
     //! Spawns the tasks and runs the kernel until they all complete.
     public static bool RunAll()
     {
@@ -695,8 +722,9 @@ public class KernelTest
         KernelTask.Run(p, p.TaskLoopRx);
         KernelTask.Run(p, p.TaskLoopEnds);
         KernelTask.Run(p, p.TailOnly);
+        KernelTask.Run(p, p.TaskLeaf);
         Kernel.Run();
-        return verdict == 0xFFFF && doneCount == 19;   // Hog never completes: GcExhausted ends it
+        return verdict == 0xFFFF && doneCount == 20;   // Hog never completes: GcExhausted ends it
     }
 }
 
@@ -732,6 +760,23 @@ public class Pair
     [Owned] Part b;
     public Pair(uint x) { a = new Part(x); b = new Part(x + 1); }
     public uint Sum() { return a.v + b.v; }
+}
+
+//! An async virtual slot: the base has no frame, its override has one, and that one's override has none again.
+public class Pace
+{
+    public uint steps;
+    public virtual async Task Go() { await Async.DelayTicks(100); }
+}
+
+public class Stride : Pace
+{
+    public override async Task Go() { await Async.DelayTicks(50); steps += 1; await Async.DelayTicks(50); }
+}
+
+public class Trot : Stride
+{
+    public override async Task Go() { await Async.DelayTicks(100); }
 }
 
 //! A virtual slot with two implementations, neither of which keeps `this`.

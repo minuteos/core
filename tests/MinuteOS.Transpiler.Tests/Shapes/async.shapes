@@ -99,3 +99,7 @@ ok uint st; public async Task<bool> M() { return await MinuteOS.Async.WaitMask(r
 ok public async Task M(uint n) { await MinuteOS.Async.DelayTicks(n); await MinuteOS.Async.DelayTicks(0); await MinuteOS.Async.DelayMs(0); }
 refused uint st; public async Task<bool> M() { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Ticks(0)); }
 ok uint st; public async Task<bool> M(uint n) { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Ticks(n)); }
+
+ok async Task T() { await MinuteOS.Async.DelayTicks(5); } public async Task M() { await T(); fld = 1; }
+ok uint st; Task<bool> W() { return MinuteOS.Async.WaitMask(ref st, 1u, 1u); } public async Task<bool> M() { return await W(); }
+ok Task E(bool c) { if (c) return MinuteOS.Async.DelayTicks(5); return Leaf(1); } public async Task M(bool c) { await E(c); fld = 1; }

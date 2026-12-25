@@ -1697,7 +1697,7 @@ sealed class BodyIrBuilder
             return;
         }
 
-        bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
+        bool asyncOnce = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
         bool transpiled = !asyncOnce && AsyncClassifier.IsTranspiledCallee(inv, _model);
         int resume = NewState(), cont = NewState();
         _ir.ResumeStates.Add(resume);
@@ -1728,13 +1728,7 @@ sealed class BodyIrBuilder
             EmitAsyncOnceAwait(inv, store, kind, resume, cont, branch);
         }
         else if (transpiled)
-        {
-            // A transpiled child that suspends without its own frame (TailSuspend /
-            // forward-to-intrinsic) does not call _drSuspend, so we register the leaf.
-            bool childSelfRegisters = !_middleEnd.SuspendsFrameless(
-                _model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
-            EmitTranspiledAwait(inv, store, kind, resume, cont, branch, childSelfRegisters);
-        }
+            EmitTranspiledAwait(inv, store, kind, resume, cont, branch);
         else
             EmitNativeAwait(inv, store, kind, resume, cont, branch);
         SwitchTo(cont);
@@ -1774,45 +1768,33 @@ sealed class BodyIrBuilder
     // Await of a transpiled child: our resume state and frame ride the call as its
     // linkage (a return address), so the child - never re-called, args evaluated
     // once - completes straight into state s{resume} with the result in `__in`.
-    // On suspend just propagate the wait when the child self-registered its leaf;
-    // a frameless-suspending child does not, so we register our own resume.
+    // On suspend just propagate the wait: the child registered the task's resume,
+    // its own leaf or - having no frame - this linkage (docs/async-lowering/README.md).
     // Exception propagation is emitted only when the whole-program closure says
     // the callee can actually throw - a throw-free await costs no checks.
-    private void EmitTranspiledAwait(InvocationExpressionSyntax inv, (List<object> Target, string Op)? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch, bool childSelfRegisters = true)
+    private void EmitTranspiledAwait(InvocationExpressionSyntax inv, (List<object> Target, string Op)? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
         bool canThrow = _throwAnalysis?.CanThrow(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol) ?? true;
         EmitAwaitCall(inv, resume);
         // A propagate is a body exit: owners received before this await free
         // inside the exception branch, before the frame unwinds (docs/memory.md).
         if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcInline, resume, OwnedReleasesFor(_curState))));
-        EmitParts(P(new AwaitCheckPart(childSelfRegisters ? AwaitCheck.SuspendSelfReg : AwaitCheck.SuspendRegister, resume)));
+        EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendSelfReg, resume)));
         EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true, awaited: Awaited(inv));
 
         SwitchTo(resume);
-        if (childSelfRegisters)
-        {
-            // the child delivered its completion result (or exception) in __in
-            if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume, OwnedReleasesFor(resume))));
-            EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false, awaited: Awaited(inv));
-        }
-        else
-        {
-            // an intrinsic-suspending child (tail suspend / forward-to-intrinsic)
-            // is void and cannot throw - the wake carries no result
-            EmitAwaitResult(ResVal.Zero, kind, store, branch, cont, brace: false, awaited: Awaited(inv));
-        }
+        // the child delivered its completion result (or exception) in __in
+        if (canThrow) EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume, OwnedReleasesFor(resume))));
+        EmitAwaitResult(ResVal.Resume, kind, store, branch, cont, brace: false, awaited: Awaited(inv));
     }
     // Await of an async_once intrinsic (the wait family): a frameless call - the
     // wait subscription goes straight to the TCB, so no frame is involved at all.
     // We are the suspension leaf and register via _drSuspend; the wait outcome
     // arrives inline in __r or, after a suspension, in __in (the scheduler writes
     // TCB.res on wake/timeout). An async_once never yields an exception.
-    // A frameless forwarder to an async_once has the transpiled signature, so it
-    // takes the linkage args (and drops them - the chain never completes-into).
     private void EmitAsyncOnceAwait(InvocationExpressionSyntax inv, (List<object> Target, string Op)? store, AwaitKind kind, int resume, int cont, (int T, int F)? branch)
     {
-        bool direct = AsyncClassifier.IsAsyncOnce(_model.GetSymbolInfo(inv).Symbol as IMethodSymbol);
-        EmitAwaitCall(inv, direct ? null : resume);
+        EmitAwaitCall(inv, null);
         EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendRegister, resume)), new[] { resume });
         EmitAwaitResult(ResVal.Inline, kind, store, branch, cont, brace: true, awaited: Awaited(inv));
 

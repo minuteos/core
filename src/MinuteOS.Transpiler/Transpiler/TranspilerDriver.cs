@@ -369,9 +369,7 @@ public partial class TranspilerDriver
         // Per-body middle end: every body of the program lowers into its
         // analyzed BodyIr before any emission starts - scoped by front-end
         // facts alone (MiddleEnd.BuildAll); the back end is not consulted.
-        // Cross-body questions (a callee's realization) resolve within the
-        // middle end from built IRs, demand-building across files. DUMP_IR=1
-        // dumps each analyzed IR here, before a character of C++ exists.
+        // DUMP_IR=1 dumps each analyzed IR here, before a character of C++ exists.
         var middleEnd = new MiddleEnd(compilation, _options, throwAnalysis);
 
         // The back-end seam: the only backend-aware line in the driver.

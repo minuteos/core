@@ -383,7 +383,7 @@ static root); frame maps: 12 B per framed body with collected slots.
 RAM: 64 B freelist heads + 12 B arena bounds + 4 B collection counter +
 1 B overflow flag = 81 B static; 4 B header per collected object; 4 B map
 word per frame; the mark stack is 64 B of the collecting stack frame. For
-scale: the whole C# kernel is 770 B of text — the collector is about one
+scale: the whole C# kernel is 756 B of text — the collector is about one
 more kernel — and an image without collected types links none of it (the
 weak hook; `size-compare.sh` shows the kernel unchanged).
 
