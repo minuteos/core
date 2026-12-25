@@ -103,3 +103,10 @@ ok uint st; public async Task<bool> M(uint n) { return await MinuteOS.Async.Wait
 ok async Task T() { await MinuteOS.Async.DelayTicks(5); } public async Task M() { await T(); fld = 1; }
 ok uint st; Task<bool> W() { return MinuteOS.Async.WaitMask(ref st, 1u, 1u); } public async Task<bool> M() { return await W(); }
 ok Task E(bool c) { if (c) return MinuteOS.Async.DelayTicks(5); return Leaf(1); } public async Task M(bool c) { await E(c); fld = 1; }
+
+gap(generic-async) public async Task G<T>(T a) { await Task.Yield(); fld = 1; }
+gap(generic-async) public async Task G<T>(T a) { await Task.Yield(); }
+gap(generic-async) public Task<int> G<T>(T a) { return Leaf(1); }
+gap(unawaited-call) public async Task M() { Leaf(1); await Task.Yield(); }
+gap(unawaited-call) public void M() { Leaf(1); }
+gap(discard) public async Task M() { _ = Next(); await Task.Yield(); }

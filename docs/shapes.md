@@ -79,6 +79,10 @@ whoever filed the row; the gate checks only that this table names it:
 | `packed-default` | the register-return wrapper of a `[Packed]` type declares one with no arguments, which a declared constructor takes away | |
 | `params` | a call that passes a `params` array element by element is emitted with those elements as arguments | |
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
+| `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
+| `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
+| `unawaited-call` | a call to an `async` method that is not awaited is emitted as a plain call, without the linkage arguments | a refusal: a task not awaited has nowhere to continue |
+| `discard` | `_ = x` is emitted as an assignment to a variable named `_` | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`
