@@ -26,6 +26,10 @@ jobs:
       - name: Install cross toolchain + QEMU
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q gcc-arm-none-eabi qemu-system-arm clang
+          sudo apt-get install -y -q gcc-arm-none-eabi qemu-system-arm clang lld llvm
       - run: dotnet build src/MinuteOS.Transpiler.Cli
-      - run: eng/check-boot.sh
+      # check-boot.sh boots with whatever toolchain is installed, and skips one that is not: here both must have run
+      - shell: bash
+        run: |
+          eng/check-boot.sh | tee boot.log
+          grep -q '^OK   gcc ' boot.log && grep -q '^OK   clang ' boot.log
