@@ -100,6 +100,8 @@ items and their verdicts:
   constexpr, branch-cheap, wrap-correct. Its known edges get *compile-time
   guards in the transpiler* instead of an encoding change:
   - literal `Ticks(0)` aliases `Infinite` — reject/warn at transpile time,
-    flow-warn on computed-zero paths;
+    flow-warn on computed-zero paths. A *delay* cannot hang on one: `Delay`
+    with raw 0 parks due-now (`Kernel.ParkFor`), as 1.x's `DelayTicks(0)` did
+    before the result kinds were collapsed;
   - `Seconds`/`Milliseconds` unit conversion can overflow `mono_t` silently —
     constant-fold and reject overflowing literals.

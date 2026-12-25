@@ -26,7 +26,7 @@ public enum AsyncResult : int
 {
     Complete = 0,
     Sleep = 1,      // stay active; the value bounds the idle sleep
-    Delay = 2,      // park until the deadline
+    Delay = 2,      // park until the deadline (raw 0: due now)
     Wait = 0x10, _WaitEnd = 0x17,
     Continue = 0x18,
     Collect = 0x19,  // a [Collected] allocation found the arena full: collect at scheduler scope, retry
@@ -162,8 +162,9 @@ public static unsafe class Kernel
 
     //! Parks a task for a suspension result: a wait's subscription is already
     //! in the TCB with its raw timeout, a delay carries its raw deadline in the
-    //! value, and a first-suspension sleep parks due-now (it stays conceptually
-    //! runnable; the scheduler re-runs it next pass).
+    //! value (none, raw 0, is due now: a delay has nothing else to end it), and a
+    //! first-suspension sleep parks due-now (it stays conceptually runnable; the
+    //! scheduler re-runs it next pass).
     static void ParkFor(TCB? t, AsyncResult type, nint value, uint now)
     {
         if (type >= AsyncResult.Wait && type <= AsyncResult._WaitEnd)
@@ -171,7 +172,7 @@ public static unsafe class Kernel
         else
         {
             t.ptr = null;                  // no subscription
-            t.until = type == AsyncResult.Delay
+            t.until = type == AsyncResult.Delay && value != 0
                 ? DeadlineOf(t, (uint)value, now)
                 : (now == 0 ? 1u : now);
         }
