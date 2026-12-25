@@ -178,14 +178,17 @@ public static unsafe class Kernel
         ParkAppend(t);
     }
 
+    //! Ticks from `now` to an absolute Timeout: the tag bit takes the instant's top bit, so only its distance within 2^30 either way is kept (1.x Timeout::Relative).
+    static int FromNow(uint raw, uint now) => (int)((raw - now) << 1) >> 1;
+
     //! Decodes a raw Timeout into an absolute deadline: 0 = none (park until a
-    //! subscription fires), absolute strips the tag, relative chains off the
+    //! subscription fires), absolute is taken from now, relative chains off the
     //! task's previous deadline (or now), never lands in the past or on 0.
     static uint DeadlineOf(TCB? t, uint raw, uint now)
     {
         if (raw == 0) return 0;
         uint until = (raw & TimeoutAbsoluteBit) != 0
-            ? raw & ~TimeoutAbsoluteBit
+            ? now + (uint)FromNow(raw, now)
             : (t.until != 0 ? t.until + raw : now + raw);
         if ((int)(until - now) < 0) until = now;
         return until == 0 ? 1u : until;
@@ -277,7 +280,7 @@ public static unsafe class Kernel
                     // the idle sleep - raw 0 (= Yield) forces an immediate pass
                     uint raw = (uint)ResValue(res);
                     int sleep = raw == 0 ? 0
-                        : (raw & TimeoutAbsoluteBit) != 0 ? (int)((raw & ~TimeoutAbsoluteBit) - t)
+                        : (raw & TimeoutAbsoluteBit) != 0 ? FromNow(raw, t)
                         : (int)raw;
                     if (maxSleep > sleep) maxSleep = sleep;
                     task.until = 0;

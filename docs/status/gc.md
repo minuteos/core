@@ -44,7 +44,7 @@ What it costs when used, measured in the boot image ([`../gc.md`](../gc.md), "Me
 | An object larger than 116 bytes | The generated C++ does not compile: a `static_assert` names the class. | Split the object. |
 | The arena is 2 KB, set in the shared linker script. A freed block is reused only for objects of the same rounded size | When live objects fill the arena, the allocating task is ended by `GcExhausted`. Nothing can catch it, and nothing is logged. | Keep few collected objects alive at once. Watch for the task's missing completion. |
 | `new` of a collected type is a suspension point, though no `await` is written | Other tasks may run before the object exists, and the allocation can take as long as a collection. | Do not rely on shared state staying the same across such a `new`. Keep it out of time-critical paths. |
-| A task whose very first run, inside `KernelTask.Run`, stopped on a full arena, and which then calls `DelayTicks` | The delay counts from when the task was parked, not from the call. This is a recorded debt. | `DelayUntil(Platform.Mono() + ticks)`, which has a limitation of its own; see [async.md](async.md). |
+| A task whose very first run, inside `KernelTask.Run`, stopped on a full arena, and which then calls `DelayTicks` | The delay counts from when the task was parked, not from the call. This is a recorded debt. | Use `DelayUntil(Platform.Mono() + ticks)`. |
 
 ## Not there yet
 

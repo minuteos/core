@@ -10,7 +10,8 @@ using MinuteOS.Attributes;
 
 public static unsafe class Platform
 {
-    static volatile uint wraps;      // SysTick rollovers (high bits of mono time)
+    // starts one rollover short of the 32-bit wrap: every boot runs with the top bit set, and its first rollover is the wrap
+    static volatile uint wraps = 0xFF;   // SysTick rollovers (high bits of mono time)
     public static uint isrPulse;     // advances every wrap ISR - a waitable word for tests
 
     const uint Reload = 0xFFFFFF;    // full 24-bit range

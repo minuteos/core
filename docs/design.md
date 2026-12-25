@@ -185,6 +185,8 @@ The split:
   `Sleep()`) for the emulation target: mono time over free-running SysTick
   (24-bit + wrap accumulator in the `[Handler]` ISR), sleep as a spin — the
   same call 1.x's `qemu-arm` platform makes (`PLATFORM_SLEEP()` empty).
+  The count starts one SysTick rollover short of 2^32, so the boot test runs
+  with mono time's top bit set, and `TaskTick` holds a deadline across the wrap.
   Real-silicon ports implement the same contract over an RTC/LPTIM compare +
   WFE (`stm32-rtc-timing` is the 1.x reference).
 
