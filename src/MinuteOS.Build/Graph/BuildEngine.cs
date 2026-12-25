@@ -111,7 +111,9 @@ public sealed class BuildEngine
         if (!_dryRun)
         {
             cache.RetainOnly(seen);
-            foreach (var orphan in cache.Orphans())
+            // only under the output root: a scan publishes the sources it found as its outputs, and those are not the build's to delete
+            var root = Path.GetFullPath(config.OutputRoot) + Path.DirectorySeparatorChar;
+            foreach (var orphan in cache.Orphans().Where(o => Path.GetFullPath(o).StartsWith(root, StringComparison.Ordinal)))
             {
                 try { File.Delete(orphan); _logger.LogDebug("Removed orphan {File}", orphan); }
                 catch { /* best effort */ }

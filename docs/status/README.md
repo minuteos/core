@@ -17,7 +17,7 @@ limitations, and what is not there yet.
 | [The garbage collector](gc.md) | Opt-in per class, wired end to end, and passes its host test and the boot test. Small and strict: a fixed 2 KB arena, and firm rules about where a collected reference may be kept. |
 | [Async, the kernel and workers](async.md) | The core path works: tasks, delays, waits on a word, interrupt handlers, workers. Timeouts have sharp edges, and user exceptions do not build yet. Preemption and interrupt handlers registered at run time are not built. |
 | [Byte streams](io.md) | The pipe and the byte ring both run in the boot test. The pipe is small (128 bytes) and has the part of the 1.x surface that the sampled drivers call. |
-| [The build driver](build.md) | `mn` builds a project for the emulated machines, checked in CI with both toolchains. One defect can delete source files. Flash, debug and trace came with the earlier tool and have unit tests only. |
+| [The build driver](build.md) | `mn` builds a project for the emulated machines, checked in CI with both toolchains. Flash, debug and trace came with the earlier tool and have unit tests only. |
 | [Hardware and platform support](hardware.md) | Everything runs on emulators: a Cortex-M3 board in QEMU and a model of an STM32L476 in Renode. Chip support lives in [`pal`](https://github.com/minuteos/pal). |
 
 ## How to read a status page

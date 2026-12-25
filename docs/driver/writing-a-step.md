@@ -85,6 +85,8 @@ sealed class BuildInfoStep(IReadOnlyDictionary<string, string> config) : IGraphS
   transpiler), set `AlwaysRun = true` and return the produced artifacts from
   `ActionResult.Ok(produced)`. Downstream steps fan out over them lazily. Only
   rewrite outputs whose content changed, so downstream stays incremental.
+- An output that is **no longer produced** is deleted for you only if it lies
+  under `ctx.Config.OutputRoot`. Write there; the engine deletes nothing else.
 
 ## Producing sources for compilation
 

@@ -10,8 +10,7 @@ gcc or clang. It can also start the image in an emulator. It carries a debug
 adapter and debug-probe support taken over from an earlier standalone tool.
 
 **In short:** building a project for the emulated machines works and is checked
-in CI with both toolchains; running it through `mn run` is checked by hand. One
-defect can delete source files (first row of "Known limitations"). The flash,
+in CI with both toolchains; running it through `mn run` is checked by hand. The flash,
 debug and trace commands came with the earlier tool and have unit tests only,
 and some pages of `docs/driver/` still describe that tool.
 
@@ -40,9 +39,8 @@ and some pages of `docs/driver/` still describe that tool.
 
 | What you will hit | What happens | What to do instead |
 |---|---|---|
-| **A build can delete source files** | `mn` records every source file it scans as an output, and deletes recorded outputs that the next build no longer produces. So a source that leaves the build is deleted from disk, with "Build succeeded": after `sources:` is pointed elsewhere (files vanish from the package cache or from the checkout), after a component is dropped from `components:`, after `source-dir` is changed. A defect, found while this page was checked. | Run `mn clean` before you change `sources:`, `components:`, `targets:` or `source-dir`. Keep your sources committed. |
 | `mn new` gives a C++ project | `mn build && mn run` prints "hello from minuteos" from `src/main.cpp`. | For C#, replace `src/main.cpp` with `.cs` files and edit `minuteos.yaml`: `components: [kernel]`, a configuration with `targets: [qemu-lm3s6965]`, and a `qemu` step with `phase: Run`. |
-| Building before `mn restore` | A warning, `Missing packages: core`, then the build goes on and fails at the first component it cannot find. | Run `mn restore`. Or point `sources:` at a checkout (`core: ../core`) before the first build; mind the row above. |
+| Building before `mn restore` | A warning, `Missing packages: core`, then the build goes on and fails at the first component it cannot find. | Run `mn restore`, or point `sources:` at a checkout (`core: ../core`). |
 | C# on the `host` target | With the kernel, the transpiler stops: `The name 'Platform' does not exist`. Without it, the link fails with `undefined reference to 'main'`. There is no startup or platform code for the build machine. | Build C# for an emulated machine. |
 | `steps:` in a `target.yaml` | Ignored without a message. `mn run` then executes the ELF as a host program, and `mn flash` finds no `flash` step. `docs/driver/device.md` and `configuration.md` still show steps on a board target. | Put `Run` and `Device` steps in the project's configuration or in `defaults`. |
 | Keys from the earlier tool | `dependencies:` in `minuteos.yaml` stops the load. `defines`, `include-dirs`, `source-dirs` and `steps` in a `component.yaml` are ignored without a message. | Use `packages:` and `sources:`; in a component use `requires`, `native` and `settings`. |
@@ -63,7 +61,7 @@ and some pages of `docs/driver/` still describe that tool.
 
 ## How it is checked
 
-- `dotnet test` runs `tests/MinuteOS.Build.Tests`: 220 test cases in 35 files, all passing. They cover project loading, target chains, component resolution, package sources, the lock file, the build cache, and the parsers of the debug stack.
+- `dotnet test` runs `tests/MinuteOS.Build.Tests`: 221 test cases in 35 files, all passing. They cover project loading, target chains, component resolution, package sources, the lock file, the build cache, and the parsers of the debug stack.
 - `eng/check-boot.sh` builds the boot sample through `mn build`, once with gcc and once with clang, and boots each image in QEMU itself, not through `mn run`. CI fails unless both report `OK`.
 - The `pal` package's CI builds a project from two packages through `mn` and runs it on Renode. See [`hardware.md`](hardware.md).
 - The repository's working rules ask for one more run by hand before a transpiler change: a project made by `mn new`, the boot sample as its source, the QEMU target, and `mn run` printing `RESULT:PASS`.
