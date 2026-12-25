@@ -832,8 +832,8 @@ public class TranspilerTests
     public void Transpile_ArrowBodiedTailSuspend_IsFrameless()
     {
         // `=> await Intrinsic()` is a tail suspend just like `{ await Intrinsic(); }`
-        // - no frame, a direct _ASYNC_RES. Previously only the block form was
-        // recognized, so the arrow form was needlessly framed.
+        // - no frame. Previously only the block form was recognized, so the
+        // arrow form was needlessly framed.
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
@@ -844,7 +844,7 @@ public class TranspilerTests
             """, "T.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("return _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(5)), AsyncResult::Delay);", cpp);
+        Assert.Contains("return _drSuspend(__ret, __retf, _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(5)), AsyncResult::Delay));", cpp);
         Assert.DoesNotContain("__frame_T_Wait", cpp);   // no frame allocated
     }
 
@@ -868,7 +868,7 @@ public class TranspilerTests
             """, "T.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.DoesNotContain("__frame_T_A", cpp);
-        Assert.Contains("return _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(5)), AsyncResult::Delay);", cpp);
+        Assert.Contains("return _drSuspend(__ret, __retf, _ASYNC_RES(::Timeout::__raw_value(::Timeout::Milliseconds(5)), AsyncResult::Delay));", cpp);
         Assert.Contains("__frame_T_B", cpp);   // the explicit return keeps the frame
     }
 
@@ -891,7 +891,7 @@ public class TranspilerTests
             """, "T.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // TailSuspend: the leading statement runs, then the tail suspend terminator
-        Assert.Matches(@"n \+= 1;\s*return _ASYNC_RES\(::Timeout::__raw_value\(::Timeout::Milliseconds\(5\)\), AsyncResult::Delay\);", cpp);
+        Assert.Matches(@"n \+= 1;\s*return _drSuspend\(__ret, __retf, _ASYNC_RES\(::Timeout::__raw_value\(::Timeout::Milliseconds\(5\)\), AsyncResult::Delay\)\);", cpp);
         // Forward: the if dissolves, each return forwards the completed task
         Assert.Contains("if (b)", cpp);
         Assert.Contains("return _ASYNC_RES((intptr_t)(1), AsyncResult::Complete);", cpp);
@@ -1829,8 +1829,8 @@ public class TranspilerTests
         Assert.Contains("radio.WaitReady(0xFF)", cpp);
         Assert.Matches(@"return _drSuspend\(&s\d+, __base, __r\.p\);", cpp);
         Assert.Contains("f.v = (int)_ASYNC_RES_VALUE(__in);", cpp);
-        // A bare Task forwarder to an async_once is a plain frameless call.
-        Assert.Contains("return radio.WaitReady(1);", cpp);
+        // A bare Task forwarder to an async_once has no frame: its linkage is the resume.
+        Assert.Contains("return _drSuspend(__ret, __retf, radio.WaitReady(1));", cpp);
     }
 
     [Fact]
@@ -1915,12 +1915,11 @@ public class TranspilerTests
 
         var header = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         var cpp = result[0].OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // A single tail suspend-intrinsic await needs no frame: return the wait directly
-        // (the caller's next2 continuation completes it on resume).
+        // A single tail suspend-intrinsic await needs no frame: nothing runs after
+        // it, so the method's linkage is the resume it registers.
         Assert.DoesNotContain("_Next_body", header);
-        Assert.Contains("async_res_t Timer::Next(_drState, void*)", cpp);
-        Assert.Contains("return _ASYNC_RES(::Timeout::__raw_value(::Timeout::Absolute(NextTime())), AsyncResult::Delay);", cpp);
-        Assert.DoesNotContain("_drSuspend", cpp);
+        Assert.Contains("async_res_t Timer::Next(_drState __ret, void* __retf)", cpp);
+        Assert.Contains("return _drSuspend(__ret, __retf, _ASYNC_RES(::Timeout::__raw_value(::Timeout::Absolute(NextTime())), AsyncResult::Delay));", cpp);
     }
 
     [Fact]
@@ -2581,8 +2580,8 @@ public class TranspilerTests
         Assert.Contains("WaitMask(__self->status, 0xFFu, 5u)", cpp);
         Assert.Matches(@"return _drSuspend\(&s\d+, __base, __r\.p\);", cpp);
         Assert.Contains("f.ok = (bool)_ASYNC_RES_VALUE(__in);", cpp);
-        // A bare Task forwarder to an async_once is a plain frameless call.
-        Assert.Contains("return AcquireMask(status, 1u);", cpp);
+        // A bare Task forwarder to an async_once has no frame: its linkage is the resume.
+        Assert.Contains("return _drSuspend(__ret, __retf, AcquireMask(status, 1u));", cpp);
     }
 
     [Fact]
@@ -2606,7 +2605,7 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // The Timeout stub maps to the native constexpr factories.
         Assert.Contains("WaitMask(__self->status, 0xFFu, 5u, ::Timeout::Milliseconds(2))", cpp);
-        Assert.Contains("return AcquireMask(status, 1u, ::Timeout::Infinite());", cpp);
+        Assert.Contains("return _drSuspend(__ret, __retf, AcquireMask(status, 1u, ::Timeout::Infinite()));", cpp);
     }
 
     [Fact]
@@ -4630,61 +4629,65 @@ public class TranspilerTests
         Assert.DoesNotContain("_drComplete(&f.__async, f.__caller, f.__suspended, (intptr_t)(Child", cpp);
     }
 
-    [Fact]
-    public void Transpile_FramelessTailSuspendChild_ParentRegistersLeaf()
+    [Theory]
+    [InlineData("async Task Child() => await Async.DelayTicks(10);", "return _drSuspend(__ret, __retf, _ASYNC_RES(::Timeout::__raw_value(::Timeout::Ticks(10)), AsyncResult::Delay));")]
+    [InlineData("Task Child() => Async.DelayTicks(10);", "return _drSuspend(__ret, __retf, _ASYNC_RES(::Timeout::__raw_value(::Timeout::Ticks(10)), AsyncResult::Delay));")]
+    [InlineData("public virtual async Task Child() => await Async.DelayTicks(10);", "return _drSuspend(__ret, __retf, _ASYNC_RES(::Timeout::__raw_value(::Timeout::Ticks(10)), AsyncResult::Delay));")]
+    [InlineData("Task Child() => Async.WaitMask(ref w, 1u, 1u);", "return _drSuspend(__ret, __retf, WaitMask(w, 1u, 1u));")]
+    [InlineData("Task Child() { return Async.WaitMask(ref w, 1u, 1u); }", "return _drSuspend(__ret, __retf, WaitMask(w, 1u, 1u));")]
+    [InlineData("Task Child() { if (w == 0) return Async.DelayTicks(10); return Framed(); }", "return Framed(__ret, __retf);")]
+    public void Transpile_FramelessChild_RegistersItsLinkage(string child, string suspension)
     {
-        // A framed parent awaiting a frameless TailSuspend child must register its
-        // own frame as the suspension leaf (the child does not call _drSuspend).
-        var result = _transpiler.Transpile("""
+        // Whoever returns a suspension has registered the task's resume: a child
+        // with no frame registers its linkage, which is the parent's resume. The
+        // parent never registers for a transpiled child - it cannot know which
+        // body ran (a virtual call, a forwarder with two ends).
+        var result = _transpiler.Transpile($$"""
             using System.Threading.Tasks;
             using MinuteOS;
             [ByVal] public class C
             {
-                async Task Child() => await Async.DelayTicks(10);
+                uint w;
+                async Task Framed() { await Async.DelayTicks(1); Work(); }
+                {{child}}
                 void Work() { }
                 public async Task Parent() { await Child(); Work(); }
             }
             """, "C.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // the Parent await of Child suspends through _drSuspend, not a bare `return __r.p`
-        Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
+        Assert.Contains(suspension, cpp);
+        Assert.Contains("{ __async_res_t __r { __self->Child(&s1, __base) };", cpp);
+        Assert.Contains("if (__r.u.type != AsyncResult::Complete) { f.__dr.suspended = true; return __r.p; }", cpp);
+        Assert.DoesNotMatch(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);   // the parent registering its own resume
     }
 
     [Fact]
-    public void Transpile_FramelessChildInLaterFile_DemandBuildsAcrossFiles()
+    public void Transpile_FramelessChild_ResumesItsParentWithTheResult()
     {
-        // The parent's file builds first; the callee's realization is demanded
-        // from its not-yet-built file - the middle end builds it across trees.
-        var results = new TranspilerDriver(new TranspilerOptions()).Transpile(new[]
-        {
-            new SourceFile("Parent.cs", """
-                using System.Threading.Tasks;
-                using MinuteOS;
-                [ByVal] public class P
-                {
-                    void Work() { }
-                    public async Task Run() { await C.Child(); Work(); }
-                }
-                """),
-            new SourceFile("Child.cs", """
-                using System.Threading.Tasks;
-                using MinuteOS;
-                [ByVal] public class C
-                {
-                    public static async Task Child() => await Async.DelayTicks(10);
-                }
-                """),
-        });
-        var cpp = results[0].OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // the TailSuspend child does not self-register; the parent must
-        Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
+        // After a suspension the parent reads what the wake delivered: a wait's
+        // outcome, and - for a virtual call, whose override may be framed and
+        // throw - an exception, whatever the declared method looks like.
+        var result = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            [ByVal] public class C
+            {
+                uint w;
+                public virtual async Task V() => await Async.DelayTicks(10);
+                Task<bool> W() { return Async.WaitMask(ref w, 1u, 1u); }
+                void Work(bool b) { }
+                public async Task Parent() { await V(); bool b = await W(); Work(b); }
+            }
+            """, "C.cs");
+        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("if (_ASYNC_RES_IS_EXCEPTION(__in)) return _drPropagate(::MemPoolGet<__frame_C_Parent>(), __base, __in);", cpp);
+        Assert.Contains("(bool)_ASYNC_RES_VALUE(__in);", cpp);
     }
 
     [Fact]
     public void Transpile_MutualAsyncRecursion_BothFramed()
     {
-        // Building Ping demands Pong's realization, which demands Ping's -
-        // mid-build on the chain of a transpiled await, so provably Framed.
+        // Each awaits the other: both are framed, and each frame is a friend.
         var result = _transpiler.Transpile("""
             using System.Threading.Tasks;
             [ByVal] public class R
@@ -4698,32 +4701,6 @@ public class TranspilerTests
         Assert.Contains("friend struct __frame_R_Pong;", header);
     }
 
-    [Fact]
-    public void Transpile_DeepForwardChain_ParentRegistersLeaf()
-    {
-        // A bare-Task forward chain deeper than any fixed recursion cap, ending
-        // in a suspend intrinsic: the whole chain suspends WITHOUT a frame (no
-        // link calls _drSuspend), so a framed parent must register its own resume
-        // as the leaf. A depth cap would truncate the walk to a wrong "the child
-        // self-registers" and drop the suspension - a silent hang.
-        var result = _transpiler.Transpile("""
-            using System.Threading.Tasks;
-            using MinuteOS;
-            [ByVal] public class C
-            {
-                Task F0() => F1();
-                Task F1() => F2();
-                Task F2() => F3();
-                Task F3() => F4();
-                Task F4() => F5();
-                Task F5() => Async.DelayTicks(10);
-                void Work() { }
-                public async Task Parent() { await F0(); Work(); }
-            }
-            """, "C.cs");
-        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Matches(@"_drSuspend\(&s\d+, __base, __r\.p\)", cpp);
-    }
 
     // ===== [Worker] stackful lowering =====
 

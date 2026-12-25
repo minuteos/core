@@ -132,7 +132,7 @@ enum AwaitCheck
 {
     ExcInline,        // exception in __r -> propagate out of our frame
     ExcResume,        // exception in __in (a resumed completion) -> propagate
-    SuspendSelfReg,   // child self-registered its leaf: pass its wait through
+    SuspendSelfReg,   // a transpiled child registered the task's resume: pass its wait through
     SuspendRegister,  // register our resume as the leaf, then pass the wait
 }
 /// <summary>Releases carries the Tier-1 owner frees an exception check performs
@@ -155,11 +155,10 @@ enum PartMode
 /// <summary>
 /// An async body's realization, derived from its built IR's continuation
 /// structure (DeriveRealization) - the one source of this answer, for the
-/// body's own emission and for every cross-body question (frame friendship,
-/// SuspendsFrameless at await sites; see MiddleEnd). A method needs no frame
-/// (no pool allocation) when no state must survive a suspension - either it
-/// never suspends, or its only suspension is a tail suspend (nothing runs
-/// after it, so the caller's next2 continuation just completes).
+/// body's own emission and for the header's frame friendship (MiddleEnd). A
+/// method needs no frame (no pool allocation) when no state must survive a
+/// suspension - either it never suspends, or its only suspension is a tail
+/// suspend (nothing runs after it, so its linkage is the resume).
 /// </summary>
 enum AsyncShape
 {
@@ -167,7 +166,7 @@ enum AsyncShape
     Framed,
     /// <summary>No suspension at all - runs synchronously and returns Complete inline.</summary>
     NoSuspend,
-    /// <summary>A sole suspend-intrinsic await with an empty continuation - returns the wait directly.</summary>
+    /// <summary>A sole suspend-intrinsic await with an empty continuation - registers its linkage and returns the wait.</summary>
     TailSuspend,
     /// <summary>Not marked async but returns a Task - forwards the returned task (frameless).</summary>
     Forward,
@@ -240,7 +239,7 @@ sealed class BodyIr
     // The realization, read off the continuation structure (the back end's
     // decomposition choice - docs/transpiler-architecture.md): no suspension ->
     // completes inline (NoSuspend); a sole intrinsic suspend whose continuation
-    // is the implicit fall-off complete -> returns the wait directly
+    // is the implicit fall-off complete -> its linkage is the resume
     // (TailSuspend); a bare-Task body -> its returns already lowered as
     // forwards (Forward); any real continuation -> a heap frame + one state
     // function per resume region.

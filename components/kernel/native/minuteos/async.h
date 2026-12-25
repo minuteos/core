@@ -33,7 +33,8 @@ inline NO_INLINE void* _drEnter(MemPool* pool, _drState ret, void* retf, const G
     return f;
 }
 
-//! A frame suspends: register the leaf resume on the current task.
+//! Registers the task's resume - a frame's state, or the linkage of a method with no frame - and passes the wait through.
+//! A forwarded wait that completed inline registers too: a resume is only read after a suspension.
 inline NO_INLINE async_res_t _drSuspend(_drState fn, void* frame, async_res_t wait)
 {
     Kernel::_SuspendLeaf(fn, frame);

@@ -39,10 +39,21 @@ kernel's only view of an activation is the TCB.
   plain return while the caller is on the stack, else `_drComplete/_drPropagate`
   trampoline the task to the linkage target (`AsyncResult::Continue`, result in
   `TCB.res`). Suspension registers the resume state via `_drSuspend(&sN, frame,
-  wait)`; transitions are tail calls forwarding `in`. A frameless method that
-  suspends (a tail suspend, or a forward ending in one) registers nothing: its
-  awaiter does. A task's root has no awaiter, so a task is born with
-  `{_Terminate, tcb}` as its resume (`Kernel._SpawnBegin`).
+  wait)`; transitions are tail calls forwarding `in`.
+- **Whoever returns a suspension has registered the task's resume.** A method
+  with no frame registers its call linkage, `_drSuspend(__ret, __retf, wait)`:
+  a tail suspend, a forwarded intrinsic, a forwarded wait. The last registers
+  even when the wait completes inline, which is harmless: a resume is read
+  only after a suspension. So an await of a transpiled callee never registers
+  — it cannot know which body ran (a virtual call, a forwarder with two ends)
+  — and a task's root, whose linkage is `{_Terminate, tcb}`, needs no awaiter.
+  A frame registers its own state only where nothing transpiled stands
+  between it and the scheduler: an intrinsic, a native wait, a collected
+  allocation. After a `Sleep` the scheduler re-runs
+  the resume with the task's last result, so a resume reads `in` for what its
+  suspension delivers and no more; the exception check after a transpiled
+  await is sound because a task that was delivered an exception does not live
+  on (nothing catches one).
 - The wait family (`WaitMask` &co) is **frameless**: the subscription (word,
   mask/expect, mode bits, raw timeout) goes straight into the TCB at prepare
   time, and the outcome comes back through `in`.
@@ -222,9 +233,9 @@ Frames come from a `MemPool`, so every word counts. Two measures:
    - **no-suspend** — no reachable await: run synchronously, `return
      _ASYNC_RES(v, Complete)` inline;
    - **tail suspend** — a single suspend-intrinsic await as the whole last
-     statement (a void `await Delay(...);`): `return _ASYNC_RES(arg, Kind)`
-     directly, and the caller's `next2` continuation completes it on resume — no
-     frame needed because nothing runs after the suspension.
+     statement (a void `await Delay(...);`): `return _drSuspend(__ret, __retf,
+     _ASYNC_RES(arg, Kind))`, the linkage as the resume — no frame needed
+     because nothing runs after the suspension.
    - **forward** — a method *not* marked `async` that returns a `Task` (a thin
      forwarder, e.g. `Task<int> Read(int r) => ReadImpl(r);`): it gets the async
      ABI and forwards frameless, passing its caller frame straight through

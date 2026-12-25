@@ -748,9 +748,9 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // A frameless realization: the entry runs the body inline - no frame, no
     // state machine, no step thunk (the MCU-relevant `once` win). NoSuspend
-    // completes inline; TailSuspend's sole suspend returns the wait directly
-    // (the caller's next2 continuation completes it on resume); a Forward
-    // passes its call linkage through, so it names the parameters.
+    // completes inline; a TailSuspend's sole suspend and a Forward's own
+    // suspension register the call linkage as the task's resume, and a Forward
+    // to a transpiled child passes it through - so both name the parameters.
     private void WriteFramelessBody(string className, MethodDeclarationSyntax method, AsyncShape shape)
     {
         // the body prints inside the member entry itself: member context, no
@@ -761,7 +761,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _frameLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
         var entryParms = GenerateParameterList(method.ParameterList);
-        var callerParam = shape == AsyncShape.Forward ? "_drState __ret, void* __retf" : "_drState, void*";
+        var callerParam = shape == AsyncShape.NoSuspend ? "_drState, void*" : "_drState __ret, void* __retf";
         var sig = string.IsNullOrEmpty(entryParms) ? callerParam : $"{callerParam}, {entryParms}";
         ResetLineDirective();
         EmitLineDirective(method);
@@ -860,7 +860,7 @@ class CppImplementationGenerator : CppCodeGenerator
             return $"_wkYield(_ASYNC_RES({IntrinsicArg(inv, kind)}, AsyncResult::{AsyncClassifier.SuspendLowering(kind).Result}))";
 
         var sym = _model.GetSymbolInfo(inv).Symbol as IMethodSymbol;
-        bool asyncOnce = AsyncClassifier.IsAsyncOnceCallee(inv, _model);
+        bool asyncOnce = AsyncClassifier.IsAsyncOnce(sym);
         if (!asyncOnce && !AsyncClassifier.IsTranspiledCallee(inv, _model))
             throw new TranspileException(
                 $"awaiting a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
@@ -868,7 +868,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         var callee = TranslateAwaitCallee(inv.Expression);
         var args = string.Join(", ", TranslateArguments(inv));
-        string call = asyncOnce && AsyncClassifier.IsAsyncOnce(sym)
+        string call = asyncOnce
             ? $"{callee}({args})"
             : $"{callee}(&_wkResume, __base{(args.Length > 0 ? ", " + args : "")})";
         bool canThrow = !asyncOnce && (ThrowAnalysis?.CanThrow(sym) ?? true);
@@ -885,8 +885,9 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // Lowers `return <task>;` in a bare Task-returning method into a frameless
     // forward, as deferred parts rendered post-analysis: a transpiled child is
-    // called with our caller frame passed through, a suspend intrinsic returns
-    // its wait, and a completed-task factory returns Complete.
+    // called with our call linkage passed through, a suspend intrinsic or a
+    // wait registers that linkage as the resume, and a completed-task factory
+    // returns Complete.
     // The forward realization's spelling (see ClassifyForward for the classes).
     private List<object> ForwardReturnParts(ExpressionSyntax expr)
     {
@@ -896,15 +897,15 @@ class CppImplementationGenerator : CppCodeGenerator
             case ForwardKind.Intrinsic:
             {
                 var kind = AsyncClassifier.SuspendKind(inv!, _model, _options);
-                return P("return _ASYNC_RES(", IntrinsicArgParts(inv!, kind),
-                    $", AsyncResult::{AsyncClassifier.SuspendLowering(kind).Result});");
+                return P("return _drSuspend(__ret, __retf, _ASYNC_RES(", IntrinsicArgParts(inv!, kind),
+                    $", AsyncResult::{AsyncClassifier.SuspendLowering(kind).Result}));");
             }
             case ForwardKind.FromResult:
                 return P("return _ASYNC_RES((intptr_t)(",
                     new ExprPart(inv!.ArgumentList.Arguments[0].Expression, PartMode.Plain), "), AsyncResult::Complete);");
             case ForwardKind.AsyncOnce:
-                return P("return ", new ExprPart(inv!.Expression, PartMode.AwaitCallee),
-                    "(", new ExprPart(inv, PartMode.CallArgs), ");");
+                return P("return _drSuspend(__ret, __retf, ", new ExprPart(inv!.Expression, PartMode.AwaitCallee),
+                    "(", new ExprPart(inv, PartMode.CallArgs), "));");
             case ForwardKind.Transpiled:
                 return P("return ", new ExprPart(inv!.Expression, PartMode.AwaitCallee),
                     "(__ret, __retf", new ExprPart(inv, PartMode.AwaitArgs), ");");
@@ -1228,9 +1229,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 break;
             case DrSuspend s when _framelessAsync:
                 // the tail-only realization: nothing runs after this suspend, so
-                // return the wait directly - the caller's next2 continuation
-                // completes it on resume; the resume state is never printed
-                RenderLine(P("return ", s.Wait, ";").ToArray(), src);
+                // the linkage is the resume; the resume state is never printed
+                RenderLine(P("return _drSuspend(__ret, __retf, ", s.Wait, ");").ToArray(), src);
                 break;
             case DrSuspend s:
                 // the framed realization marks the frame before parking

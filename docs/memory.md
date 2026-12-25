@@ -170,8 +170,8 @@ cases consult a memoized, whole-program **escape summary**
 parameter): does the value passed there leave the callee's body? A field
 access is a borrow; a nested call recurses (the receiver or the target
 parameter); a value returned, stored, or captured escapes. It is inferred
-bottom-up over the call graph and cycle-broken as a least fixpoint, exactly
-like `SuspendsFrameless` — a virtual call is the join over every
+bottom-up over the call graph and cycle-broken as a least fixpoint — a
+virtual call is the join over every
 implementation of its slot (`byref.md`, mechanism C), and a native,
 interface-dispatched or otherwise unanalyzable target escapes conservatively (the analysis never
 guesses across an opaque edge). An escaping site, and a `new` whose construction

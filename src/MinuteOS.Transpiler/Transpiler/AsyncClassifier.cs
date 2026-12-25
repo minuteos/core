@@ -8,8 +8,7 @@ namespace MinuteOS.Transpiler;
 /// FRONT-END facts about async methods and awaitables: is a method async at
 /// all, and what ABI class does an awaited callee present (suspend intrinsic /
 /// async_once / transpiled). The async SHAPE is never decided here - it is
-/// derived from the per-body IR, cross-body questions included
-/// (MiddleEnd.ShapeOf / SuspendsFrameless). The one authoring-level async
+/// derived from the per-body IR (MiddleEnd.ShapeOf). The one authoring-level async
 /// decision, [Worker], is read by MemberMarkers.
 /// </summary>
 static class AsyncClassifier
@@ -31,26 +30,6 @@ static class AsyncClassifier
     public static bool IsAsyncOnce(IMethodSymbol? m)
         => m != null
         && m.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.AsyncOnceAttribute");
-
-    public static bool IsAsyncOnceCallee(InvocationExpressionSyntax inv, SemanticModel model)
-        => IsAsyncOnceMethod(model.GetSymbolInfo(inv).Symbol as IMethodSymbol, model, depth: 0);
-
-    // A frameless forwarder inherits its ultimate callee's ABI: awaiting a
-    // forward whose target is an async_once fills OUR frame with the wait, so
-    // the awaiter must register the leaf resume (_drSuspend) - exactly as if
-    // it awaited the async_once directly. Follows arrow-forward chains.
-    private static bool IsAsyncOnceMethod(IMethodSymbol? m, SemanticModel model, int depth)
-    {
-        if (m == null || depth > 4) return false;
-        if (IsAsyncOnce(m)) return true;
-        if (m.IsAsync || m.DeclaringSyntaxReferences.Length == 0) return false;
-        if (m.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax decl
-            || decl.ExpressionBody?.Expression is not InvocationExpressionSyntax fwd)
-            return false;
-        var fwdModel = model.Compilation.GetSemanticModel(decl.SyntaxTree);
-        if (!IsAsync(decl, fwdModel)) return false;
-        return IsAsyncOnceMethod(fwdModel.GetSymbolInfo(fwd).Symbol as IMethodSymbol, fwdModel, depth + 1);
-    }
 
     /// <summary>True if the method itself is a registered suspend intrinsic - a native
     /// primitive recognized at await sites, never transpiled (its body is a stub).</summary>
@@ -123,8 +102,7 @@ static class AsyncClassifier
 
     // The ABI class of a bare-Task forward: a middle-end fact - the walk
     // validates it when it closes the state (a native child or an unsupported
-    // return is a hole in the program, failed loud at the source; must agree
-    // with the oracle's AllForwardsFrameless). The spelling of each class is
+    // return is a hole in the program, failed loud at the source). The spelling of each class is
     // the back end's (ForwardReturnParts).
     public static (ForwardKind Kind, InvocationExpressionSyntax? Inv) ClassifyForward(
         ExpressionSyntax expr, SemanticModel model, TranspilerOptions options)
@@ -135,7 +113,7 @@ static class AsyncClassifier
                 return (ForwardKind.Intrinsic, inv);
             if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
                 return (ForwardKind.FromResult, inv);
-            // An async_once intrinsic is a frameless call - nothing to link.
+            // An async_once intrinsic is a frameless call: it takes no linkage.
             if (IsAsyncOnce(m))
                 return (ForwardKind.AsyncOnce, inv);
             // A native async child - a metadata method or a [CppName] stub - has

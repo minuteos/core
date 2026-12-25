@@ -118,25 +118,18 @@ it emits at all.
   class from the render side — orchestrated program-wide by `MiddleEnd`: a
   memoized, demand-building map over **every body of the program**
   (`BuildAll`, scoped by front-end facts) that completes before any emission;
-  the emitters consume the built bodies, wherever their text lands. Cross-body
-  questions — a transpiled callee's realization at an await site
-  (`SuspendsFrameless`), frame friendship in the header (`ShapeOf`) — are
-  answered from the callee's built IR, demand-built across files; a member
-  queried mid-build sits on the demand chain of a transpiled await, so it
-  awaits a transpiled callee and is provably `Framed` (a tail suspend's sole
-  await is an intrinsic) — the cycle terminates with the right answer. The analyses read only the IR:
+  the emitters consume the built bodies, wherever their text lands. No walk
+  asks for another body's realization: an await of a transpiled callee is the
+  same instruction whatever the callee turns out to be, because the callee
+  registers the task's resume itself (`async-lowering/README.md`, the current
+  contract). The header's frame friendship (`ShapeOf`) reads the finished map. The analyses read only the IR:
   CFG derivation (`BodyIr.DeriveCfg`), the continuation structure and
   realization evidence (`BodyIr.DeriveRealization`), the framing decision
   (`BodyIr.ComputeFrameLocals`), and liveness/interference (`TacLiveness` —
   the live-in of a resume state is exactly what survives that suspension).
   The middle end makes one **shape** decision per body: whether its awaits are
   flow breaks (state cuts) or inline yields — the latter only for a `[Worker]`,
-  an authoring choice read off the marker. It also resolves the cross-body ABI
-  question a transpiled await needs — whether the callee suspends without
-  self-registering (`MiddleEnd.SuspendsFrameless`, read off the callee's own
-  derived realization) — and records the answer as the await's suspend-handoff
-  instruction; this is an ABI fact, not a realization *choice* (the choice
-  still falls out of each body's IR). The memory.md Tier-0 analyses (ownership
+  an authoring choice read off the marker. The memory.md Tier-0 analyses (ownership
   / escape / read-before-write) belong at this seam, reading the same
   substrate.
 - **Back end** — C++ realization and print, behind one seam (`CppEmitter`:
@@ -146,10 +139,9 @@ it emits at all.
   render: which terminator text closes a body, whether a frame struct and
   state functions exist at all, and the frame *layout* (slot coloring over the
   middle end's interference — same-typed non-overlapping values share a
-  field). There is no syntactic realization oracle: cross-body questions
-  resolve inside the middle end from built IRs (`MiddleEnd.ShapeOf` /
-  `SuspendsFrameless`) — the realization is the ABI, and it has exactly one
-  source.
+  field). There is no syntactic realization oracle, and no caller depends on
+  a callee's realization: it has exactly one source, the body's own IR
+  (`MiddleEnd.ShapeOf`).
 
 **The payload rule.** The instruction payloads the walk records carry no
 raw text at all: typed parts (statement lines, assignments, declarations,
@@ -225,11 +217,11 @@ are where the lowerings differ:
 | Terminator | Renders as | Used by |
 |---|---|---|
 | `DrComplete` | `return <v>;` (sync) · `_ASYNC_RES(v, Complete)` (worker/frameless) · `_drComplete(...)` (framed) | every lowering |
-| `DrForward` | the realized forward: linkage passthrough / direct wait / completed value | bare-Task forward closes |
+| `DrForward` | the realized forward: linkage passthrough / a wait or intrinsic with the linkage registered / completed value | bare-Task forward closes |
 | `DrPacked` | the pack2/memcpy packed-return shape | `[Packed]` sync returns |
 | `DrThrow` | `_ASYNC_RES(v, ExceptionType)` · `_drThrow(...)` | worker / frameless / framed |
 | `DrJump` / `DrGoto` / `DrBranch` | fold target, `goto`, or a `musttail` state transition | dissolved control flow |
-| `DrSuspend` | `f.__dr.suspended = true; _drSuspend(&resume, …)` | framed suspension points |
+| `DrSuspend` | `f.__dr.suspended = true; _drSuspend(&resume, …)` (framed) · `_drSuspend(__ret, __retf, …)` (tail suspend) | suspension points |
 | `DrDispatch` | a real C++ `switch` | dissolved switch |
 
 Only **framed async** builds separate state functions and runs the framing /
@@ -286,13 +278,12 @@ downstream of it is back-end print. Nothing is emitted for a member until its
 IR is fully built and analyzed.
 
 The **realization** is derived from the built IR (`DeriveRealization`), after
-the walk — for the body's own emission and, through `MiddleEnd`, for every
-cross-body ABI question:
+the walk — for the body's own emission and the header's frame friendship:
 
 | Realization | IR evidence | Lowering |
 |---|---|---|
 | `NoSuspend` | no resume state at all | frameless, completes inline |
-| `TailSuspend` | a sole `DrSuspend` whose resume state is the bare fall-off complete | frameless, the suspend renders as a direct `_ASYNC_RES` return |
+| `TailSuspend` | a sole `DrSuspend` whose resume state is the bare fall-off complete | frameless, the suspend registers the call linkage as the resume |
 | `Forward` | bare `Task`-returning: every close is a typed forward (fails loud on a native child) | frameless, passes the call linkage through |
 | `Framed` | any suspension with a real continuation | frame + state machine |
 | `[Worker]` | marked worker (front-end fact, not derived) | stackful, own private stack |
@@ -300,11 +291,10 @@ cross-body ABI question:
 Every one of these builds the per-body IR through the same walk. What differs
 between them is only **framing** (does the body need a heap frame across a
 suspension) and **how the terminators render** — a body's own realization is a
-print-side choice derived from its IR. The one realization fact that must be
-known *during* a caller's walk is a transpiled callee's suspend-handoff (does
-it self-register its leaf), because it shapes the await instruction the caller
-records; the middle end answers it from the callee's derived realization
-(`MiddleEnd.SuspendsFrameless`) — the same single source, consulted early.
+print-side choice derived from its IR. No caller's walk needs it: a body that
+suspends without a frame registers its call linkage as the task's resume, so
+an await of a transpiled callee records one instruction for every realization
+— and for a virtual call, whose body is not known at all.
 
 ## Shared base: `CppCodeGenerator`
 
@@ -407,7 +397,7 @@ the level its outermost operator binds at.
 | `BoundNames.cs` | front end: the C#-to-C# rewrite that names operators, conversions and overloaded indexers and qualifies members of a dependent base |
 | `CppNames.cs`, `CppConstructors.cs` | the C++ name of a method, and the tag of a constructor C++ has a rival for |
 | `AsyncClassifier.cs` | front-end async facts: is-async, awaited-callee ABI class (intrinsic / async_once) |
-| `MiddleEnd.cs` | the program-wide middle end: memoized demand-building over every body; cross-body realization answers (`ShapeOf`, `SuspendsFrameless`) from built IRs |
+| `MiddleEnd.cs` | the program-wide middle end: memoized building over every body; a body's realization (`ShapeOf`) from its built IR |
 | `ThrowAnalyzer.cs` | whole-program can-throw closure (elides await-site exception checks) |
 | `CppCodeGenerator.cs` | shared base: expression translation + `SplitExpr`, deferred-atom statement emission |
 | `CppImplementationGenerator.cs` | the `.cpp` side: member dispatch, realization + print, consuming the built bodies |
