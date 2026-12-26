@@ -4419,6 +4419,15 @@ public class TranspilerTests
     public void Transpile_Construction_FailsLoudWhereverItIsWritten(string type, string message)
         => Assert.Contains(message, Assert.Throws<TranspileException>(() => _transpiler.Transpile(BornWorld + type, "C.cs")).Message);
 
+    [Theory]
+    [InlineData("foreach (ref int x in xs) x = 1;", "for (auto& x : xs)")]
+    [InlineData("foreach (ref readonly int x in xs) n += x;", "for (const auto& x : xs)")]
+    [InlineData("foreach (scoped ref int x in xs) x = 1;", "for (auto& x : xs)")]
+    [InlineData("foreach (int x in xs) n += x;", "for (auto x : xs)")]
+    public void Transpile_RefLoopVariable_IsTheElementNotACopy(string loop, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(
+            "public class W { static int M(System.Span<int> xs) { int n = 0; " + loop + " return n; } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
     [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {

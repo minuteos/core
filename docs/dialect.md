@@ -106,7 +106,8 @@ drove every rule, and `ports/README.md` for validation workflow).
     by `begin` and `end`, where C# binds `GetEnumerator`: an array, a
     span and a native type are walked so, and a type of the program's -
     one derived from a native range too - or a type parameter is
-    refused. And an `[Operator]` method, which is that request: C++ runs
+    refused. The variable is a copy of the element, or the element
+    itself where it is declared `ref`. And an `[Operator]` method, which is that request: C++ runs
     it wherever its token stands between operands it takes, whatever C#
     bound there (`a == b` on two `[ByVal]` objects is identity in C#).
   - C++ names no constructor: it chooses among a class's by its own
