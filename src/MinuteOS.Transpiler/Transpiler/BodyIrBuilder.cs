@@ -490,7 +490,7 @@ sealed class BodyIrBuilder
                 foreach (var a in gl.Arguments) refs.AddRange(WalkRefs(a.Expression));
             else if (p is CallVal cl)
             {
-                refs.AddRange(WalkRefs(cl.Callee));
+                refs.AddRange(WalkRefs(cl.Call.Expression));
                 refs.AddRange(PartsRefs(cl.Args));
             }
             else if (p is ResultCastPart rc) refs.AddRange(PartsRefs(rc.Inner));
@@ -1972,7 +1972,7 @@ sealed class BodyIrBuilder
                 // so a receiver local/parameter must be recorded there or it escapes
                 // framing and goes out of scope.
                 RecordRefs(call.Expression, _curState);
-                return new CallVal(call.Expression, parts);
+                return new CallVal(call, parts);
             }
 
             default:

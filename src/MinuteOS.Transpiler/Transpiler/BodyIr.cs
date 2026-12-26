@@ -86,8 +86,8 @@ readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw, 
 readonly record struct OpVal(ExpressionSyntax Source, List<object> Operands);
 /// <summary>A store of a decomposed value, and of the target's old value where that was read ahead; the store's one rule builds it at print (CppCodeGenerator.Store).</summary>
 readonly record struct StoreVal(AssignmentExpressionSyntax Source, object? Old, object Value);
-/// <summary>A call over decomposed arguments.</summary>
-readonly record struct CallVal(ExpressionSyntax Callee, List<object> Args);
+/// <summary>A call over decomposed arguments; the call's one rule names the callee and passes them at print (CppCodeGenerator.Callee, Given).</summary>
+readonly record struct CallVal(InvocationExpressionSyntax Call, List<object> Args);
 /// <summary>The synthesized always-true condition of a condition-less `for`.</summary>
 readonly record struct TruePart;
 /// <summary>Closes the await result scope AwaitCallPart opened.</summary>

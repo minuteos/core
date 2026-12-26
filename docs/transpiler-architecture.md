@@ -366,8 +366,20 @@ the operator is built in), not rediscovered from the syntax per site.
   and the decomposition have no step of their own; an await inside one is
   refused.
 
-**Owed**, in the order planned: calls and creations (arguments, receivers,
-pins, extension methods); conversions C# makes by itself; the choices
+- Calls (`Callee`, `ExtensionReceiver`, `Given`) - what is called is
+  named once: a configured function, an extension's holder static with the
+  receiver as its first argument, or the callee as its read names it. What
+  an argument is passed as is decided once: refused where a pointer would
+  land in a by-value parameter, cast to a pinned parameter type, bracketed
+  for a macro. The translator, a hoisted call of the splitter (`TacCall`),
+  a call over decomposed arguments (`CallVal`), an awaited call and a
+  worker's all take both from there. Wherever the arguments split ahead of
+  the call, what the receiver must not wait for is taken first
+  (`AnchorCallee`): the callee itself never splits.
+
+**Owed**, in the order planned: creations (`new`), which each route still
+builds; named, optional and `params` arguments, which are printed as
+written; conversions C# makes by itself; the choices
 (`?:`, `??`, `&&`, `||`), which the splitter folds and the decomposition
 turns into states. Until a construct has its rule, the routes still differ
 on it, and `shapes.md` holds the differences that stop a compile.

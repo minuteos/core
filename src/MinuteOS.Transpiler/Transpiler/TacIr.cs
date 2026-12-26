@@ -25,15 +25,14 @@ abstract record TacInstr(int Dst, ExpressionSyntax Source);
 /// <summary>An operator over operand values. Build is the operator's one rule (CppCodeGenerator.Operator): the step says nothing of its own about what it means.</summary>
 sealed record TacOp(int Dst, IReadOnlyList<TacVal> Operands, Func<IReadOnlyList<CppExpr>, CppExpr> Build, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>A hoisted invocation - every call a distinct step, the ownership
-/// transfer point. Args carries the argument values, so
-/// argument steps stay visible to the fold.</summary>
-sealed record TacCall(int Dst, CppExpr Callee, IReadOnlyList<TacArg> Args, ExpressionSyntax Source) : TacInstr(Dst, Source);
+/// transfer point. Args carries the operand values, an extension's receiver
+/// first, so argument steps stay visible to the fold; Given is the call's one
+/// rule for what each is passed as (CppCodeGenerator.Given).</summary>
+sealed record TacCall(int Dst, CppExpr Callee, IReadOnlyList<TacVal> Args, Func<int, CppExpr, CppExpr> Given, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>An operand taken now, ahead of what is evaluated after it: its value,
 /// `auto __tN = v;`, where a step's `auto&&` would bind the storage it was read
 /// from - or, when it names a Place, exactly that binding.</summary>
 sealed record TacTake(int Dst, TacVal V, bool Place, ExpressionSyntax Source) : TacInstr(Dst, Source);
-/// <summary>An argument value; PinType is the [CppType]-pinned parameter cast.</summary>
-sealed record TacArg(TacVal V, string? PinType);
 /// <summary>A branch diamond: the Pre steps and Cond evaluate unconditionally
 /// (Cond is also the result for the binary shapes), each arm's steps run only
 /// on its path. The fold swallows single-use Pre steps into the expression -
@@ -114,7 +113,7 @@ static class TacIr
         {
             case TacOp o: return o.Operands;
             case TacTake t: return new[] { t.V };
-            case TacCall c: return c.Args.Select(a => a.V);
+            case TacCall c: return c.Args;
             case TacCond c:
             {
                 var inner = c.Pre.Concat(c.WhenTrue.Steps).Concat(c.WhenFalse?.Steps ?? Array.Empty<TacInstr>())
@@ -149,8 +148,7 @@ static class TacIr
     {
         TacOp o => o.Build(o.Operands.Select(v => Expr(v, defs)).ToList()),
         TacTake t => Expr(t.V, defs),
-        TacCall c => new CppCall(c.Callee,
-            c.Args.Select(a => a.PinType != null ? Pinned(a.PinType, Expr(a.V, defs)) : Expr(a.V, defs)).ToList()),
+        TacCall c => new CppCall(c.Callee, c.Args.Select((a, at) => c.Given(at, Expr(a, defs))).ToList()),
         TacCond c => Fold(c, defs),
         _ => throw new InvalidOperationException(),
     };

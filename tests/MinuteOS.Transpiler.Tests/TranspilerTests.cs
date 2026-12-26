@@ -4346,6 +4346,44 @@ public class TranspilerTests
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; using static Cfg0; " + (program.Contains("class Cfg0") ? "" : "public static class Cfg0 { } ") + program, "G.cs")
             .OutputFiles.Select(f => f.Content)));
 
+    private const string CallWorld = """
+        using System.Threading.Tasks;
+        using MinuteOS.Attributes;
+        public struct Pt { public int v; }
+        [ByVal] public class Box { public int v; }
+        public static class Ext
+        {
+            public static int Plus(this Pt s, int x) { return s.v + x; }
+            public static async Task<int> PlusAsync(this Pt s, int x) { await Task.Yield(); return s.v + x; }
+        }
+        public class C
+        {
+            static Pt at;
+            static int Next() { return 1; }
+            static int Take(Box b) { return b.v; }
+            static async Task<int> Leaf(int a) { await Task.Yield(); return a; }
+
+        """;
+
+    [Theory]
+    [InlineData("static async Task<int> M() { return await at.PlusAsync(1); }", "Ext::PlusAsync(&s1, __base, C::at, 1)")]
+    [InlineData("static async Task<int> M() { return at.Plus(await Leaf(1)); }", "Ext::Plus(C::at, f.__x0)")]
+    [InlineData("static int M() { int r = at.Plus(Next()) + Next(); return r; }", "Ext::Plus(at, __t0)")]
+    [InlineData("[AsyncOnce][CppName(\"WaitSignal\")] static Task<bool> WS<T>(ref T s) where T : unmanaged => default!; uint st; async Task<bool> M() { bool r = await WS<uint>(ref st); return r; }",
+        "{ WaitSignal<unsigned>(__self->st) }")]
+    [InlineData("static int n; static int Bump() { return ++n; } static C? Find(int x) { return null; } async Task<int> Work(int a) { await Task.Yield(); return a; } [Worker] async Task W() { await Find(Bump()).Work(Bump()); }",
+        "auto&& __t1 = C::Find(__t0);")]
+    public void Transpile_Call_IsNamedAndPassedByOneRuleOnEveryRoute(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(CallWorld + member + " }", "C.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("static int M(Box? p) { return Take(p); }")]
+    [InlineData("static int M(Box? p) { return Take(p) + Next(); }")]
+    [InlineData("static async Task<int> M(Box? p) { return Take(p) + await Leaf(1); }")]
+    public void Transpile_PointerPassedByValue_FailsLoudOnEveryRoute(string member)
+        => Assert.Contains("passed to by-value parameter `b` of type `Box`",
+            Assert.Throws<TranspileException>(() => _transpiler.Transpile(CallWorld + member + " }", "C.cs")).Message);
+
     [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {

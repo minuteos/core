@@ -111,8 +111,11 @@ gap(value-init) public Task<int> M() { return Task.FromResult(default(int)); }
 ok public async Task<int> M(int a) { await Task.Yield(); return a; } public async Task<int> M(int a, int b) { await Task.Yield(); return a + b; }
 refused public async Task<int> M(int a) { switch (a) { case 1: await Task.Yield(); return 1; default: return 0; } }
 ok public async Task<int> M(string s) { await Task.Yield(); return s.Length; }
-gap(extension-await) public async Task<int> M(int a) { return await at.PlusAsync(a); }
-gap(extension-await) public async Task<int> M(int a) { return at.Plus(await Leaf(a)); }
+ok public async Task<int> M(int a) { return await at.PlusAsync(a); }
+ok public async Task<int> M(int a) { return at.Plus(await Leaf(a)); }
+ok public async Task<int> M() { return await this.Leaf(at.Plus(1)); }
+ok [AsyncOnce][CppName("WaitSignal")] static Task<bool> WS<T>(ref T s) where T : unmanaged => default!; uint st; public async Task<bool> M() { bool r = await WS<uint>(ref st); return r; }
+refused static int Take(Node n) { return n.v; } public async Task<int> M(Node? p) { return Take(p) + await Leaf(1); }
 
 ok uint st; public async Task<bool> M() { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Infinite); }
 ok uint st; public async Task<bool> M() { return await MinuteOS.Async.WaitMask(ref st, 1u, 1u, MinuteOS.Timeout.Absolute(0)); }
