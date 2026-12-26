@@ -23,6 +23,15 @@ index into them.
 - **Fail loud.** An unsupported construct throws `TranspileException` with the
   source location. Silently dropping a statement emits code that compiles and
   misbehaves — never done.
+- **C++ is the output format, not the language.** The transpiler decides, and
+  the C++ compiler is given nothing to choose. The direction is a flat
+  subset: a name of its own for every function C++ could confuse with
+  another, every temporary and its order written out, no reliance on overload
+  resolution, implicit conversion, name lookup or declaration order, and
+  nothing captured or allocated behind the program's back. Where emitted code
+  still leans on a decision of C++ that is a debt (`shapes.md`), and a fix
+  removes the decision: it does not look for the spelling that happens to
+  compile.
 - **One substrate.** Every method body — however it is lowered — builds the same
   per-body IR (`tac-ir.md`); flow analysis reads that, and emission derives
   from it.
