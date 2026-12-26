@@ -195,7 +195,7 @@ sealed class BodyIr
     public readonly Dictionary<int, bool> WhileOf = new();   // loop-header block -> rewrite style (call condition)
     public readonly Dictionary<int, (int Header, int Inc, bool HasCond)> ForOf = new();   // init block -> for shape
     public readonly Dictionary<int, (int Footer, int After, bool Rewrite)> DoOf = new();  // body block -> do shape
-    public readonly Dictionary<int, string> ForeachOf = new();   // header block -> iteration variable name
+    public readonly Dictionary<int, string> ForeachOf = new();   // header block -> iteration variable declaration
     public readonly Dictionary<int, int> BlockOf = new();    // bare-block body entry -> after block (braced print)
     public readonly Dictionary<ISymbol, int> LabelBlocks = new(SymbolEqualityComparer.Default);  // label symbol -> its block
     public readonly Dictionary<int, string> LabelOf = new();     // label block -> printed label name

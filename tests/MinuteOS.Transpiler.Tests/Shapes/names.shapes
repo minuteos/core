@@ -130,3 +130,4 @@ refused public record struct R(uint v);
 refused public delegate uint Fn(uint x);
 refused public interface I { delegate uint Fn(uint x); uint F(); }
 ok public class R { public int w; public R([CppType("uint32_t")] ref uint a, int b) { a += 1; w = b; } protected static int Pin([CppType("uint32_t")] ref uint a) { return (int)a++; } } public class D : R { public D(ref uint x) : base(ref x, 1) { w++; } static int F() { uint x = 0; R r = new R(ref x, 2); int p = Pin(ref x); return r.w + p + (int)x; } }
+ok [ByVal] public class Box { public int v; } public class W { static int F(System.Span<int> xs, System.ReadOnlySpan<int> ys, System.Span<Box?> ps) { int n = 0; foreach (ref int x in xs) x = 1; foreach (ref readonly int y in ys) n += y; foreach (ref var p in ps) { if (p != null) n += p.v; } return n; } }
