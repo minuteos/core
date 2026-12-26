@@ -1409,10 +1409,10 @@ class CppImplementationGenerator : CppCodeGenerator
                     s = w.False;   // the after block
                     goto next;
                 }
-                if (instr.Term is DrBranch fe && _ir.ForeachOf.TryGetValue(s, out var iterName))
+                if (instr.Term is DrBranch fe && _ir.ForeachOf.TryGetValue(s, out var iteration))
                 {
                     if (instr.Src != null) EmitLineDirective(instr.Src);
-                    WriteLine($"for (auto {iterName} : {ComposeParts(fe.Cond.ToArray())})");
+                    WriteLine($"for ({iteration} : {ComposeParts(fe.Cond.ToArray())})");
                     WriteLine("{");
                     _indent++;
                     _continueRewrite.Push(null);

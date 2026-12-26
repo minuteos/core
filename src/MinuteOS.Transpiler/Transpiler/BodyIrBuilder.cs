@@ -1355,7 +1355,9 @@ sealed class BodyIrBuilder
         SwitchTo(header);
         RecordRefs(stmt.Expression, _curState);
         if (_model.GetDeclaredSymbol(stmt) is ILocalSymbol iter) Add(iter, _curState);
-        _ir.ForeachOf[header] = stmt.Identifier.Text;
+        // a `ref` variable is the element itself: a copy would take its writes, and what is handed on from it would die with the loop
+        var each = stmt.Type is ScopedTypeSyntax scoped ? scoped.Type : stmt.Type;
+        _ir.ForeachOf[header] = (each is RefTypeSyntax ? "auto&& " : "auto ") + stmt.Identifier.Text;
         CloseTerm(new DrBranch(P(new ExprPart(stmt.Expression, PartMode.Plain)), body, after), src: stmt);
 
         SwitchTo(body);
