@@ -1347,6 +1347,7 @@ class CppImplementationGenerator : CppCodeGenerator
     // CHECK_REFS=1: after the walk and the framing decision (slots still raw),
     // scratch-renders every instruction with ref sentinels and asserts the refs the
     // instruction carries match what rendering produces. Compared by name+role,
+    // each once - a store may print its place for the read and again for the write -
     // filtered to the framed names (only those render as slot accesses); the
     // conditional flag is a build-context fact the scratch render cannot reproduce
     // here, so it is not compared.
@@ -1377,10 +1378,10 @@ class CppImplementationGenerator : CppCodeGenerator
                 _stateSink = prevSink;
                 static string Key(FrameRef r) => $"{r.Name}|{(r.Write ? 'w' : 'r')}";
                 var walked = instr.Refs.Where(r => framed.Contains(r.Name))
-                    .Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                    .Select(Key).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToArray();
                 var rendered = scratch.SelectMany(i => i.Refs).Concat(ScanRefs(line))
                     .Where(r => framed.Contains(r.Name))
-                    .Select(Key).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                    .Select(Key).Distinct().OrderBy(x => x, StringComparer.Ordinal).ToArray();
                 if (!walked.SequenceEqual(rendered))
                     throw new TranspileException(
                         $"ref mismatch: walked=[{string.Join(",", walked)}] rendered=[{string.Join(",", rendered)}]");

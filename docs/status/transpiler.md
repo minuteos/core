@@ -63,7 +63,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 
 ## How it is checked
 
-- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1539 tests: 560 single tests plus 979 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
+- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1540 tests: 561 single tests plus 979 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
 - **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 953 rows in 7 files: 704 `ok`, 123 `refused`, 126 `gap`.
 - **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 126 rows have 37 keys. The largest are `declaration-order` (29), `pointer` (13) and `list` (10).
 - **The boot gate.** `eng/check-boot.sh` builds `samples/boot` (3 files, 950 lines) with the OS components, 13 C# files in all. It links the image with `-nostdlib` and boots it under QEMU. The image must print `RESULT:PASS`. CI requires both a gcc and a clang boot. A second boot under Renode is optional (`RENODE=<path>`).

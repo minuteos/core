@@ -360,8 +360,13 @@ the operator is built in), not rediscovered from the syntax per site.
   task could change meanwhile would be reached too late. Into storage that
   late reach is the standing debt (`tac-ir.md`, residue 6).
 
-**Owed**, in the order planned: steps (`++`, `--`), which are stores and
-are still each route's own; calls and creations (arguments, receivers,
+- Steps (`Step`) - `++` and `--` are stores of what is there, plus or
+  minus one: C++'s own operator on storage, the written-out store on an
+  enum, a refusal through a setter or on a register field. The splitter
+  and the decomposition have no step of their own; an await inside one is
+  refused.
+
+**Owed**, in the order planned: calls and creations (arguments, receivers,
 pins, extension methods); conversions C# makes by itself; the choices
 (`?:`, `??`, `&&`, `||`), which the splitter folds and the decomposition
 turns into states. Until a construct has its rule, the routes still differ
