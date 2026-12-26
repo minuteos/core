@@ -1221,7 +1221,7 @@ class CppCodeGenerator
         if (FullyNamed(sym) is { } type && id.Parent is MemberAccessExpressionSyntax of && of.Expression == id)
             return _typeMapper.MapObject(type);
         // A C# property maps to a C++ getter method, so a read is a call.
-        var call = sym is IPropertySymbol ? "()" : "";
+        var call = sym is IPropertySymbol && id != _accessor ? "()" : "";
         // In a free friend operator, a bare static-member reference needs its type.
         if ((_inFreeFunction || Foreign(id, sym)) && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol))
             return $"{Holder(id, sym)}::{Named(id)}{call}";
@@ -1231,8 +1231,6 @@ class CppCodeGenerator
         return $"{Named(id)}{call}";
     }
 
-    // C# property writes/compound-assignments become setter/getter calls; everything
-    // else is a plain C++ assignment.
     protected virtual CppExpr Assignment(AssignmentExpressionSyntax assign)
     {
         // Statement-level splitting applies to the RHS of `=` and the arithmetic/
@@ -1242,16 +1240,27 @@ class CppCodeGenerator
         var statement = _stmtSplit;
         var split = statement && !assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken);
         _stmtSplit = false;
+        var stored = _model.GetSymbolInfo(assign.Left).Symbol is not IDiscardSymbol;
+        // C# reaches the target before it evaluates the value; C++ takes the value first
+        using var anchors = statement && stored ? Anchor(assign.Left, EvaluationOf(assign.Right)) : null;
+        if (!statement && stored) RequireOrder(assign);
+        return Store(assign, split, null, how => how == ValueAs.Folded || !split ? Expr(assign.Right)
+            : how == ValueAs.Operand ? SplitOperandExpr(assign.Right) : SplitExpr(assign.Right));
+    }
+
+    // How a store wants the value it is given: as a statement's root, under an operator, or never split (a register's one read-modify-write).
+    protected enum ValueAs { Root, Operand, Folded }
+
+    // The one rule of a store, whichever route brings the value (transpiler-architecture.md): where it lands decides what storing there is.
+    // `old`: the target's value as it was, where the route read it ahead of the value (a compound store over an await).
+    protected CppExpr Store(AssignmentExpressionSyntax assign, bool split, CppExpr? old, Func<ValueAs, CppExpr> value)
+    {
         // a discard has no storage: the assignment is its right side
         if (_model.GetSymbolInfo(assign.Left).Symbol is IDiscardSymbol)
         {
-            var kept = split ? SplitExpr(assign.Right) : Expr(assign.Right);
+            var kept = value(ValueAs.Root);
             return assign.Parent is ExpressionStatementSyntax ? new CppCast("void", kept) : kept;
         }
-        // C# reaches the target before it evaluates the value; C++ takes the value first
-        using var anchors = statement ? Anchor(assign.Left, EvaluationOf(assign.Right)) : null;
-        if (!statement) RequireOrder(assign);
-
         // Constructed where the statement stands, not in the member-init list: the arguments may read earlier writes.
         if (assign.Right is BaseObjectCreationExpressionSyntax born && InlineMembers.IsBirth(born, _model))
             return new CppNew(assign.Left is MemberAccessExpressionSyntax ma
@@ -1268,7 +1277,7 @@ class CppCodeGenerator
                     $"Compound assignment to register field '{fma.Name}' at {assign.GetLocation().GetLineSpan()}"
                     + " - RMW the whole register explicitly: reg = reg with { ... }");
             var f = $"{fpfx}_{fma.Name.Identifier.Text}";
-            return new CppCall(Atom("MODMASK"), [Expr(fma.Expression), Atom($"{f}_Msk"), Positioned(Expr(assign.Right), f)]);
+            return new CppCall(Atom("MODMASK"), [Expr(fma.Expression), Atom($"{f}_Msk"), Positioned(value(ValueAs.Folded), f)]);
         }
 
         // Whole-register RMW (X.R = X.R with { F = v, ... }): the idiomatic single
@@ -1292,28 +1301,29 @@ class CppCodeGenerator
                     $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - `??=` needs a "
                     + "pointer (T?) field, local or parameter, reached without a call, to test and assign");
             var storage = Expr(assign.Left);
-            return new CppCond(storage, storage, new CppAssign(storage, "=", Expr(assign.Right)));
+            return new CppCond(storage, storage, new CppAssign(storage, "=", value(ValueAs.Folded)));
         }
 
         // A ref the getter hands out is assigned through like any lvalue, and an indexer has a getter only.
-        if (_model.GetSymbolInfo(assign.Left).Symbol is IPropertySymbol { RefKind: RefKind.None, IsIndexer: false } prop
-            // an instance [CppName] property is a duck-typed field, not a setter
-            && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
+        if (Accessed(assign.Left, _model) is { } prop)
         {
             if (CppHeaderGenerator.GetOnlyBacking(prop) is { } field)
-                return Store(assign, Atom(field), split);
+                return Stored(assign, Atom(field), split, old, value);
             var target = PropertyTarget(assign.Left);
+            // an extension property's accessors are statics of its holder: the receiver is their first argument
+            IReadOnlyList<CppExpr> receiver = [];
+            if (prop.ContainingType.TypeKind == TypeKind.Extension && target is CppCall getter) (target, receiver) = (getter.Callee, getter.Args);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
-                return new CppCall(target, [split ? SplitExpr(assign.Right) : Expr(assign.Right)]);
+                return new CppCall(target, [.. receiver, value(ValueAs.Root)]);
             // e.g. Prop += x  ->  Prop(Prop() <op> x)
-            if (assign.Left is MemberAccessExpressionSyntax { Expression: var receiver } && !IsRepeatableRead(receiver))
+            if (!ReachedTwice(assign.Left, _model))
                 throw new TranspileException(
                     $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - a compound write to a "
                     + "property reads it through the getter and writes it through the setter, so its receiver would "
                     + "be evaluated twice: bind the receiver to a local first");
-            CppExpr old = new CppCall(target, []);
-            if (ReadsFirst(assign, split)) old = Taken(old, place: false, assign.Left);
-            return new CppCall(target, [Operator(assign, [old, split ? SplitOperandExpr(assign.Right) : Expr(assign.Right)])]);
+            var was = old ?? new CppCall(target, receiver);
+            if (old == null && ReadsFirst(assign, split)) was = Taken(was, place: false, assign.Left);
+            return new CppCall(target, [.. receiver, Operator(assign, [was, value(ValueAs.Operand)])]);
         }
         // A slot takes its new owner once that exists, then lets go of the one it held (docs/handoff.md).
         if (OwnedContract.IsSlotStore(assign, _model))
@@ -1321,29 +1331,28 @@ class CppCodeGenerator
             var slot = Expr(assign.Left);
             return assign.Right.IsKind(SyntaxKind.NullLiteralExpression)
                 ? new CppCall(Atom("::_own_drop"), [slot])
-                : new CppCall(Atom("::_own_put"), [slot, split ? SplitExpr(assign.Right) : Expr(assign.Right)]);
+                : new CppCall(Atom("::_own_put"), [slot, value(ValueAs.Root)]);
         }
         // The LHS must render before the RHS: the async lowering's write-suppression
         // is consumed by the LHS identifier render (see TranslateIdentifier).
-        return Store(assign, Expr(assign.Left), split);
+        return Stored(assign, Expr(assign.Left), split, old, value);
     }
 
     private bool ReadsFirst(AssignmentExpressionSyntax assign, bool split)
         => split && !assign.IsKind(SyntaxKind.SimpleAssignmentExpression)
             && Conflict(EvaluationOf(assign.Left), EvaluationOf(assign.Right));
 
-    private CppExpr Store(AssignmentExpressionSyntax assign, CppExpr target, bool split)
+    // A store into storage: C++ assigns there, unless the old value was read ahead or the operator is one an `enum class` lacks.
+    private CppExpr Stored(AssignmentExpressionSyntax assign, CppExpr target, bool split, CppExpr? old, Func<ValueAs, CppExpr> value)
     {
-        // an enum has no compound operator in C++: the target is read, and the result stored
-        var readsFirst = ReadsFirst(assign, split);
-        if (!IsEnumArithmetic(_model, assign) && !readsFirst)
-            return new CppAssign(target, assign.OperatorToken.Text, split ? SplitExpr(assign.Right) : Expr(assign.Right));
+        var readsFirst = old == null && ReadsFirst(assign, split);
+        if (old == null && !IsEnumArithmetic(_model, assign) && !readsFirst)
+            return new CppAssign(target, assign.OperatorToken.Text, value(ValueAs.Root));
         // a target that would not read the same twice is reached once, and held
         if (!IsRepeatableRead(assign.Left) && !_anchored.ContainsKey(assign.Left))
             target = split ? Taken(target, place: true, assign.Left) : throw TwiceRead(assign, assign.Left);
-        var old = readsFirst ? Taken(target, place: false, assign.Left) : target;
-        return new CppAssign(target, "=", Operator(assign,
-            [old, readsFirst ? SplitOperandExpr(assign.Right) : split ? SplitExpr(assign.Right) : Expr(assign.Right)]));
+        var was = old ?? (readsFirst ? Taken(target, place: false, assign.Left) : target);
+        return new CppAssign(target, "=", Operator(assign, [was, value(readsFirst ? ValueAs.Operand : ValueAs.Root)]));
     }
 
     // `++`/`--` on an enum: stored as its value plus or minus one. The old value a postfix step yields has nowhere to wait.
@@ -1351,9 +1360,7 @@ class CppCodeGenerator
     {
         if (!IsEnumArithmetic(_model, step)) return null;
         RejectRegisterFieldMutation(operand, op);
-        // a native instance property is a field of the native object (Store)
-        if (_model.GetSymbolInfo(operand).Symbol is IPropertySymbol { IsIndexer: false, RefKind: RefKind.None } prop
-            && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
+        if (Accessed(operand, _model) != null)
             throw new TranspileException(
                 $"`{step}` at {step.GetLocation().GetLineSpan()} steps an enum through a property - assign it the stepped value (`P = P + 1`)");
         var dropped = step.Parent is ExpressionStatementSyntax or ForStatementSyntax
@@ -1397,6 +1404,17 @@ class CppCodeGenerator
         return CppHeaderGenerator.GetOnlyBacking(prop)!;
     }
 
+    /// <summary>The property a target is written through by its setter: not one whose getter hands out a ref, an indexer, or a native one, whose read is its pinned name (a field, a global).</summary>
+    internal static IPropertySymbol? Accessed(ExpressionSyntax target, SemanticModel model)
+        => model.GetSymbolInfo(target).Symbol is IPropertySymbol { RefKind: RefKind.None, IsIndexer: false } prop
+            && MemberMarkers.CppName(prop) == null ? prop : null;
+
+    /// <summary>Whether a target can be reached for its old value and again for the store: what it is reached through runs no code.</summary>
+    internal static bool ReachedTwice(ExpressionSyntax target, SemanticModel model)
+        => Accessed(target, model) != null
+            ? target is not MemberAccessExpressionSyntax { Expression: var receiver } || IsRepeatableRead(receiver, model)
+            : IsRepeatableRead(target, model);
+
     // An expression that may print more than once: nothing in it runs code or changes state.
     // A getter is a call; an instance [CppName] property is a duck-typed field.
     private bool IsRepeatableRead(ExpressionSyntax e) => IsRepeatableRead(e, _model);
@@ -1413,21 +1431,16 @@ class CppCodeGenerator
                 _ => false,
             }));
 
+    // The property a store writes through: named exactly as its read is, less the getter's call.
+    private ExpressionSyntax? _accessor;
+
     // The setter/getter reference for a property, without the call parentheses.
     private CppExpr PropertyTarget(ExpressionSyntax target)
     {
-        if (target is MemberAccessExpressionSyntax ma)
-        {
-            // `this->`, as a read has it: a parameter or a local may be named as the property is
-            if (ma.Expression is ThisExpressionSyntax || IsReceiver(ma.Expression))
-                return Atom((_asyncSelf != null ? _asyncSelf + "->" : "this->") + ma.Name.Identifier.Text);
-            return Access(ma, ma.Name.Identifier.Text);
-        }
-        if (target is IdentifierNameSyntax id)
-            return Atom(_asyncSelf != null && _model.GetSymbolInfo(id).Symbol is { IsStatic: false } and IPropertySymbol
-                ? $"{_asyncSelf}->{id.Identifier.Text}"
-                : id.Identifier.Text);
-        return Expr(target);
+        var outer = _accessor;
+        _accessor = target;
+        try { return target is MemberAccessExpressionSyntax ma ? Member(ma) : target is IdentifierNameSyntax id ? Atom(TranslateIdentifier(id)) : Expr(target); }
+        finally { _accessor = outer; }
     }
 
     protected virtual string TranslateAwait(AwaitExpressionSyntax awaitExpr)
@@ -1525,7 +1538,7 @@ class CppCodeGenerator
         if (access.Name is GenericNameSyntax generic && symbol is IMethodSymbol && !ObjectModel.Native(symbol.ContainingType))
             right = Given(right, generic);
         // A property read is a getter call.
-        var call = symbol is IPropertySymbol ? "()" : "";
+        var call = symbol is IPropertySymbol && access != _accessor ? "()" : "";
 
         // base.Member is a qualified access on the base class (property read keeps
         // its getter parentheses); a split-state body reaches the object via __self.
@@ -1543,7 +1556,7 @@ class CppCodeGenerator
             return Atom((_asyncSelf != null ? _asyncSelf + "->" : "this->") + right + call);
 
         var reached = Access(access, right);
-        return symbol is IPropertySymbol ? new CppCall(reached, []) : reached;
+        return call != "" ? new CppCall(reached, []) : reached;
     }
 
     /// <summary>Translates an invocation's arguments; an argument to a

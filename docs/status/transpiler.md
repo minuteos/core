@@ -49,7 +49,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 | Two operands whose order matters (one changes what the other reads), in a place with no room for a temporary: the arguments of a function written in C++, a lambda body, a field initializer, an `=>` property | `refused`. | Store the first operand in a local. Or give the member a block body. |
 | `head.next = await F();` | Compiles. `head` is read after the await; C# reads it before. No error. | Await into a local first, then store. |
 | Identifiers written with `@`, names that start with `__`, named arguments out of parameter order | `refused`. | Rename. Write arguments in the order of the parameters. |
-| Smaller recorded gaps, for example a list of values (`[1, 2, 3]`) nested in an argument or given to a span local, `default` of a struct that has a constructor, a call that passes a `params` array element by element, a value assigned to `object` | Gap: 36 causes in all, each with a key and a count. The holes named in the table above are among them. | Look the key up in [`../shapes.md`](../shapes.md). |
+| Smaller recorded gaps, for example a list of values (`[1, 2, 3]`) nested in an argument or given to a span local, `default` of a struct that has a constructor, a call that passes a `params` array element by element, a value assigned to `object` | Gap: 37 causes in all, each with a key and a count. The holes named in the table above are among them. | Look the key up in [`../shapes.md`](../shapes.md). |
 
 ## Not there yet
 
@@ -63,9 +63,9 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 
 ## How it is checked
 
-- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1530 tests: 560 single tests plus 970 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
-- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 939 rows in 7 files: 694 `ok`, 121 `refused`, 124 `gap`.
-- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 124 rows have 36 keys. The largest are `declaration-order` (29), `pointer` (13) and `list` (10).
+- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1539 tests: 560 single tests plus 979 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
+- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 953 rows in 7 files: 704 `ok`, 123 `refused`, 126 `gap`.
+- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 126 rows have 37 keys. The largest are `declaration-order` (29), `pointer` (13) and `list` (10).
 - **The boot gate.** `eng/check-boot.sh` builds `samples/boot` (3 files, 950 lines) with the OS components, 13 C# files in all. It links the image with `-nostdlib` and boots it under QEMU. The image must print `RESULT:PASS`. CI requires both a gcc and a clang boot. A second boot under Renode is optional (`RENODE=<path>`).
 - **Four more gates** are run by hand before a transpiler change is committed; the repository's `CLAUDE.md` lists them. They are a host `g++` syntax pass over the whole transpiled tree, a self-check of the IR (`CHECK_REFS=1`), a size comparison of the kernel against minuteOS 1.x, and a build through the `mn` driver (see [`build.md`](build.md)).
 - **What the gates see little of:** code that compiles and does the wrong thing. Only the boot sample runs anything. Evaluation order was once such a case; the sample now checks it.

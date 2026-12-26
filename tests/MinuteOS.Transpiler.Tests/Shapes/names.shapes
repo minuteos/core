@@ -80,6 +80,10 @@ gap(nested-interface) public class W { public interface IN { uint F(); } static 
 gap(interface-value) public interface ISink { uint Put(uint s); } public class W { ISink sink; public W(ISink s) { sink = s; } public uint Go() { return sink.Put(1); } }
 gap(interface-value) public interface ISink { uint Put(uint s); } public class K : ISink { public uint Put(uint s) { return s; } } public class W { static readonly K k = new K(); static ISink Get() { return k; } }
 gap(interface-value) public interface ISink { uint Put(uint s); } public class K : ISink { public uint Put(uint s) { return s; } } public class W { static readonly K k = new K(); static uint N() { ISink s = k; return s.Put(1); } }
+gap(interface-property) public interface IP { int V { get; set; } } public class K : IP { public int V { get; set; } } public class W { static int F(IP? p) { p.V = 2; return p.V; } }
+ok [CppName("NS2"), Include("natives.h")] public class NS { [CppName("g_mode")] public static extern uint Mode { get; set; } } public class W { static uint F(uint v) { NS.Mode = v; NS.Mode += v; return NS.Mode; } }
+ok public class It { public int v; } public static class X { extension(It i) { public int XP { get { return i.v; } set { i.v = value; } } } } public class W { static int F(It? p) { p.XP = 1; p.XP += 2; return p.XP; } }
+ok public class B0 { public virtual int P { get; set; } } public class D0 : B0 { public override int P { get { return base.P; } set { base.P = value; base.P += 1; } } }
 
 ok public enum F0 { X = 1, Y = 2 } public class W { static uint Get(F0 f) { return (uint)f + 1; } static F0 To(uint v) { return (F0)v; } }
 ok public enum F0 { X = 1, Y = 2 } public class W { static bool Get(F0 f) { return (f & F0.Y) != 0; } }

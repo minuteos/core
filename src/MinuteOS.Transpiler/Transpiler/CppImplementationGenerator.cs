@@ -1262,7 +1262,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? $"f.{Slot(dp.Sym)}" : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
-                OpVal or CallVal => ValueExpr(p, sp => SlotText(sp.Raw)).Print(),
+                OpVal or CallVal or StoreVal => ValueExpr(p, sp => SlotText(sp.Raw)).Print(),
                 _ => ComposeParts(ExpandPart(p).ToArray()),
             });
         return sb.ToString();
@@ -1273,6 +1273,8 @@ class CppImplementationGenerator : CppCodeGenerator
         SlotPart sp => new CppText(slot(sp), CppPrec.Postfix),
         ExprPart { Mode: PartMode.Operand } ep => SplitOperandExpr((ExpressionSyntax)ep.Node),
         OpVal ov => Operator(ov.Source, ov.Operands.Select(o => ValueExpr(o, slot)).ToList()),
+        StoreVal sv => RecordingWrite(sv.Source, () => Store(sv.Source, split: false,
+            sv.Old != null ? ValueExpr(sv.Old, slot) : null, _ => ValueExpr(sv.Value, slot))),
         CallVal cl => new CppCall(Expr(cl.Callee), cl.Args.Select(a => ValueExpr(a, slot)).ToList()),
         _ => throw new InvalidOperationException(),
     };
@@ -1336,7 +1338,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? Ref(Slot(dp.Sym), write: true) : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
-                OpVal or CallVal => ValueExpr(p, sp => Ref(sp.Raw, sp.Write)).Print(),
+                OpVal or CallVal or StoreVal => ValueExpr(p, sp => Ref(sp.Raw, sp.Write)).Print(),
                 _ => RenderScratch(ExpandPart(p)),
             });
         return sb.ToString();
@@ -1999,20 +2001,21 @@ class CppImplementationGenerator : CppCodeGenerator
 
     // A simple `x = ...` assignment to a framed local: its target is a definite write
     // (a kill). Compound and non-identifier targets stay reads via the base path.
-    protected override CppExpr Assignment(AssignmentExpressionSyntax assign)
+    protected override CppExpr Assignment(AssignmentExpressionSyntax assign) => RecordingWrite(assign, () => base.Assignment(assign));
+
+    // A simple store into a framed local is its write, not a read: the target's render records it so.
+    private CppExpr RecordingWrite(AssignmentExpressionSyntax assign, Func<CppExpr> store)
     {
-        if (_recording && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken)
+        if (!(_recording && assign.OperatorToken.IsKind(SyntaxKind.EqualsToken)
             && assign.Left is IdentifierNameSyntax
             && _model.GetSymbolInfo(assign.Left).Symbol is { } lsym
-            && _frameLocals.Contains(lsym))
-        {
-            var prev = _suppressRead;
-            _suppressRead = lsym;
-            var s = base.Assignment(assign);   // LHS render records the write
-            _suppressRead = prev;
-            return s;
-        }
-        return base.Assignment(assign);
+            && _frameLocals.Contains(lsym)))
+            return store();
+        var prev = _suppressRead;
+        _suppressRead = lsym;
+        var s = store();   // LHS render records the write
+        _suppressRead = prev;
+        return s;
     }
 
     // A store's target outside its assignment: the same write the walk records.

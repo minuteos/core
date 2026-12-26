@@ -88,6 +88,7 @@ static class TacDump
             AssignmentExpressionSyntax a => a.OperatorToken.Text.TrimEnd('='),
             _ => "op",
         }}({string.Join(", ", ov.Operands.Select(Part))})",
+        StoreVal sv => $"store({Src(sv.Source.Left)} {sv.Source.OperatorToken.Text} {(sv.Old != null ? $"old({Part(sv.Old)}) " : "")}{Part(sv.Value)})",
         CallVal cl => $"call({Src(cl.Callee)})({string.Join(", ", cl.Args.Select(Part))})",
         TruePart => "true",
         BraceClose => "endawait",

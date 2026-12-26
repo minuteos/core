@@ -84,6 +84,8 @@ readonly record struct SiteStorageLine(string Name, TypeSyntax Type);
 readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw, bool Guarded);
 /// <summary>A source operator over decomposed operands; the operator's one rule builds the value at print (CppCodeGenerator.Operator).</summary>
 readonly record struct OpVal(ExpressionSyntax Source, List<object> Operands);
+/// <summary>A store of a decomposed value, and of the target's old value where that was read ahead; the store's one rule builds it at print (CppCodeGenerator.Store).</summary>
+readonly record struct StoreVal(AssignmentExpressionSyntax Source, object? Old, object Value);
 /// <summary>A call over decomposed arguments.</summary>
 readonly record struct CallVal(ExpressionSyntax Callee, List<object> Args);
 /// <summary>The synthesized always-true condition of a condition-less `for`.</summary>

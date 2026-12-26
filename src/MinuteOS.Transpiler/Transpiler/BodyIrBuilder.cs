@@ -479,6 +479,12 @@ sealed class BodyIrBuilder
             else if (p is AwaitCheckPart { Releases: { } rel })
                 foreach (var r in rel) refs.Add(new FrameRef(r.Raw, false, true));
             else if (p is OpVal ov) refs.AddRange(PartsRefs(ov.Operands));
+            else if (p is StoreVal sv)
+            {
+                refs.AddRange(WalkRefs(sv.Source.Left));
+                if (sv.Old != null) refs.AddRange(PartsRefs(P(sv.Old)));
+                refs.AddRange(PartsRefs(P(sv.Value)));
+            }
             // the placement-construct reads its constructor arguments (docs/gc.md)
             else if (p is GcNewPart gn && gn.Creation.ArgumentList is { } gl)
                 foreach (var a in gl.Arguments) refs.AddRange(WalkRefs(a.Expression));
@@ -1974,10 +1980,32 @@ sealed class BodyIrBuilder
                     $"await inside a {e.Kind()} is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
         }
     }
+    // C# reaches a store's target before the await; the store is printed after it. Through a setter that is accepted only where it cannot show:
+    // the receiver is the task's own. Into storage the late reach is the standing debt (docs/tac-ir.md, residue 6).
+    private void RequireReachedAhead(AssignmentExpressionSyntax asg)
+    {
+        if (CppCodeGenerator.Accessed(asg.Left, _model) == null
+            || asg.Left is not MemberAccessExpressionSyntax { Expression: var receiver } || Own(receiver))
+            return;
+        throw new TranspileException(
+            $"`{asg}` at {asg.GetLocation().GetLineSpan()} stores an awaited value through `{receiver}`, which is reached after the await "
+            + "where C# reaches it before - reach it through a local of this method");
+    }
+
+    // What no other task can change while this one waits: `this`, a local, a parameter, a type, and storage embedded in one of those.
+    private bool Own(ExpressionSyntax e) => _model.GetSymbolInfo(e).Symbol switch
+    {
+        _ when e is ThisExpressionSyntax => true,
+        INamedTypeSymbol => true,
+        var s when MiddleEnd.IsOwnLocal(s) => true,
+        IFieldSymbol { Type.IsValueType: true } f => e is not MemberAccessExpressionSyntax through || Own(through.Expression),
+        _ => false,
+    };
+
     private object OldValue(AssignmentExpressionSyntax asg)
     {
         // the target prints again for the store, after the await
-        if (!CppCodeGenerator.IsRepeatableRead(asg.Left, _model))
+        if (!CppCodeGenerator.ReachedTwice(asg.Left, _model))
             throw new TranspileException(
                 $"`{asg}` at {asg.GetLocation().GetLineSpan()} reads its target before the await and stores into it "
                 + "after, so what the target goes through would run twice - bind it to a local first (docs/tac-ir.md)");
@@ -1991,24 +2019,17 @@ sealed class BodyIrBuilder
         {
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
                 when !asg.IsKind(SyntaxKind.CoalesceAssignmentExpression):
-                // A property setter is a method call, not an lvalue; an indexer maps
-                // to an assignable operator[], so it stays on the store path.
-                if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
-                    return false;
-                if (_model.GetSymbolInfo(asg.Left).Symbol is IDiscardSymbol)
-                    EmitParts(P(new StmtLine(P("(void)(", Decompose(asg.Right, awaitsFollow: false), ")"))));
-                else
-                {
-                    // C# reads a compound store's target before it evaluates the value: the old one is spilled
-                    var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) ? null : OldValue(asg);
-                    var v = Decompose(asg.Right, awaitsFollow: false);
-                    if (old != null) v = new OpVal(asg, P(old, v));
-                    RecordRefs(asg.Left, _curState);
-                    // The lhs's role comes from the walk: a framed identifier under a
-                    // simple `=` is the write (kill), anything else reads its parts.
-                    EmitParts(P(new AssignLine(P(new ExprPart(asg.Left, PartMode.Target)), "=", P(v))));
-                }
+            {
+                if (ExprContainsAwait(asg.Left)) return false;
+                RequireReachedAhead(asg);
+                // C# reads a compound store's target before it evaluates the value: the old one is spilled
+                var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) || _model.GetSymbolInfo(asg.Left).Symbol is IDiscardSymbol ? null : OldValue(asg);
+                var v = Decompose(asg.Right, awaitsFollow: false);
+                RecordRefs(asg.Left, _curState);
+                // where the value lands decides what storing it is; a framed identifier under a simple `=` is the write (kill)
+                EmitParts(P(new StmtLine(P(new StoreVal(asg, old, v)))));
                 return true;
+            }
 
             case ExpressionStatementSyntax es:
             {
@@ -2106,14 +2127,8 @@ sealed class BodyIrBuilder
                 // An awaited value can't be stored into a target that itself awaits;
                 // let the general decomposition path handle (and reject) it.
                 if (ExprContainsAwait(asg.Left)) return null;
-                // A property setter is a method call, not an lvalue; an indexer maps
-                // to an assignable operator[], so it is allowed. Compound operators
-                // pass through as-is.
-                if (_model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
-                    throw new TranspileException(
-                        $"assigning an awaited value to a property is not supported at {stmt.GetLocation().GetLineSpan()} - store to a local first");
-                // an enum has no compound operator in C++: its store is built from the old value, which the general path spills
-                if (CppCodeGenerator.IsEnumArithmetic(_model, asg)) return null;
+                // only into storage does the result land as it arrives: any other store is the store's rule to build (the general path)
+                if (CppCodeGenerator.Accessed(asg.Left, _model) != null || CppCodeGenerator.IsEnumArithmetic(_model, asg)) return null;
                 // a compound store reads its target before the await; only a local, in the task's own frame, can wait
                 if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression) && !MiddleEnd.IsOwnLocal(_model.GetSymbolInfo(asg.Left).Symbol))
                     return null;

@@ -4334,21 +4334,54 @@ public class TranspilerTests
         Assert.DoesNotContain("f.total = f.__async", cpp);
     }
 
+    [Theory]
+    [InlineData("public class B0 { public virtual int P { get; set; } } public class D0 : B0 { public override int P { get { return base.P; } set { base.P = value; } } }",
+        "B0::P(value);")]
+    [InlineData("public static class Cfg0 { public static int Level { get; set; } } public class W { static void F() { Level = 3; } }", "Cfg0::Level(3);")]
+    [InlineData("public class It { public int v; } public static class X { extension(It i) { public int XP { get { return i.v; } set { i.v = value; } } } } "
+        + "public class W { static void F(It? p) { p.XP = 1; p.XP += 2; } }", "X::XP(p, X::XP(p) + 2);")]
+    [InlineData("[CppName(\"NS2\")] public class NS { [CppName(\"g_mode\")] public static extern uint Mode { get; set; } } public class W { static void F(uint v) { NS.Mode += v; } }",
+        "g_mode += v;")]
+    public void Transpile_PropertyStore_IsNamedAsItsReadIs(string program, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; using static Cfg0; " + (program.Contains("class Cfg0") ? "" : "public static class Cfg0 { } ") + program, "G.cs")
+            .OutputFiles.Select(f => f.Content)));
+
     [Fact]
-    public void Transpile_PropertyAssignAwait_Throws()
+    public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {
-        // A property target is an accessor call, not an lvalue.
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public class N { public int P { get; set; } }
+            public class C
+            {
+                N? mine;
+                async Task<int> R() { await Task.Yield(); return 1; }
+                public async Task M() { mine.P = await R(); }
+            }
+            """, "C.cs"));
+        Assert.Contains("stores an awaited value through `mine`, which is reached after the await where C# reaches it before - reach it through a local of this method", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("Speed = await R();", "__self->Speed(f.__x0);")]
+    [InlineData("Speed += await R();", "__self->Speed(f.__x0 + f.__x1);")]
+    [InlineData("Shared = await R();", "C::Shared(f.__x0);")]
+    [InlineData("_ = await R() + await R();", "(void)(f.__x0 + f.__x1);")]
+    [InlineData("_ = (await R());", "(void)f.__x0;")]
+    public void Transpile_StoreOfAnAwaitedValue_IsBuiltByTheStoresOneRule(string statement, string emitted)
+    {
+        // where the value lands decides what storing it is, on every route: a setter is called, a discard keeps no storage
+        var cpp = string.Concat(_transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
             [ByVal] public class C
             {
                 public uint Speed { get; set; }
+                public static uint Shared { get; set; }
                 async Task<uint> R() { await Async.DelayTicks(1); return 1; }
-                public async Task M() { Speed = await R(); }
-            }
-            """, "C.cs"));
-        Assert.Contains("property", ex.Message);
+                public async Task M() { 
+            """ + statement + " } }", "C.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains(emitted, cpp);
     }
 
     [Fact]
