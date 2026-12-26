@@ -121,24 +121,10 @@ public class TypeMap
                 ["System.Threading.Tasks.Task.Delay"] = "DelayMilliseconds",
                 ["System.Threading.Tasks.Task.Yield"] = "SleepTicks",
             },
-            // Plain function mappings (C# fully-qualified method -> C++ name)
+            // Plain function mappings (C# fully-qualified method -> C++ name): none by default.
+            // What the BCL offers a device is lowered in code (CppCodeGenerator.Library).
             Functions = new()
             {
-                ["System.Math.Min"] = "std::min",
-                ["System.Math.Max"] = "std::max",
-                ["System.Math.Abs"] = "std::abs",
-                ["System.Math.Clamp"] = "std::clamp",
-                // MathF maps to the C float functions minuteOS uses directly
-                ["System.MathF.Sqrt"] = "sqrtf",
-                ["System.MathF.Sin"] = "sinf",
-                ["System.MathF.Cos"] = "cosf",
-                ["System.MathF.Tan"] = "tanf",
-                ["System.MathF.Abs"] = "fabsf",
-                ["System.MathF.Atan2"] = "atan2f",
-                // bit reinterpretation and intrinsics
-                ["System.BitConverter.SingleToUInt32Bits"] = "unsafe_cast<uint32_t>",
-                ["System.BitConverter.UInt32BitsToSingle"] = "unsafe_cast<float>",
-                ["System.Numerics.BitOperations.LeadingZeroCount"] = "__builtin_clz",
             },
         };
     }

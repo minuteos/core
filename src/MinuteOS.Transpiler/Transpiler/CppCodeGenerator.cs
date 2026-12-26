@@ -1465,6 +1465,10 @@ class CppCodeGenerator
         {
             return symbol!.IsStatic || symbol is INamespaceOrTypeSymbol ? Atom(cpp) : Access(access, cpp);
         }
+        // a constant string's length is a number: a literal is no object to ask
+        if (symbol is IPropertySymbol { Name: "Length", ContainingType.SpecialType: SpecialType.System_String }
+            && _model.GetConstantValue(access.Expression) is { HasValue: true, Value: string text })
+            return Atom($"{text.Length}");
         // a type written through its namespace or its container is named in full, like any other (TranslateIdentifier)
         if (FullyNamed(symbol) is { } type) return Atom(_typeMapper.MapObject(type));
 
@@ -1602,7 +1606,8 @@ class CppCodeGenerator
         using var anchors = _stmtSplit && IsHoistableCall(invocation) ? AnchorCallee(invocation) : null;
         // lazy: the callee renders first, and an intrinsic renders its own arguments
         var args = Arguments(invocation);
-        // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
+        if (Library(invocation, args) is { } lowered) return lowered;
+        // Config-mapped functions (a native name for a C# method) win over the receiver.
         if (MappedFunction(invocation) is string fn)
             return new CppCall(Atom(fn), args.ToList());
         if (ExtensionCall(invocation) is { } extension)
@@ -1696,6 +1701,75 @@ class CppCodeGenerator
             "SizeOf" => Atom($"sizeof({T(0)})"),
             _ => throw new TranspileException(
                 $"Unsupported Unsafe.{m.Name} at {invocation.GetLocation().GetLineSpan()}"),
+        };
+    }
+
+    // What the BCL offers and a device has, each written out on what the compiler has built in: no header, no overload set and
+    // no library decides (docs/dialect.md, BCL mappings). The rest of these classes, and a member of a primitive, is refused.
+    private CppExpr? Library(InvocationExpressionSyntax call, IEnumerable<CppExpr> arguments)
+    {
+        if (_model.GetSymbolInfo(call).Symbol is not IMethodSymbol { ContainingType: { DeclaringSyntaxReferences.Length: 0 } holder } m
+            || MemberMarkers.CppName(m) != null || MemberMarkers.CppName(holder) != null || MappedFunction(call) != null)
+            return null;
+        var library = holder.ToDisplayString();
+        var known = library is "System.Math" or "System.MathF" or "System.BitConverter" or "System.Numerics.BitOperations";
+        if (!known && holder.SpecialType == SpecialType.None && holder.TypeKind != TypeKind.Enum) return null;
+        TranspileException None() => new(
+            $"`{call}` at {call.GetLocation().GetLineSpan()} has no lowering: `{library}.{m.Name}` is not among what a device is given "
+            + "(docs/dialect.md, BCL mappings)");
+        if (!known) throw None();
+
+        var args = arguments.ToList();
+        var written = call.ArgumentList.Arguments;
+        var of = m.Parameters[0].Type.SpecialType;
+        string T(int i) => _typeMapper.MapType(m.Parameters[i].Type);
+        // the conversion C# made at the argument is written, unless there was none
+        CppExpr As(int i) => SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(written[i].Expression).Type, m.Parameters[i].Type)
+            ? args[i] : new CppCast(T(i), args[i]);
+        CppExpr Builtin(string fn) => new CppCall(Atom("__builtin_" + fn), [.. args.Select((_, i) => As(i))]);
+        // an operand the lowering uses twice is read once: as it stands where reading it again is the same, else into a local of a statement expression
+        CppExpr Once(Func<IReadOnlyList<CppExpr>, CppExpr> body)
+        {
+            if (written.All(a => IsRepeatableRead(a.Expression))) return body([.. args.Select((_, i) => As(i))]);
+            if (!call.Ancestors().Any(a => a is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or ArrowExpressionClauseSyntax or AnonymousFunctionExpressionSyntax))
+                throw new TranspileException(
+                    $"`{call}` at {call.GetLocation().GetLineSpan()} takes an operand that cannot be read twice, where no statement can hold it - "
+                    + "compute it in a method");
+            var locals = args.Select((a, i) => $"{T(i)} __{(char)('a' + i)} = {a.Print()}; ");
+            return new CppText($"({{ {string.Concat(locals)}{body([.. args.Select((_, i) => Atom($"__{(char)('a' + i)}"))]).Print()}; }})", CppPrec.Postfix);
+        }
+        var integral = of is >= SpecialType.System_SByte and <= SpecialType.System_UInt64 or SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
+        var suffix = library == "System.MathF" ? "f" : "";
+        return (library, m.Name) switch
+        {
+            ("System.Math", "Min") when integral => Once(v => new CppCond(new CppBinary(v[0], "<", v[1]), v[0], v[1])),
+            ("System.Math", "Max") when integral => Once(v => new CppCond(new CppBinary(v[0], ">", v[1]), v[0], v[1])),
+            ("System.Math", "Clamp") when integral => Once(v => new CppCond(new CppBinary(v[0], "<", v[1]), v[1],
+                new CppCond(new CppBinary(v[0], ">", v[2]), v[2], v[0]))),
+            ("System.Math", "Abs") => of switch
+            {
+                SpecialType.System_Int32 => Builtin("abs"),
+                SpecialType.System_SByte or SpecialType.System_Int16 => new CppCast(T(0), Builtin("abs")),
+                SpecialType.System_Int64 => Builtin("llabs"),
+                SpecialType.System_Single => Builtin("fabsf"),
+                SpecialType.System_Double => Builtin("fabs"),
+                _ => throw None(),
+            },
+            ("System.MathF", "Abs") => Builtin("fabsf"),
+            ("System.Math" or "System.MathF", "Sqrt" or "Sin" or "Cos" or "Tan" or "Atan2") when of is SpecialType.System_Single or SpecialType.System_Double
+                => Builtin(m.Name.ToLowerInvariant() + suffix),
+            // every `XToYBits` and `YBitsToX` is the same bits under another type
+            ("System.BitConverter", _) when m.Name.Contains("Bits") && m.Parameters.Length == 1
+                => new CppCall(Atom("__builtin_bit_cast"), [Atom(_typeMapper.MapType(m.ReturnType)), As(0)]),
+            ("System.Numerics.BitOperations", "PopCount") when of is SpecialType.System_UInt32 or SpecialType.System_UInt64
+                => Builtin(of == SpecialType.System_UInt32 ? "popcount" : "popcountll"),
+            // the builtins leave zero undefined; C# counts the whole width
+            ("System.Numerics.BitOperations", "LeadingZeroCount" or "TrailingZeroCount") when of is SpecialType.System_UInt32 or SpecialType.System_UInt64
+                    or SpecialType.System_Int32 or SpecialType.System_Int64
+                => Once(v => new CppCond(v[0], new CppCall(Atom("__builtin_" + (m.Name[0] == 'L' ? "clz" : "ctz")
+                    + (of is SpecialType.System_UInt64 or SpecialType.System_Int64 ? "ll" : "")), [v[0]]),
+                    Atom(of is SpecialType.System_UInt64 or SpecialType.System_Int64 ? "64" : "32"))),
+            _ => throw None(),
         };
     }
 
@@ -1867,7 +1941,8 @@ class CppCodeGenerator
     /// <summary>Whether emitted text needs the ABI floor's header. The text is
     /// the witness: bodies render through generators that share no flag.</summary>
     internal static bool UsesAbiFloor(string text, bool slots)
-        => text.Contains("MemPoolGet<") || text.Contains("_temporary(") || text.Contains("new (__own_") || slots && s_slotFloor.IsMatch(text);
+        => text.Contains("MemPoolGet<") || text.Contains("_temporary(") || text.Contains("new (__own_") || text.Contains("::Timeout")
+            || slots && s_slotFloor.IsMatch(text);
 
     // not a longer name that ends like one of the floor's
     private static readonly Regex s_slotFloor = new(@"(?<![A-Za-z0-9_>])::_own_(put|drop|take)\(");

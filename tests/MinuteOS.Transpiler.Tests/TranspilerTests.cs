@@ -2945,26 +2945,52 @@ public class TranspilerTests
         Assert.Contains("return _drSuspend(__ret, __retf, AcquireMask(status, 1u, ::Timeout::Infinite()));", cpp);
     }
 
-    [Fact]
-    public void Transpile_MathFunctions_MapToStd()
-    {
-        var result = _transpiler.Transpile("""
-            namespace app;
-            [ByVal] public class Calc
-            {
-                public int Fit(int v, int lo, int hi)
-                {
-                    int m = System.Math.Min(v, hi);
-                    m = System.Math.Max(m, lo);
-                    return System.Math.Clamp(m, lo, hi);
-                }
-            }
-            """, "Calc.cs");
+    [Theory]
+    [InlineData("static int F(int v, int hi) { return System.Math.Min(v, hi); }", "return v < hi ? v : hi;")]
+    [InlineData("static long F(int v, long hi) { return System.Math.Max(v, hi); }", "return (int64_t)v > hi ? (int64_t)v : hi;")]
+    [InlineData("static int F(int v) { return System.Math.Clamp(v, 0, 9); }", "return v < 0 ? 0 : v > 9 ? 9 : v;")]
+    [InlineData("static int F(int v) { return System.Math.Min(Next(), v); }", "return ({ int __a = Next(); int __b = v; __a < __b ? __a : __b; });")]
+    [InlineData("static int F(int v) { return System.Math.Abs(v); }", "return __builtin_abs(v);")]
+    [InlineData("static short F(short v) { return System.Math.Abs(v); }", "return (int16_t)__builtin_abs(v);")]
+    [InlineData("static long F(long v) { return System.Math.Abs(v); }", "return __builtin_llabs(v);")]
+    [InlineData("static double F(double v) { return System.Math.Sqrt(v); }", "return __builtin_sqrt(v);")]
+    [InlineData("static float F(float v) { return System.MathF.Sqrt(v); }", "return __builtin_sqrtf(v);")]
+    [InlineData("static float F(float v) { return System.MathF.Abs(v); }", "return __builtin_fabsf(v);")]
+    [InlineData("static float F(float y, float x) { return System.MathF.Atan2(y, x); }", "return __builtin_atan2f(y, x);")]
+    [InlineData("static uint F(float v) { return System.BitConverter.SingleToUInt32Bits(v); }", "return __builtin_bit_cast(unsigned, v);")]
+    [InlineData("static float F(uint v) { return System.BitConverter.UInt32BitsToSingle(v); }", "return __builtin_bit_cast(float, v);")]
+    [InlineData("static int F(uint v) { return System.Numerics.BitOperations.PopCount(v); }", "return __builtin_popcount(v);")]
+    [InlineData("static int F(uint v) { return System.Numerics.BitOperations.LeadingZeroCount(v); }", "return v ? __builtin_clz(v) : 32;")]
+    [InlineData("static int F(ulong v) { return System.Numerics.BitOperations.LeadingZeroCount(v); }", "return v ? __builtin_clzll(v) : 64;")]
+    [InlineData("static int F(uint v) { return System.Numerics.BitOperations.TrailingZeroCount(v); }", "return v ? __builtin_ctz(v) : 32;")]
+    [InlineData("static int F() { return nameof(F).Length; }", "return 1;")]
+    public void Transpile_LibraryCall_IsWrittenOutOnBuiltins(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(
+            "[ByVal] public class W { static int n; static int Next() { return ++n; } " + member + " }", "G.cs").OutputFiles.Select(f => f.Content)));
 
-        var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("int m = std::min(v, hi);", cpp);
-        Assert.Contains("m = std::max(m, lo);", cpp);
-        Assert.Contains("return std::clamp(m, lo, hi);", cpp);
+    [Theory]
+    [InlineData("static double F(double v) { return System.Math.Pow(v, 2); }", "System.Math.Pow(v, 2)", "System.Math.Pow")]
+    [InlineData("static float F(float a, float b) { return System.Math.Min(a, b); }", "System.Math.Min(a, b)", "System.Math.Min")]
+    [InlineData("static int F(int v) { return v.GetHashCode(); }", "v.GetHashCode()", "int.GetHashCode")]
+    [InlineData("static int F(int v) { return v.ToString().Length; }", "v.ToString()", "int.ToString")]
+    [InlineData("static bool F(System.DayOfWeek d) { return d.HasFlag(System.DayOfWeek.Monday); }", "d.HasFlag(System.DayOfWeek.Monday)", "System.Enum.HasFlag")]
+    public void Transpile_LibraryCallWithNoLowering_FailsLoud(string member, string call, string method)
+    {
+        var source = "[ByVal] public class W { " + member + " }";
+        var at = source.IndexOf(call);
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"`{call}` at G.cs: (0,{at})-(0,{at + call.Length}) has no lowering: `{method}` is not among what a device is given "
+            + "(docs/dialect.md, BCL mappings)", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_LibraryCallThatNeedsAStatement_FailsLoudOutsideABody()
+    {
+        var source = "[ByVal] public class W { static int n; static int Next() { return ++n; } static readonly int k = System.Math.Min(Next(), 3); }";
+        var at = source.IndexOf("System.Math.Min");
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"`System.Math.Min(Next(), 3)` at G.cs: (0,{at})-(0,{at + 26}) takes an operand that cannot be read twice, where no statement can hold it - "
+            + "compute it in a method", ex.Message);
     }
 
     [Fact]

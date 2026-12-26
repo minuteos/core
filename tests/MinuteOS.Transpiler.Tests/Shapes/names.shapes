@@ -107,7 +107,7 @@ gap(register-enum) [CppName("uint32_t")] [RegisterFields("REG")] public struct R
 gap(register-enum) [CppName("uint32_t")] [RegisterFields("REG")] public struct RB { public PE Lo { get => 0; set { } } public static implicit operator uint(RB v) => 0; public static implicit operator RB(uint v) => default; } [CppName("TIM_TypeDef"), Include("natives.h")] public class RT { public RB R; } public enum PE : byte { X = 1, Y = 2 } public class W { static RT? t; static PE G() { return t.R.Lo; } }
 gap(native-enum) [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public class W { static bool Z(NE a) { return a == 0; } }
 ok public enum E { A = 1, B = 2 } public class W { const bool C = true; static int F(E e) { switch (e) { case C ? E.A : E.B: return 1; default: return 2; } } }
-gap(bcl) [System.Flags] public enum F0 { X = 1, Y = 2 } public class W { static bool Has(F0 a) { return a.HasFlag(F0.X); } }
+refused [System.Flags] public enum F0 { X = 1, Y = 2 } public class W { static bool Has(F0 a) { return a.HasFlag(F0.X); } }
 gap(exception) [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
 
 ok [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o) { Handle h = default; h.p = data + o; return h; } }

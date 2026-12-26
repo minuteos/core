@@ -59,10 +59,8 @@ whoever filed the row; the gate checks only that this table names it:
 | `property-place` | a parenthesized property is not seen as the target it is | |
 | `value-init` | `{}` as an argument C++ cannot deduce from: a generic callee, an overloaded constructor, a temp the argument is taken into, `Task.FromResult` | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
-| `bcl` | a library call with no mapping passes through as written: a member of a primitive, an enum (`HasFlag`) or a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
 | `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
-| `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `declaration-order` | code in a class names a type its file declares further down, in its own namespace block or another: a one-line body, a getter, an indexer, a constructor, a member of a generic type, a base class, an enum as a member's or a signature's type, a fixed size, an initial value, a default argument, a `[Constexpr]` body used before its definition | owed one fix: type definitions ordered by what they need, every body defined below them |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
@@ -86,7 +84,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
-| `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 

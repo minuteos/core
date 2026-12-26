@@ -298,11 +298,19 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 ## BCL mappings
 
-`Math.Min/Max/Abs/Clamp` = `std::`; `MathF.*` = C float functions;
-`BitConverter.SingleToUInt32Bits`/back = `unsafe_cast<>`;
-`BitOperations.LeadingZeroCount` = `__builtin_clz` (for a `ulong` too, which
-is wrong: a debt, `status/transpiler.md`); `Task.Delay/Yield` =
-suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
+What the BCL offers and a device has is written out on what the compiler has
+built in, so that no header, overload set or library decides
+(`CppCodeGenerator.Library`): `Math.Min/Max/Clamp` of integers are
+comparisons, each operand read once; `Math.Abs/Sqrt` and `MathF.Sqrt/Sin/
+Cos/Tan/Atan2/Abs` are `__builtin_` calls (a device without the function in
+hardware still needs it at link time); `BitConverter`'s bit casts are
+`__builtin_bit_cast`; `BitOperations.PopCount`, `LeadingZeroCount` and
+`TrailingZeroCount` are `__builtin_popcount/clz/ctz`, with zero counted as
+C# counts it. A constant string's `Length` is a number. Anything else of
+those classes, and any member of a primitive or an enum (`ToString`,
+`GetHashCode`, `HasFlag`, a floating-point `Min`), is refused. A native name
+for a C# method can still be given in the type map's `functions`.
+`Task.Delay/Yield` = suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
 `fixed T x[n]` = embedded arrays; `stackalloc` = local arrays;
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text: only a literal makes one, a
