@@ -4377,12 +4377,10 @@ public class TranspilerTests
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(CallWorld + member + " }", "C.cs").OutputFiles.Select(f => f.Content)));
 
     [Theory]
-    [InlineData("static int M(Box? p) { return Take(p); }")]
-    [InlineData("static int M(Box? p) { return Take(p) + Next(); }")]
-    [InlineData("static async Task<int> M(Box? p) { return Take(p) + await Leaf(1); }")]
-    public void Transpile_PointerPassedByValue_FailsLoudOnEveryRoute(string member)
-        => Assert.Contains("passed to by-value parameter `b` of type `Box`",
-            Assert.Throws<TranspileException>(() => _transpiler.Transpile(CallWorld + member + " }", "C.cs")).Message);
+    [InlineData("static int M() { int r = Take(default) + Next(); return r; }", "auto&& __t0 = Take({});")]
+    [InlineData("static int M(System.Span<Box> all) { int s = 0; foreach (var b in all) { int r = Take(b) + Next(); s += r; } return s; }", "auto&& __t0 = Take(b);")]
+    public void Transpile_ValueTheTranslatorTakesForAPointer_IsPassedWhereItSplits(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(CallWorld + member + " }", "C.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()

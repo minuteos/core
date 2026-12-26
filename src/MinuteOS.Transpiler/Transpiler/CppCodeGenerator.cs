@@ -1546,11 +1546,14 @@ class CppCodeGenerator
         var split = _stmtSplit && !native;
         if (!split) RequireOrder(invocation);
         var given = invocation.ArgumentList.Arguments.Select((a, i) =>
+        {
+            RejectPointerByValue(invocation, i);
             // operand position: a call argument that is itself a call hoists
             // into its own instruction (calls are instructions - docs/tac-ir.md)
-            Given(invocation, i, split
+            return Given(invocation, i, split
                 ? TacIr.Expr(CallArgument(a, Following(invocation.ArgumentList.Arguments, i)), TacIr.NoDefs)
-                : Expr(a.Expression)));
+                : Expr(a.Expression));
+        });
         // an extension's receiver is its first argument
         return ExtensionReceiver(invocation) is { } receiver ? given.Prepend(Expr(receiver)) : given;
     }
@@ -1575,23 +1578,28 @@ class CppCodeGenerator
     protected ExpressionSyntax? ExtensionReceiver(InvocationExpressionSyntax call)
         => MappedFunction(call) == null ? ExtensionCall(call)?.Receiver : null;
 
-    // What argument `i` of a call is given as, whichever route brought its value: checked, pinned to its parameter's type, safe for a macro.
-    protected CppExpr Given(InvocationExpressionSyntax call, int i, CppExpr value)
+    private IParameterSymbol? Parameter(InvocationExpressionSyntax call, int i)
+        => _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
+
+    // A pointer (T?) handed to a by-value class parameter: the dialect inserts no deref or copy (docs/dialect.md).
+    // The translator's alone: the test takes a `default`, a `foreach` variable and a `?:` for pointers, which the other routes print right.
+    private void RejectPointerByValue(InvocationExpressionSyntax call, int i)
     {
         var a = call.ArgumentList.Arguments[i];
-        var parameter = _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
-        // A pointer (T?) argument to a by-value user-class parameter (T) would
-        // pass a pointer where a value is required; the dialect inserts no
-        // deref/copy, so fail loud rather than emit broken `f(n)` (docs/dialect.md).
         if (a.RefKindKeyword.IsKind(SyntaxKind.None)
-            && parameter is { IsParams: false, Type: { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None } taken }
+            && Parameter(call, i) is { IsParams: false, Type: { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None } taken } parameter
             && !ObjectModel.IsPointer(taken)
             && IsPointerReceiver(a.Expression))
             throw new TranspileException(
                 $"pointer (T?) argument at {a.GetLocation().GetLineSpan()} passed to by-value parameter "
                 + $"`{parameter.Name}` of type `{parameter.Type.Name}` - pass a T? parameter "
                 + "or copy explicitly; the dialect does not deref here (docs/dialect.md)");
-        if (parameter?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
+    }
+
+    // What argument `i` of a call is given as, whichever route brought its value: pinned to its parameter's type, safe for a macro.
+    protected CppExpr Given(InvocationExpressionSyntax call, int i, CppExpr value)
+    {
+        if (Parameter(call, i)?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
             && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
             value = TacIr.Pinned(pinned, value);
         return IsHoistableCall(call) ? value : MacroArgument(value);
