@@ -230,13 +230,13 @@ class CppCodeGenerator
             {
                 var l = SplitVal(b.Left, operand: true, EvaluationOf(b.Right));
                 var r = SplitVal(b.Right, operand: true);
-                v = EmitStep(new TacBin(_tempN++, b.OperatorToken.Text, l, r, b));
+                v = EmitStep(new TacBin(_tempN++, b.OperatorToken.Text, l, r, b, EnumCasts(b)));
                 break;
             }
             case PrefixUnaryExpressionSyntax u when u.Kind() is SyntaxKind.UnaryMinusExpression
                     or SyntaxKind.UnaryPlusExpression or SyntaxKind.BitwiseNotExpression
                     or SyntaxKind.LogicalNotExpression:
-                v = EmitStep(new TacUn(_tempN++, u.OperatorToken.Text, SplitVal(u.Operand, operand: true), u));
+                v = EmitStep(new TacUn(_tempN++, u.OperatorToken.Text, SplitVal(u.Operand, operand: true), u, EnumCasts(u)));
                 break;
             // Short-circuit and conditional expressions become branch diamonds:
             // the conditionally-evaluated side is captured as an arm, so control
@@ -794,10 +794,45 @@ class CppCodeGenerator
         return result != null;
     }
 
+    // A C# enum is a C++ `enum class`, which has no arithmetic and compares only with itself: an operator on one runs
+    // on its underlying type, written out. Comparisons stay: both sides are the enum once the constant 0 is cast (Expr).
+    private CppCasts EnumCasts(ExpressionSyntax op)
+    {
+        if (EnumArithmetic(_model, op) is not { Parameters: var operands } builtin) return default;
+        string? Under(ITypeSymbol t) => t is INamedTypeSymbol { EnumUnderlyingType: { } under } ? _typeMapper.MapType(under) : null;
+        // the result goes back to the type C# gives it, the enum or - for a difference of two - what underlies it: C++ would leave an `int`
+        return new(Under(operands[0].Type), operands.Length > 1 ? Under(operands[1].Type) : null, _typeMapper.MapType(builtin.ReturnType));
+    }
+
+    // The built-in operator of an enum that `op` applies, comparisons aside; null for anything else. An enum the native side
+    // declares is its header's: what it is there (an enum, an integer) and which operators it has is not this side's to know.
+    internal static IMethodSymbol? EnumArithmetic(SemanticModel model, ExpressionSyntax op)
+        => op.Kind() is not (SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression or SyntaxKind.LessThanExpression
+                or SyntaxKind.LessThanOrEqualExpression or SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression)
+            && model.GetSymbolInfo(op).Symbol is IMethodSymbol { MethodKind: MethodKind.BuiltinOperator } builtin
+            && builtin.Parameters.Any(o => o.Type.TypeKind == TypeKind.Enum && !ObjectModel.Native(o.Type as INamedTypeSymbol)) ? builtin : null;
+
     // The C++ expression for a C# one: a node, or the text a translator still renders whole.
     protected CppExpr Expr(ExpressionSyntax expr)
     {
         if (_anchored.TryGetValue(expr, out var temp)) return temp;
+        return ZeroAsEnum(_model, expr) is { } en ? new CppCast(_typeMapper.MapType(en), Node(expr)) : Node(expr);
+    }
+
+    // The enum a constant 0 becomes by itself, which C++ wants told: not a native one (its header's), nor where it meets a register field (a word).
+    internal static ITypeSymbol? ZeroAsEnum(SemanticModel model, ExpressionSyntax zero)
+        => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en
+            && !ObjectModel.Native(en)
+            && !(zero.Parent switch
+                {
+                    AssignmentExpressionSyntax a when a.Right == zero => a.Left,
+                    BinaryExpressionSyntax b => b.Left == zero ? b.Right : b.Left,
+                    _ => null,
+                } is { } other && MemberMarkers.RegisterFieldsPrefix(model.GetSymbolInfo(other).Symbol?.ContainingType) != null)
+            ? en : null;
+
+    private CppExpr Node(ExpressionSyntax expr)
+    {
         RequireOperator(expr);
         switch (expr)
         {
@@ -806,14 +841,16 @@ class CppCodeGenerator
                 return new CppCond(Expr(coalesce.Left), null, Expr(coalesce.Right));
             case BinaryExpressionSyntax bin:
                 RequireOrder(bin);
-                return new CppBinary(Expr(bin.Left), bin.OperatorToken.Text, Expr(bin.Right));
+                return EnumCasts(bin).Binary(Expr(bin.Left), bin.OperatorToken.Text, Expr(bin.Right));
             case PrefixUnaryExpressionSyntax pre:
-                return new CppUnary(pre.OperatorToken.Text, Stepped(pre, pre.Operand, pre.OperatorToken));
+                return EnumStep(pre, pre.Operand, pre.OperatorToken)
+                    ?? EnumCasts(pre).Unary(pre.OperatorToken.Text, Stepped(pre, pre.Operand, pre.OperatorToken));
             // the null-suppression operator is a C#-side annotation only
             case PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression):
                 return Expr(post.Operand);
             case PostfixUnaryExpressionSyntax post:
-                return new CppPostfix(Stepped(post, post.Operand, post.OperatorToken), post.OperatorToken.Text);
+                return EnumStep(post, post.Operand, post.OperatorToken)
+                    ?? new CppPostfix(Stepped(post, post.Operand, post.OperatorToken), post.OperatorToken.Text);
             case ParenthesizedExpressionSyntax paren:
                 return Expr(paren.Expression);
             case CastExpressionSyntax cast:
@@ -1226,7 +1263,7 @@ class CppCodeGenerator
                     + "be evaluated twice: bind the receiver to a local first");
             CppExpr old = new CppCall(target, []);
             if (ReadsFirst(assign, split)) old = Taken(old, place: false, assign.Left);
-            return new CppCall(target, [new CppBinary(old, assign.OperatorToken.Text.TrimEnd('='),
+            return new CppCall(target, [StoreCasts(assign, EnumCasts(assign)).Binary(old, assign.OperatorToken.Text.TrimEnd('='),
                 split ? SplitOperandExpr(assign.Right) : Expr(assign.Right))]);
         }
         // A slot takes its new owner once that exists, then lets go of the one it held (docs/handoff.md).
@@ -1248,14 +1285,47 @@ class CppCodeGenerator
 
     private CppExpr Store(AssignmentExpressionSyntax assign, CppExpr target, bool split)
     {
-        if (!ReadsFirst(assign, split))
+        // an enum has no compound operator in C++: the target is read, and the result stored
+        var casts = assign.IsKind(SyntaxKind.SimpleAssignmentExpression) ? default : EnumCasts(assign);
+        var readsFirst = ReadsFirst(assign, split);
+        if (casts == default && !readsFirst)
             return new CppAssign(target, assign.OperatorToken.Text, split ? SplitExpr(assign.Right) : Expr(assign.Right));
         // a target that would not read the same twice is reached once, and held
-        if (!IsRepeatableRead(assign.Left) && !_anchored.ContainsKey(assign.Left)) target = Taken(target, place: true, assign.Left);
-        var old = Taken(target, place: false, assign.Left);
-        return new CppAssign(target, "=",
-            new CppBinary(old, assign.OperatorToken.Text.TrimEnd('='), SplitOperandExpr(assign.Right)));
+        if (!IsRepeatableRead(assign.Left) && !_anchored.ContainsKey(assign.Left))
+            target = split ? Taken(target, place: true, assign.Left) : throw TwiceRead(assign, assign.Left);
+        var old = readsFirst ? Taken(target, place: false, assign.Left) : target;
+        return new CppAssign(target, "=", StoreCasts(assign, casts).Binary(old, assign.OperatorToken.Text.TrimEnd('='),
+            readsFirst ? SplitOperandExpr(assign.Right) : split ? SplitExpr(assign.Right) : Expr(assign.Right)));
     }
+
+    // A compound store's value goes back to its target's type, whatever the operator alone yields (`e -= x`, a difference).
+    private CppCasts StoreCasts(AssignmentExpressionSyntax assign, CppCasts casts)
+        => casts == default ? casts : casts with { To = _typeMapper.MapType(_model.GetTypeInfo(assign.Left).Type!) };
+
+    // `++`/`--` on an enum: stored as its value plus or minus one. The old value a postfix step yields has nowhere to wait.
+    private CppExpr? EnumStep(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
+    {
+        if (!(op.IsKind(SyntaxKind.PlusPlusToken) || op.IsKind(SyntaxKind.MinusMinusToken)) || EnumCasts(step) is not { L: { } under, To: { } en })
+            return null;
+        RejectRegisterFieldMutation(operand, op);
+        // a native instance property is a field of the native object (Store)
+        if (_model.GetSymbolInfo(operand).Symbol is IPropertySymbol { IsIndexer: false, RefKind: RefKind.None } prop
+            && !(MemberMarkers.CppName(prop) != null && !prop.IsStatic))
+            throw new TranspileException(
+                $"`{step}` at {step.GetLocation().GetLineSpan()} steps an enum through a property - assign it the stepped value (`P = P + 1`)");
+        var dropped = step.Parent is ExpressionStatementSyntax or ForStatementSyntax
+            || step.Parent is ArrowExpressionClauseSyntax { Parent: var body } && _model.GetDeclaredSymbol(body!) is IMethodSymbol { ReturnsVoid: true };
+        if (step is PostfixUnaryExpressionSyntax && !dropped)
+            throw new TranspileException(
+                $"`{step}` at {step.GetLocation().GetLineSpan()} steps an enum where its old value is used - step it in a statement of its own");
+        if (!IsRepeatableRead(operand)) throw TwiceRead(step, operand);
+        var target = Expr(operand);
+        return new CppAssign(target, "=", new CppCast(en, new CppBinary(new CppCast(under, target), op.Text[..1], Atom("1"))));
+    }
+
+    private static TranspileException TwiceRead(ExpressionSyntax store, ExpressionSyntax target)
+        => new($"`{store}` at {store.GetLocation().GetLineSpan()} reads and stores an enum through `{target}`, which cannot be evaluated twice - "
+            + "take the target into a local first");
 
     // ++/-- on a register field would translate through the masked-read path to an
     // increment of an rvalue; the register RMW must be explicit (reg = reg with {...}).

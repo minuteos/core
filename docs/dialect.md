@@ -33,6 +33,24 @@ drove every rule, and `ports/README.md` for validation workflow).
   not refused yet; and until delegates have a design, even a lambda that
   captures nothing has nowhere to go but a `var` local (`docs/shapes.md`,
   keys `delegate`, `lambda-frame`).
+- **An enum is an `enum class`, and its arithmetic is written out.** C++
+  gives an `enum class` no operators but comparison with itself, so `a | b`
+  is `(E)((U)a | (U)b)` on the underlying type `U`, `e |= x` and `e++` are
+  stores of such a value, and the constant 0 that C# converts by itself is
+  `(E)0`. The result is cast to the type C# gives the operator, so `a - b`
+  of two enums is their underlying type. A `switch` on an enum switches on
+  `(U)e` with `(U)` labels: C# takes any constant for a case and owes no
+  member one, where C++ would warn. A `[Flags]` enum is no different.
+  Refused: a postfix step whose old value is used, a step through a
+  property (but for a native instance property, which is a field), an
+  enum's arithmetic on an awaited value, and a compound store through a
+  target that cannot be evaluated twice where no temporary can stand. An
+  enum the native side declares (`[CppName]`) is left to its header, which
+  alone knows what it is there and which operators it has: nothing is
+  written out for it, the 0 included (`shapes.md`, `native-enum`). Where a
+  0 meets a register field it stays the word it is positioned as; an enum
+  member there is not covered (`register-enum`), nor is `E?`
+  (`nullable-value`).
 - **C# chooses the callee, once** (`CppNames`, `BoundNames`,
   `CppConstructors`, `CppOverloads`). The emitted call reaches the one C#
   bound: C++ is given nothing to choose between.

@@ -77,10 +77,32 @@ gap(interface-value) public interface ISink { uint Put(uint s); } public class K
 gap(interface-value) public interface ISink { uint Put(uint s); } public class K : ISink { public uint Put(uint s) { return s; } } public class W { static readonly K k = new K(); static uint N() { ISink s = k; return s.Put(1); } }
 
 ok public enum F0 { X = 1, Y = 2 } public class W { static uint Get(F0 f) { return (uint)f + 1; } static F0 To(uint v) { return (F0)v; } }
-gap(enum-operator) public enum F0 { X = 1, Y = 2 } public class W { static bool Get(F0 f) { return (f & F0.Y) != 0; } }
-gap(enum-operator) public enum F0 { X = 1, Y = 2 } public class W { static F0 Or(F0 a) { return a | F0.X; } }
-gap(enum-operator) public enum F0 { X = 1, Y = 2 } public class W { static F0 Not(F0 a) { return ~a; } }
-gap(flags) [System.Flags] public enum F0 { X = 1, Y = 2 }
+ok public enum F0 { X = 1, Y = 2 } public class W { static bool Get(F0 f) { return (f & F0.Y) != 0; } }
+ok public enum F0 { X = 1, Y = 2 } public class W { static F0 Or(F0 a) { return a | F0.X; } }
+ok public enum F0 { X = 1, Y = 2 } public class W { static F0 Not(F0 a) { return ~a; } }
+ok [System.Flags] public enum F0 { X = 1, Y = 2 }
+ok public enum F0 { X = 1, Y = 2 } public class H { public F0 f; } public class W { static H? h; static H? Get() { return h; } static void Set(H? p, F0[] a, int i) { p.f |= F0.X; a[i] &= ~F0.Y; Get().f |= F0.Y; } }
+ok public enum F0 { X = 1, Y = 2 } public class W { static F0 f; static F0 Step() { for (F0 e = F0.X; e < F0.Y; e++) { f = e; } return ++f; } }
+ok public enum F0 { X = 1, Y = 2 } public class W { static F0 z = 0; static F0 Z() { return 0; } static bool Is(F0 a) { return a == 0; } static void Take(F0 a) { } static void Go() { Take(0); F0 l = 0; l = 0; Take(l); } }
+ok public enum F0 { X = 1, Y = 2 } public class W { static F0 Add(F0 a) { return a + 1; } static int Diff(F0 a, F0 b) { return a - b; } }
+refused public enum F0 { X = 1, Y = 2 } public class W { static F0 f; static F0 Old() { return f++; } }
+ok public enum F0 : byte { X = 1, Y = 2 } public class W { static F0 f; static F0 Q { get; set; } static void Go() { f -= F0.X; Q |= F0.Y; } static void Up() => f++; }
+refused public enum F0 { X = 1, Y = 2 } public class W { static F0 Q { get; set; } static void Up() { Q++; } }
+gap(nullable-value) public enum F0 { X = 1, Y = 2 } public class W { static F0 Or(F0? a) { return a ?? 0; } }
+gap(nullable-value) public enum F0 { X = 1, Y = 2 } public class W { static bool No(F0? a) { return a == null; } }
+ok public enum E { A = 1, B = 2 } public class W { static int F(E e) { switch (e) { case E.A | E.B: return 3; default: return 1; } } }
+ok public enum E { A = 1, B = 2 } public class W { static int F(E e) { switch (e) { case E.A: return 3; case (E)2: return 2; default: return 1; } } }
+ok public enum E : byte { A, B } public class W { static int F(E e) { switch (e) { case 0: return 3; case E.B: return 2; } return 0; } }
+ok [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public class W { static NE ne; static NE Or(NE a, NE b) { ne |= NE.A; return a | b; } static NE Old() { return ne++; } static int D(NE a) { switch (a) { case NE.A: return 1; default: return 0; } } }
+ok [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } [CppName("NBox"), Include("natives.h")] public class NB { [CppName("mode")] public extern NE Mode { get; set; } } public class W { static void Up(NB? b) { b.Mode++; b.Mode |= NE.B; } }
+ok [CppName("NPri"), Include("natives.h")] public enum NPri : byte { [CppName("NPri_Low")] Low = 1 } public class W { static NPri s; static NPri Or(NPri p, NPri q) { s |= p; s++; switch (p) { case NPri.Low: return p | q; } return q; } }
+gap(native-enum) [CppName("NPlain"), Include("natives.h")] public enum NPlain { [CppName("NPlain_A")] A = 1, [CppName("NPlain_B")] B = 2 } public class W { static NPlain Or(NPlain a, NPlain b) { return a | b; } }
+ok [CppName("uint32_t")] [RegisterFields("REG")] public struct RB { public PE Lo { get => 0; set { } } public static implicit operator uint(RB v) => 0; public static implicit operator RB(uint v) => default; } [CppName("TIM_TypeDef"), Include("natives.h")] public class RT { public RB R; } public enum PE : byte { X = 1, Y = 2 } public class W { static RT? t; static bool Z() { t.R.Lo = 0; t.R = t.R with { Lo = 0 }; return t.R.Lo == 0; } }
+gap(register-enum) [CppName("uint32_t")] [RegisterFields("REG")] public struct RB { public PE Lo { get => 0; set { } } public static implicit operator uint(RB v) => 0; public static implicit operator RB(uint v) => default; } [CppName("TIM_TypeDef"), Include("natives.h")] public class RT { public RB R; } public enum PE : byte { X = 1, Y = 2 } public class W { static RT? t; static void S() { t.R.Lo = PE.X; } }
+gap(register-enum) [CppName("uint32_t")] [RegisterFields("REG")] public struct RB { public PE Lo { get => 0; set { } } public static implicit operator uint(RB v) => 0; public static implicit operator RB(uint v) => default; } [CppName("TIM_TypeDef"), Include("natives.h")] public class RT { public RB R; } public enum PE : byte { X = 1, Y = 2 } public class W { static RT? t; static PE G() { return t.R.Lo; } }
+gap(native-enum) [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public class W { static bool Z(NE a) { return a == 0; } }
+ok public enum E { A = 1, B = 2 } public class W { const bool C = true; static int F(E e) { switch (e) { case C ? E.A : E.B: return 1; default: return 2; } } }
+gap(bcl) [System.Flags] public enum F0 { X = 1, Y = 2 } public class W { static bool Has(F0 a) { return a.HasFlag(F0.X); } }
 gap(exception) [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
 
 ok [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o) { Handle h = default; h.p = data + o; return h; } }

@@ -1829,7 +1829,8 @@ sealed class BodyIrBuilder
         var name = $"__x{_exprTempN++}";
         if (_exprTempDecls.Count < _exprTempN)
         {
-            var type = _model.GetTypeInfo(e).Type;
+            // a constant 0 that becomes an enum is spilled as that enum (CppCodeGenerator.Expr)
+            var type = CppCodeGenerator.ZeroAsEnum(_model, e) ?? _model.GetTypeInfo(e).Type;
             // A collected value is always the pointer (T?): the expression's
             // annotation is nullable flow state (a non-null `C?` reads as `C`)
             // and an allocation's type is the object - the slot maps as T*.
@@ -1898,6 +1899,7 @@ sealed class BodyIrBuilder
             }
 
             case PrefixUnaryExpressionSyntax pre:
+                RefuseAwaitedEnumArithmetic(pre);
                 return new PreVal(pre.OperatorToken.Text, Decompose(pre.Operand, awaitsFollow));
 
             case CastExpressionSyntax cast:
@@ -1943,6 +1945,7 @@ sealed class BodyIrBuilder
             // `??` is a pick, not an operator C++ has: it would take branch states like `||`
             case BinaryExpressionSyntax bin when !bin.IsKind(SyntaxKind.CoalesceExpression):
             {
+                RefuseAwaitedEnumArithmetic(bin);
                 var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
                 var r = Decompose(bin.Right, awaitsFollow);
                 return new BinVal(l, bin.OperatorToken.Text, r);
@@ -2004,6 +2007,7 @@ sealed class BodyIrBuilder
                 // to an assignable operator[], so it stays on the store path.
                 if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     return false;
+                RefuseAwaitedEnumArithmetic(asg);
                 if (_model.GetSymbolInfo(asg.Left).Symbol is IDiscardSymbol)
                     EmitParts(P(new StmtLine(P("(void)(", Decompose(asg.Right, awaitsFollow: false), ")"))));
                 else
@@ -2099,6 +2103,14 @@ sealed class BodyIrBuilder
         BaseObjectCreationExpressionSyntax oc when IsCollectedNew(oc, _model) => oc,
         _ => null,
     };
+    // An enum's arithmetic is written out on its underlying type (CppCodeGenerator.EnumCasts); an awaited operand is joined as text of its own.
+    private void RefuseAwaitedEnumArithmetic(ExpressionSyntax op)
+    {
+        if (CppCodeGenerator.EnumArithmetic(_model, op) != null)
+            throw new TranspileException(
+                $"`{op}` at {op.GetLocation().GetLineSpan()} does an enum's arithmetic on an awaited value - await into a local first");
+    }
+
     private (ExpressionSyntax op, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string storeOp)? GetAwaitShape(StatementSyntax stmt)
     {
         switch (stmt)
@@ -2112,6 +2124,7 @@ sealed class BodyIrBuilder
                 return (op, AwaitKind.Discard, null, null, "=");
 
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg } when SuspendingOperand(asg.Right) is { } op:
+                RefuseAwaitedEnumArithmetic(asg);
                 // An awaited value can't be stored into a target that itself awaits;
                 // let the general decomposition path handle (and reject) it.
                 if (ExprContainsAwait(asg.Left)) return null;

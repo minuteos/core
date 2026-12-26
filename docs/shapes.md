@@ -59,7 +59,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `property-place` | a parenthesized property is not seen as the target it is | |
 | `value-init` | `{}` as an argument C++ cannot deduce from: a generic callee, an overloaded constructor, a temp the argument is taken into, `Task.FromResult` | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
-| `bcl` | a library call with no mapping passes through as written: a member of a primitive or of a string literal, a `Math` or `BitOperations` function | |
+| `bcl` | a library call with no mapping passes through as written: a member of a primitive, an enum (`HasFlag`) or a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
 | `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
 | `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
@@ -72,6 +72,9 @@ whoever filed the row; the gate checks only that this table names it:
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `extension-await` | an extension method that is awaited, or called with an awaited argument, prints as a member of its receiver | |
+| `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
+| `register-enum` | an enum as a register field's type: a member stored to it is shifted as the enum, and a read comes back as the register word | a constant 0 works |
+| `nullable-value` | `T?` of an enum is emitted as `T`: nothing holds its `null` | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
@@ -79,8 +82,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `namespace` | a type named from outside its namespace is emitted without the qualifier | |
 | `interface-value` | an interface type written without `?` is emitted as a value of the abstract class | `byref.md` keeps `I?` as the spelling; the plain form is owed a refusal or the reference model |
 | `nested-interface` | an interface declared in a class is not emitted, and its name stays in use | |
-| `enum-operator` | an enum is an `enum class`, which has no `&`, `\|` or `~` | |
-| `flags` | `[Flags]` includes `base/enums.h` for its operators, and this tree has no such header | |
 | `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |
 | `packed-default` | the register-return wrapper of a `[Packed]` type declares one with no arguments, which a declared constructor takes away | |
 | `params` | a call that passes a `params` array element by element is emitted with those elements as arguments | |

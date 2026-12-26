@@ -1584,7 +1584,11 @@ class CppImplementationGenerator : CppCodeGenerator
     private int PrintFoldedSwitch(Instr instr, DrDispatch d)
     {
         if (instr.Src != null) EmitLineDirective(instr.Src);
-        WriteLine($"switch ({ComposeParts(d.Value.ToArray())})");
+        // C# switches on an enum's value, any constant a case and no member owed one: so does this, on the underlying type
+        var under = _model.GetTypeInfo(((SwitchStatementSyntax)instr.Src!).Expression).Type is INamedTypeSymbol { TypeKind: TypeKind.Enum } en
+            && !ObjectModel.Native(en) ? _typeMapper.MapType(en.EnumUnderlyingType!) : null;
+        var value = ComposeParts(d.Value.ToArray());
+        WriteLine($"switch ({(under == null ? value : $"({under})({value})")})");
         WriteLine("{");
         _indent++;
         _switchIds.Push(_switchN++);   // this switch's label id (nesting rides the stack)
@@ -1597,7 +1601,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 // the case's C++ value renders normally, but the __case_* goto
                 // label is keyed by the semantic constant (CaseGotoLabel) so it
                 // matches the goto's label regardless of either's source spelling
-                WriteLine(label == null ? "default:" : $"case {TranslateExpression(label)}:");
+                WriteLine(label == null ? "default:"
+                    : $"case {(under == null ? TranslateExpression(label) : new CppCast(under, Expr(label)).Print())}:");
                 if (d.GotoTargets.Contains(label != null ? BodyIrBuilder.CaseKey(label, _model) : BodyIrBuilder.DefaultCaseKey))
                     WriteLine($"{(label == null ? DefaultGotoLabel() : CaseGotoLabel(label))}:;");
             }
