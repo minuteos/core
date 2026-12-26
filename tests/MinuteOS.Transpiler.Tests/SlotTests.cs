@@ -230,7 +230,7 @@ public class SlotTests
     [InlineData("static uint M() { Holder h = new Holder(); h.Set(ring.Cur()); ring.Clear(); return h.Get(); }", "", "may be kept by its use")]
     [InlineData("void M() { KernelTask.Run(this, Later, ring.Cur()); } async Task Later(Seg? s) { await Task.Yield(); s.n = 1; }", "", "may be kept by its use")]
     [InlineData("static Task M() { return Work(ring.Cur()); }", "", "may be kept by its use")]
-    [InlineData("static void M() { ring.Cur().Later(); }", "", "may be kept by its use")]
+    [InlineData("static Task M() { return ring.Cur().Later(); }", "", "may be kept by its use")]
     [InlineData("static async Task<Seg?> M() { await Task.Yield(); return ring.Cur(); }", "", "is the result of an async member")]
     [InlineData("", "Seg? alias; public uint Bad() { alias = Cur(); cur = null; return alias.n; }", "may be kept by its use")]
     [InlineData("static Seg? early = ring.Cur();", "", "nothing may keep that")]

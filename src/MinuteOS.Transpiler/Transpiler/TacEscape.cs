@@ -284,10 +284,10 @@ static class TacEscape
             }
         } && ObjectModel.IsPointer(holder.Type, model) ? model.GetDeclaredSymbol(d) as ILocalSymbol : null;
 
-    // A task nobody awaits may still run when the scope of what it was given ends: its frame keeps that.
+    // A task its caller forwards or starts may still run when the scope of what it was given ends: its frame keeps that.
     internal static bool RunsOn(SyntaxNode call, IMethodSymbol callee)
     {
-        if (callee.ReturnType is not { Name: "Task" or "ValueTask", ContainingNamespace: var ns } || ns?.ToDisplayString() != "System.Threading.Tasks")
+        if (!AsyncClassifier.IsTask(callee.ReturnType))
             return false;
         var whole = call;
         while (whole.Parent is ParenthesizedExpressionSyntax) whole = whole.Parent;

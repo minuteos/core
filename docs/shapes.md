@@ -81,7 +81,8 @@ whoever filed the row; the gate checks only that this table names it:
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
-| `unawaited-call` | a call to an `async` method that is not awaited is emitted as a plain call, without the linkage arguments | a refusal: a task not awaited has nowhere to continue |
+| `task-value` | a task held without a call (`Task t = Task.CompletedTask`) is emitted as the type `Task`, which C++ does not have | a refusal: a task is no object (`async-lowering/README.md`) |
+| `run-lambda` | `KernelTask.Run` given an `async` lambda in place of a method is emitted as a member call of the lambda | |
 | `discard` | `_ = x` is emitted as an assignment to a variable named `_` | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 

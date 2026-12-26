@@ -18,8 +18,10 @@ static class AsyncClassifier
         => method.Modifiers.Any(m => m.IsKind(SyntaxKind.AsyncKeyword)) || ReturnsTask(method, model);
 
     public static bool ReturnsTask(MethodDeclarationSyntax method, SemanticModel model)
-        => model.GetTypeInfo(method.ReturnType).Type is { Name: "Task" or "ValueTask" } t
-        && t.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+        => IsTask(model.GetTypeInfo(method.ReturnType).Type);
+
+    public static bool IsTask(ITypeSymbol? type)
+        => type is { Name: "Task" or "ValueTask" } && type.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
     public static bool IsSuspendIntrinsic(InvocationExpressionSyntax inv, SemanticModel model, TranspilerOptions options)
         => model.GetSymbolInfo(inv).Symbol is IMethodSymbol m
@@ -36,6 +38,33 @@ static class AsyncClassifier
     public static bool IsIntrinsicDefinition(MethodDeclarationSyntax method, SemanticModel model, TranspilerOptions options)
         => model.GetDeclaredSymbol(method) is IMethodSymbol m
         && options.TypeMap.SuspendIntrinsics.ContainsKey($"{m.ContainingType.ToDisplayString()}.{m.Name}");
+
+    /// <summary>A task is no object: the call is the activation, and only an await or a forwarding return hands it the linkage it continues through (docs/async-lowering/README.md).</summary>
+    public static void ValidateAwaited(SemanticModel model, SyntaxNode root, TranspilerOptions options)
+    {
+        foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            if (method.Modifiers.Any(SyntaxKind.AsyncKeyword) && model.GetTypeInfo(method.ReturnType).Type?.SpecialType == SpecialType.System_Void)
+                throw new TranspileException(
+                    $"`async void {method.Identifier.Text}` at {method.Identifier.GetLocation().GetLineSpan()} can be neither awaited nor started as a task - "
+                    + "declare it `async Task`");
+
+        foreach (var inv in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            if (inv.Parent is AwaitExpressionSyntax || !IsSuspendIntrinsic(inv, model, options) && !IsTask(model.GetTypeInfo(inv).Type))
+                continue;
+            ExpressionSyntax whole = inv;
+            while (whole.Parent is ExpressionSyntax up) whole = up;
+            // a returned expression that is no call is ClassifyForward's to refuse, in its own words
+            if (whole.Parent is ReturnStatementSyntax or ArrowExpressionClauseSyntax && (whole == inv || whole is not InvocationExpressionSyntax)
+                && whole.FirstAncestorOrSelf<SyntaxNode>(n => n is MemberDeclarationSyntax or AnonymousFunctionExpressionSyntax) is MethodDeclarationSyntax forwarder
+                && ReturnsTask(forwarder, model) && !forwarder.Modifiers.Any(SyntaxKind.AsyncKeyword) && !MemberMarkers.IsWorker(forwarder, model))
+                continue;
+            throw new TranspileException(
+                $"`{inv}` at {inv.GetLocation().GetLineSpan()} is a task that is not awaited where it is called - write `await` directly in front of the call, "
+                + "return it from a method that returns a task and is not `async`, or start a method as a task with `KernelTask.Run`: "
+                + "a task cannot be kept, passed on or left to run by itself");
+        }
+    }
 
     /// <summary>Zero is how a Timeout says "none" (docs/abi-review.md), so a factory given a constant zero has written Infinite by another name.</summary>
     public static void ValidateTimeouts(SemanticModel model, SyntaxNode root)
@@ -130,7 +159,7 @@ static class AsyncClassifier
             if (m.DeclaringSyntaxReferences.Length > 0 && (m.IsAsync || m.ReturnType.Name is "Task" or "ValueTask"))
                 return (ForwardKind.Transpiled, inv);
         }
-        if (model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" })
+        if (model.GetSymbolInfo(expr).Symbol is { Name: "CompletedTask" } completed && IsTask(completed.ContainingType))
             return (ForwardKind.CompletedTask, null);
 
         throw new TranspileException(

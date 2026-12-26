@@ -107,6 +107,17 @@ ok Task E(bool c) { if (c) return MinuteOS.Async.DelayTicks(5); return Leaf(1); 
 gap(generic-async) public async Task G<T>(T a) { await Task.Yield(); fld = 1; }
 gap(generic-async) public async Task G<T>(T a) { await Task.Yield(); }
 gap(generic-async) public Task<int> G<T>(T a) { return Leaf(1); }
-gap(unawaited-call) public async Task M() { Leaf(1); await Task.Yield(); }
-gap(unawaited-call) public void M() { Leaf(1); }
+refused public async Task M() { Leaf(1); await Task.Yield(); }
+refused public void M() { Leaf(1); }
+refused public async Task M() => Leaf(1);
+refused public void M() => Leaf(1);
+refused [Worker] public Task<int> M() { return Leaf(1); }
+refused uint st; public void M() => MinuteOS.Async.WaitMask(ref st, 1u, 1u);
+refused async void V() { await Task.Yield(); } public void M() { V(); }
+refused public async Task M() { Task<int> t = Leaf(1); await Task.Yield(); }
+refused public async Task M() { MinuteOS.Async.DelayTicks(5); await Task.Yield(); }
+refused uint st; public async Task M() { MinuteOS.Async.WaitMask(ref st, 1u, 1u); await Task.Yield(); }
 gap(discard) public async Task M() { _ = Next(); await Task.Yield(); }
+gap(task-value) public async Task M() { Task t = Task.CompletedTask; await Task.Yield(); }
+gap(task-value) Task? ft; public void M() { ft = Task.CompletedTask; }
+gap(run-lambda) public void M() { MinuteOS.KernelTask.Run(this, async () => { await Task.Yield(); }); }

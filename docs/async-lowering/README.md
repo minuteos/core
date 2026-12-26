@@ -40,6 +40,12 @@ kernel's only view of an activation is the TCB.
   trampoline the task to the linkage target (`AsyncResult::Continue`, result in
   `TCB.res`). Suspension registers the resume state via `_drSuspend(&sN, frame,
   wait)`; transitions are tail calls forwarding `in`.
+- **A task is no object.** The call is the activation, and it needs a
+  linkage: a call that yields a task is accepted only as the operand of an
+  `await` or as what a method that is not `async` returns (a forward).
+  Anywhere else — a statement, a local, an argument — it is refused
+  (`AsyncClassifier.ValidateAwaited`), and so is `async void`, which yields
+  nothing to await; `KernelTask.Run` takes the method, not a call.
 - **Whoever returns a suspension has registered the task's resume.** A method
   with no frame registers its call linkage, `_drSuspend(__ret, __retf, wait)`:
   a tail suspend, a forwarded intrinsic, a forwarded wait. The last registers
