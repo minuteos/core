@@ -1669,7 +1669,7 @@ sealed class BodyIrBuilder
 
         EmitParts(P(new GcAllocPart(_middleEnd.CollectedTypeIndex(type), type)), src: oc);
         EmitParts(P(new AwaitCheckPart(AwaitCheck.SuspendRegister, resume)), new[] { resume });
-        EmitAwaitResult(ResVal.Inline, kind, store, null, cont, brace: true, construct: (type, oc));
+        EmitAwaitResult(ResVal.Inline, kind, store, null, cont, brace: true, construct: oc);
 
         SwitchTo(resume);
         // The resumed word is the block - or the kernel's GcExhausted exception,
@@ -1677,7 +1677,7 @@ sealed class BodyIrBuilder
         // so owed Tier-1 releases free first. (The inline path never throws:
         // the alloc returns a block or a Collect request.)
         EmitParts(P(new AwaitCheckPart(AwaitCheck.ExcResume, resume, OwnedReleasesFor(resume))));
-        EmitAwaitResult(ResVal.Resume, kind, store, null, cont, brace: false, construct: (type, oc));
+        EmitAwaitResult(ResVal.Resume, kind, store, null, cont, brace: false, construct: oc);
         SwitchTo(cont);
     }
     private void EmitAwaitInvocation(InvocationExpressionSyntax inv, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, (int T, int F)? branch = null, string? storeTemp = null, string storeOp = "=")
@@ -1742,14 +1742,14 @@ sealed class BodyIrBuilder
     // block on the inline path (after a terminator: both terminator paths
     // return, so the trailing brace just closes the scope).
     private void EmitAwaitResult(ResVal value, AwaitKind kind, (List<object> Target, string Op)? store, (int T, int F)? branch, int cont, bool brace,
-        (INamedTypeSymbol Type, BaseObjectCreationExpressionSyntax Creation)? construct = null, ITypeSymbol? awaited = null)
+        BaseObjectCreationExpressionSyntax? construct = null, ITypeSymbol? awaited = null)
     {
         // A `return await` completion is a body exit; the result word is already
         // out of the owner, so owed releases land right before the close.
         if (kind == AwaitKind.Return) { EmitOwnedReleases(src: null); CloseTerm(new DrComplete(P(new ResPart(value)))); if (brace) EmitParts(P(new BraceClose())); return; }
         if (kind == AwaitKind.Branch) { CloseTerm(new DrBranch(P(new ResPart(value)), branch!.Value.T, branch.Value.F)); if (brace) EmitParts(P(new BraceClose())); return; }
         // a collected allocation's value is the placement-constructed block
-        object result = construct is { } c ? new GcNewPart(value, c.Type, c.Creation) : new ResPart(value, awaited);
+        object result = construct != null ? new GcNewPart(value, construct) : new ResPart(value, awaited);
         if (store is { } st)
             EmitParts(P(new AssignLine(st.Target, st.Op, P(result), CloseBrace: brace)));
         else

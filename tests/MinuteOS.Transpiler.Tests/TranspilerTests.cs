@@ -4382,6 +4382,43 @@ public class TranspilerTests
     public void Transpile_ValueTheTranslatorTakesForAPointer_IsPassedWhereItSplits(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(CallWorld + member + " }", "C.cs").OutputFiles.Select(f => f.Content)));
 
+    private const string BornWorld = """
+        using System.Threading.Tasks;
+        using MinuteOS;
+        using MinuteOS.Attributes;
+        [ByVal] public class Box { public int v; }
+        public class Base
+        {
+            public int w;
+            public Base([CppType("uint8_t")] uint a) { w = (int)a; }
+            public Base(Box b) { w = b.v; }
+            public Base(uint a, uint b) { w = (int)(a + b); }
+            public Base([CppType("uint8_t")] ref byte a, int b) { a++; w = b; }
+            protected static int Pin([CppType("uint8_t")] ref byte a) { return a++; }
+            protected static int n;
+            protected static uint Next() { return (uint)++n; }
+        }
+        [Collected] public class Node { public int V; public Node([CppType("uint8_t")] uint v) { V = (int)v; } }
+
+        """;
+
+    [Theory]
+    [InlineData("public class D : Base { public D(uint x) : base(x) { } }", ": Base(Base::ctor__uint(), (uint8_t)x)")]
+    [InlineData("public class D : Base { public D(uint x) : base(x) { w++; } }", ": Base(Base::ctor__uint(), (uint8_t)x)")]
+    [InlineData("public class C { static int M(uint x) { Base b = new Base(x); return b.w; } }", "Base __own_b = Base(Base::ctor__uint(), (uint8_t)x);")]
+    [InlineData("[ByVal] public class C { static async Task<int> M(uint x) { Node? n = new Node(x); await Async.DelayTicks(1); return n.V; } }", "Node((uint8_t)f.x)")]
+    [InlineData("public class D : Base { public D(ref byte x) : base(ref x, 2) { w++; } }", ", (uint8_t&)x, 2)")]
+    [InlineData("public class D : Base { public D(uint x) : base(x) { } static int M(byte x) { Base b = new Base(ref x, 2); return b.w + x; } }", ", (uint8_t&)x, 2);")]
+    [InlineData("public class D : Base { public D(uint x) : base(x) { } static int M(byte x) { int r = Pin(ref x); return r + x; } }", "Pin((uint8_t&)x)")]
+    public void Transpile_Construction_IsGivenItsArgumentsByOneRule(string type, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(BornWorld + type, "C.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("public class D : Base { public D() : base(Next(), Next()) { } }", "evaluates its operands in an order C++ does not promise")]
+    [InlineData("public class D : Base { public D() : base(Next(), Next()) { w++; } }", "evaluates its operands in an order C++ does not promise")]
+    public void Transpile_Construction_FailsLoudWhereverItIsWritten(string type, string message)
+        => Assert.Contains(message, Assert.Throws<TranspileException>(() => _transpiler.Transpile(BornWorld + type, "C.cs")).Message);
+
     [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {

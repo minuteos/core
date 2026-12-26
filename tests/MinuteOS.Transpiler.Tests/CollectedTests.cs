@@ -59,6 +59,22 @@ public class CollectedTests
         Assert.Contains("awaited constructor argument", ex.Message);
     }
 
+    [Fact]
+    public void Birth_WithConstructorArgumentsInNoPromisedOrder_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp("""
+            using System.Threading.Tasks;
+            using MinuteOS;
+            using MinuteOS.Attributes;
+            [Collected] public class Node { public int V; public Node(int a, int b) { V = a - b; } }
+            [ByVal] public class W {
+                static int n;
+                static int Next() { return ++n; }
+                static async Task<int> F() { Node? x = new Node(Next(), Next()); await Async.DelayTicks(1); return x.V; } }
+            """));
+        Assert.Contains("evaluates its operands in an order C++ does not promise", ex.Message);
+    }
+
     [Theory]
     [InlineData("[Collected] public struct S { public int V; }", "did not compile")]   // AttributeUsage(Class)
     [InlineData("[Collected] public static class S { }", "non-static class")]

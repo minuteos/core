@@ -383,9 +383,16 @@ the operator is built in), not rediscovered from the syntax per site.
   routes print those correctly; it joins the rule when the pointer model
   has one answer (`shapes.md`, `pointer`).
 
-**Owed**, in the order planned: creations (`new`), which each route still
-builds; named, optional and `params` arguments, which are printed as
-written; conversions C# makes by itself; the choices
+- Constructions (`Constructing`) - a constructor is given its C++ tag and
+  then each argument as a call's (`Given`), wherever it is reached from:
+  a `new` in the translator or with its arguments split, the placement
+  construct of a collected allocation in a frame, and a chained
+  constructor (`: base(...)`, `: this(...)`) in a header or a source
+  file. An await among a creation's arguments stays refused: a
+  construction that spans a suspension is not modelled (`memory.md`).
+
+**Owed**, in the order planned: named, optional and `params` arguments,
+which are printed as written; conversions C# makes by itself; the choices
 (`?:`, `??`, `&&`, `||`), which the splitter folds and the decomposition
 turns into states. Until a construct has its rule, the routes still differ
 on it, and `shapes.md` holds the differences that stop a compile.

@@ -123,7 +123,7 @@ readonly record struct GcAllocPart(int Index, INamedTypeSymbol Type);
 /// <summary>The consumed result of a collected allocation: the block (inline
 /// or resumed) placement-constructed as the type with the creation's
 /// arguments - a `T*` the receiving slot stores.</summary>
-readonly record struct GcNewPart(ResVal V, INamedTypeSymbol Type, BaseObjectCreationExpressionSyntax Creation);
+readonly record struct GcNewPart(ResVal V, BaseObjectCreationExpressionSyntax Creation);
 /// <summary>A framed await-machinery check line (exception propagation or the
 /// suspend handoff; Resume is meaningful for SuspendRegister only).</summary>
 enum AwaitCheck
@@ -142,6 +142,7 @@ enum PartMode
     Root,         // SplitExpr: TAC-lowered root
     Stmt,         // statement-position expression: the statement-level split set applies
     Plain,        // TranslateExpression as-is
+    Constructed,  // a creation's `T(args)` alone, for a placement construct
     Target,       // the left side of a store line: grouped as an assignment's target
     AwaitCallee,  // TranslateAwaitCallee
     AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)

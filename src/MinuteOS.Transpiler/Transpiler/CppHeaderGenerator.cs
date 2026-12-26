@@ -1376,14 +1376,10 @@ class CppHeaderGenerator
     // the base class for base(...), the class itself (a delegating ctor) for this(...).
     private string GenerateConstructorInitializer(ConstructorInitializerSyntax init, string className)
     {
-        ExprGen.RequireOrder(init);
         var target = init.IsKind(SyntaxKind.ThisConstructorInitializer)
             ? SimpleName(className)
             : BaseClassName(init);
-        if (target == null) return "";
-        var args = init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
-        if (CppConstructors.Argument(_model.GetSymbolInfo(init).Symbol as IMethodSymbol, target) is { } tag) args = args.Prepend(tag);
-        return $" : {target}({string.Join(", ", args)})";
+        return target == null ? "" : $" : {target}({ExprGen.Chained(init, target)})";
     }
 
     // A getter is a C++ const member function, so a field it hands out by `ref` - or one held
