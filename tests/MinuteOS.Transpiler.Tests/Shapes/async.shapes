@@ -102,9 +102,9 @@ gap(property-place) public async Task M(Node? p) { (p.P) = await Leaf(1); }
 refused public async Task M() => fld = await Leaf(1);
 gap(await) public async Task<Node?> M(Node? p) { p ??= await Get(); return p; }
 
-gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p ?? r)!.Work((x)); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p ?? r)!.Work((x)); }
 gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((Node)p).Work(x); }
-gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((c ? p : r)!.Work)(x); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((c ? p : r)!.Work)(x); }
 
 gap(value-init) public Task<int> M() { return Task.FromResult(default(int)); }
 

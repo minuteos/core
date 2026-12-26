@@ -53,7 +53,7 @@ whoever filed the row; the gate checks only that this table names it:
 
 | Key | Root cause | Owed by |
 |---|---|---|
-| `pointer` | in a `[ByVal]` class: a `T?` reached through `!`, a cast to `T` or `??` is taken for a value, `this` for an object, a `T?` is handed to an extension's by-value receiver, a constructor's by-value parameter or a by-value parameter of a call that splits or holds an awaited argument, a `var` loop variable or a `default` held across an await is taken for a pointer, or an object is handed to a `T?` or interface parameter | gone for a reference class, whose model decides (`byref.md` step 4); a `[ByVal]` class keeps reading the annotation at each site |
+| `pointer` | in a `[ByVal]` class, a pointer meets a value and nothing converts or refuses: a `T?` cast to `T`, handed to an extension's by-value receiver, to a constructor's by-value parameter or to a by-value parameter of a call that splits; an object handed to a `T?` or interface parameter, or compared with `this` | what each side holds has one answer (`dialect.md`, `Held`); the refusal at the crossing is the translator's for a call's argument only |
 | `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |

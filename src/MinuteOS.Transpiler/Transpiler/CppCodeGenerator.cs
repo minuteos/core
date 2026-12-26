@@ -726,14 +726,8 @@ class CppCodeGenerator
     // initializer; these are assigned per branch). A nullable class type is a
     // pointer, same rule as MapType(TypeSyntax).
     private string ExprCppType(ExpressionSyntax e)
-    {
-        // a target-typed conditional has no type of its own, only the one it converts to
-        var info = _model.GetTypeInfo(e);
-        var t = info.Type ?? info.ConvertedType
-            ?? throw new TranspileException(
-                $"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}");
-        return _typeMapper.MapType(t);
-    }
+        => _typeMapper.MapType(Held.Type(e, _model)
+            ?? throw new TranspileException($"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}"));
 
     // Emits a line verbatim (no structural indent) - used for TAC primitives whose
     // leading whitespace encodes the C# source column. The async lowering redirects
@@ -758,26 +752,14 @@ class CppCodeGenerator
             AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } store => store.Right == e,
             // an async method's value goes under the cast to the result word; a lambda's return type is deduced
             ReturnStatementSyntax or ArrowExpressionClauseSyntax
-                => EnclosingReturnType(e) is { Parent: var member } && !AsyncResult(member, out _),
+                => Held.EnclosingReturnType(e) is { Parent: var member } && !Held.AsyncResult(member, _model, out _),
             // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
             ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
             ArgumentSyntax or CastExpressionSyntax or InitializerExpressionSyntax => true,
             _ => false,
         };
-        if (initializes) return new CppBraces();
-        var type = _model.GetTypeInfo(value).Type!;
-        // null or an empty object: Roslyn's annotation of a `default` is flow state, so the declared target decides
-        if (type.IsReferenceType)
-            type = type.WithNullableAnnotation(value is DefaultExpressionSyntax { Type: NullableTypeSyntax } || TargetIsPointer(e)
-                ? NullableAnnotation.Annotated : NullableAnnotation.NotAnnotated);
-        return Atom($"({_typeMapper.MapType(type)}){{}}");
-    }
-
-    private bool AsyncResult(SyntaxNode? member, out ITypeSymbol? result)
-    {
-        result = member is MethodDeclarationSyntax method
-            && _model.GetDeclaredSymbol(method) is { IsAsync: true, ReturnType: INamedTypeSymbol { TypeArguments: [var word] } } ? word : null;
-        return result != null;
+        // null or an empty object: the declared target decides (Held)
+        return initializes ? new CppBraces() : Atom($"({_typeMapper.MapType(Held.Type(value, _model)!)}){{}}");
     }
 
     // An operator's operands, in C# order: a binary, a prefix, a cast, and a compound assignment taken for the value it stores (transpiler-architecture.md).
@@ -938,7 +920,7 @@ class CppCodeGenerator
             // Standalone `this` is the object (*this) - except where the declared
             // target is a nullable class type, i.e. a pointer per the T? = T*
             // contract. `this.x` never reaches here (handled in Member).
-            ThisExpressionSyntax t => ObjectModel.IsReferenceClass(_model.GetTypeInfo(t).Type) || TargetIsPointer(t)
+            ThisExpressionSyntax t => Held.IsPointer(t, _model)
                 ? (_asyncSelf ?? "this")
                 : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
             AwaitExpressionSyntax awaitExpr => TranslateAwait(awaitExpr),
@@ -1032,90 +1014,7 @@ class CppCodeGenerator
         return text;
     }
 
-    protected bool IsPointerReceiver(ExpressionSyntax receiver)
-    {
-        switch (_model.GetSymbolInfo(receiver).Symbol)
-        {
-            case IParameterSymbol p: return ObjectModel.IsPointer(p.Type);
-            case IFieldSymbol f: return ObjectModel.IsPointer(f.Type);
-            case IPropertySymbol pr: return ObjectModel.IsPointer(pr.Type);
-            case IMethodSymbol m: return ObjectModel.IsPointer(m.ReturnType);
-            case ILocalSymbol l: return IsPointerLocal(l);
-            default: return ObjectModel.IsPointer(_model.GetTypeInfo(receiver).Type);
-        }
-    }
-
-    // Whether an expression flows into a declared T? (= pointer) target. Used for
-    // `this` (Roslyn flow-types it non-null, so the conversion target's annotation
-    // is unusable - the *declared* type of the destination decides), for a
-    // heap `new` (whose own type is non-nullable - the target decides likewise)
-    // and for a `default` (whose annotation is flow state).
-    private bool TargetIsPointer(ExpressionSyntax e)
-    {
-        // A target reached through parentheses, a conditional arm or a coalesce
-        // is the same target: classify the outermost such operand.
-        while (e.Parent is ParenthesizedExpressionSyntax
-               || (e.Parent is ConditionalExpressionSyntax ce && ce.Condition != e)
-               || e.Parent is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression })
-            e = (ExpressionSyntax)e.Parent;
-        switch (e.Parent)
-        {
-            // cast: the cast's own type
-            case CastExpressionSyntax cast:
-                return ObjectModel.IsPointer(cast.Type, _model);
-
-            // argument: the corresponding parameter's declared type
-            case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
-                && _model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol m:
-                int idx = list.Arguments.IndexOf(arg);
-                return idx >= 0 && idx < m.Parameters.Length && ObjectModel.IsPointer(m.Parameters[idx].Type);
-
-            // assignment: the declared type of the left-hand side
-            case AssignmentExpressionSyntax a when a.Right == e:
-                return ObjectModel.IsPointer(_model.GetSymbolInfo(a.Left).Symbol switch
-                {
-                    IFieldSymbol f => f.Type,
-                    IPropertySymbol p => p.Type,
-                    IParameterSymbol p => p.Type,
-                    ILocalSymbol l => l.Type,
-                    IMethodSymbol m => m.ReturnType,   // ref-returning target (Unsafe.As)
-                    _ => _model.GetTypeInfo(a.Left).Type,   // an element
-                });
-
-            // return: the enclosing member's declared return type (a method, a
-            // property/indexer accessor, or a local function - not the outer method).
-            case ReturnStatementSyntax:
-            case ArrowExpressionClauseSyntax:
-                var returned = EnclosingReturnType(e);
-                return AsyncResult(returned?.Parent, out var result) ? ObjectModel.IsPointer(result) : returned != null && ObjectModel.IsPointer(returned, _model);
-
-            // initializer: the declared type of the local
-            case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
-                return ObjectModel.IsPointer(decl.Type, _model);
-            case EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax property }:
-                return ObjectModel.IsPointer(property.Type, _model);
-
-            default:
-                return false;
-        }
-    }
-
-    // The declared return type of the member a node returns from: a method, a
-    // property/indexer accessor (the property's type), or a local function. Stops at
-    // lambda boundaries (their return type is inferred, so pointer-ness is unknown).
-    private static TypeSyntax? EnclosingReturnType(SyntaxNode n)
-    {
-        foreach (var a in n.Ancestors())
-            switch (a)
-            {
-                case AnonymousFunctionExpressionSyntax: return null;
-                case LocalFunctionStatementSyntax lf: return lf.ReturnType;
-                case MethodDeclarationSyntax m: return m.ReturnType;
-                case PropertyDeclarationSyntax p: return p.Type;
-                case IndexerDeclarationSyntax ix: return ix.Type;
-            }
-        return null;
-    }
+    protected bool IsPointerReceiver(ExpressionSyntax receiver) => Held.IsPointer(receiver, _model);
 
     // A field emitted as a C-style array (`T x[]`): an array-typed field with an
     // initializer (the table idiom). Matches GenerateField; every other C# array
@@ -1124,20 +1023,6 @@ class CppCodeGenerator
         => symbol is IFieldSymbol f
         && f.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
             is VariableDeclaratorSyntax { Initializer: not null, Parent: VariableDeclarationSyntax { Type: ArrayTypeSyntax } };
-
-    // A `var` local is always nullable-annotated in Roslyn, so its pointer-ness comes
-    // from the declaration: an explicit `T?`, or the declared type of the initializer.
-    private bool IsPointerLocal(ILocalSymbol local)
-    {
-        if (!local.Type.IsReferenceType) return false;
-        if (ObjectModel.IsReferenceClass(local.Type)) return true;
-        if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax d
-            || d.Parent is not VariableDeclarationSyntax decl)
-            return ObjectModel.IsPointer(local.Type);
-        if (!decl.Type.IsVar)
-            return decl.Type is NullableTypeSyntax;
-        return d.Initializer != null && IsPointerReceiver(d.Initializer.Value);
-    }
 
     // A class indexer lowers to `operator[]` on the value class; on a `T?` (= T*)
     // receiver, bare `n[i]` is C++'s built-in pointer subscript and bypasses the
@@ -1582,7 +1467,6 @@ class CppCodeGenerator
         => _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
 
     // A pointer (T?) handed to a by-value class parameter: the dialect inserts no deref or copy (docs/dialect.md).
-    // The translator's alone: the test takes a `default`, a `foreach` variable and a `?:` for pointers, which the other routes print right.
     private void RejectPointerByValue(InvocationExpressionSyntax call, int i)
     {
         var a = call.ArgumentList.Arguments[i];
@@ -1786,7 +1670,7 @@ class CppCodeGenerator
         if (!(creation.Parent is EqualsValueClauseSyntax
                 { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: LocalDeclarationStatementSyntax } local } }
                 && ObjectModel.IsPointer(local.Type, _model))
-            && TargetIsPointer(creation))
+            && Held.Target(creation, _model))
         {
             // The producer half of Tier-1 return-transfer (docs/memory.md): a `new`
             // returned from an [Owned] method - or assigned to an [Owned] field in
@@ -1907,7 +1791,7 @@ class CppCodeGenerator
     /// emitted inside a class that precedes that type's definition cannot.</summary>
     public bool PoolAllocates(SyntaxNode body)
         => body.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().Any(c =>
-            TargetIsPointer(c) && IsOwnedSink(c));
+            Held.Target(c, _model) && IsOwnedSink(c));
 
     /// <summary>A birth site's placement construction, or null for any other
     /// `new`: only a built body knows its sites (docs/byref.md).</summary>

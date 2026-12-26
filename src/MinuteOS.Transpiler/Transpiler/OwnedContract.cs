@@ -241,14 +241,7 @@ static class OwnedContract
         bool byValue = access.Expression is BaseObjectCreationExpressionSyntax
             || model.GetSymbolInfo(access.Expression).Symbol switch
             {
-                // declared types decide: flow analysis strips the annotation from an expression's type
-                ILocalSymbol l => l.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
-                    is VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: var t } } d
-                    && !ObjectModel.IsPointer(t, model)
-                    // a `var` is a value when what initializes it is: a `new`, or a call returning one
-                    && (!t.IsVar || d.Initializer?.Value is BaseObjectCreationExpressionSyntax
-                        || (d.Initializer != null && model.GetSymbolInfo(d.Initializer.Value).Symbol
-                            is IMethodSymbol called && !ObjectModel.IsPointer(called.ReturnType))),
+                ILocalSymbol l => !Held.IsPointer(l, model),
                 IParameterSymbol { IsThis: false, RefKind: RefKind.None } p => !ObjectModel.IsPointer(p.Type),
                 _ => false,
             };

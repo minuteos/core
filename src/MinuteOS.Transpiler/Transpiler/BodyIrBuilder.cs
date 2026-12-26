@@ -1827,14 +1827,14 @@ sealed class BodyIrBuilder
             inv.ArgumentList.Arguments.Count > 0 ? inv.ArgumentList.Arguments[0].Expression : null))), src: inv);
         SwitchTo(after);
     }
-    private ITypeSymbol? Awaited(InvocationExpressionSyntax inv) => _model.GetTypeInfo(inv.Parent!).Type;
+    private ITypeSymbol? Awaited(InvocationExpressionSyntax inv) => Held.Type((ExpressionSyntax)inv.Parent!, _model);
     private string NewExprTemp(ExpressionSyntax e)
     {
         var name = $"__x{_exprTempN++}";
         if (_exprTempDecls.Count < _exprTempN)
         {
             // a constant 0 that becomes an enum is spilled as that enum (CppCodeGenerator.Expr)
-            var type = CppCodeGenerator.ZeroAsEnum(_model, e) ?? _model.GetTypeInfo(e).Type;
+            var type = CppCodeGenerator.ZeroAsEnum(_model, e) ?? Held.Type(e, _model);
             // A collected value is always the pointer (T?): the expression's
             // annotation is nullable flow state (a non-null `C?` reads as `C`)
             // and an allocation's type is the object - the slot maps as T*.

@@ -463,10 +463,10 @@ gap(mapped-include) static unsafe int M(Item? p, int x, bool c, int* q) { return
 gap(pointer) static int M(Item? p) { return p.Sum(1); }
 gap(pointer) static int M(Item? p) { return p.Tock(); }
 gap(pointer) static unsafe int M(Item? p, int x, bool c, int* q) { return ((Item)p).v; }
-gap(pointer) static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r)!.v; }
-gap(pointer) static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r).next.v + (p ?? r)!.next!.v; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r)!.v; }
+ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r).next.v + (p ?? r)!.next!.v; }
 gap(pointer) bool Same(W? p) { return p == this; }
-gap(pointer) static int M(int x) { Item? e = new Item(x)!; return e.v; }
+refused static int M(int x) { Item? e = new Item(x)!; return e.v; }
 
 gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) = 1; }
 gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) += 1; }

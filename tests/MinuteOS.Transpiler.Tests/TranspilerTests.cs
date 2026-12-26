@@ -4419,6 +4419,53 @@ public class TranspilerTests
     public void Transpile_Construction_FailsLoudWhereverItIsWritten(string type, string message)
         => Assert.Contains(message, Assert.Throws<TranspileException>(() => _transpiler.Transpile(BornWorld + type, "C.cs")).Message);
 
+    private const string HeldWorld = """
+        using System;
+        using System.Threading.Tasks;
+        using MinuteOS.Attributes;
+        [ByVal] public class Box
+        {
+            public int v;
+            public Box? next;
+            public Box this[int i] => this;
+            public ref int At() { return ref v; }
+            public Box Me() { return this; }
+        }
+        public class W
+        {
+            static int n;
+            static int Next() { return ++n; }
+            static int Take(Box b) { return b.v; }
+            static int Two(Box? a, int k) { return a == null ? k : a.v + k; }
+            static int Both(Box b, int x) { return b.v + x; }
+            static int Mut(ref Box? p) { p = null; return 1; }
+            static async Task<int> L() { await Task.Yield(); return 1; }
+
+        """;
+
+    // what is printed decides, not what Roslyn's flow analysis knows at the spot (Held)
+    [Theory]
+    // a pointer is taken by copy ahead of what may change it, null-checked or not
+    [InlineData("static int F(Box? p, Box? q, bool c) { if (p == null || q == null) return 0; return Two(c ? p : q, Mut(ref p)); }", "auto __t4 = c ? p : q;")]
+    // a class indexer is reached through a pointer, not by C++'s pointer subscript
+    [InlineData("static int F(Box? p, Box? q) { int s = Next(); return s + (p ?? q)![1].v; }", "(*(p ?: q))[1].v")]
+    [InlineData("static int F(Box? p, Box? q) { int s = Next(); return s + (p ?? q)!.v; }", "(p ?: q)->v")]
+    [InlineData("static int F(Span<Box> all) { int s = 0; foreach (var b in all) s += b.v; return s; }", "s += b.v;")]
+    [InlineData("static int F(Span<Box?> all) { int s = 0; foreach (var b in all) s += b.v; return s; }", "s += b->v;")]
+    [InlineData("static int F() { var x = default(Box); x.v = Next(); return Take(x); }", "x.v = Next();")]
+    [InlineData("static int F() { int r = Take(default); return r + Next(); }", "Take({})")]
+    // a frame slot is what the local or the operand is, not what flow says of it
+    [InlineData("static async Task<int> F() { var x = new Box(); x.v = 2; await Task.Yield(); return x.v; }", "Box x;")]
+    [InlineData("static async Task<int> F(Box? p) { if (p == null) return 0; return Two(p, await L()); }", "Box* __x0;")]
+    [InlineData("static async Task<int> F() { return Both(default, await L()); }", "Box __x0;")]
+    public void Transpile_PointerOrValue_IsWhatIsDeclaredAndPrinted(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_RefIntoAVarLocalHeldByValue_IsRefusedAsIntoAnExplicitOne()
+        => Assert.Contains("leads into `x`, which dies with this body", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            HeldWorld + "static ref int F(Box b) { n++; var x = b.Me(); return ref x.At(); } }", "W.cs")).Message);
+
     [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {

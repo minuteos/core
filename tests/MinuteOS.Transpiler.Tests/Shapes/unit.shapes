@@ -53,7 +53,7 @@ gap(declaration-order) public struct Early<T> { public static int F() => Late.G(
 gap(declaration-order) [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; }
 gap(declaration-order) public interface IFace { LateE Get(); } public enum LateE { A, B }
 
-gap(pointer) [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
+ok [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 
 ok public struct C { public int v; } public struct K { public int v; public K(int v) { this.v = v; } public static implicit operator K(C c) => new K(c.v); }
 ok [ByVal] public class B0 { public virtual async System.Threading.Tasks.Task V() { await MinuteOS.Async.DelayTicks(5); } } [ByVal] public class D0 : B0 { public override async System.Threading.Tasks.Task V() { await MinuteOS.Async.DelayTicks(1); await MinuteOS.Async.DelayTicks(2); } } [ByVal] public class H { public int n; public async System.Threading.Tasks.Task M(B0 b) { await b.V(); n = 1; } }
