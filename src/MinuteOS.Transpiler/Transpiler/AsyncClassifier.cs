@@ -40,30 +40,103 @@ static class AsyncClassifier
         && options.TypeMap.SuspendIntrinsics.ContainsKey($"{m.ContainingType.ToDisplayString()}.{m.Name}");
 
     /// <summary>A task is no object: the call is the activation, and only an await or a forwarding return hands it the linkage it continues through (docs/async-lowering/README.md).</summary>
-    public static void ValidateAwaited(SemanticModel model, SyntaxNode root, TranspilerOptions options)
+    public static void ValidateTasks(SemanticModel model, SyntaxNode root, TranspilerOptions options)
     {
         foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
-            if (method.Modifiers.Any(SyntaxKind.AsyncKeyword) && model.GetTypeInfo(method.ReturnType).Type?.SpecialType == SpecialType.System_Void)
-                throw new TranspileException(
-                    $"`async void {method.Identifier.Text}` at {method.Identifier.GetLocation().GetLineSpan()} can be neither awaited nor started as a task - "
-                    + "declare it `async Task`");
-
-        foreach (var inv in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
         {
-            if (inv.Parent is AwaitExpressionSyntax || !IsSuspendIntrinsic(inv, model, options) && !IsTask(model.GetTypeInfo(inv).Type))
-                continue;
-            ExpressionSyntax whole = inv;
-            while (whole.Parent is ExpressionSyntax up) whole = up;
-            // a returned expression that is no call is ClassifyForward's to refuse, in its own words
-            if (whole.Parent is ReturnStatementSyntax or ArrowExpressionClauseSyntax && (whole == inv || whole is not InvocationExpressionSyntax)
-                && whole.FirstAncestorOrSelf<SyntaxNode>(n => n is MemberDeclarationSyntax or AnonymousFunctionExpressionSyntax) is MethodDeclarationSyntax forwarder
-                && ReturnsTask(forwarder, model) && !forwarder.Modifiers.Any(SyntaxKind.AsyncKeyword) && !MemberMarkers.IsWorker(forwarder, model))
-                continue;
-            throw new TranspileException(
-                $"`{inv}` at {inv.GetLocation().GetLineSpan()} is a task that is not awaited where it is called - write `await` directly in front of the call, "
-                + "return it from a method that returns a task and is not `async`, or start a method as a task with `KernelTask.Run`: "
-                + "a task cannot be kept, passed on or left to run by itself");
+            var isAsync = method.Modifiers.Any(SyntaxKind.AsyncKeyword);
+            var at = method.Identifier.GetLocation().GetLineSpan();
+            if (isAsync && model.GetTypeInfo(method.ReturnType).Type?.SpecialType == SpecialType.System_Void)
+                throw new TranspileException(
+                    $"`async void {method.Identifier.Text}` at {at} can be neither awaited nor started as a task - declare it `async Task`");
+            if (!isAsync && MemberMarkers.IsWorker(method, model))
+                throw new TranspileException(
+                    $"`[Worker] {method.Identifier.Text}` at {at} is not `async`: a worker is an `async` method run on a stack of its own "
+                    + "(docs/workers.md) - declare it `async`, or drop the attribute");
         }
+
+        foreach (var node in root.DescendantNodes())
+        {
+            var (type, name) = model.GetDeclaredSymbol(node) switch
+            {
+                ILocalSymbol l => (l.Type, l.Name),
+                IFieldSymbol f => (f.Type, f.Name),
+                IParameterSymbol p => (p.Type, p.Name),
+                IPropertySymbol p => (p.Type, p.Name),
+                IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator or MethodKind.Conversion } m => (m.ReturnType, "operator"),
+                // a method returns a task, not something a task is kept in
+                IMethodSymbol { MethodKind: MethodKind.Ordinary, ReturnType: var returned } m when !IsTask(returned) => (returned, m.Name),
+                _ => (null, null),
+            };
+            if (HoldsTask(type)) throw new TranspileException(Held(name!, node));
+        }
+
+        // innermost first: of a task and what it is wrapped in, the task is the one to name
+        foreach (var e in root.DescendantNodes().OfType<ExpressionSyntax>().Reverse())
+        {
+            if (e.Parent is MemberAccessExpressionSyntax whose && whose.Name == e) continue;
+            var inv = e as InvocationExpressionSyntax;
+            var called = inv == null ? null : model.GetSymbolInfo(inv).Symbol as IMethodSymbol;
+            if (called is { Name: "Run", ContainingType: var on } && on.ToDisplayString() == "MinuteOS.KernelTask")
+                ValidateStart(inv!, model);
+            // a name of the type is no task, and a call given a task as a type argument would hold one
+            var task = model.GetSymbolInfo(e).Symbol is not ITypeSymbol
+                && (inv != null && IsSuspendIntrinsic(inv, model, options) || HoldsTask(model.GetTypeInfo(e).Type)
+                    || called != null && called.TypeArguments.Any(HoldsTask));
+            if (!task || inv != null && inv.Parent is AwaitExpressionSyntax)
+                continue;
+            var whole = e;
+            while (whole.Parent is ExpressionSyntax up) whole = up;
+            var awaitable = inv != null && (IsSuspendIntrinsic(inv, model, options) || IsTask(model.GetTypeInfo(inv).Type))
+                && !called!.TypeArguments.Any(HoldsTask);
+            // a returned expression that is no call is ClassifyForward's to refuse, in its own words
+            if (whole.Parent is ReturnStatementSyntax or ArrowExpressionClauseSyntax && (whole == e ? awaitable || inv == null : whole is not InvocationExpressionSyntax)
+                && whole.FirstAncestorOrSelf<SyntaxNode>(n => n is MemberDeclarationSyntax or AnonymousFunctionExpressionSyntax) is MethodDeclarationSyntax forwarder
+                && ReturnsTask(forwarder, model) && !forwarder.Modifiers.Any(SyntaxKind.AsyncKeyword))
+                continue;
+            throw new TranspileException(awaitable
+                ? $"`{inv}` at {inv.GetLocation().GetLineSpan()} is a task that is not awaited where it is called - write `await` directly in front of the call, "
+                    + "return it from a method that returns a task and is not `async`, or start a method as a task with `KernelTask.Run`: "
+                    + "a task cannot be kept, passed on or left to run by itself"
+                : Held($"{e}", e));
+        }
+    }
+
+    private static string Held(string what, SyntaxNode at)
+        => $"`{what}` at {at.GetLocation().GetLineSpan()} would hold a task: a task is no object, only a method returns one "
+            + "(docs/async-lowering/README.md) - `await` the call where it is made";
+
+    // A delegate that returns a task holds none.
+    private static bool HoldsTask(ITypeSymbol? type) => type switch
+    {
+        IArrayTypeSymbol array => HoldsTask(array.ElementType),
+        IPointerTypeSymbol pointer => HoldsTask(pointer.PointedAtType),
+        INamedTypeSymbol { TypeKind: not TypeKind.Delegate } named => IsTask(named) || named.TypeArguments.Any(HoldsTask),
+        _ => false,
+    };
+
+    // _drTaskRun calls the named method on the object it is given: a method of anything else would run on the wrong one.
+    private static void ValidateStart(InvocationExpressionSyntax run, SemanticModel model)
+    {
+        var given = ((Microsoft.CodeAnalysis.Operations.IInvocationOperation)model.GetOperation(run)!).Arguments.OrderBy(a => a.Parameter!.Ordinal).ToList();
+        var (obj, named) = ((ExpressionSyntax)given[0].Value.Syntax, (ExpressionSyntax)given[1].Value.Syntax);
+        static ExpressionSyntax Bare(ExpressionSyntax e) => e switch
+        {
+            ParenthesizedExpressionSyntax p => Bare(p.Expression),
+            PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } sure => Bare(sure.Operand),
+            CastExpressionSyntax cast => Bare(cast.Expression),
+            _ => e,
+        };
+        var receiver = Bare(named) is MemberAccessExpressionSyntax of ? Bare(of.Expression) : null;
+        var objType = model.GetTypeInfo(obj).Type;
+        bool Inherits(ITypeSymbol? from, ITypeSymbol holder)
+            => from != null && (SymbolEqualityComparer.Default.Equals(from.OriginalDefinition, holder.OriginalDefinition) || Inherits(from.BaseType, holder));
+        if (model.GetSymbolInfo(named).Symbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary } method
+            || (method.IsStatic ? !Inherits(objType, method.ContainingType)
+                : receiver == null ? Bare(obj) is not ThisExpressionSyntax : !SyntaxFactory.AreEquivalent(receiver, Bare(obj))))
+            throw new TranspileException(
+                $"`{named}` at {named.GetLocation().GetLineSpan()} is not a method of `{obj}`: `KernelTask.Run` starts a method of the object "
+                + "it is given as a task - name that method (`KernelTask.Run(x, x.Method)`)");
     }
 
     /// <summary>Zero is how a Timeout says "none" (docs/abi-review.md), so a factory given a constant zero has written Infinite by another name.</summary>

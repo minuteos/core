@@ -119,7 +119,7 @@ public class InterruptFenceTests
         var msg = Fails("""
             public static W inst = new W();
             public async Task Work() { Node? n = new Node(); await Async.DelayTicks(1); n.V = 1; }
-            [Handler(15)] public static unsafe void Tick() { KernelTask.Run(Ptr.Cast<W>(System.Runtime.CompilerServices.Unsafe.AsPointer(ref inst)), inst.Work); }
+            [Handler(15)] public static unsafe void Tick() { W? w = Ptr.Cast<W>(System.Runtime.CompilerServices.Unsafe.AsPointer(ref inst)); KernelTask.Run(w, w.Work); }
             """);
         Assert.Contains("`new Node`", msg);
         Assert.Contains("reachable from interrupt context", msg);

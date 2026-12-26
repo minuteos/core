@@ -9,7 +9,8 @@ nature (the entry has the standard async ABI - also spawnable through any
 async method); real SVC switch under QEMU (no synchronous fallback). One
 spelling correction vs the sketch below: `[Worker]` methods are written
 `async Task<T>` like any async method (C# requires it for `await`) - the
-attribute switches only the lowering. Still open: preemption slices (PendSV),
+attribute switches only the lowering, and on a method that is not `async` it
+is refused. Still open: preemption slices (PendSV),
 per-worker stack sizes, MPU guard.
 
 ## What the 1.x worker is

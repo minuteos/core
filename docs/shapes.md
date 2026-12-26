@@ -87,12 +87,9 @@ whoever filed the row; the gate checks only that this table names it:
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
-| `task-value` | a task held without a call (`Task t = Task.CompletedTask`, the result of a `Task`-returning operator) is emitted as a value of the type `Task`, which C++ does not have | a refusal: a task is no object (`async-lowering/README.md`) |
-| `run-lambda` | `KernelTask.Run` given an `async` lambda in place of a method is emitted as a member call of the lambda | |
-| `worker-forward` | a `[Worker]` method that is not `async` keeps its C# return type, `Task` | a refusal: a worker is an `async` method (`workers.md`) |
+| `discard` | `out _` is emitted as an argument named `_`: a discarded `out` needs a place the callee can write | |
 | `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
-| `discard` | `out _` is emitted as an argument named `_`: a discarded `out` needs a place the callee can write | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`

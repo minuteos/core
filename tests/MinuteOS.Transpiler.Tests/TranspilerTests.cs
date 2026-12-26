@@ -1549,16 +1549,11 @@ public class TranspilerTests
     [InlineData("static async Task F() { Leaf(1); await Task.Yield(); }", "Leaf(1)")]
     [InlineData("static async Task F() => Leaf(1);", "Leaf(1)")]
     [InlineData("static async Task F() { _ = Leaf(1); await Task.Yield(); }", "Leaf(1)")]
-    [InlineData("static async Task F() { var t = Leaf(1); await Task.Yield(); }", "Leaf(1)")]
-    [InlineData("static void Take(Task<int> t) { } static void F() { Take(Leaf(1)); }", "Leaf(1)")]
-    [InlineData("static Task<int> P => Leaf(1);", "Leaf(1)")]
     [InlineData("static void F() => Leaf(1);", "Leaf(1)")]
     [InlineData("static object F() { return Leaf(1); }", "Leaf(1)")]
-    [InlineData("static Task<int> Pass(Task<int> t) { return t; } static Task<int> F() { return Pass(Leaf(1)); }", "Leaf(1)")]
     [InlineData("static async Task<int> F() { return await (Leaf(1)); }", "Leaf(1)")]
-    [InlineData("static Task<int> F() { return Leaf(1).ContinueWith(t => 1); }", "Leaf(1)")]
-    [InlineData("[Worker] static Task<int> F() { return Leaf(1); }", "Leaf(1)")]
-    [InlineData("Task<int> F() { MinuteOS.KernelTask.Run(this, () => { return Leaf(1); }); return Leaf(2); }", "Leaf(1)")]
+    [InlineData("static Task<int> F() { return Leaf(1).WaitAsync(System.TimeSpan.Zero); }", "Leaf(1)")]
+    [InlineData("static int Take(System.Func<Task<int>> f) { return 1; } static Task<int> F() { Take(() => { return Leaf(1); }); return Leaf(2); }", "Leaf(1)")]
     [InlineData("static async Task<int> F() { return await Leaf(1).ConfigureAwait(false); }", "Leaf(1)")]
     [InlineData("static async Task F() { MinuteOS.Async.DelayTicks(5); await Task.Yield(); }", "MinuteOS.Async.DelayTicks(5)")]
     [InlineData("static uint w; static async Task F() { MinuteOS.Async.WaitMask(ref w, 1u, 1u); await Task.Yield(); }", "MinuteOS.Async.WaitMask(ref w, 1u, 1u)")]
@@ -1576,7 +1571,8 @@ public class TranspilerTests
     [InlineData("static Task<int> F(bool c) { return c ? Leaf(1) : Leaf(2); }")]
     [InlineData("static Task<int> F() { return (Leaf(1)); }")]
     [InlineData("static Task F() => (Task)Leaf(1);")]
-    [InlineData("static W? me; Task CompletedTask => Task.CompletedTask; static Task F() { return me.CompletedTask; }")]
+    // a member that only shares the completed task's name
+    [InlineData("public class H<T> where T : Task { public T CompletedTask => default!; } static Task F<T>(H<T> me) where T : Task { return me.CompletedTask; }")]
     public void Transpile_ReturnedTaskThatIsNoCall_KeepsTheForwardsRefusal(string member)
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("using System.Threading.Tasks; [ByVal] public class W { "
@@ -1625,6 +1621,67 @@ public class TranspilerTests
         var at = source.IndexOf(lambda);
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
         Assert.Contains($"Only expression-bodied lambdas are supported at G.cs: (0,{at})-(0,{at + lambda.Length})", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("static async Task F() { var t = Task.CompletedTask; await Task.Yield(); }", "t", "t = Task.CompletedTask")]
+    [InlineData("static async Task F() { var t = Leaf(1); await Task.Yield(); }", "t", "t = Leaf(1)")]
+    [InlineData("static Task<int> P => Leaf(1);", "P", "static Task<int> P => Leaf(1);")]
+    [InlineData("static ValueTask<int>? maybe;", "maybe", "maybe")]
+    [InlineData("static void Each(System.Span<Task> all) { }", "all", "System.Span<Task> all")]
+    [InlineData("static void Each(Task[] all) { foreach (var one in all) { } }", "all", "Task[] all")]
+    [InlineData("public static explicit operator Task(W w) => Task.CompletedTask;", "operator", "public static explicit operator Task(W w) => Task.CompletedTask;")]
+    [InlineData("static void F() { _ = Task.CompletedTask; }", "Task.CompletedTask", "Task.CompletedTask")]
+    [InlineData("static bool F() { return Task.CompletedTask.IsCompleted; }", "Task.CompletedTask", "Task.CompletedTask")]
+    [InlineData("static T Id<T>(T x) { return x; } static void F() { Id<Task?>(null); }", "Id<Task?>(null)", "Id<Task?>(null)")]
+    [InlineData("static T Id<T>(T x) { return x; } static Task F() { return Id<Task>(null!); }", "Id<Task>(null!)", "Id<Task>(null!)")]
+    [InlineData("static Task[]? All() { return null; }", "All", "static Task[]? All() { return null; }")]
+    [InlineData("static unsafe void P(Task* p) { }", "p", "Task* p")]
+    [InlineData("static Task<int>? kept;", "kept", "kept")]
+    [InlineData("static Task[] all = new Task[2];", "all", "all = new Task[2]")]
+    [InlineData("static void Take(Task<int> t) { }", "t", "Task<int> t")]
+    [InlineData("static Task Idle => Task.CompletedTask;", "Idle", "static Task Idle => Task.CompletedTask;")]
+    [InlineData("public static Task operator +(W a, int b) => Task.CompletedTask;", "operator", "public static Task operator +(W a, int b) => Task.CompletedTask;")]
+    public void Transpile_HeldTask_FailsLoud(string member, string name, string where)
+    {
+        var source = "using System.Threading.Tasks; public struct V { public static V operator +(V a, V b) => a; } [ByVal] public class W { "
+            + "static V G(V a) { return a + a; } static async Task<int> Leaf(int a) { await Task.Yield(); return a; } " + member + " }";
+        var at = source.LastIndexOf(where);
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"`{name}` at G.cs: (0,{at})-(0,{at + where.Length}) would hold a task: a task is no object, only a method returns one "
+            + "(docs/async-lowering/README.md) - `await` the call where it is made", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("async Task Root() { await Task.Yield(); } void F() { KernelTask.Run(this, async () => { await Task.Yield(); }); }", "async () => { await Task.Yield(); }", "this")]
+    [InlineData("async Task Root() { await Task.Yield(); } static void F(W a, W b) { KernelTask.Run(a, b.Root); }", "b.Root", "a")]
+    [InlineData("async Task Root() { await Task.Yield(); } void F(W a) { KernelTask.Run(a, Root); }", "Root", "a")]
+    [InlineData("async Task Root() { await Task.Yield(); } void F(W b) { KernelTask.Run(this, (System.Func<Task>)b.Root); }", "(System.Func<Task>)b.Root", "this")]
+    [InlineData("static async Task Root() { await Task.Yield(); } static void F(W a) { KernelTask.Run(a, O.Root); } } public class O { public static async Task Root() { await Task.Yield(); }", "O.Root", "a")]
+    public void Transpile_StartOfWhatIsNoMethodOfTheObject_FailsLoud(string members, string named, string obj)
+    {
+        var source = "using System.Threading.Tasks; using MinuteOS; public class W { " + members + " }";
+        var at = source.LastIndexOf(named);
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"`{named}` at G.cs: (0,{at})-(0,{at + named.Length}) is not a method of `{obj}`: `KernelTask.Run` starts a method of the object "
+            + "it is given as a task - name that method (`KernelTask.Run(x, x.Method)`)", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("static void F(W? a) { KernelTask.Run(a, a!.Root); }")]
+    [InlineData("static void F(W a) { KernelTask.Run((a), a.Root); }")]
+    [InlineData("static void F(object o) { KernelTask.Run((W)o, ((W)o).Root); }")]
+    [InlineData("static async Task Own() { await Task.Yield(); } static void F(W a) { KernelTask.Run(a, Own); }")]
+    public void Transpile_StartOfAMethodOfTheObject_IsAccepted(string member)
+        => _transpiler.Transpile("using System.Threading.Tasks; using MinuteOS; public class W { async Task Root() { await Task.Yield(); } " + member + " }", "G.cs");
+
+    [Fact]
+    public void Transpile_WorkerThatIsNotAsync_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using MinuteOS.Attributes; [ByVal] public class W { [Worker] void Spin() { } }", "G.cs"));
+        Assert.Contains("`[Worker] Spin` at G.cs: (0,66)-(0,70) is not `async`: a worker is an `async` method run on a stack of its own "
+            + "(docs/workers.md) - declare it `async`, or drop the attribute", ex.Message);
     }
 
     [Theory]
@@ -4143,15 +4200,13 @@ public class TranspilerTests
     [Fact]
     public void Transpile_ReturnAwaitNonInvocation_Throws()
     {
-        // `return await <stored task>` cannot be lowered; it used to emit raw
-        // `await(...)` text into _drComplete.
+        // what a type parameter hides from the held-task rule still cannot be awaited
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
             [ByVal] public class C
             {
-                Task<int> stash = default!;
-                public async Task<int> M()
+                public async Task<int> M<T>(T stash) where T : Task<int>
                 {
                     await Async.DelayTicks(1);
                     return await stash;
