@@ -764,13 +764,16 @@ class CppCodeGenerator
             ArgumentSyntax or CastExpressionSyntax or InitializerExpressionSyntax => true,
             _ => false,
         };
-        if (initializes) return new CppBraces();
+        return initializes ? new CppBraces() : Atom($"({_typeMapper.MapType(Defaulted(value, e))}){{}}");
+    }
+
+    // The type a `default` stands for, null or an empty object: Roslyn's annotation of it is flow state, so the declared target decides.
+    private ITypeSymbol Defaulted(ExpressionSyntax value, ExpressionSyntax at)
+    {
         var type = _model.GetTypeInfo(value).Type!;
-        // null or an empty object: Roslyn's annotation of a `default` is flow state, so the declared target decides
-        if (type.IsReferenceType)
-            type = type.WithNullableAnnotation(value is DefaultExpressionSyntax { Type: NullableTypeSyntax } || TargetIsPointer(e)
+        return !type.IsReferenceType ? type
+            : type.WithNullableAnnotation(value is DefaultExpressionSyntax { Type: NullableTypeSyntax } || TargetIsPointer(at)
                 ? NullableAnnotation.Annotated : NullableAnnotation.NotAnnotated);
-        return Atom($"({_typeMapper.MapType(type)}){{}}");
     }
 
     private bool AsyncResult(SyntaxNode? member, out ITypeSymbol? result)
@@ -1034,6 +1037,14 @@ class CppCodeGenerator
 
     protected bool IsPointerReceiver(ExpressionSyntax receiver)
     {
+        switch (receiver)
+        {
+            case DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }:
+                return ObjectModel.IsPointer(Defaulted(receiver, receiver));
+            // an arm's target is the conditional's (TargetIsPointer)
+            case ConditionalExpressionSyntax choice:
+                return IsPointerReceiver(choice.WhenTrue) || IsPointerReceiver(choice.WhenFalse);
+        }
         switch (_model.GetSymbolInfo(receiver).Symbol)
         {
             case IParameterSymbol p: return ObjectModel.IsPointer(p.Type);
@@ -1131,8 +1142,10 @@ class CppCodeGenerator
     {
         if (!local.Type.IsReferenceType) return false;
         if (ObjectModel.IsReferenceClass(local.Type)) return true;
-        if (local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax d
-            || d.Parent is not VariableDeclarationSyntax decl)
+        var declared = local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+        if (declared is ForEachStatementSyntax each)
+            return each.Type.IsVar ? ObjectModel.IsPointer(_model.GetForEachStatementInfo(each).ElementType) : each.Type is NullableTypeSyntax;
+        if (declared is not VariableDeclaratorSyntax d || d.Parent is not VariableDeclarationSyntax decl)
             return ObjectModel.IsPointer(local.Type);
         if (!decl.Type.IsVar)
             return decl.Type is NullableTypeSyntax;

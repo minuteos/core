@@ -19,7 +19,9 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
-  = by value. Declared types decide, not flow state. Passing a `T?` argument to a
+  = by value. Declared types decide, not flow state: a `var` local takes its
+  initializer's, a `foreach` variable its element's, a `default` its target's,
+  a `?:` its arms'. Passing a `T?` argument to a
   by-value `T` parameter is rejected loud (no implicit deref/copy is inserted -
   pass a `T?` parameter).
 - **A lambda is a function, not a closure** (`Closures`). It is emitted as a

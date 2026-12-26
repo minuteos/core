@@ -4384,6 +4384,25 @@ public class TranspilerTests
         => Assert.Contains("passed to by-value parameter `b` of type `Box`",
             Assert.Throws<TranspileException>(() => _transpiler.Transpile(CallWorld + member + " }", "C.cs")).Message);
 
+    [Theory]
+    [InlineData("static int F() { int r = Take(default) + Next(); return r; }", "auto&& __t0 = Take({});")]
+    [InlineData("static int F() { return Take(default); }", "return Take({});")]
+    [InlineData("static int F(bool c, Box a) { return Take(c ? a : default); }", "return Take(c ? a : (Box){});")]
+    [InlineData("static int F(System.Span<Box> boxes) { int s = 0; foreach (var b in boxes) s += Take(b) + b.v; return s; }", "auto&& __t1 = __t0 + b.v;")]
+    [InlineData("static int F(System.Span<Box?> boxes) { int s = 0; foreach (var b in boxes) s += b.v; return s; }", "s += b->v;")]
+    [InlineData("static int F() { var x = default(Box); return Take(x) + x.v; }", "auto&& __t1 = __t0 + x.v;")]
+    public void Transpile_DefaultAndForeachVariable_AreTheValueTheyPrintAs(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [ByVal] public class Box { public int v; }
+            public class W
+            {
+                static int n;
+                static int Next() { return ++n; }
+                static int Take(Box b) { return b.v; }
+
+            """ + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
     [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {
