@@ -926,8 +926,8 @@ class CppCodeGenerator
         // [this] fails in free functions and never captures locals.
         var result = lambda switch
         {
-            SimpleLambdaExpressionSyntax simple =>
-                $"[&]({Param(simple.Parameter)}) {{ return {TranslateExpression((ExpressionSyntax)simple.ExpressionBody!)}; }}",
+            SimpleLambdaExpressionSyntax { ExpressionBody: { } body } simple =>
+                $"[&]({Param(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
                 $"[&]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
             _ => throw new TranspileException(

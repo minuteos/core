@@ -1583,6 +1583,17 @@ public class TranspilerTests
         Assert.Contains("unsupported Task return at G.cs: (0,", ex.Message);
     }
 
+    [Theory]
+    [InlineData("a => { return a; }")]
+    [InlineData("(a) => { return a; }")]
+    public void Transpile_BlockBodiedLambda_FailsLoud(string lambda)
+    {
+        var source = "[ByVal] public class W { static int F() { System.Func<int, int> f = " + lambda + "; return f(1); } }";
+        var at = source.IndexOf(lambda);
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"Only expression-bodied lambdas are supported at G.cs: (0,{at})-(0,{at + lambda.Length})", ex.Message);
+    }
+
     [Fact]
     public void Transpile_AsyncVoid_FailsLoud()
     {
