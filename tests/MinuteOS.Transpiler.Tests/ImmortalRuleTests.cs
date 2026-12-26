@@ -85,7 +85,6 @@ public class ImmortalRuleTests
     [InlineData("Rig keeper = new Rig(e);", ", which `Rig` keeps in `spare` at W.cs: (")]
     [InlineData("Wrap w = new Wrap(e); cur = w.Kept;", "")]
     [InlineData("bag[0] = e;", "")]
-    [InlineData("Later(e);", "")]
     [InlineData("Rig r = new Rig(); r.spare = e;", "")]
     public void LocalObject_MayNotBeKept_HoweverItIsStored(string statements, string names)
     {
@@ -97,10 +96,18 @@ public class ImmortalRuleTests
 
     [Theory]
     [InlineData("static void F() { Node n = new Node(); n.Link(); }", "escapes via `n`")]
-    [InlineData("static void F() { Node n = new Node(); n.Spin(); }", "escapes via `n`")]
+    [InlineData("static System.Threading.Tasks.Task F() { Node n = new Node(); return n.Spin(); }", "escapes via `n`")]
     [InlineData("static void F() { Rig r = new Rig(); cur = r.part; }", "inline member `part` escapes via its use")]
     public void LocalObject_MayNotKeepItself_NorHandOutItsParts(string members, string said)
         => Assert.Contains(said, Rejected(members));
+
+    [Fact]
+    public void LocalObject_MayNotRideATaskItsMethodForwards()
+    {
+        var message = Rejected("static System.Threading.Tasks.Task F() { Engine e = new Engine(); return Later(e); }");
+        Assert.Contains("heap `new Engine` at W.cs: (", message);
+        Assert.Contains("escapes via `e`", message);
+    }
 
     [Fact]
     public void ByValPointer_StaysTheProgramsOwnBusiness()

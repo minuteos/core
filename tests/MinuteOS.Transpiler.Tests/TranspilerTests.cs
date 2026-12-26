@@ -1543,6 +1543,64 @@ public class TranspilerTests
         Assert.Contains($"`{timeout}` at G.cs: (0,{at})-(0,{at + timeout.Length}) is no timeout: zero encodes `Timeout.Infinite`", ex.Message);
     }
 
+    [Theory]
+    [InlineData("static void F() { Leaf(1); }", "Leaf(1)")]
+    [InlineData("static async Task F() { Leaf(1); await Task.Yield(); }", "Leaf(1)")]
+    [InlineData("static async Task F() => Leaf(1);", "Leaf(1)")]
+    [InlineData("static async Task F() { _ = Leaf(1); await Task.Yield(); }", "Leaf(1)")]
+    [InlineData("static async Task F() { var t = Leaf(1); await Task.Yield(); }", "Leaf(1)")]
+    [InlineData("static void Take(Task<int> t) { } static void F() { Take(Leaf(1)); }", "Leaf(1)")]
+    [InlineData("static Task<int> P => Leaf(1);", "Leaf(1)")]
+    [InlineData("static void F() => Leaf(1);", "Leaf(1)")]
+    [InlineData("static object F() { return Leaf(1); }", "Leaf(1)")]
+    [InlineData("static Task<int> Pass(Task<int> t) { return t; } static Task<int> F() { return Pass(Leaf(1)); }", "Leaf(1)")]
+    [InlineData("static async Task<int> F() { return await (Leaf(1)); }", "Leaf(1)")]
+    [InlineData("static Task<int> F() { return Leaf(1).ContinueWith(t => 1); }", "Leaf(1)")]
+    [InlineData("[Worker] static Task<int> F() { return Leaf(1); }", "Leaf(1)")]
+    [InlineData("Task<int> F() { MinuteOS.KernelTask.Run(this, () => { return Leaf(1); }); return Leaf(2); }", "Leaf(1)")]
+    [InlineData("static async Task<int> F() { return await Leaf(1).ConfigureAwait(false); }", "Leaf(1)")]
+    [InlineData("static async Task F() { MinuteOS.Async.DelayTicks(5); await Task.Yield(); }", "MinuteOS.Async.DelayTicks(5)")]
+    [InlineData("static uint w; static async Task F() { MinuteOS.Async.WaitMask(ref w, 1u, 1u); await Task.Yield(); }", "MinuteOS.Async.WaitMask(ref w, 1u, 1u)")]
+    [InlineData("static async Task F() { Task.Yield(); await Leaf(1); }", "Task.Yield()")]
+    public void Transpile_TaskNotAwaitedWhereCalled_FailsLoud(string member, string call)
+    {
+        var source = "using System.Threading.Tasks; public struct V { public static V operator +(V a, V b) => a; } [ByVal] public class W { "
+            + "static V G(V a) { return a + a; } static async Task<int> Leaf(int a) { await Task.Yield(); return a; } " + member + " }";
+        var at = source.LastIndexOf(call);
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"`{call}` at G.cs: (0,{at})-(0,{at + call.Length}) is a task that is not awaited where it is called", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("static Task<int> F(bool c) { return c ? Leaf(1) : Leaf(2); }")]
+    [InlineData("static Task<int> F() { return (Leaf(1)); }")]
+    [InlineData("static Task F() => (Task)Leaf(1);")]
+    [InlineData("static W? me; Task CompletedTask => Task.CompletedTask; static Task F() { return me.CompletedTask; }")]
+    public void Transpile_ReturnedTaskThatIsNoCall_KeepsTheForwardsRefusal(string member)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("using System.Threading.Tasks; [ByVal] public class W { "
+            + "static async Task<int> Leaf(int a) { await Task.Yield(); return a; } " + member + " }", "G.cs"));
+        Assert.Contains("unsupported Task return at G.cs: (0,", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_AsyncVoid_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "[ByVal] public class W { async void V() { await System.Threading.Tasks.Task.Yield(); } }", "G.cs"));
+        Assert.Contains("`async void V` at G.cs: (0,36)-(0,37) can be neither awaited nor started as a task - declare it `async Task`", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("static async Task<int> F() { return await Leaf(1) + await Leaf(2); }")]
+    [InlineData("static Task<int> F() { return Leaf(1); }")]
+    [InlineData("static Task<int> F() => Leaf(1);")]
+    [InlineData("static Task F(bool c) { if (c) return MinuteOS.Async.DelayTicks(5); return Leaf(1); }")]
+    [InlineData("void F() { KernelTask.Run(this, Root); } async Task Root() { await Leaf(1); }")]
+    public void Transpile_TaskAwaitedForwardedOrStarted_IsAccepted(string member)
+        => _transpiler.Transpile("using System.Threading.Tasks; using MinuteOS; [ByVal] public class W { "
+            + "static async Task<int> Leaf(int a) { await Task.Yield(); return a; } " + member + " }", "G.cs");
+
     [Fact]
     public void Transpile_StaticConstructor_FailsLoud()
     {

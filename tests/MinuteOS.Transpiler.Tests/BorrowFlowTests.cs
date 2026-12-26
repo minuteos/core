@@ -403,12 +403,12 @@ public class BorrowFlowTests
     }
 
     [Theory]
-    [InlineData("static Engine? kept; static int Keep(Engine? e) { kept = e; return 0; }")]   // the callee keeps it
-    [InlineData("static async Task<int> Keep(Engine? e) { await Async.DelayTicks(1); return e.Rpm(); }")]   // its activation outlives the call
-    public void Temporary_TheCalleeMayOutlive_IsRejected(string keep)
+    [InlineData("static Engine? kept; static int Keep(Engine? e) { kept = e; return 0; } static void F() { Keep(new Engine()); }")]   // the callee keeps it
+    [InlineData("static async Task<int> Keep(Engine? e) { await Async.DelayTicks(1); return e.Rpm(); } static Task<int> F() { return Keep(new Engine()); }")]   // its activation outlives the call
+    public void Temporary_TheCalleeMayOutlive_IsRejected(string members)
     {
         var msg = Rejected(Engines + $$"""
-            [ByVal] public class W { {{keep}} static void F() { Keep(new Engine()); } }
+            [ByVal] public class W { {{members}} }
             """);
         Assert.Contains("carries no ownership", msg);
     }

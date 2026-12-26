@@ -359,6 +359,7 @@ public partial class TranspilerDriver
         {
             ObjectModel.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());
             AsyncClassifier.ValidateTimeouts(compilation.GetSemanticModel(tree), tree.GetRoot());
+            AsyncClassifier.ValidateAwaited(compilation.GetSemanticModel(tree), tree.GetRoot(), _options);
         }
         compilation = BoundNames.Lower(compilation, trees);
 

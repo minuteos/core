@@ -353,9 +353,9 @@ immortal data.
   `ImmortalRuleTests` holds the rule's cases, stored every way the
   language offers; the message names the keeping store when the callee
   itself stores the argument (`TacEscape.Kept`).
-- *Closed with it:* a task nobody awaits may still run when its caller's
-  scope ends, so an argument or receiver of an async call that is not
-  directly awaited now escapes (`TacEscape.RunsOn`), and so does what
+- *Closed with it:* a task its caller forwards may still run when that
+  caller's scope ends, so an argument or receiver of an async call that is
+  not directly awaited escapes (`TacEscape.RunsOn`), and so does what
   `KernelTask.Run` starts a task with. It was taken for a
   borrow, the one path found by which a local object could dangle. An
   extension block's receiver is followed as the block's parameter, in
