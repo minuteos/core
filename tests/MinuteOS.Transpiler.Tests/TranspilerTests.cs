@@ -606,7 +606,7 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_FlagsEnum_GeneratesDefineFlag()
+    public void Transpile_FlagsEnum_IsAnEnumLikeAnyOther()
     {
         var result = _transpiler.Transpile("""
             using System;
@@ -621,9 +621,114 @@ public class TranspilerTests
             """, "Permissions.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        // its operators are written out where they are used (Transpile_EnumArithmetic_RunsOnTheUnderlyingType)
         Assert.Contains("enum class Permissions : unsigned", header);
-        Assert.Contains("DEFINE_FLAG_ENUM(Permissions)", header);
-        Assert.Contains("#include <base/enums.h>", header);
+        Assert.DoesNotContain("DEFINE_FLAG_ENUM", header);
+        Assert.DoesNotContain("enums.h", header);
+    }
+
+    [Theory]
+    [InlineData("static E Or(E a) { return a | E.X; }", "return (E)((uint8_t)a | (uint8_t)E::X);")]
+    [InlineData("static bool Has(E a) { return (a & E.Y) != 0; }", "return (E)((uint8_t)a & (uint8_t)E::Y) != (E)0;")]
+    [InlineData("static E Not(E a) { return ~a; }", "return (E)~(uint8_t)a;")]
+    [InlineData("static E Up(E a) { return a + 1; }", "return (E)((uint8_t)a + 1);")]
+    [InlineData("static int Gap(E a, E b) { return a - b; }", "return (uint8_t)((uint8_t)a - (uint8_t)b);")]
+    [InlineData("static bool Same(E a, E b) { return a == b; }", "return a == b;")]
+    [InlineData("static E Zero() { return 0; }", "return (E)0;")]
+    [InlineData("static void Set() { e |= E.X; }", "e = (E)((uint8_t)e | (uint8_t)E::X);")]
+    [InlineData("static void Clear() { e &= ~E.Y; }", "e = (E)((uint8_t)e & (uint8_t)(E)~(uint8_t)E::Y);")]
+    [InlineData("static void Back() { e -= E.X; }", "e = (E)((uint8_t)e - (uint8_t)E::X);")]
+    [InlineData("static E Q { get; set; } static void Prop() { Q |= E.Y; }", "Q((E)((uint8_t)Q() | (uint8_t)E::Y));")]
+    [InlineData("static void Step() { e++; }", "e = (E)((uint8_t)e + 1);")]
+    [InlineData("static void Arrow() => e++;", "{ e = (E)((uint8_t)e + 1); }")]
+    [InlineData("static int Pick(E a) { switch (a) { case E.X | E.Y: return 3; case 0: return 0; } return 1; }", "switch ((uint8_t)(a))")]
+    [InlineData("static int Pick(E a) { switch (a) { case E.X | E.Y: return 3; case 0: return 0; } return 1; }", "case (uint8_t)(E)((uint8_t)E::X | (uint8_t)E::Y):")]
+    [InlineData("const bool C = true; static int Pick(E a) { switch (a) { case C ? E.X : E.Y: return 3; } return 1; }", "case (uint8_t)(C ? E::X : E::Y):")]
+    [InlineData("static E Stepped() { return --e; }", "return e = (E)((uint8_t)e - 1);")]
+    [InlineData("static void Far(W? w) { Get().at |= E.X; }", "__t0 = (E)((uint8_t)__t0 | (uint8_t)E::X);")]
+    public void Transpile_EnumArithmetic_RunsOnTheUnderlyingType(string member, string emitted)
+    {
+        var files = _transpiler.Transpile("public enum E : byte { X = 1, Y = 2 } public class W { static E e; E at; static W? one; "
+            + "static W? Get() { return one; } " + member + " }", "G.cs").OutputFiles;
+        Assert.Contains(emitted, string.Concat(files.Select(f => f.Content)));
+    }
+
+    [Fact]
+    public void Transpile_NativeEnum_IsLeftToItsHeader()
+    {
+        // what it is there (an enum, an integer) and which operators it has is not this side's to know
+        var cpp = string.Concat(_transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("NE")] public enum NE : byte { A = 1, B = 2 }
+            public enum PE { X = 1, Y = 2 }
+            [CppName("NBox")] public class NB { [CppName("mode")] public extern PE Mode { get; set; } }
+            public class W
+            {
+                static NE ne;
+                static NE Or(NE a, NE b) { ne |= a; return a | b; }
+                static NE Old() { return ne++; }
+                static int Pick(NE a) { switch (a) { case NE.A: return 1; } return 0; }
+                static void Up(NB? b) { b.Mode++; }
+                static bool Zero(NE a) { return a == 0; }
+            }
+            """, "G.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("return a == 0;", cpp);
+        Assert.Contains("ne |= a;", cpp);
+        Assert.Contains("= a | b;", cpp);
+        Assert.Contains("return ne++;", cpp);
+        Assert.Contains("switch (a)", cpp);
+        Assert.Contains("case NE::A:", cpp);
+        // a native instance property is a field of the native object: an enum of the program steps through it
+        Assert.Contains("b->mode = (PE)((int)b->mode + 1);", cpp);
+    }
+
+    [Fact]
+    public void Transpile_ZeroForAnEnumRegisterField_StaysAWord()
+    {
+        // the field's value is positioned in the register's word: an `enum class` has no `<<`
+        var cpp = string.Concat(_transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public enum E : byte { X = 1, Y = 2 }
+            [CppName("uint32_t")] [RegisterFields("REG")] public struct Bits { public E Lo { get => 0; set { } } }
+            [CppName("TIM_TypeDef")] public class Tim { public Bits R; }
+            public class W { static Tim? t; static bool Clear() { t.R.Lo = 0; return t.R.Lo == 0; } }
+            """, "G.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, (0 << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
+        Assert.DoesNotContain("(E)0", cpp);
+    }
+
+    [Fact]
+    public void Transpile_EnumStepOfARegisterField_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public enum E : byte { X = 1, Y = 2 }
+            [CppName("uint32_t")] [RegisterFields("REG")] public struct Bits { public E Lo { get; set; } }
+            public class W { static Bits r; static void Up() { r.Lo++; } }
+            """, "G.cs"));
+        Assert.Contains("'++' on register field 'Lo'", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("static E Old() { return e++; }", "`e++` at G.cs: (0,", "steps an enum where its old value is used - step it in a statement of its own")]
+    [InlineData("static E Far() { return Get().at |= E.X; }", "`Get().at |= E.X` at G.cs: (0,", "reads and stores an enum through `Get().at`, which cannot be evaluated twice - take the target into a local first")]
+    [InlineData("static E Far() { return ++Get().at; }", "`++Get().at` at G.cs: (0,", "reads and stores an enum through `Get().at`, which cannot be evaluated twice - take the target into a local first")]
+    [InlineData("static E Q { get; set; } static void Prop() { Q++; }", "`Q++` at G.cs: (0,", "steps an enum through a property - assign it the stepped value (`P = P + 1`)")]
+    [InlineData("static async System.Threading.Tasks.Task<E> One() { await System.Threading.Tasks.Task.Yield(); return E.X; } "
+        + "static async System.Threading.Tasks.Task Go() { e |= await One(); }", "`e |= await One()` at G.cs: (0,",
+        "does an enum's arithmetic on an awaited value - await into a local first")]
+    [InlineData("static async System.Threading.Tasks.Task<E> One() { await System.Threading.Tasks.Task.Yield(); return E.X; } "
+        + "static async System.Threading.Tasks.Task<E> Go() { return e | await One(); }", "`e | await One()` at G.cs: (0,",
+        "does an enum's arithmetic on an awaited value - await into a local first")]
+    [InlineData("static async System.Threading.Tasks.Task<E> One() { await System.Threading.Tasks.Task.Yield(); return E.X; } "
+        + "static async System.Threading.Tasks.Task<E> Go() { return ~await One(); }", "`~await One()` at G.cs: (0,",
+        "does an enum's arithmetic on an awaited value - await into a local first")]
+    public void Transpile_EnumStoreThatCannotBeWrittenOut_FailsLoud(string member, string where, string why)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("public enum E : byte { X = 1, Y = 2 } public class W { static E e; E at; "
+            + "static W? one; static W? Get() { return one; } " + member + " }", "G.cs"));
+        Assert.Contains(where, ex.Message);
+        Assert.Contains(why, ex.Message);
     }
 
     [Fact]

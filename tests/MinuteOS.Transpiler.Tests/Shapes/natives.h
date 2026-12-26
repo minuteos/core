@@ -11,3 +11,11 @@ struct TIM_TypeDef { volatile uint32_t R; };
 struct Box { int Size() const; };
 int native_use(int a, int b);
 int native_take(int& a, int b);
+enum class NE : unsigned char { A = 1, B = 2 };
+inline NE operator|(NE a, NE b) { return NE((unsigned char)a | (unsigned char)b); }
+inline NE& operator|=(NE& a, NE b) { return a = a | b; }
+inline NE operator++(NE& a, int) { NE old = a; a = NE((unsigned char)a + 1); return old; }
+typedef unsigned char NPri;
+#define NPri_Low 1
+enum NPlain { NPlain_A = 1, NPlain_B = 2 };
+struct NBox { NE mode; };

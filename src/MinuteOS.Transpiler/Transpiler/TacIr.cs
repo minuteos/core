@@ -22,8 +22,8 @@ sealed record TacLeaf(CppExpr E) : TacVal;
 /// <summary>One evaluation step defining `__tN`; Source carries the C# node
 /// for the #line/column debug mapping.</summary>
 abstract record TacInstr(int Dst, ExpressionSyntax Source);
-sealed record TacBin(int Dst, string Op, TacVal L, TacVal R, ExpressionSyntax Source) : TacInstr(Dst, Source);
-sealed record TacUn(int Dst, string Op, TacVal V, ExpressionSyntax Source) : TacInstr(Dst, Source);
+sealed record TacBin(int Dst, string Op, TacVal L, TacVal R, ExpressionSyntax Source, CppCasts Casts = default) : TacInstr(Dst, Source);
+sealed record TacUn(int Dst, string Op, TacVal V, ExpressionSyntax Source, CppCasts Casts = default) : TacInstr(Dst, Source);
 sealed record TacCast(int Dst, string Type, TacVal V, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>A hoisted invocation - every call a distinct step, the ownership
 /// transfer point. Args carries the argument values, so
@@ -150,8 +150,8 @@ static class TacIr
 
     static CppExpr Expr(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs) => i switch
     {
-        TacBin b => new CppBinary(Expr(b.L, defs), b.Op, Expr(b.R, defs)),
-        TacUn u => new CppUnary(u.Op, Expr(u.V, defs)),
+        TacBin b => b.Casts.Binary(Expr(b.L, defs), b.Op, Expr(b.R, defs)),
+        TacUn u => u.Casts.Unary(u.Op, Expr(u.V, defs)),
         TacCast c => new CppCast(c.Type, Expr(c.V, defs)),
         TacTake t => Expr(t.V, defs),
         TacCall c => new CppCall(c.Callee,

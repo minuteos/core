@@ -678,10 +678,6 @@ class CppHeaderGenerator
 
         WriteXmlDocComment(en);
 
-        bool isFlags = en.AttributeLists
-            .SelectMany(a => a.Attributes)
-            .Any(a => a.Name.ToString().Contains("Flags"));
-
         var baseType = en.BaseList?.Types.FirstOrDefault();
         var underlying = baseType != null ? $" : {MapType(baseType.Type)}" : "";
 
@@ -699,13 +695,6 @@ class CppHeaderGenerator
 
         _indent--;
         WriteLine("};");
-
-        if (isFlags)
-        {
-            _includes.Add("base/enums.h");
-            _body.AppendLine();
-            WriteLine($"DEFINE_FLAG_ENUM({en.Identifier.Text});");
-        }
 
         EmitTypeMacros(en);
         _body.AppendLine();

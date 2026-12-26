@@ -81,6 +81,9 @@ refused public async Task<Node?> M() { await Task.Yield(); return new Node(); }
 gap(await) public async Task<int> M(Node? p, Node? r, int x, bool c) { var t = (await Get()); return (await (t ?? r).Work(1)) + (await (await Get()).Work(2)); }
 
 gap(nested-enum) public enum Mode { Off, On } public async Task<Mode> Pick() { await Task.Yield(); return Mode.On; }
+refused public enum Mode { Off, On } Mode md; async Task<Mode> One() { await Task.Yield(); return Mode.On; } public async Task M() { md |= await One(); }
+refused public enum Mode { Off, On } Mode md; async Task<Mode> One() { await Task.Yield(); return Mode.On; } public async Task<Mode> M() { return md | await One(); }
+refused public enum Mode { Off, On } async Task<Mode> One() { await Task.Yield(); return Mode.On; } public async Task<Mode> M() { return ~await One(); }
 
 gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p ?? r)!.Work((x)); }
 gap(pointer) public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((Node)p).Work(x); }
