@@ -1627,6 +1627,21 @@ public class TranspilerTests
         Assert.Contains($"Only expression-bodied lambdas are supported at G.cs: (0,{at})-(0,{at + lambda.Length})", ex.Message);
     }
 
+    [Theory]
+    [InlineData("static int F() { _ = Next(); return 1; }", "(void)Next();")]
+    [InlineData("static int F() { int k = (_ = Next()) + 1; return k; }", "= Next() + 1;")]
+    [InlineData("static void F() { _ = n + Next(); }", "auto __t0 = n;")]
+    [InlineData("static async System.Threading.Tasks.Task F() { _ = await Leaf(); }", "{ __async_res_t __r { W::Leaf(&s1, __base) };")]
+    [InlineData("static async System.Threading.Tasks.Task F() { _ = await Leaf() + 1; }", "(void)(")]
+    public void Transpile_Discard_IsItsRightSide(string member, string emitted)
+    {
+        var cpp = _transpiler.Transpile("[ByVal] public class W { static int n; static int Next() { return ++n; } "
+            + "static async System.Threading.Tasks.Task<int> Leaf() { await System.Threading.Tasks.Task.Yield(); return 1; } " + member + " }", "G.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains(emitted, cpp);
+        Assert.DoesNotContain("_ =", cpp);
+    }
+
     [Fact]
     public void Transpile_AsyncVoid_FailsLoud()
     {
