@@ -14,7 +14,7 @@ namespace MinuteOS.Transpiler;
 /// lowering subclasses this and injects its behavior through the virtual hooks
 /// (TranslateIdentifier, GenerateBreak/GenerateContinue, WriteLine).
 /// </summary>
-class CppCodeGenerator
+partial class CppCodeGenerator
 {
     protected readonly CppTypeMapper _typeMapper;
     protected readonly SemanticModel _model;
@@ -816,7 +816,12 @@ class CppCodeGenerator
     protected CppExpr Expr(ExpressionSyntax expr)
     {
         if (_anchored.TryGetValue(expr, out var temp)) return temp;
-        return ZeroAsEnum(_model, expr) is { } en ? new CppCast(_typeMapper.MapType(en), Node(expr)) : Node(expr);
+        _exprDepth++;
+        CppExpr result;
+        try { result = ZeroAsEnum(_model, expr) is { } en ? new CppCast(_typeMapper.MapType(en), Node(expr)) : Node(expr); }
+        finally { _exprDepth--; }
+        if (BoundShadow.On && _exprDepth == 0 && !_inShadow) Shadow(expr, result);
+        return result;
     }
 
     // The enum a constant 0 becomes by itself, which C++ wants told: not a native one (its header's), nor where it meets a register field (a word).
