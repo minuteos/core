@@ -369,13 +369,19 @@ the operator is built in), not rediscovered from the syntax per site.
 - Calls (`Callee`, `ExtensionReceiver`, `Given`) - what is called is
   named once: a configured function, an extension's holder static with the
   receiver as its first argument, or the callee as its read names it. What
-  an argument is passed as is decided once: refused where a pointer would
-  land in a by-value parameter, cast to a pinned parameter type, bracketed
-  for a macro. The translator, a hoisted call of the splitter (`TacCall`),
+  an argument is passed as is decided once: cast to a pinned parameter
+  type, bracketed for a macro. The translator, a hoisted call of the
+  splitter (`TacCall`),
   a call over decomposed arguments (`CallVal`), an awaited call and a
   worker's all take both from there. Wherever the arguments split ahead of
   the call, what the receiver must not wait for is taken first
   (`AnchorCallee`): the callee itself never splits.
+
+  Not in the rule: the refusal of a pointer handed to a by-value class
+  parameter is the translator's alone. Its test (`IsPointerReceiver`) takes
+  a `default`, a `foreach` variable and a `?:` for pointers, and the other
+  routes print those correctly; it joins the rule when the pointer model
+  has one answer (`shapes.md`, `pointer`).
 
 **Owed**, in the order planned: creations (`new`), which each route still
 builds; named, optional and `params` arguments, which are printed as
