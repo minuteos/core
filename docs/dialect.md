@@ -51,11 +51,13 @@ drove every rule, and `ports/README.md` for validation workflow).
   `(E)0`. The result is cast to the type C# gives the operator, so `a - b`
   of two enums is their underlying type. A `switch` on an enum switches on
   `(U)e` with `(U)` labels: C# takes any constant for a case and owes no
-  member one, where C++ would warn. A `[Flags]` enum is no different.
-  Refused: a postfix step whose old value is used, a step through a
-  property (but for a native instance property, which is a field), an
-  enum's arithmetic on an awaited value, and a compound store through a
-  target that cannot be evaluated twice where no temporary can stand. An
+  member one, where C++ would warn. A `[Flags]` enum is no different, and
+  neither is an operand that is awaited: the rule is one
+  (`transpiler-architecture.md`, "One rule per construct"). Refused: a
+  postfix step whose old value is used, a step through a property (but for
+  a native instance property, which is a field), and a compound store
+  through a target that cannot be evaluated twice where no temporary can
+  stand. An
   enum the native side declares (`[CppName]`) is left to its header, which
   alone knows what it is there and which operators it has: nothing is
   written out for it, the 0 included (`shapes.md`, `native-enum`). Where a

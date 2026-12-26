@@ -95,6 +95,7 @@ ok public enum F0 : byte { X = 1, Y = 2 } public class W { static F0 f; static F
 refused public enum F0 { X = 1, Y = 2 } public class W { static F0 Q { get; set; } static void Up() { Q++; } }
 gap(nullable-value) public enum F0 { X = 1, Y = 2 } public class W { static F0 Or(F0? a) { return a ?? 0; } }
 gap(nullable-value) public enum F0 { X = 1, Y = 2 } public class W { static bool No(F0? a) { return a == null; } }
+ok public enum EB : byte { A = 1, B = 2 } public class W { static EB M(EB? a, EB? b) { return (EB)(a | b); } static EB N(EB? a) { return (EB)~a; } static void S(EB? a, EB? b) { a |= b; a++; } }
 ok public enum E { A = 1, B = 2 } public class W { static int F(E e) { switch (e) { case E.A | E.B: return 3; default: return 1; } } }
 ok public enum E { A = 1, B = 2 } public class W { static int F(E e) { switch (e) { case E.A: return 3; case (E)2: return 2; default: return 1; } } }
 ok public enum E : byte { A, B } public class W { static int F(E e) { switch (e) { case 0: return 3; case E.B: return 2; } return 0; } }

@@ -1262,7 +1262,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? $"f.{Slot(dp.Sym)}" : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
-                PreVal or BinVal or CastVal or CallVal => ValueExpr(p, sp => SlotText(sp.Raw)).Print(),
+                OpVal or CallVal => ValueExpr(p, sp => SlotText(sp.Raw)).Print(),
                 _ => ComposeParts(ExpandPart(p).ToArray()),
             });
         return sb.ToString();
@@ -1272,9 +1272,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         SlotPart sp => new CppText(slot(sp), CppPrec.Postfix),
         ExprPart { Mode: PartMode.Operand } ep => SplitOperandExpr((ExpressionSyntax)ep.Node),
-        PreVal pv => new CppUnary(pv.Op, ValueExpr(pv.Operand, slot)),
-        BinVal bv => new CppBinary(ValueExpr(bv.L, slot), bv.Op, ValueExpr(bv.R, slot)),
-        CastVal cv => new CppCast(MapType(cv.Type), ValueExpr(cv.Operand, slot)),
+        OpVal ov => Operator(ov.Source, ov.Operands.Select(o => ValueExpr(o, slot)).ToList()),
         CallVal cl => new CppCall(Expr(cl.Callee), cl.Args.Select(a => ValueExpr(a, slot)).ToList()),
         _ => throw new InvalidOperationException(),
     };
@@ -1338,7 +1336,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? Ref(Slot(dp.Sym), write: true) : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
-                PreVal or BinVal or CastVal or CallVal => ValueExpr(p, sp => Ref(sp.Raw, sp.Write)).Print(),
+                OpVal or CallVal => ValueExpr(p, sp => Ref(sp.Raw, sp.Write)).Print(),
                 _ => RenderScratch(ExpandPart(p)),
             });
         return sb.ToString();

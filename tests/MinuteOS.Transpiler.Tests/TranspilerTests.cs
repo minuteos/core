@@ -685,6 +685,8 @@ public class TranspilerTests
     [InlineData("static int Gap(E a, E b) { return a - b; }", "return (uint8_t)((uint8_t)a - (uint8_t)b);")]
     [InlineData("static bool Same(E a, E b) { return a == b; }", "return a == b;")]
     [InlineData("static E Zero() { return 0; }", "return (E)0;")]
+    [InlineData("static E Lifted(E? a, E? b) { return (E)(a | b); }", "return (E)(E)((uint8_t)a | (uint8_t)b);")]
+    [InlineData("static void LiftedStore(E? a, E? b) { a |= b; a++; }", "a = (E)((uint8_t)a + 1);")]
     [InlineData("static void Set() { e |= E.X; }", "e = (E)((uint8_t)e | (uint8_t)E::X);")]
     [InlineData("static void Clear() { e &= ~E.Y; }", "e = (E)((uint8_t)e & (uint8_t)(E)~(uint8_t)E::Y);")]
     [InlineData("static void Back() { e -= E.X; }", "e = (E)((uint8_t)e - (uint8_t)E::X);")]
@@ -760,19 +762,23 @@ public class TranspilerTests
     }
 
     [Theory]
+    [InlineData("return e | await One();", "(E)((uint8_t)f.__x0 | (uint8_t)f.__x1)")]
+    [InlineData("return ~await One();", "(E)~(uint8_t)f.__x0")]
+    [InlineData("e |= await One(); return e;", "e = (E)((uint8_t)f.__x0 | (uint8_t)f.__x1);")]
+    [InlineData("return (E)((await One()) - (await One()));", "(E)(uint8_t)((uint8_t)f.__x0 - (uint8_t)f.__x1)")]
+    public void Transpile_EnumArithmeticOnAnAwaitedValue_IsTheSameRule(string body, string emitted)
+    {
+        // the await decomposition brings the operands in frame slots; what the operator builds from them is not its to say
+        var cpp = string.Concat(_transpiler.Transpile("using System.Threading.Tasks; public enum E : byte { X = 1, Y = 2 } public class W { static E e; "
+            + "static async Task<E> One() { await Task.Yield(); return E.X; } static async Task<E> Go() { " + body + " } }", "G.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains(emitted, cpp);
+    }
+
+    [Theory]
     [InlineData("static E Old() { return e++; }", "`e++` at G.cs: (0,", "steps an enum where its old value is used - step it in a statement of its own")]
     [InlineData("static E Far() { return Get().at |= E.X; }", "`Get().at |= E.X` at G.cs: (0,", "reads and stores an enum through `Get().at`, which cannot be evaluated twice - take the target into a local first")]
     [InlineData("static E Far() { return ++Get().at; }", "`++Get().at` at G.cs: (0,", "reads and stores an enum through `Get().at`, which cannot be evaluated twice - take the target into a local first")]
     [InlineData("static E Q { get; set; } static void Prop() { Q++; }", "`Q++` at G.cs: (0,", "steps an enum through a property - assign it the stepped value (`P = P + 1`)")]
-    [InlineData("static async System.Threading.Tasks.Task<E> One() { await System.Threading.Tasks.Task.Yield(); return E.X; } "
-        + "static async System.Threading.Tasks.Task Go() { e |= await One(); }", "`e |= await One()` at G.cs: (0,",
-        "does an enum's arithmetic on an awaited value - await into a local first")]
-    [InlineData("static async System.Threading.Tasks.Task<E> One() { await System.Threading.Tasks.Task.Yield(); return E.X; } "
-        + "static async System.Threading.Tasks.Task<E> Go() { return e | await One(); }", "`e | await One()` at G.cs: (0,",
-        "does an enum's arithmetic on an awaited value - await into a local first")]
-    [InlineData("static async System.Threading.Tasks.Task<E> One() { await System.Threading.Tasks.Task.Yield(); return E.X; } "
-        + "static async System.Threading.Tasks.Task<E> Go() { return ~await One(); }", "`~await One()` at G.cs: (0,",
-        "does an enum's arithmetic on an awaited value - await into a local first")]
     public void Transpile_EnumStoreThatCannotBeWrittenOut_FailsLoud(string member, string where, string why)
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("public enum E : byte { X = 1, Y = 2 } public class W { static E e; E at; "

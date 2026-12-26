@@ -63,7 +63,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
 | `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
 | `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
-| `await` | an await the lowering does not reach prints as the `await(...)` macro | |
+| `await` | an await the lowering does not reach prints as the `await(...)` macro; `x ??= await F()` on a local keeps the C# operator | |
 | `declaration-order` | code in a class names a type its file declares further down, in its own namespace block or another: a one-line body, a getter, an indexer, a constructor, a member of a generic type, a base class, an enum as a member's or a signature's type, a fixed size, an initial value, a default argument, a `[Constexpr]` body used before its definition | owed one fix: type definitions ordered by what they need, every body defined below them |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `string` | a `string` chosen by a conditional, compared with `==`, joined with `+` or written verbatim (`@"..."`) is emitted as text C++ does not take | |

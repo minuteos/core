@@ -82,12 +82,8 @@ readonly record struct SiteStorageLine(string Name, TypeSyntax Type);
 /// same release lands in sync and async bodies. Type is the un-annotated
 /// element type: it names the pool, or the class whose release runs.</summary>
 readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw, bool Guarded);
-/// <summary>A source prefix-unary over a decomposed operand.</summary>
-readonly record struct PreVal(string Op, object Operand);
-/// <summary>A source binary over decomposed operands.</summary>
-readonly record struct BinVal(object L, string Op, object R);
-/// <summary>A source cast over a decomposed operand.</summary>
-readonly record struct CastVal(TypeSyntax Type, object Operand);
+/// <summary>A source operator over decomposed operands; the operator's one rule builds the value at print (CppCodeGenerator.Operator).</summary>
+readonly record struct OpVal(ExpressionSyntax Source, List<object> Operands);
 /// <summary>A call over decomposed arguments.</summary>
 readonly record struct CallVal(ExpressionSyntax Callee, List<object> Args);
 /// <summary>The synthesized always-true condition of a condition-less `for`.</summary>

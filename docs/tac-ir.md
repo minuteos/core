@@ -241,6 +241,10 @@ expression as the statement it is.
    that stood before them (`k = await F() + x.a + Bump()` reads `x.a`
    after `Bump`).
 
+   `CHECK_REFS` does not hold for one store: an enum's step or compound
+   store on a framed local prints its target for the read and again for
+   the store, where the walk records one use (`m |= await F(); m++;`).
+
    And the summary is coarse where it could know more: every constructor
    and every native method counts as running code, so a native call beside
    a field read as arguments of a native is refused until one is named in

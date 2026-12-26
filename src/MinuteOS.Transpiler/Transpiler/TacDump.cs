@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis;
 
 namespace MinuteOS.Transpiler;
@@ -79,9 +80,14 @@ static class TacDump
         AssignLine a => $"{Parts(a.Target)} {a.Op} {Parts(a.Value)}{(a.CloseBrace ? " endawait" : "")}",
         DeclInitLine di => $"decl({di.Decl.Name}) = {Parts(di.Init)}",
         StackAllocLine s => $"stackalloc({s.Name})[{Part(s.Size)}]",
-        PreVal pv => $"{pv.Op}({Part(pv.Operand)})",
-        BinVal bv => $"({Part(bv.L)} {bv.Op} {Part(bv.R)})",
-        CastVal cv => $"cast({Src(cv.Type)})({Part(cv.Operand)})",
+        OpVal ov => $"{ov.Source switch
+        {
+            BinaryExpressionSyntax b => b.OperatorToken.Text,
+            PrefixUnaryExpressionSyntax u => u.OperatorToken.Text,
+            CastExpressionSyntax c => $"cast({Src(c.Type)})",
+            AssignmentExpressionSyntax a => a.OperatorToken.Text.TrimEnd('='),
+            _ => "op",
+        }}({string.Join(", ", ov.Operands.Select(Part))})",
         CallVal cl => $"call({Src(cl.Callee)})({string.Join(", ", cl.Args.Select(Part))})",
         TruePart => "true",
         BraceClose => "endawait",
