@@ -41,7 +41,13 @@ shows as `ok` rows turning into gaps with no change to the transpiler.
 
 ## The gaps
 
-A gap is a debt with a name. The key says which root cause a row waits on,
+A gap is a debt with a name, and the goal is none. A cause is closed in one
+of two ways: the transpiler emits the shape explicitly (the flat subset,
+`transpiler-architecture.md` ground rules), or, where the lowering is owed a
+design, it refuses the shape and says what to write instead. Either way its
+rows leave this table.
+
+The key says which root cause a row waits on,
 so the number per key is the size of that debt. A key is the reading of
 whoever filed the row; the gate checks only that this table names it:
 
