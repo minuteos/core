@@ -2004,6 +2004,9 @@ sealed class BodyIrBuilder
                 // to an assignable operator[], so it stays on the store path.
                 if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     return false;
+                if (_model.GetSymbolInfo(asg.Left).Symbol is IDiscardSymbol)
+                    EmitParts(P(new StmtLine(P("(void)(", Decompose(asg.Right, awaitsFollow: false), ")"))));
+                else
                 {
                     // C# reads a compound store's target before it evaluates the value: the old one is spilled
                     var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) ? null : OldValue(asg);
@@ -2101,6 +2104,11 @@ sealed class BodyIrBuilder
         switch (stmt)
         {
             case ExpressionStatementSyntax es when SuspendingOperand(es.Expression) is { } op:
+                return (op, AwaitKind.Discard, null, null, "=");
+
+            // a discard has no storage: the statement is its right side
+            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax { Left: var sink, Right: var kept } }
+                when SuspendingOperand(kept) is { } op && _model.GetSymbolInfo(sink).Symbol is IDiscardSymbol:
                 return (op, AwaitKind.Discard, null, null, "=");
 
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg } when SuspendingOperand(asg.Right) is { } op:

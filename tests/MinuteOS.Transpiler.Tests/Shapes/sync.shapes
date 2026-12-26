@@ -513,7 +513,7 @@ gap(array-length) static readonly uint[] tbl = { 1, 2, 3 }; static int M() { ret
 ok static uint Pv(params uint[] a) { return a[0]; }
 gap(params) static uint Pv(params uint[] a) { return a[0]; } static uint M() { return Pv(1, 2); }
 gap(boxing) static bool M(uint x) { object o = x; return o != null; }
-gap(discard) static int M() { _ = Next(); return 1; }
+ok static int M() { _ = Next(); return 1; }
 gap(unsafe-cast) static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }
 ok static int M() { var f = () => n; return f(); }
 refused static int M() { const int K = 3; var f = () => K + n; return f(); }

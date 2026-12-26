@@ -1155,6 +1155,12 @@ class CppCodeGenerator
         var statement = _stmtSplit;
         var split = statement && !assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken);
         _stmtSplit = false;
+        // a discard has no storage: the assignment is its right side
+        if (_model.GetSymbolInfo(assign.Left).Symbol is IDiscardSymbol)
+        {
+            var kept = split ? SplitExpr(assign.Right) : Expr(assign.Right);
+            return assign.Parent is ExpressionStatementSyntax ? new CppCast("void", kept) : kept;
+        }
         // C# reaches the target before it evaluates the value; C++ takes the value first
         using var anchors = statement ? Anchor(assign.Left, EvaluationOf(assign.Right)) : null;
         if (!statement) RequireOrder(assign);

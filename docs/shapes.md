@@ -92,7 +92,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `worker-forward` | a `[Worker]` method that is not `async` keeps its C# return type, `Task` | a refusal: a worker is an `async` method (`workers.md`) |
 | `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
-| `discard` | `_ = x` is emitted as an assignment to a variable named `_` | |
+| `discard` | `out _` is emitted as an argument named `_`: a discarded `out` needs a place the callee can write | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`
