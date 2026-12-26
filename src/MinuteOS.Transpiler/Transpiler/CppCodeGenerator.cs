@@ -1574,11 +1574,8 @@ class CppCodeGenerator
 
         if (m.ContainingType.ToDisplayString() == "MinuteOS.KernelTask" && m.Name == "Run")
         {
-            // the method-group argument names the member; obj's type qualifies it
-            var methodArg = invocation.ArgumentList.Arguments[1].Expression;
-            if (_model.GetSymbolInfo(methodArg).Symbol is not IMethodSymbol target)
-                throw new TranspileException(
-                    $"KernelTask.Run requires a method group at {invocation.GetLocation().GetLineSpan()}");
+            // the method-group argument names the member; obj's type qualifies it (AsyncClassifier.ValidateStart)
+            var target = (IMethodSymbol)_model.GetSymbolInfo(invocation.ArgumentList.Arguments[1].Expression).Symbol!;
             // _drTaskRun binds the call synchronously: it names the member directly
             // (obj->method(Root(), args...)) rather than passing a method pointer.
             return new CppCall(Atom("_drTaskRun"), [MacroArgument(Arg(0)), Atom(CppNames.Of(target, _model.Compilation)), .. From(2).Select(MacroArgument)]);

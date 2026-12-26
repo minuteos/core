@@ -44,8 +44,15 @@ kernel's only view of an activation is the TCB.
   linkage: a call that yields a task is accepted only as the operand of an
   `await` or as what a method that is not `async` returns (a forward).
   Anywhere else — a statement, a local, an argument — it is refused
-  (`AsyncClassifier.ValidateAwaited`), and so is `async void`, which yields
-  nothing to await; `KernelTask.Run` takes the method, not a call.
+  (`AsyncClassifier.ValidateTasks`), and so is `async void`, which yields
+  nothing to await. Nothing holds a task either: a local, field, parameter,
+  property or operator whose type is a task or contains one (an array, a type
+  argument; a delegate that returns one holds none) is refused where it is
+  declared, and so is any other expression of such a type that is neither
+  awaited nor forwarded. `KernelTask.Run` takes the method, not a call, and
+  that method is one of the object it is given - an instance method named
+  through that object, or a static one of its type: the emitted spawn calls
+  it on that object.
 - **Whoever returns a suspension has registered the task's resume.** A method
   with no frame registers its call linkage, `_drSuspend(__ret, __retf, wait)`:
   a tail suspend, a forwarded intrinsic, a forwarded wait. The last registers

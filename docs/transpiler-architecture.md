@@ -29,9 +29,9 @@ index into them.
   another, every temporary and its order written out, no reliance on overload
   resolution, implicit conversion, name lookup or declaration order, and
   nothing captured or allocated behind the program's back. Where emitted code
-  still leans on a decision of C++ that is a debt (`shapes.md`), and a fix
-  removes the decision: it does not look for the spelling that happens to
-  compile.
+  still leans on a decision of C++ that is a debt - `shapes.md` holds the
+  ones that already stop a compile - and a fix removes the decision: it does
+  not look for the spelling that happens to compile.
 - **One substrate.** Every method body — however it is lowered — builds the same
   per-body IR (`tac-ir.md`); flow analysis reads that, and emission derives
   from it.
