@@ -121,3 +121,4 @@ gap(discard) public async Task M() { _ = Next(); await Task.Yield(); }
 gap(task-value) public async Task M() { Task t = Task.CompletedTask; await Task.Yield(); }
 gap(task-value) Task? ft; public void M() { ft = Task.CompletedTask; }
 gap(run-lambda) public void M() { MinuteOS.KernelTask.Run(this, async () => { await Task.Yield(); }); }
+gap(worker-forward) [Worker] public Task M() { return Task.CompletedTask; }
