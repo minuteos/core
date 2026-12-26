@@ -109,12 +109,12 @@ sealed class Views
     // declared types decide: flow analysis strips the `?` that tells a [ByVal] pointer from a value
     ITypeSymbol? Declared(ExpressionSyntax e) => _model.GetSymbolInfo(e).Symbol switch
     {
-        ILocalSymbol l => l.Type,
+        ILocalSymbol l => Held.Type(l, _model),
         IParameterSymbol p => p.Type,
         IFieldSymbol f => f.Type,
         IPropertySymbol p => p.Type,
         IMethodSymbol m when e is InvocationExpressionSyntax => m.ReturnType,
-        _ => Type(e),
+        _ => Held.Type(e, _model),
     };
 
     // The emitter passes by reference only what is written `ref` or `out`, and copies an extension block's receiver.

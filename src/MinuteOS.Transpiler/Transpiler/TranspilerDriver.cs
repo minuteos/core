@@ -389,6 +389,7 @@ public partial class TranspilerDriver
             var model = compilation.GetSemanticModel(tree);
             CppNames.ValidateSpelling(model, tree.GetRoot());
             CppOverloads.Validate(model, tree.GetRoot());
+            Held.Validate(model, tree.GetRoot());
             CppConstructors.Validate(model, tree.GetRoot());
         }
         for (int i = 0; i < files.Count; i++)

@@ -4428,6 +4428,97 @@ public class TranspilerTests
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(
             "public class W { static int M(System.Span<int> xs) { int n = 0; " + loop + " return n; } }", "W.cs").OutputFiles.Select(f => f.Content)));
 
+    private const string HeldWorld = """
+        using System;
+        using System.Threading.Tasks;
+        using MinuteOS.Attributes;
+        [ByVal] public class Box
+        {
+            public int v;
+            public Box? next;
+            public Box this[int i] => this;
+            public ref int At() { return ref v; }
+            public Box Me() { return this; }
+        }
+        public class W
+        {
+            static int n;
+            static int Next() { return ++n; }
+            static int Take(Box b) { return b.v; }
+            static int Two(Box? a, int k) { return a == null ? k : a.v + k; }
+            static int Both(Box b, int x) { return b.v + x; }
+            static int Mut(ref Box? p) { p = null; return 1; }
+            static async Task<int> L() { await Task.Yield(); return 1; }
+
+        """;
+
+    // what is printed decides, not what Roslyn's flow analysis knows at the spot (Held)
+    [Theory]
+    // a pointer is taken by copy ahead of what may change it, null-checked or not
+    [InlineData("static int F(Box? p, Box? q, bool c) { if (p == null || q == null) return 0; return Two(c ? p : q, Mut(ref p)); }", "auto __t4 = c ? p : q;")]
+    // a class indexer is reached through a pointer, not by C++'s pointer subscript
+    [InlineData("static int F(Box? p, Box? q) { int s = Next(); return s + (p ?? q)![1].v; }", "(*(p ?: q))[1].v")]
+    [InlineData("static int F(Box? p, Box? q) { int s = Next(); return s + (p ?? q)!.v; }", "(p ?: q)->v")]
+    [InlineData("static int F(Span<Box> all) { int s = 0; foreach (var b in all) s += b.v; return s; }", "s += b.v;")]
+    [InlineData("static int F(Span<Box?> all) { int s = 0; foreach (var b in all) s += b.v; return s; }", "s += b->v;")]
+    [InlineData("static int F() { var x = default(Box); x.v = Next(); return Take(x); }", "x.v = Next();")]
+    [InlineData("static int F() { int r = Take(default); return r + Next(); }", "Take({})")]
+    // a frame slot is what the local or the operand is, not what flow says of it
+    [InlineData("static async Task<int> F() { var x = new Box(); x.v = 2; await Task.Yield(); return x.v; }", "Box x;")]
+    [InlineData("static async Task<int> F(Box? p) { if (p == null) return 0; return Two(p, await L()); }", "Box* __x0;")]
+    [InlineData("static async Task<int> F() { return Both(default, await L()); }", "Box __x0;")]
+    public void Transpile_PointerOrValue_IsWhatIsDeclaredAndPrinted(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("static int F(Box? p) { int r = Take((Box)p); return r + Next(); }", "casts a pointer (T?) to the object it points at")]
+    [InlineData("static int F(Box b) { Box? p = (Box?)b; return p.v + Next(); }", "casts an object to a pointer (T?)")]
+    [InlineData("static int F(Box? p, Box b) { int r = Take(p ?? b); return r + Next(); }", "chooses between a pointer (T?) and an object")]
+    [InlineData("static int F(Box? p, Box b, bool c) { return (c ? p : b).v + Next(); }", "chooses between a pointer (T?) and an object")]
+    [InlineData("static int F(Box b, bool c) { return Two(c ? b : null, Next()); }", "chooses between a pointer (T?) and an object")]
+    [InlineData("static T Id<T>(T a) { return a; } static int F(Box? p) { if (p == null) return 0; return Take(Id(p)); }", "passed to by-value parameter `b` of type `Box`")]
+    [InlineData("static int Any<T>(T a, int x) { return x; } static int F(Box? p) { return Any<Box>(p!, 1); }", "passed to by-value parameter `a` of type `Box`")]
+    [InlineData("static int Any<T>(T a, int x) { return x; } static int F(bool c, Box? p, Box? q) { return Any((c ? p : q)!, 1); }", "passed to by-value parameter `a` of type `Box`")]
+    [InlineData("static T Id<T>(T a) { return a; } static int F(Box? p) { if (p == null) return 0; Box y = Id(p); return y.v; }", "passed to by-value parameter `a` of type `Box`")]
+    [InlineData("static int Keep<T>(T a) where T : Box { return a.v; } static int F(Box? p) { return Keep(p!); }", "passed to by-value parameter `a` of type `Box`")]
+    [InlineData("public interface IFoo { int M(); } static int Ifc<T>(T a) where T : IFoo { return a.M(); } [ByVal] public class Im : IFoo { public int M() { return 1; } } static int F(Im? p) { return Ifc(p!); }", "passed to by-value parameter `a` of type `Im`")]
+    [InlineData("static T Sel<T>(T a, T b, bool c) { return c ? a : b; } static int F(Box? p, Box b, bool c) { return Sel(p!, b, c).v; }", "passed to by-value parameter `a` of type `Box`")]
+    [InlineData("public class Ref { public int v; } static int G<T>(T u) where T : Ref, new() { T x = new T(); n++; return x.v; }", "creates through a type parameter held to a reference class")]
+    [InlineData("public class Ref { public int v; } static T Sure<T>(T? a) where T : class { return a!; } static int F(Ref? rp) { n++; return Sure(rp).v; }", "returns the type parameter C++ deduces from a `T?` parameter")]
+    [InlineData("static int F(Box b, Box z) { int r = Take(b ?? z); return r + Next(); }", "tests an object for null")]
+    [InlineData("public class Ref { public int v; public Ref() { v = 0; } } static int F(Ref r) { var x = new Ref()!; x = r; return x.v; }", "would be held as the object of a reference class")]
+    public void Transpile_PointerMeetingAnObjectInOneExpression_FailsLoud(string member, string message)
+        => Assert.Contains(message, Assert.Throws<TranspileException>(() => _transpiler.Transpile(HeldWorld + member + " }", "W.cs")).Message);
+
+    [Theory]
+    // a type parameter written as `T?` takes a pointer, and what the call returns is what C++ deduces
+    [InlineData("static T? Id<T>(T? a) where T : class { return a; } static async Task<int> F(Box? p) { var x = Id(p); await Task.Yield(); return x == null ? 0 : x.v; }", "Box* x;")]
+    [InlineData("public struct St { public int v; public object? Me() { v++; return this; } }", "return this;")]
+    [InlineData("public class H { public string? fs; } static int F(H h) { ref string? x = ref h.fs; return x!.Length; }", "x.Length()")]
+    [InlineData("static int F(Func<Box> a, Func<Box> z) { var f = a ?? z; return f().v; }", "auto f = a ?: z;")]
+    [InlineData("[ByVal] public class Engine { public int rpm = 0; } [ByVal] public class Van { readonly Engine? fitted = new Engine(); public Engine? Motor => fitted; } static Engine? kept; static void F(Span<Van> all) { foreach (ref Van v in all) { kept = v.Motor; } }", "kept = v.Motor();")]
+    // `T?` of a type parameter held to a reference class prints `T`: C++ deduces the pointer
+    [InlineData("public class Ref { public int v; } static T Rc<T>(T? a) where T : Ref { return a!; } static int F(Ref? rp) { n++; return Rc(rp).v; }", "Rc(rp)->v")]
+    [InlineData("public class Ref { public int v; public Ref(int x) { v = x; } } static int Any<T>(T a, int x) { return x; } static int F() { n++; return Any(new Ref(1)!, n); }", "Any(")]
+    // outside the model nothing changes: a type parameter, an object
+    [InlineData("public class Ref { public int v; } static T G<T>(bool c, T u) where T : Ref { var x = c ? u : default; return x; }", "c ? u : (T){}")]
+    [InlineData("public interface IFoo { int M(); } static IFoo? G<T>(bool c, T t) where T : class, IFoo { return c ? t : null; }", "c ? t : NULL")]
+    [InlineData("static int S(object? o, Box b) { if (o == null) return 0; o = b.next; return Next(); }", "o = b.next;")]
+    [InlineData("public class Ref { public int v; } static int F(bool c, Ref a, Ref b) { return (c ? ref a : ref b).v; }", "(c ? a : b)->v")]
+    // a reference class is a pointer without being nullable
+    [InlineData("public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } static int F(Ref[] all) { int s = 0; foreach (IFoo? e in all) { s += e.M() + Next(); } return s; }", "e->M()")]
+    [InlineData("public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } static int G(IFoo? f) { return f == null ? 0 : f.M(); } static async Task<int> F(IFoo? ip, Ref r) { var x = ip ?? r; await Task.Yield(); return G(x) + Next(); }", "IFoo* x;")]
+    // what prints one way is not the model's: a string, a struct
+    [InlineData("static int F(string?[] a) { int r = a[0]!.Length + Next(); return r; }", ".Length()")]
+    [InlineData("public struct St { public int v; public St(int x) { v = x; } } static int F() { St? x = new St(1)!; return Next(); }", "St(1)")]
+    public void Transpile_PointerOrValue_KeepsWhatAlreadyHeld(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_RefIntoAVarLocalHeldByValue_IsRefusedAsIntoAnExplicitOne()
+        => Assert.Contains("leads into `x`, which dies with this body", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            HeldWorld + "static ref int F(Box b) { n++; var x = b.Me(); return ref x.At(); } }", "W.cs")).Message);
+
     [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {
