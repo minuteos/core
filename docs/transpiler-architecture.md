@@ -377,11 +377,8 @@ the operator is built in), not rediscovered from the syntax per site.
   the call, what the receiver must not wait for is taken first
   (`AnchorCallee`): the callee itself never splits.
 
-  Not in the rule: the refusal of a pointer handed to a by-value class
-  parameter is the translator's alone. Its test (`IsPointerReceiver`) takes
-  a `default`, a `foreach` variable and a `?:` for pointers, and the other
-  routes print those correctly; it joins the rule when the pointer model
-  has one answer (`shapes.md`, `pointer`).
+  Not in the rule yet: the refusal of a pointer handed to a by-value class
+  parameter is still the translator's alone (`shapes.md`, `pointer`).
 
 - Constructions (`Constructing`) - a constructor is given its C++ tag and
   then each argument as a call's (`Given`), wherever it is reached from:

@@ -874,7 +874,7 @@ class CppImplementationGenerator : CppCodeGenerator
             : $"{callee}(&_wkResume, __base{(args.Length > 0 ? ", " + args : "")})";
         bool canThrow = !asyncOnce && (ThrowAnalysis?.CanThrow(sym) ?? true);
 
-        var t = _model.GetTypeInfo(awaitExpr).Type;
+        var t = Held.Type(awaitExpr, _model);
         string value = t == null || t.SpecialType == SpecialType.System_Void ? ""
             : t.SpecialType == SpecialType.System_Boolean ? "(bool)__r.u.value; "
             : $"({_typeMapper.MapType(t)})__r.u.value; ";
@@ -931,7 +931,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (method.Body != null)
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
                 if (_model.GetDeclaredSymbol(d) is ILocalSymbol l && _frameLocals.Contains(l))
-                    vars.Add((l, Slot(l), _typeMapper.MapType(l.Type)));
+                    vars.Add((l, Slot(l), _typeMapper.MapType(Held.Type(l, _model))));
         // decomposition temps color exactly like locals: their reads and writes
         // ride the instructions as `__xN` refs like any other slot. Their C++
         // type spells here, at layout time (an awaited word defaults to bool

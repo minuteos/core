@@ -19,9 +19,36 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
-  = by value. Declared types decide, not flow state. Passing a `T?` argument to a
-  by-value `T` parameter is rejected loud (no implicit deref/copy is inserted -
-  pass a `T?` parameter).
+  = by value. Declared types decide, not flow state (`Held`): Roslyn's
+  annotation of an expression, or of a `var`, says what is known at that
+  spot, not what the C++ holds. One answer is read by everything that asks -
+  `->` or `.`, a frame slot's or a temp's type, a copy or a binding in a
+  split statement, the lifetime and ownership checks. It speaks for what
+  C++ can hold either way: a class, an interface, a delegate. A string, an
+  object, an array and a struct print one way, and a type parameter is
+  whatever its argument makes it (`shapes.md`, `generic-held`): for those
+  the answer is the declared type of what is named, else Roslyn's.
+  - a parameter, a field, a property, a call and an explicitly typed local
+    are what their declaration says; a call returning its own type
+    parameter is what the argument C++ deduces it from is;
+  - a `var` local is what initializes it, a `foreach` variable is the
+    element (C++ deduces both), an array's element what the array declares;
+  - `!`, parentheses and `ref` change nothing; a cast is its written type;
+    `a ?? b` is `b`, `c ? a : b` a pointer where an arm is, `x = v` is `x`,
+    an `await` its task's result;
+  - `null` is a pointer; `this`, a `new` and a `default` are what they are
+    handed to - a pointer where the parameter, the store's target, the
+    return or the local is declared `T?`, the object otherwise.
+
+  Where a pointer meets an object inside one expression nothing converts,
+  so it is refused: a cast from one to the other (`(T)p`, `(T?)b`),
+  `p ?? b` or `c ? p : b` over one of each, and `b ?? x` on an object,
+  which is never null (a delegate held by value is tested). So is what
+  would make C++ hold the object of a reference class: `new T()` where `T`
+  is held to one, a call returning a type parameter C++ deduces from a
+  `T?` parameter, and `new R()!` as a local's initializer.
+  Passing a `T?` argument to a by-value `T` parameter is rejected loud (no
+  implicit deref/copy is inserted - pass a `T?` parameter).
 - **A lambda is a function, not a closure** (`Closures`). It is emitted as a
   C++ lambda that captures nothing, `[](...) { ... }`, which converts to a
   plain function pointer. One that captures a local, a parameter or `this`
