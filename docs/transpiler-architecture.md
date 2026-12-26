@@ -335,19 +335,37 @@ What C# decided about the construct is read from Roslyn's bound tree
 (`IOperation`: the operand types after conversion, the result type, whether
 the operator is built in), not rediscovered from the syntax per site.
 
-**Covered:** operators (`OperatorOperands`, `Operator`) - a binary or
-prefix operator, a cast, and a compound assignment taken for the value it
-stores. The rule for an enum's arithmetic (`Operate`) is there once, and
-the three routes, the compound store and the step all get it from there.
-`++` and `--` are still each route's own: they are stores.
+**Covered:**
 
-**Owed**, in the order planned: stores and steps (the place a value lives:
-a variable, a property, an indexer, a register field); calls and creations
-(arguments, receivers, pins, extension methods); conversions C# makes by
-itself; the choices (`?:`, `??`, `&&`, `||`), which the splitter folds and
-the decomposition turns into states. Until a construct has its rule, the
-routes still differ on it, and `shapes.md` holds the differences that stop
-a compile.
+- Operators (`OperatorOperands`, `Operator`) - a binary or prefix
+  operator, a cast, and a compound assignment taken for the value it
+  stores. The rule for an enum's arithmetic (`Operate`) is there once.
+- Stores (`Store`) - where the value lands decides what storing it is: an
+  assignment into storage, a setter call, a register field's `MODMASK`, a
+  slot's hand-over, a birth, nothing at all for a discard. A route gives
+  the value, and the target's old value where it read that ahead (a
+  compound store over an await, `StoreVal`). A birth and a whole-register
+  `with` are built from the source as written; no route brings them a
+  value, and the decomposition refuses an await inside them. A setter is
+  named exactly as its getter's read is, less the call - qualified, through
+  `base`, or as the static of an extension's holder with the receiver
+  first. The one store that skips the rule is an awaited result landing in
+  plain storage as it arrives (`x = await F()`), which is the same
+  assignment - but for `??=`, which that path still prints as written
+  (`shapes.md`, `await`).
+
+  Over an await, a store through a setter is accepted only where the
+  receiver is the task's own (`this`, a local, a parameter, storage
+  embedded in one): the store is printed after the await, and what another
+  task could change meanwhile would be reached too late. Into storage that
+  late reach is the standing debt (`tac-ir.md`, residue 6).
+
+**Owed**, in the order planned: steps (`++`, `--`), which are stores and
+are still each route's own; calls and creations (arguments, receivers,
+pins, extension methods); conversions C# makes by itself; the choices
+(`?:`, `??`, `&&`, `||`), which the splitter folds and the decomposition
+turns into states. Until a construct has its rule, the routes still differ
+on it, and `shapes.md` holds the differences that stop a compile.
 
 ## The C++ expression form
 

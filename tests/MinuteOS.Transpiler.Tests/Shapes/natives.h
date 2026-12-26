@@ -19,3 +19,4 @@ typedef unsigned char NPri;
 #define NPri_Low 1
 enum NPlain { NPlain_A = 1, NPlain_B = 2 };
 struct NBox { NE mode; };
+extern unsigned g_mode;

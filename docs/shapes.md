@@ -78,6 +78,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
 | `volatile-slot` | a `volatile` slot is no reference the slot floor takes | `handoff.md` |
+| `interface-property` | a property declared in an interface is emitted as `getV()`/`setV()` there and as `V()`/`V(v)` in what implements and uses it | |
 | `interface-value` | an interface type written without `?` is emitted as a value of the abstract class | `byref.md` keeps `I?` as the spelling; the plain form is owed a refusal or the reference model |
 | `nested-interface` | an interface declared in a class is not emitted, and its name stays in use | |
 | `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |
