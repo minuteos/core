@@ -24,6 +24,10 @@ public class RefCheckTests
         => Checked("static async Task<uint> Named(uint k) { uint n = k; uint r = await leaf.Get(n: n); return r + n; }");
 
     [Fact]
+    public void StoreThatPrintsItsPlaceTwice_IsOneUse()
+        => Checked("enum E { X = 1, Y = 2 } static async Task<E> Step() { E m = E.X; m |= (E)await leaf.Get(1); m++; uint n = 1; n += await leaf.Get(2); return m + (int)n; }");
+
+    [Fact]
     public void AwaitedStore_WritesAFramedTarget()
         => Checked("static async Task<uint> Late() { uint x; x = await leaf.Get(1); return x; }");
 }

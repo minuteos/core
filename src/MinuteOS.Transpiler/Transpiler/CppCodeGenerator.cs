@@ -795,7 +795,8 @@ class CppCodeGenerator
     internal static IReadOnlyList<ExpressionSyntax>? OperatorOperands(ExpressionSyntax e) => e switch
     {
         BinaryExpressionSyntax b when !b.IsKind(SyntaxKind.CoalesceExpression) => [b.Left, b.Right],
-        PrefixUnaryExpressionSyntax u => [u.Operand],
+        // a step is a store, not an operator (Step)
+        PrefixUnaryExpressionSyntax u when u.Kind() is not (SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression) => [u.Operand],
         CastExpressionSyntax c => [c.Expression],
         AssignmentExpressionSyntax a when !a.IsKind(SyntaxKind.SimpleAssignmentExpression) && !a.IsKind(SyntaxKind.CoalesceAssignmentExpression)
             => [a.Left, a.Right],
@@ -816,7 +817,7 @@ class CppCodeGenerator
     private CppExpr Operate(ExpressionSyntax at, string token, IReadOnlyList<CppExpr> values)
     {
         var (operands, result) = Signature(_model, at);
-        var arithmetic = token is not ("==" or "!=" or "<" or "<=" or ">" or ">=" or "++" or "--");
+        var arithmetic = token is not ("==" or "!=" or "<" or "<=" or ">" or ">=");
         var through = operands.Select(t => arithmetic && ProgramEnum(t) is { } en ? _typeMapper.MapType(en.EnumUnderlyingType!) : null).ToList();
         var taken = values.Select((v, i) => i < through.Count && through[i] is { } under ? new CppCast(under, v) : v).ToList();
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
@@ -875,8 +876,7 @@ class CppCodeGenerator
             case BinaryExpressionSyntax coalesce when coalesce.IsKind(SyntaxKind.CoalesceExpression):
                 return new CppCond(Expr(coalesce.Left), null, Expr(coalesce.Right));
             case PrefixUnaryExpressionSyntax pre when pre.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression:
-                return EnumStep(pre, pre.Operand, pre.OperatorToken)
-                    ?? new CppUnary(pre.OperatorToken.Text, Stepped(pre, pre.Operand, pre.OperatorToken));
+                return Step(pre, pre.Operand, pre.OperatorToken);
             case BinaryExpressionSyntax or PrefixUnaryExpressionSyntax or CastExpressionSyntax:
                 if (expr is BinaryExpressionSyntax bin) RequireOrder(bin);
                 return Operator(expr, OperatorOperands(expr)!.Select(Expr).ToList());
@@ -884,8 +884,7 @@ class CppCodeGenerator
             case PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.SuppressNullableWarningExpression):
                 return Expr(post.Operand);
             case PostfixUnaryExpressionSyntax post:
-                return EnumStep(post, post.Operand, post.OperatorToken)
-                    ?? new CppPostfix(Stepped(post, post.Operand, post.OperatorToken), post.OperatorToken.Text);
+                return Step(post, post.Operand, post.OperatorToken);
             case ParenthesizedExpressionSyntax paren:
                 return Expr(paren.Expression);
             case ConditionalExpressionSyntax cond:
@@ -933,11 +932,13 @@ class CppCodeGenerator
                 $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not supported - C++ has no such operator");
     }
 
-    // What `++`/`--` steps: the operand, or a get-only auto-property's backing field.
-    private CppExpr Stepped(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
+    // The one rule of a step (`++`, `--`): C++'s own operator on storage; an enum, a setter and a register field have none.
+    private CppExpr Step(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
     {
         RejectRegisterFieldMutation(operand, op);
-        return PropertyStep(step, operand, op) is { } backing ? Atom(backing) : Expr(operand);
+        if (EnumStep(step, operand, op) is { } stored) return stored;
+        var place = PropertyStep(step, operand, op) is { } backing ? Atom(backing) : Expr(operand);
+        return step is PostfixUnaryExpressionSyntax ? new CppPostfix(place, op.Text) : new CppUnary(op.Text, place);
     }
 
     private string Rendered(ExpressionSyntax expr)
@@ -1359,7 +1360,6 @@ class CppCodeGenerator
     private CppExpr? EnumStep(ExpressionSyntax step, ExpressionSyntax operand, SyntaxToken op)
     {
         if (!IsEnumArithmetic(_model, step)) return null;
-        RejectRegisterFieldMutation(operand, op);
         if (Accessed(operand, _model) != null)
             throw new TranspileException(
                 $"`{step}` at {step.GetLocation().GetLineSpan()} steps an enum through a property - assign it the stepped value (`P = P + 1`)");
