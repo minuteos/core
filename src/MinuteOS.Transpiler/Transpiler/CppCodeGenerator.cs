@@ -433,7 +433,7 @@ class CppCodeGenerator
     {
         var member = within.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().First();
         if (_exposed.TryGetValue(member, out var known)) return known;
-        bool HandsOut(SyntaxNode a) => a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or RefExpressionSyntax
+        bool HandsOut(SyntaxNode a) => a is RefExpressionSyntax
             or ArgumentSyntax { RefKindKeyword.RawKind: not (int)SyntaxKind.None } || a.IsKind(SyntaxKind.AddressOfExpression);
         // a receiver that is copied hands out nothing
         bool ReachedInPlace(IdentifierNameSyntax id) => HeldByValue(id) == TypeKind.Struct
@@ -916,20 +916,19 @@ class CppCodeGenerator
     protected string TranslateLambda(LambdaExpressionSyntax lambda)
     {
         // The body runs at call time, not statement time - splitting must never
-        // hoist a computation out of it (captured values may change in between).
+        // hoist a computation out of it.
         var save = _stmtSplit;
         _stmtSplit = false;
         // A lambda parameter without a declared type must become `auto x` - C++
         // rejects a bare identifier as a parameter.
         string Param(ParameterSyntax p) => p.Type != null ? $"{MapType(p.Type)} {p.Identifier.Text}" : $"auto {p.Identifier.Text}";
-        // [&] covers locals, this, and the split-state __self alike; a hard-coded
-        // [this] fails in free functions and never captures locals.
+        // captures nothing (Closures.Validate), so it converts to a plain function pointer
         var result = lambda switch
         {
             SimpleLambdaExpressionSyntax { ExpressionBody: { } body } simple =>
-                $"[&]({Param(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
+                $"[]({Param(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
-                $"[&]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+                $"[]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
             _ => throw new TranspileException(
                 $"Only expression-bodied lambdas are supported at {lambda.GetLocation().GetLineSpan()}"),
         };

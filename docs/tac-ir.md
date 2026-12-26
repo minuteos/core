@@ -77,8 +77,7 @@ earlier one is evaluated into a temp, as a statement of its own.
 **What an operand does** (`CppCodeGenerator.EvaluationOf`). Each operand is
 summarized by the most it can do to the operands around it, or learn from
 them: nothing; *read* storage that code can change (a field, an element, a
-`ref`, a local that a lambda captures or that a `ref` or an address names a
-second time, a struct local whose members are reached in place - not by an
+`ref`, a local that a `ref` or an address names a second time, a struct local whose members are reached in place - not by an
 extension that copies it); *run* code
 that may change it. It also lists the locals no other code reaches that it
 reads and that it assigns. Two operands conflict when one runs code and the

@@ -166,7 +166,6 @@ public class BorrowFlowTests
 
     [Theory]
     [InlineData("public virtual Engine? Get() { return e; }")]                 // dispatch could run another body
-    [InlineData("public Engine? Get() { System.Func<Engine?> f = () => e; return f(); }")]   // a closure outlives the call
     [InlineData("public static Engine? Of(Box? b) { return b.e; }")]            // not the receiver's own field
     public void HeldField_ReturnedAnyOtherWay_StillEscapes(string member)
     {

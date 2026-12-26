@@ -441,11 +441,11 @@ gap(array-length) static unsafe int M(Item? p, int x, bool c, int* q) { return (
 gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (-x).GetHashCode(); }
 gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (nameof(x)).Length + (sizeof(int)); }
 
-gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<int> f = () => x = 5; n = f(); }
+refused static unsafe void M(Item? p, int x, bool c) { System.Func<int> f = () => x = 5; n = f(); }
 gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<int, int> f = a => n = a; n = f(1); }
-gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<Item?> f = () => p.next ??= head; head = f(); }
-gap(delegate) static unsafe int M(Item? p, int x, bool c, int* q) { return ((System.Func<int>)(() => x + 1))(); }
-gap(delegate) static unsafe Item? M(Item? p, Item? r, int x, bool c) { System.Func<Item?> f = () => p ?? r; return f(); }
+refused static unsafe void M(Item? p, int x, bool c) { System.Func<Item?> f = () => p.next ??= head; head = f(); }
+refused static unsafe int M(Item? p, int x, bool c, int* q) { return ((System.Func<int>)(() => x + 1))(); }
+refused static unsafe Item? M(Item? p, Item? r, int x, bool c) { System.Func<Item?> f = () => p ?? r; return f(); }
 gap(delegate) static int M(System.Func<int> f) { return f(); }
 
 gap(list) static unsafe int M(Item? p, int x, bool c, int* q) { int[] a = (new int[] { 1, 2 }); return a[0]; }
@@ -515,3 +515,5 @@ gap(params) static uint Pv(params uint[] a) { return a[0]; } static uint M() { r
 gap(boxing) static bool M(uint x) { object o = x; return o != null; }
 gap(discard) static int M() { _ = Next(); return 1; }
 gap(unsafe-cast) static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }
+ok static int M() { var f = () => n; return f(); }
+refused static int M() { const int K = 3; var f = () => K + n; return f(); }
