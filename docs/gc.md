@@ -221,7 +221,9 @@ collect.
   that is not a `[Worker]`, outside any lambda or local function, not in a
   field initializer or a sync method or constructor. Rejected forms, each
   by name: an awaited constructor argument (hoist it), a `ref`/`out`
-  argument, an object initializer, a `new C()` as an argument of an awaited
+  argument, constructor arguments whose order C++ does not promise (they
+  print side by side in the placement construct - `tac-ir.md`, Evaluation
+  order), an object initializer, a `new C()` as an argument of an awaited
   call (the existing "awaited argument to an awaited call" rule — hoist it),
   a `new C()` in a return or a condition.
 - The type index is `MiddleEnd.CollectedTypes` — the same list the emitted

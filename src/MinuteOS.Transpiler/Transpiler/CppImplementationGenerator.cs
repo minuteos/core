@@ -1107,24 +1107,9 @@ class CppImplementationGenerator : CppCodeGenerator
         // The collected allocation (docs/gc.md): an async_once-shaped call on the
         // type index, and the block it yields placement-constructed in place.
         GcAllocPart g => P($"{{ __async_res_t __r {{ GcAllocOnce(/* {g.Type.Name} */ {g.Index}) }};"),
-        GcNewPart n => ExpandGcNew(n),
+        GcNewPart n => P("new ((void*)", new ResPart(n.V), ") ", new ExprPart(n.Creation, PartMode.Constructed)),
         _ => throw new InvalidOperationException(),
     };
-
-    private List<object> ExpandGcNew(GcNewPart n)
-    {
-        var parts = P("new ((void*)", new ResPart(n.V), $") {_typeMapper.MapObject(n.Type)}(");
-        var args = n.Creation.ArgumentList?.Arguments;
-        if (CppConstructors.Argument(_model.GetSymbolInfo(n.Creation).Symbol as IMethodSymbol, _typeMapper.MapObject(n.Type)) is { } tag)
-            parts.Add(args is { Count: > 0 } ? tag + ", " : tag);
-        for (int i = 0; args != null && i < args.Value.Count; i++)
-        {
-            if (i > 0) parts.Add(", ");
-            parts.Add(new ExprPart(args.Value[i].Expression, PartMode.Plain));
-        }
-        parts.Add(")");
-        return parts;
-    }
 
     // An exception check whose propagate carries owed Tier-1 releases braces
     // them in: the propagate is a body exit, so the owners free before the
@@ -1290,6 +1275,7 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.Root => SplitExpr((ExpressionSyntax)ep.Node).Print(),
         PartMode.Stmt => StmtExpr((ExpressionSyntax)ep.Node),
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
+        PartMode.Constructed => Constructed((BaseObjectCreationExpressionSyntax)ep.Node).Print(),
         PartMode.Target => Target((ExpressionSyntax)ep.Node),
         PartMode.AwaitCallee => AwaitCallee((ExpressionSyntax)ep.Node),
         PartMode.AwaitArgs => StmtArguments((InvocationExpressionSyntax)ep.Node) is { Length: > 0 } passed ? ", " + passed : "",
@@ -1841,10 +1827,7 @@ class CppImplementationGenerator : CppCodeGenerator
     private string GenerateConstructorInitializer(ConstructorInitializerSyntax init, string className)
     {
         var target = init.IsKind(SyntaxKind.ThisConstructorInitializer) ? SimpleName(className) : BaseClassName(init);
-        if (target == null) return "";
-        var args = init.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression));
-        if (CppConstructors.Argument(_model.GetSymbolInfo(init).Symbol as IMethodSymbol, target) is { } tag) args = args.Prepend(tag);
-        return $" : {target}({string.Join(", ", args)})";
+        return target == null ? "" : $" : {target}({Chained(init, target)})";
     }
 
     private string? BaseClassName(SyntaxNode init)

@@ -129,3 +129,4 @@ refused public record R(uint v);
 refused public record struct R(uint v);
 refused public delegate uint Fn(uint x);
 refused public interface I { delegate uint Fn(uint x); uint F(); }
+ok public class R { public int w; public R([CppType("uint32_t")] ref uint a, int b) { a += 1; w = b; } protected static int Pin([CppType("uint32_t")] ref uint a) { return (int)a++; } } public class D : R { public D(ref uint x) : base(ref x, 1) { w++; } static int F() { uint x = 0; R r = new R(ref x, 2); int p = Pin(ref x); return r.w + p + (int)x; } }

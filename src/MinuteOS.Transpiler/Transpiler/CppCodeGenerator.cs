@@ -1578,7 +1578,7 @@ class CppCodeGenerator
     protected ExpressionSyntax? ExtensionReceiver(InvocationExpressionSyntax call)
         => MappedFunction(call) == null ? ExtensionCall(call)?.Receiver : null;
 
-    private IParameterSymbol? Parameter(InvocationExpressionSyntax call, int i)
+    private IParameterSymbol? Parameter(SyntaxNode call, int i)
         => _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
 
     // A pointer (T?) handed to a by-value class parameter: the dialect inserts no deref or copy (docs/dialect.md).
@@ -1596,13 +1596,38 @@ class CppCodeGenerator
                 + "or copy explicitly; the dialect does not deref here (docs/dialect.md)");
     }
 
-    // What argument `i` of a call is given as, whichever route brought its value: pinned to its parameter's type, safe for a macro.
-    protected CppExpr Given(InvocationExpressionSyntax call, int i, CppExpr value)
+    // The arguments C# wrote for a call, a creation or a chained constructor.
+    private static SeparatedSyntaxList<ArgumentSyntax> Written(SyntaxNode call) => call switch
+    {
+        InvocationExpressionSyntax invoked => invoked.ArgumentList.Arguments,
+        BaseObjectCreationExpressionSyntax born => born.ArgumentList?.Arguments ?? default,
+        ConstructorInitializerSyntax chained => chained.ArgumentList.Arguments,
+        _ => throw new InvalidOperationException(),
+    };
+
+    // What argument `i` of a call or a construction is given as, whichever route brought its value: pinned to its parameter's type, safe for a macro.
+    protected CppExpr Given(SyntaxNode call, int i, CppExpr value)
     {
         if (Parameter(call, i)?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
             && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
-            value = TacIr.Pinned(pinned, value);
-        return IsHoistableCall(call) ? value : MacroArgument(value);
+            // a `ref` or `out` argument is the place itself, which a cast to the type would copy
+            value = TacIr.Pinned(Written(call)[i].RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword ? pinned + "&" : pinned, value);
+        return call is InvocationExpressionSyntax invoked && !IsHoistableCall(invoked) ? MacroArgument(value) : value;
+    }
+
+    // What a constructor is given by `new`, `: base(...)` or `: this(...)`: its C++ tag, then each argument as a call's.
+    protected List<CppExpr> Constructing(SyntaxNode at, string type, IEnumerable<CppExpr> values)
+    {
+        var given = values.Select((v, i) => Given(at, i, v)).ToList();
+        if (CppConstructors.Argument(_model.GetSymbolInfo(at).Symbol as IMethodSymbol, type) is { } tag) given.Insert(0, Atom(tag));
+        return given;
+    }
+
+    // A chained constructor's arguments, in its initializer list.
+    internal string Chained(ConstructorInitializerSyntax chained, string target)
+    {
+        RequireOrder(chained);
+        return string.Join(", ", Constructing(chained, target, chained.ArgumentList.Arguments.Select(a => Expr(a.Expression))).Select(a => a.Print()));
     }
 
     // A native callee may be a macro, which ends an argument at a comma no bracket holds: a template's.
@@ -1807,9 +1832,7 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
         var type = _typeMapper.MapObject(_model.GetTypeInfo(born).Type!);
-        var arguments = CreationArguments(born.ArgumentList);
-        if (CppConstructors.Argument(_model.GetSymbolInfo(born).Symbol as IMethodSymbol, type) is { } tag) arguments.Insert(0, Atom(tag));
-        return new CppCall(Atom(type), arguments);
+        return new CppCall(Atom(type), Constructing(born, type, CreationArguments(born.ArgumentList)));
     }
 
     // The creation whose arguments split: the one the splitter is rendering, never one nested in a folded operand.
