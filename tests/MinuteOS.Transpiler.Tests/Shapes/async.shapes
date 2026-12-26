@@ -132,4 +132,5 @@ ok public async Task M() { _ = await Leaf(1); }
 ok public async Task<int> M() { _ = await Leaf(1) + 1; return 1; }
 refused public void M() { _ = Task.CompletedTask; }
 refused static void Each(System.Span<Task> all) { }
-gap(discard) static void O(out int x) { x = 1; } public void M() { O(out _); }
+refused static void O(out int x) { x = 1; } public void M() { O(out _); }
+refused static void O(out int x) { x = 1; } public void M() { O(out var _); }

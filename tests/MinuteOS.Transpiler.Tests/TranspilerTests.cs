@@ -1855,6 +1855,14 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_DiscardedOut_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "[ByVal] public class W { static void O(out int x) { x = 1; } static void F() { O(out _); } }", "G.cs"));
+        Assert.Contains("`out _` at G.cs: (0,81)-(0,86) discards what the callee must still write somewhere - declare a local and pass that", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_AsyncVoid_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(

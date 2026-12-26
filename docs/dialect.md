@@ -209,6 +209,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   code (`a ? a : (a = b)`: the target prints three
   times); any other target fails loud. **`a ?? b`** is GNU `a ?: b`, which
   reads `a` once.
+- **A discard has no storage.** `_ = x` is its right side, dropped
+  explicitly as a statement (`(void)(x)`). `out _` is refused: the callee
+  still writes somewhere, so declare a local and pass that.
 - **Operands evaluate left to right**, as C# says: a read is not shown
   what the call after it writes, a receiver is reached before its
   arguments, an assignment's target before its value (`tac-ir.md`,

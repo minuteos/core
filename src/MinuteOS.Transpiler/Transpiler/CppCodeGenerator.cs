@@ -1171,6 +1171,10 @@ class CppCodeGenerator
     protected virtual string TranslateIdentifier(IdentifierNameSyntax id)
     {
         var sym = _model.GetSymbolInfo(id).Symbol;
+        // an assignment to one is its right side (Assignment); anywhere else a discard still needs a place to be written to
+        if (sym is IDiscardSymbol)
+            throw new TranspileException(
+                $"`{id.Parent}` at {id.Parent!.GetLocation().GetLineSpan()} discards what the callee must still write somewhere - declare a local and pass that");
         // an extension method's receiver is C++ `this`
         if (_receiver != null && SymbolEqualityComparer.Default.Equals(sym, _receiver)) return "this";
         // [CppName] pins an exact native name (macro/typedef/global); no getter call.
