@@ -98,12 +98,3 @@ sealed record CppNew(CppExpr Place, CppCall Value) : CppExpr;
 sealed record CppMember(CppExpr Object, string Op, string Name) : CppExpr;
 
 sealed record CppIndex(CppExpr Object, IReadOnlyList<CppExpr> Args) : CppExpr;
-
-/// <summary>The types an operator's operands are taken through and its result brought back to: an enum's arithmetic runs on its underlying type.</summary>
-readonly record struct CppCasts(string? L, string? R, string? To)
-{
-    public CppExpr Binary(CppExpr l, string op, CppExpr r) => Back(new CppBinary(Through(L, l), op, Through(R, r)));
-    public CppExpr Unary(string op, CppExpr v) => Back(new CppUnary(op, Through(L, v)));
-    private static CppExpr Through(string? type, CppExpr e) => type == null ? e : new CppCast(type, e);
-    private CppExpr Back(CppExpr e) => To == null ? e : new CppCast(To, e);
-}

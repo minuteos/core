@@ -478,9 +478,7 @@ sealed class BodyIrBuilder
             else if (p is OwnedFreeLine fr) refs.Add(new FrameRef(fr.Raw, false, _condDepth > 0));
             else if (p is AwaitCheckPart { Releases: { } rel })
                 foreach (var r in rel) refs.Add(new FrameRef(r.Raw, false, true));
-            else if (p is PreVal pv) refs.AddRange(PartsRefs(P(pv.Operand)));
-            else if (p is BinVal bv) refs.AddRange(PartsRefs(P(bv.L, bv.R)));
-            else if (p is CastVal cv) refs.AddRange(PartsRefs(P(cv.Operand)));
+            else if (p is OpVal ov) refs.AddRange(PartsRefs(ov.Operands));
             // the placement-construct reads its constructor arguments (docs/gc.md)
             else if (p is GcNewPart gn && gn.Creation.ArgumentList is { } gl)
                 foreach (var a in gl.Arguments) refs.AddRange(WalkRefs(a.Expression));
@@ -1898,13 +1896,6 @@ sealed class BodyIrBuilder
                 return new SlotPart(tmp, false);
             }
 
-            case PrefixUnaryExpressionSyntax pre:
-                RefuseAwaitedEnumArithmetic(pre);
-                return new PreVal(pre.OperatorToken.Text, Decompose(pre.Operand, awaitsFollow));
-
-            case CastExpressionSyntax cast:
-                return new CastVal(cast.Type, Decompose(cast.Expression, awaitsFollow));
-
             case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
                                               || bin.IsKind(SyntaxKind.LogicalOrExpression):
             {
@@ -1942,14 +1933,11 @@ sealed class BodyIrBuilder
                 return new SlotPart(tmp, false);
             }
 
-            // `??` is a pick, not an operator C++ has: it would take branch states like `||`
-            case BinaryExpressionSyntax bin when !bin.IsKind(SyntaxKind.CoalesceExpression):
-            {
-                RefuseAwaitedEnumArithmetic(bin);
-                var l = Decompose(bin.Left, awaitsFollow: ExprContainsAwait(bin.Right) || awaitsFollow);
-                var r = Decompose(bin.Right, awaitsFollow);
-                return new BinVal(l, bin.OperatorToken.Text, r);
-            }
+            // `??` is a pick, not an operator C++ has: it would take branch states like `||`. A compound assignment is a store, not a value.
+            case BinaryExpressionSyntax or PrefixUnaryExpressionSyntax or CastExpressionSyntax
+                when CppCodeGenerator.OperatorOperands(e) is { } operands:
+                return new OpVal(e, operands.Select((o, i) =>
+                    Decompose(o, awaitsFollow || operands.Skip(i + 1).Any(ExprContainsAwait))).ToList());
 
             case InvocationExpressionSyntax call:
             {
@@ -2007,7 +1995,6 @@ sealed class BodyIrBuilder
                 // to an assignable operator[], so it stays on the store path.
                 if (ExprContainsAwait(asg.Left) || _model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     return false;
-                RefuseAwaitedEnumArithmetic(asg);
                 if (_model.GetSymbolInfo(asg.Left).Symbol is IDiscardSymbol)
                     EmitParts(P(new StmtLine(P("(void)(", Decompose(asg.Right, awaitsFollow: false), ")"))));
                 else
@@ -2015,7 +2002,7 @@ sealed class BodyIrBuilder
                     // C# reads a compound store's target before it evaluates the value: the old one is spilled
                     var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) ? null : OldValue(asg);
                     var v = Decompose(asg.Right, awaitsFollow: false);
-                    if (old != null) v = new BinVal(old, asg.OperatorToken.Text.TrimEnd('='), v);
+                    if (old != null) v = new OpVal(asg, P(old, v));
                     RecordRefs(asg.Left, _curState);
                     // The lhs's role comes from the walk: a framed identifier under a
                     // simple `=` is the write (kill), anything else reads its parts.
@@ -2103,14 +2090,6 @@ sealed class BodyIrBuilder
         BaseObjectCreationExpressionSyntax oc when IsCollectedNew(oc, _model) => oc,
         _ => null,
     };
-    // An enum's arithmetic is written out on its underlying type (CppCodeGenerator.EnumCasts); an awaited operand is joined as text of its own.
-    private void RefuseAwaitedEnumArithmetic(ExpressionSyntax op)
-    {
-        if (CppCodeGenerator.EnumArithmetic(_model, op) != null)
-            throw new TranspileException(
-                $"`{op}` at {op.GetLocation().GetLineSpan()} does an enum's arithmetic on an awaited value - await into a local first");
-    }
-
     private (ExpressionSyntax op, AwaitKind kind, ExpressionSyntax? lhs, ILocalSymbol? declLocal, string storeOp)? GetAwaitShape(StatementSyntax stmt)
     {
         switch (stmt)
@@ -2124,7 +2103,6 @@ sealed class BodyIrBuilder
                 return (op, AwaitKind.Discard, null, null, "=");
 
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg } when SuspendingOperand(asg.Right) is { } op:
-                RefuseAwaitedEnumArithmetic(asg);
                 // An awaited value can't be stored into a target that itself awaits;
                 // let the general decomposition path handle (and reject) it.
                 if (ExprContainsAwait(asg.Left)) return null;
@@ -2134,6 +2112,8 @@ sealed class BodyIrBuilder
                 if (_model.GetSymbolInfo(asg.Left).Symbol is IPropertySymbol { IsIndexer: false })
                     throw new TranspileException(
                         $"assigning an awaited value to a property is not supported at {stmt.GetLocation().GetLineSpan()} - store to a local first");
+                // an enum has no compound operator in C++: its store is built from the old value, which the general path spills
+                if (CppCodeGenerator.IsEnumArithmetic(_model, asg)) return null;
                 // a compound store reads its target before the await; only a local, in the task's own frame, can wait
                 if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression) && !MiddleEnd.IsOwnLocal(_model.GetSymbolInfo(asg.Left).Symbol))
                     return null;

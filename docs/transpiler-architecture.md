@@ -313,6 +313,42 @@ every body shares: `Expr` (and `TranslateExpression`, its printed text), and
 TAC splitting is common to all bodies; the per-body **structural** IR
 (instruction stream + CFG) is the layer `CppImplementationGenerator` adds on top.
 
+## One rule per construct
+
+A C# expression reaches C++ by three routes, and each does a different
+job. The translator (`Expr`) builds it where it stands. The splitter
+(`SplitVal`) builds it in steps, taking an operand into a temporary where C#
+orders it before something that could change it. The await decomposition
+(`BodyIrBuilder.Decompose`) builds it across a suspension, its operands
+waiting in frame slots. What a construct *means* is none of their business,
+and it used to be all of theirs: each route dispatched on the syntax again
+and built the operator, the cast or the call by its own code, so a rule
+written for one route (an enum's arithmetic, an extension call) was missing
+or different in another. Every defect of that kind was one cell of a
+construct-by-route table that nobody had filled in.
+
+So a construct has one rule, in two halves: the operands it evaluates, in
+C# order, and the value it builds from theirs. A route takes the operands
+from the rule and brings them its own way - `Expr` on each, a `TacOp` step
+over split values, an `OpVal` over decomposed parts - and the rule builds.
+What C# decided about the construct is read from Roslyn's bound tree
+(`IOperation`: the operand types after conversion, the result type, whether
+the operator is built in), not rediscovered from the syntax per site.
+
+**Covered:** operators (`OperatorOperands`, `Operator`) - a binary or
+prefix operator, a cast, and a compound assignment taken for the value it
+stores. The rule for an enum's arithmetic (`Operate`) is there once, and
+the three routes, the compound store and the step all get it from there.
+`++` and `--` are still each route's own: they are stores.
+
+**Owed**, in the order planned: stores and steps (the place a value lives:
+a variable, a property, an indexer, a register field); calls and creations
+(arguments, receivers, pins, extension methods); conversions C# makes by
+itself; the choices (`?:`, `??`, `&&`, `||`), which the splitter folds and
+the decomposition turns into states. Until a construct has its rule, the
+routes still differ on it, and `shapes.md` holds the differences that stop
+a compile.
+
 ## The C++ expression form
 
 An expression is built as a tree (`CppExpr.cs`) and printed once. A node says
@@ -367,10 +403,10 @@ Who builds nodes today:
   diamond, a hoisted call and its pinned arguments. A leaf is the node the
   translator built, so its precedence is known, not guessed;
 - the async back end (`ValueExpr`): the values the await decomposition
-  records (`BinVal`, `PreVal`, `CastVal`, `CallVal` in `BodyIr.cs`). The walk
-  keeps them free of C++ spelling (the payload rule); at print they become
-  nodes over their frame slots and their split operands, so a decomposed
-  expression groups by the same rule as a folded one.
+  records (`OpVal`, `CallVal` in `BodyIr.cs`). The walk keeps them free of
+  C++ spelling (the payload rule); at print an `OpVal` is its construct's
+  rule over its frame slots and its split operands, so a decomposed
+  expression is built and grouped as a folded one is.
 
 An operator with no translation never reaches a node: `>>>`, `>>>=` and
 `^1` have no C++ spelling, `is` and `as` need the RTTI minuteOS lacks. The

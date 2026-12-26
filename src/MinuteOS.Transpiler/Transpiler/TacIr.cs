@@ -22,9 +22,8 @@ sealed record TacLeaf(CppExpr E) : TacVal;
 /// <summary>One evaluation step defining `__tN`; Source carries the C# node
 /// for the #line/column debug mapping.</summary>
 abstract record TacInstr(int Dst, ExpressionSyntax Source);
-sealed record TacBin(int Dst, string Op, TacVal L, TacVal R, ExpressionSyntax Source, CppCasts Casts = default) : TacInstr(Dst, Source);
-sealed record TacUn(int Dst, string Op, TacVal V, ExpressionSyntax Source, CppCasts Casts = default) : TacInstr(Dst, Source);
-sealed record TacCast(int Dst, string Type, TacVal V, ExpressionSyntax Source) : TacInstr(Dst, Source);
+/// <summary>An operator over operand values. Build is the operator's one rule (CppCodeGenerator.Operator): the step says nothing of its own about what it means.</summary>
+sealed record TacOp(int Dst, IReadOnlyList<TacVal> Operands, Func<IReadOnlyList<CppExpr>, CppExpr> Build, ExpressionSyntax Source) : TacInstr(Dst, Source);
 /// <summary>A hoisted invocation - every call a distinct step, the ownership
 /// transfer point. Args carries the argument values, so
 /// argument steps stay visible to the fold.</summary>
@@ -113,9 +112,7 @@ static class TacIr
     {
         switch (i)
         {
-            case TacBin b: return new[] { b.L, b.R };
-            case TacUn u: return new[] { u.V };
-            case TacCast c: return new[] { c.V };
+            case TacOp o: return o.Operands;
             case TacTake t: return new[] { t.V };
             case TacCall c: return c.Args.Select(a => a.V);
             case TacCond c:
@@ -150,9 +147,7 @@ static class TacIr
 
     static CppExpr Expr(TacInstr i, IReadOnlyDictionary<int, TacInstr> defs) => i switch
     {
-        TacBin b => b.Casts.Binary(Expr(b.L, defs), b.Op, Expr(b.R, defs)),
-        TacUn u => u.Casts.Unary(u.Op, Expr(u.V, defs)),
-        TacCast c => new CppCast(c.Type, Expr(c.V, defs)),
+        TacOp o => o.Build(o.Operands.Select(v => Expr(v, defs)).ToList()),
         TacTake t => Expr(t.V, defs),
         TacCall c => new CppCall(c.Callee,
             c.Args.Select(a => a.PinType != null ? Pinned(a.PinType, Expr(a.V, defs)) : Expr(a.V, defs)).ToList()),
