@@ -109,9 +109,7 @@ public class EvaluationOrderTests
     [InlineData("int r = Use(x, Raise(ref x)); n = r;", "auto __t0 = x; auto&& __t1 = Raise(x); int r = Use(__t0, __t1); n = r;")]
     [InlineData("Pt s = default(Pt); int r = Weigh(s, s.Bump()); n = r;",
         "Pt s = {}; auto __t0 = s; auto&& __t1 = s.Bump(); int r = Weigh(__t0, __t1); n = r;")]
-    // or reached by a second name: a capture, a `ref`, an address
-    [InlineData("System.Func<int> f = () => x; int r = Use(x, Run(f)); n = r;", 
-        "Delegate<int> f = [&]() { return x; }; auto __t0 = x; auto&& __t1 = Run(f); int r = Use(__t0, __t1); n = r;")]
+    // or reached by a second name: a `ref`, an address
     [InlineData("ref int same = ref x; int r = Use(x, same = 5); n = r;", "int& same = x; auto __t0 = x; int r = Use(__t0, same = 5); n = r;")]
     [InlineData("int* q = &x; int r = Use(x, Poke(q)); n = r;", "int* q = &x; auto __t0 = x; auto&& __t1 = Poke(q); int r = Use(__t0, __t1); n = r;")]
     // a `ref` a call hands out is storage: its value is taken
@@ -148,7 +146,7 @@ public class EvaluationOrderTests
     [InlineData("n += Twice(x);", "n += Twice(x);")]
     [InlineData("x += Next(); n = x;", "x += Next(); n = x;")]
     [InlineData("p.v = Next();", "p->v = Next();")]
-    [InlineData("int r = Apply(() => 1, n); n = r;", "int r = Apply([&]() { return 1; }, n); n = r;")]             // a lambda is not called where it is written
+    [InlineData("int r = Apply(() => 1, n); n = r;", "int r = Apply([]() { return 1; }, n); n = r;")]             // a lambda is not called where it is written
     public void Operand_WhoseOrderIsFree_StaysWhereItIs(string statements, string emitted)
         => Assert.Equal(emitted, Body(statements));
 
@@ -254,7 +252,7 @@ public class EvaluationOrderTests
     [InlineData("switch (x) { case 1: int r = Use(n, Next()); n = r; break; }")]
     [InlineData("System.Func<int> f = () => Use(n, Next()); n = Run(f);")]
     [InlineData("System.Func<int> f = () => n + Next(); n = Run(f);")]
-    [InlineData("System.Func<int> f = () => p.next.v = Next(); n = Run(f);")]
+    [InlineData("System.Func<int> f = () => head.next.v = Next(); n = Run(f);")]
     [InlineData("System.Func<int> f = () => Wrap(Next()).Sum(Next()); n = Run(f);")]
     [InlineData("System.Func<int> f = () => holder.at.Plus(Next()); n = Run(f);")]
     [InlineData("void* q = &x; MinuteOS.Ptr.Construct<Item, int, int>(q, n, Next());")]

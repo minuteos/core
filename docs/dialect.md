@@ -22,6 +22,17 @@ drove every rule, and `ports/README.md` for validation workflow).
   = by value. Declared types decide, not flow state. Passing a `T?` argument to a
   by-value `T` parameter is rejected loud (no implicit deref/copy is inserted -
   pass a `T?` parameter).
+- **A lambda is a function, not a closure** (`Closures`). It is emitted as a
+  C++ lambda that captures nothing, `[](...) { ... }`, which converts to a
+  plain function pointer. One that captures a local, a parameter or `this`
+  is refused, and so is one that names a constant local, which is a local of
+  the C++ function: a capture needs storage and a lifetime, and the dialect
+  hands out neither behind the program's back. What a lambda needs it takes
+  as an argument, or it is a static method. Debts: an instance method given
+  where a delegate is expected captures its receiver in the same way and is
+  not refused yet; and until delegates have a design, even a lambda that
+  captures nothing has nowhere to go but a `var` local (`docs/shapes.md`,
+  keys `delegate`, `lambda-frame`).
 - **C# chooses the callee, once** (`CppNames`, `BoundNames`,
   `CppConstructors`, `CppOverloads`). The emitted call reaches the one C#
   bound: C++ is given nothing to choose between.

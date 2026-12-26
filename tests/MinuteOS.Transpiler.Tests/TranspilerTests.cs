@@ -268,6 +268,7 @@ public class TranspilerTests
             [ByVal] public class W
             {
                 int x;
+                static int sa, sb;
                 static void Sink(int a, int b) { }
                 static void Take(ref int r, int v) { }
                 static void Run(System.Action f) { }
@@ -277,7 +278,7 @@ public class TranspilerTests
                     Sink(a * b, b + 1);
                     int r = 0;
                     Take(ref r, a * b);
-                    Run(() => Sink(a * b, b));
+                    Run(() => Sink(sa * sb, sb));
                     while (a * b > x) { x++; }
                 }
             }
@@ -289,7 +290,7 @@ public class TranspilerTests
         // ref argument keeps the lvalue; the value argument splits
         Assert.Matches(@"Take\(r, __t\d+\);", cpp);
         // nothing hoists out of the lambda body or the while condition
-        Assert.Contains("return Sink(a * b, b);", cpp);
+        Assert.Contains("return Sink(sa * sb, sb);", cpp);
         Assert.Contains("while (a * b > x)", cpp);
     }
 
@@ -1582,6 +1583,38 @@ public class TranspilerTests
             + "static async Task<int> Leaf(int a) { await Task.Yield(); return a; } " + member + " }", "G.cs"));
         Assert.Contains("unsupported Task return at G.cs: (0,", ex.Message);
     }
+
+    [Theory]
+    [InlineData("static int F(int x) { return Run(() => x); }", "() => x", "x")]
+    [InlineData("static int F() { int k = 1; return Run(() => k + 1); }", "() => k + 1", "k")]
+    [InlineData("static int F() { int k = 1; return Run(() => k = 2); }", "() => k = 2", "k")]
+    [InlineData("int fld; int F() { return Run(() => fld); }", "() => fld", "this")]
+    [InlineData("int G() { return 1; } int F() { return Run(() => G()); }", "() => G()", "this")]
+    [InlineData("int F() { return Run(() => this.GetHashCode()); }", "() => this.GetHashCode()", "this")]
+    [InlineData("static int F(int x) { return Map(a => Run(() => a), 1); }", "() => a", "a")]
+    [InlineData("static int F(int x) { return Map(a => Run(() => x), 1); }", "() => x", "x")]
+    [InlineData("static int F() { const int K = 3; return Run(() => K + n); }", "() => K + n", "K")]
+    public void Transpile_LambdaThatCaptures_FailsLoud(string member, string lambda, string captured)
+    {
+        var source = "public struct V { public static V operator +(V a, V b) => a; } [ByVal] public class W { static V Sum(V a) { return a + a; } "
+            + "static int n; static int Run(System.Func<int> f) { return f(); } static int Map(System.Func<int, int> f, int v) { return f(v); } " + member + " }";
+        var at = source.IndexOf(lambda);
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "G.cs"));
+        Assert.Contains($"the lambda at G.cs: (0,{at})-(0,{at + lambda.Length}) captures `{captured}`: a lambda is a function here, not a closure - "
+            + "nothing holds what it captures. Hand it what it needs as an argument, or write a static method (docs/dialect.md)", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("static int F() { return Run(() => n + 1); }", "return Run([]() { return n + 1; });")]
+    [InlineData("static int F() { return Map(a => a + n, 2); }", "return Map([](auto a) { return a + n; }, 2);")]
+    [InlineData("static int F() { return Map(static (int a) => a * 2, 2); }", "return Map([](int a) { return a * 2; }, 2);")]
+    // its own parameter is by value: nothing the body runs can change it under an earlier operand
+    [InlineData("static int Use(int a, int b) { return a + b; } static int Next() { return ++n; } static int F() { return Map(a => Use(a, Next()), 2); }",
+        "return Map([](auto a) { return Use(a, Next()); }, 2);")]
+    public void Transpile_LambdaThatCapturesNothing_IsAFunction(string member, string emitted)
+        => Assert.Contains(emitted, _transpiler.Transpile("[ByVal] public class W { static int n; static int Run(System.Func<int> f) { return f(); } "
+            + "static int Map(System.Func<int, int> f, int v) { return f(v); } " + member + " }", "G.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
 
     [Theory]
     [InlineData("a => { return a; }")]

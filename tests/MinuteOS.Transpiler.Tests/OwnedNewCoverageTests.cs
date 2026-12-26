@@ -13,16 +13,12 @@ public class OwnedNewCoverageTests
         => _transpiler.Transpile(src, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
 
     [Fact]
-    public void Lambda_CapturesOwnedPointer_FailsLoud()
+    public void NestedFunction_NamesOwnedPointer_FailsLoud()
     {
-        // A lambda captures locals by reference ([&]); if the closure outlives the
-        // frame the captured owned pointer (and its backing) dangle, so any use of
-        // the pointer inside a closure must escape (docs/memory.md).
+        // what a nested function names it may keep past the frame (docs/memory.md)
         var ex = Assert.Throws<TranspileException>(() => Cpp("""
-            using System;
             [ByVal] public class Node { public int V = 0; }
-            public static class H { public static void Use(Func<int> f) {} }
-            [ByVal] public class W { static void F() { Node? n = new Node(); Func<int> f = () => n.V; H.Use(f); } }
+            [ByVal] public class W { static int F() { Node? n = new Node(); int L() { return n.V; } return L(); } }
             """));
         Assert.Contains("docs/memory.md", ex.Message);
     }

@@ -131,9 +131,8 @@ static class TacEscape
         EscapeOracle escapes)
         => scope.DescendantNodes().OfType<IdentifierNameSyntax>().Where(id =>
             SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, tracked)
-            // A lambda/local function captures by reference ([&]) and may
-            // outlive the frame, so any use of the pointer inside a closure
-            // escapes - the same rule the receiver walk applies.
+            // What a nested function names it may keep past the frame, so any use
+            // of the pointer inside one escapes - the same rule the receiver walk applies.
             && (InClosure(id, scope) || RefEscapes(id, model) || PointerUseEscapes(id, model, escapes)));
 
     // A `ref` that mentions the object may reach into it: a ref local taking it is one more name (Names).
