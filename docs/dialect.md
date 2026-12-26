@@ -257,7 +257,8 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 `Math.Min/Max/Abs/Clamp` = `std::`; `MathF.*` = C float functions;
 `BitConverter.SingleToUInt32Bits`/back = `unsafe_cast<>`;
-`BitOperations.LeadingZeroCount` = `__builtin_clz`; `Task.Delay/Yield` =
+`BitOperations.LeadingZeroCount` = `__builtin_clz` (for a `ulong` too, which
+is wrong: a debt, `status/transpiler.md`); `Task.Delay/Yield` =
 suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
 `fixed T x[n]` = embedded arrays; `stackalloc` = local arrays;
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
