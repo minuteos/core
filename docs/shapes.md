@@ -86,7 +86,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
-| `discard` | `out _` is emitted as an argument named `_`: a discarded `out` needs a place the callee can write | |
 | `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |

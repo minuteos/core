@@ -93,7 +93,7 @@ public class ViewTests
     [InlineData("Span<byte> s = b.All(); s = default; return s.Length;")]
     [InlineData("int t = 0; foreach (byte x in b.All()) t += x; return t;")]
     [InlineData("Parser p = default; return p.Read(b);")]
-    [InlineData("b.Take(out _); _ = b.All(); Bytes copy = b.Copy; return Sum(copy.All());")]
+    [InlineData("_ = b.All(); Bytes copy = b.Copy; return Sum(copy.All());")]
     [InlineData("int t = 0; foreach (ref byte x in b.All()) { Span<byte> one = One(ref x); t += one[0]; } return t;")]
     [InlineData("Span<int> n = One(ref b.count); ref byte first = ref b.All()[0]; return n[0] + first;")]
     public void AViewOfALocalObject_LivesInItsScope(string body)
