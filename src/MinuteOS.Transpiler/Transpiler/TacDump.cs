@@ -89,7 +89,7 @@ static class TacDump
             _ => "op",
         }}({string.Join(", ", ov.Operands.Select(Part))})",
         StoreVal sv => $"store({Src(sv.Source.Left)} {sv.Source.OperatorToken.Text} {(sv.Old != null ? $"old({Part(sv.Old)}) " : "")}{Part(sv.Value)})",
-        CallVal cl => $"call({Src(cl.Callee)})({string.Join(", ", cl.Args.Select(Part))})",
+        CallVal cl => $"call({Src(cl.Call.Expression)})({string.Join(", ", cl.Args.Select(Part))})",
         TruePart => "true",
         BraceClose => "endawait",
         ResultCastPart rc => $"rescast({Parts(rc.Inner)})",

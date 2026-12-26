@@ -866,7 +866,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 $"awaiting a native method '{inv.Expression}' at {inv.GetLocation().GetLineSpan()} is not supported - "
                 + "v2 has no native async ABI; awaitables must be transpiled source, a suspend intrinsic, or an [AsyncOnce] wait");
 
-        var callee = TranslateAwaitCallee(inv.Expression);
+        using var anchors = _stmtSplit ? AnchorCallee(inv) : null;
+        var callee = Callee(inv).Print();
         var args = string.Join(", ", TranslateArguments(inv));
         string call = asyncOnce
             ? $"{callee}({args})"
@@ -1275,7 +1276,8 @@ class CppImplementationGenerator : CppCodeGenerator
         OpVal ov => Operator(ov.Source, ov.Operands.Select(o => ValueExpr(o, slot)).ToList()),
         StoreVal sv => RecordingWrite(sv.Source, () => Store(sv.Source, split: false,
             sv.Old != null ? ValueExpr(sv.Old, slot) : null, _ => ValueExpr(sv.Value, slot))),
-        CallVal cl => new CppCall(Expr(cl.Callee), cl.Args.Select(a => ValueExpr(a, slot)).ToList()),
+        CallVal cl => new CppCall(Callee(cl.Call), [.. ExtensionReceiver(cl.Call) is { } receiver ? [Expr(receiver)] : Array.Empty<CppExpr>(),
+            .. cl.Args.Select((a, i) => Given(cl.Call, i, ValueExpr(a, slot)))]),
         _ => throw new InvalidOperationException(),
     };
 
@@ -1290,9 +1292,7 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
         PartMode.Target => Target((ExpressionSyntax)ep.Node),
         PartMode.AwaitCallee => AwaitCallee((ExpressionSyntax)ep.Node),
-        PartMode.AwaitArgs => ((InvocationExpressionSyntax)ep.Node).ArgumentList.Arguments.Count > 0
-            ? ", " + StmtArguments((InvocationExpressionSyntax)ep.Node)
-            : "",
+        PartMode.AwaitArgs => StmtArguments((InvocationExpressionSyntax)ep.Node) is { Length: > 0 } passed ? ", " + passed : "",
         PartMode.CallArgs => string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node)),
         PartMode.Result => _workerType != null || _framelessAsync
             ? TranslateExpression((ExpressionSyntax)ep.Node) : SplitExpr((ExpressionSyntax)ep.Node).Print(),
@@ -1301,8 +1301,9 @@ class CppImplementationGenerator : CppCodeGenerator
 
     private string AwaitCallee(ExpressionSyntax callee)
     {
-        using var anchors = AnchorCallee((InvocationExpressionSyntax)callee.Parent!);
-        return TranslateAwaitCallee(callee);
+        var call = (InvocationExpressionSyntax)callee.Parent!;
+        using var anchors = AnchorCallee(call);
+        return Callee(call).Print();
     }
 
     // An awaited call's arguments are a statement's: they split, in order, ahead of the call.

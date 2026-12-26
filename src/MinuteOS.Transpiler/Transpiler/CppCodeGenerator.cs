@@ -291,28 +291,17 @@ class CppCodeGenerator
                 CheckOwnedReceipt(hi);
                 var arguments = hi.ArgumentList.Arguments;
                 CppExpr callee;
-                var callArgs = new List<TacArg>();
+                var operands = new List<TacVal>();
                 using (AnchorCallee(hi))
                 {
-                    var save = _stmtSplit;
-                    _stmtSplit = false;
-                    if (ExtensionCall(hi) is { } extension)
-                    {
-                        callee = extension.Callee;
-                        callArgs.Add(new TacArg(new TacLeaf(Expr(extension.Receiver)), null));
-                    }
-                    else callee = Expr(hi.Expression);
-                    _stmtSplit = save;
+                    callee = Callee(hi);
+                    if (ExtensionReceiver(hi) is { } receiver) operands.Add(new TacLeaf(Unsplit(receiver)));
                 }
-                var sym = _model.GetSymbolInfo(hi).Symbol as IMethodSymbol;
+                var lead = operands.Count;
                 for (int ai = 0; ai < arguments.Count; ai++)
-                {
-                    string? pin = sym != null && ai < sym.Parameters.Length
-                        && sym.Parameters[ai].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
-                        ? MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) : null;
-                    callArgs.Add(new TacArg(CallArgument(arguments[ai], Following(arguments, ai)), pin));
-                }
-                v = EmitStep(new TacCall(_tempN++, callee, callArgs, hi));
+                    operands.Add(CallArgument(arguments[ai], Following(arguments, ai)));
+                v = EmitStep(new TacCall(_tempN++, callee, operands, (at, value) => at < lead ? value : Given(hi, at - lead, value), hi));
+                var sym = _model.GetSymbolInfo(hi).Symbol as IMethodSymbol;
                 // a ref it hands out is storage, not a value
                 settled = place || sym?.RefKind is null or RefKind.None;
                 break;
@@ -976,8 +965,10 @@ class CppCodeGenerator
     {
         var sym = _model.GetSymbolInfo(gn).Symbol;
         var targs = $"<{string.Join(", ", gn.TypeArgumentList.Arguments.Select(MapType))}>";
-        var name = MemberMarkers.CppName(sym) is string cpp ? cpp : Named(gn);
-        if ((_inFreeFunction || Foreign(gn, sym)) && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
+        var native = MemberMarkers.CppName(sym);
+        var name = native ?? Named(gn);
+        // a native static is a global: no holder to name it through
+        if (native == null && (_inFreeFunction || Foreign(gn, sym)) && sym is { IsStatic: true } and (IMethodSymbol or IFieldSymbol or IPropertySymbol))
             return $"{Holder(gn, sym)}::{name}{targs}";
         if (_asyncSelf != null && sym is { IsStatic: false } and IMethodSymbol)
             return $"{_asyncSelf}->{name}{targs}";
@@ -1449,39 +1440,9 @@ class CppCodeGenerator
         //   await Foo(a, b)  ->  await(Foo, a, b)
         if (awaitExpr.Expression is InvocationExpressionSyntax inv)
         {
-            var parts = new List<string> { TranslateAwaitCallee(inv.Expression) };
-            parts.AddRange(inv.ArgumentList.Arguments.Select(a => TranslateExpression(a.Expression)));
-            return $"await({string.Join(", ", parts)})";
+            return $"await({string.Join(", ", TranslateArguments(inv).Prepend(Callee(inv).Print()))})";
         }
         return $"await({TranslateExpression(awaitExpr.Expression)})";
-    }
-
-    protected string TranslateAwaitCallee(ExpressionSyntax callee)
-    {
-        // A [CppName] callee is a native entity - the exact name, receiver dropped
-        // (covers both `WaitMask(...)` via using static and `Async.WaitMask(...)`).
-        if (MemberMarkers.CppName(_model.GetSymbolInfo(callee).Symbol) is string cpp)
-            return cpp;
-        // 'this.Method' and a bare 'Method' both reduce to the method name.
-        if (callee is MemberAccessExpressionSyntax ma)
-        {
-            if (ma.Expression is ThisExpressionSyntax)
-                return (_asyncSelf != null ? _asyncSelf + "->" : "") + Named(ma.Name);
-            return Access(ma, Named(ma.Name)).Print();
-        }
-        if (callee is IdentifierNameSyntax cid)
-        {
-            var sym = _model.GetSymbolInfo(cid).Symbol;
-            if (_asyncSelf != null && sym is IMethodSymbol { IsStatic: false })
-                return $"{_asyncSelf}->{Named(cid)}";
-            // A state function prints at namespace scope (a frame-struct static),
-            // so a bare same-class static needs its type - the same rule
-            // TranslateIdentifier applies to plain calls in that scope.
-            if ((_inFreeFunction || Foreign(cid, sym)) && sym is IMethodSymbol { IsStatic: true } m)
-                return $"{Holder(cid, m)}::{Named(cid)}";
-            return Named(cid);
-        }
-        return TranslateExpression(callee);
     }
 
     private CppExpr Access(MemberAccessExpressionSyntax access, string name)
@@ -1584,33 +1545,56 @@ class CppCodeGenerator
         bool native = !IsHoistableCall(invocation);
         var split = _stmtSplit && !native;
         if (!split) RequireOrder(invocation);
-        return invocation.ArgumentList.Arguments.Select((a, i) =>
-        {
+        var given = invocation.ArgumentList.Arguments.Select((a, i) =>
             // operand position: a call argument that is itself a call hoists
             // into its own instruction (calls are instructions - docs/tac-ir.md)
-            var value = split
+            Given(invocation, i, split
                 ? TacIr.Expr(CallArgument(a, Following(invocation.ArgumentList.Arguments, i)), TacIr.NoDefs)
-                : Expr(a.Expression);
-            // A pointer (T?) argument to a by-value user-class parameter (T) would
-            // pass a pointer where a value is required; the dialect inserts no
-            // deref/copy, so fail loud rather than emit broken `f(n)` (docs/dialect.md).
-            if (a.RefKindKeyword.IsKind(SyntaxKind.None)
-                && _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol byVal && i < byVal.Parameters.Length
-                && !byVal.Parameters[i].IsParams
-                && byVal.Parameters[i].Type is { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None } taken
-                && !ObjectModel.IsPointer(taken)
-                && IsPointerReceiver(a.Expression))
-                throw new TranspileException(
-                    $"pointer (T?) argument at {a.GetLocation().GetLineSpan()} passed to by-value parameter "
-                    + $"`{byVal.Parameters[i].Name}` of type `{byVal.Parameters[i].Type.Name}` - pass a T? parameter "
-                    + "or copy explicitly; the dialect does not deref here (docs/dialect.md)");
-            if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol callee
-                && i < callee.Parameters.Length
-                && callee.Parameters[i].DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
-                && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
-                value = TacIr.Pinned(pinned, value);
-            return native ? MacroArgument(value) : value;
-        });
+                : Expr(a.Expression)));
+        // an extension's receiver is its first argument
+        return ExtensionReceiver(invocation) is { } receiver ? given.Prepend(Expr(receiver)) : given;
+    }
+
+    private CppExpr Unsplit(ExpressionSyntax e)
+    {
+        var save = _stmtSplit;
+        _stmtSplit = false;
+        try { return Expr(e); }
+        finally { _stmtSplit = save; }
+    }
+
+    // What a call calls, named once for every route (transpiler-architecture.md).
+    protected CppExpr Callee(InvocationExpressionSyntax call)
+        // a configured function (a native name for a C# method) wins over the receiver
+        => MappedFunction(call) is string fn ? Atom(fn)
+            : ExtensionCall(call) is { } extension ? extension.Callee
+            // the callee builds its own sub-renders (a method group, a receiver) that must not hoist temps to statement scope
+            : Unsplit(call.Expression);
+
+    // An extension method's receiver, which is its first argument: the call is the holder's static.
+    protected ExpressionSyntax? ExtensionReceiver(InvocationExpressionSyntax call)
+        => MappedFunction(call) == null ? ExtensionCall(call)?.Receiver : null;
+
+    // What argument `i` of a call is given as, whichever route brought its value: checked, pinned to its parameter's type, safe for a macro.
+    protected CppExpr Given(InvocationExpressionSyntax call, int i, CppExpr value)
+    {
+        var a = call.ArgumentList.Arguments[i];
+        var parameter = _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
+        // A pointer (T?) argument to a by-value user-class parameter (T) would
+        // pass a pointer where a value is required; the dialect inserts no
+        // deref/copy, so fail loud rather than emit broken `f(n)` (docs/dialect.md).
+        if (a.RefKindKeyword.IsKind(SyntaxKind.None)
+            && parameter is { IsParams: false, Type: { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None } taken }
+            && !ObjectModel.IsPointer(taken)
+            && IsPointerReceiver(a.Expression))
+            throw new TranspileException(
+                $"pointer (T?) argument at {a.GetLocation().GetLineSpan()} passed to by-value parameter "
+                + $"`{parameter.Name}` of type `{parameter.Type.Name}` - pass a T? parameter "
+                + "or copy explicitly; the dialect does not deref here (docs/dialect.md)");
+        if (parameter?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
+            && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
+            value = TacIr.Pinned(pinned, value);
+        return IsHoistableCall(call) ? value : MacroArgument(value);
     }
 
     // A native callee may be a macro, which ends an argument at a comma no bracket holds: a template's.
@@ -1641,26 +1625,21 @@ class CppCodeGenerator
         using var anchors = _stmtSplit && IsHoistableCall(invocation) ? AnchorCallee(invocation) : null;
         // lazy: the callee renders first, and an intrinsic renders its own arguments
         var args = Arguments(invocation);
-        // Config-mapped functions (System.Math.Min -> std::min) win over the receiver.
-        if (MappedFunction(invocation) is string fn)
-            return new CppCall(Atom(fn), args.ToList());
-        if (ExtensionCall(invocation) is { } extension)
-            return new CppCall(extension.Callee, args.Prepend(Expr(extension.Receiver)).ToList());
-        // The unsafe intrinsics and the callee render with splitting off - they build
-        // their own sub-renders (method groups, punning casts, possibly lambdas) that
-        // must not hoist temps to statement scope.
-        var save = _stmtSplit;
-        _stmtSplit = false;
-        if (UnsafeIntrinsic(invocation) is { } intrinsic)
+        if (MappedFunction(invocation) == null && ExtensionCall(invocation) == null)
         {
+            // an unsafe intrinsic builds its own sub-renders (punning casts, possibly lambdas) that must not hoist temps to statement scope
+            var save = _stmtSplit;
+            _stmtSplit = false;
+            var intrinsic = UnsafeIntrinsic(invocation);
             _stmtSplit = save;
-            // it renders its own arguments, side by side; a method group prints as its member's name alone
-            RequireOrder(invocation, [.. invocation.ArgumentList.Arguments.Where(a => !_model.GetConversion(a.Expression).IsMethodGroup).Select(EvaluationOf)]);
-            return intrinsic;
+            if (intrinsic != null)
+            {
+                // it renders its own arguments, side by side; a method group prints as its member's name alone
+                RequireOrder(invocation, [.. invocation.ArgumentList.Arguments.Where(a => !_model.GetConversion(a.Expression).IsMethodGroup).Select(EvaluationOf)]);
+                return intrinsic;
+            }
         }
-        var callee = Expr(invocation.Expression);
-        _stmtSplit = save;
-        return new CppCall(callee, args.ToList());
+        return new CppCall(Callee(invocation), args.ToList());
     }
 
     // An extension's receiver is its first parameter (GenerateParameterList): the call is the holder's static.
