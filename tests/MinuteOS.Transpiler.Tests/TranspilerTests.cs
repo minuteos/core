@@ -628,6 +628,56 @@ public class TranspilerTests
     }
 
     [Theory]
+    [InlineData("namespace N1 { public class C { public uint v; } } namespace N2 { public class W { static uint F(N1.C c) { return c.v; } } }",
+        "static unsigned F(::N1::C* c)")]
+    [InlineData("namespace N1 { public enum E { A, B } } public class W { static N1.E F() { return N1.E.B; } }", "static ::N1::E F() { return ::N1::E::B; }")]
+    [InlineData("namespace N1.Deep { public struct S { public uint v; } public class W { static uint F(S s) { return s.v; } } }", "static unsigned F(::N1::Deep::S s)")]
+    [InlineData("namespace N1 { public class Box<T> { public enum M { A, B } public M Get() { return M.B; } } }", "Box::M Get()")]
+    [InlineData("public struct Pt { public int v; } public class W { static int F(Pt Pt) { Pt q = Pt; return q.v; } }", "::Pt q = Pt;")]
+    public void Transpile_TypeInANamespace_IsNamedFromTheRoot(string program, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(program, "G.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_TypeAMemberIsNamedAfter_IsNamedFromTheRoot()
+    {
+        // inside Car the bare name is the member: C++ would read the type's name as the function's
+        var header = _transpiler.Transpile("""
+            [ByVal] public class Engine { public int rpm; }
+            [ByVal] public class Car { Engine? e; public Engine? Engine => e; public int Rpm(Engine? other) { return other.rpm; } }
+            [ByVal] public class Bike { Engine? e; public int Rpm() { return e.rpm; } }
+            """, "G.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("::Engine* Engine() const", header);
+        Assert.Contains("int Rpm(::Engine* other)", header);
+        Assert.Contains("::Engine* e;", header);
+    }
+
+    [Fact]
+    public void Transpile_AliasedType_IsNamedAsItsTypeWhereAMemberIsReached()
+    {
+        var cpp = string.Concat(_transpiler.Transpile("""
+            using X = N1.C;
+            namespace N1 { public class C { public const int K = 2; public static int F() { return 1; } } }
+            public class W { static int G() { return X.F() + X.K; } }
+            """, "G.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("return ::N1::C::F() + ::N1::C::K;", cpp);
+    }
+
+    [Fact]
+    public void Transpile_NestedType_IsNamedInFullWhereAFrameUsesIt()
+    {
+        // a state function is a member of the frame, not of the class the name was written in
+        var cpp = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            [ByVal] public class W
+            {
+                public enum Mode { Off, On }
+                public async Task<Mode> Pick() { await Task.Yield(); return Mode.On; }
+            }
+            """, "G.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("W::Mode::On", cpp);
+    }
+
+    [Theory]
     [InlineData("static E Or(E a) { return a | E.X; }", "return (E)((uint8_t)a | (uint8_t)E::X);")]
     [InlineData("static bool Has(E a) { return (a & E.Y) != 0; }", "return (E)((uint8_t)a & (uint8_t)E::Y) != (E)0;")]
     [InlineData("static E Not(E a) { return ~a; }", "return (E)~(uint8_t)a;")]
@@ -1052,13 +1102,13 @@ public class TranspilerTests
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         // base clause goes through the type mapper - no raw dotted C# name
-        Assert.Contains("class Derived : public Base", header);
+        Assert.Contains("class Derived : public ::n::Base", header);
         Assert.DoesNotContain("n.Base", header);
         // statement-bodied property + operator in a class template are defined inline
         // (a template member cannot be split to the .cpp)
         Assert.Contains("T Head() const", header);
         Assert.Contains("return head;", header);
-        Assert.Contains("static bool op_Equality(Ring<T> a, Ring<T> b)", header);
+        Assert.Contains("static bool op_Equality(::n::Ring<T> a, ::n::Ring<T> b)", header);
         // a static property's block-bodied setter keeps `static`
         Assert.Contains("static void Count(int value)", header);
     }
@@ -2044,9 +2094,9 @@ public class TranspilerTests
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         // [Constexpr] on a non-primitive static field -> a static constexpr token.
-        Assert.Contains("static constexpr InfiniteTimeout Infinite = InfiniteTimeout();", header);
+        Assert.Contains("static constexpr ::kernel::InfiniteTimeout Infinite = ::kernel::InfiniteTimeout();", header);
         // A single-arg ctor is a (implicit) converting constructor in C++.
-        Assert.Contains("constexpr Timeout(InfiniteTimeout infinite) : value(0)", header);
+        Assert.Contains("constexpr Timeout(::kernel::InfiniteTimeout infinite) : value(0)", header);
     }
 
     [Fact]
@@ -2302,8 +2352,8 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         // A static method marked [Operator("||")] becomes a friend operator|| that C#
         // itself cannot declare; the method name (Or) does not appear.
-        Assert.Contains("friend Timeout operator||(Timeout a, Timeout b);", header);
-        Assert.Contains("Timeout operator||(Timeout a, Timeout b)", cpp);
+        Assert.Contains("friend ::kernel::Timeout operator||(::kernel::Timeout a, ::kernel::Timeout b);", header);
+        Assert.Contains("::kernel::Timeout operator||(::kernel::Timeout a, ::kernel::Timeout b)", cpp);
         Assert.DoesNotContain("::Or(", cpp);
     }
 
@@ -2694,13 +2744,13 @@ public class TranspilerTests
         Assert.Contains("uint8_t* data;", header);                   // unsafe pointer field
         Assert.Contains("sizeof(intptr_t)", header);                 // sizeof + nint
         Assert.Contains("size_t Align(size_t size)", header);        // nuint -> size_t
-        Assert.Contains("static bool op_Implicit__Handle_bool(Handle h) { return h.pool != NULL; }", header);  // conversion op
+        Assert.Contains("static bool op_Implicit__Handle_bool(::ported::Handle h) { return h.pool != NULL; }", header);  // conversion op
         // internal members land in the public section
-        Assert.Contains("static bool Write(const void* src, size_t len, uint8_t*& p, Pool* pool);", header);
+        Assert.Contains("static bool Write(const void* src, size_t len, uint8_t*& p, ::ported::Pool* pool);", header);
         // T? = T*: null compare, -> access, pointer locals stay value-typed via var rules
         Assert.Contains("= pool == NULL;", cpp);   // condition TAC'd
         Assert.Contains("pool->end", cpp);
-        Assert.Contains("auto h = Handle(pool, q);", cpp);           // value construction, no new
+        Assert.Contains("auto h = ::ported::Handle(pool, q);", cpp);           // value construction, no new
     }
 
     [Fact]
@@ -2733,10 +2783,10 @@ public class TranspilerTests
         // a private impl returning Packed<T, N> (explicit size - works on the
         // incomplete type), and the unpack wrapper deferred to the end of the
         // namespace where T is complete.
-        Assert.Contains("__attribute__((always_inline, artificial)) inline Handle Get(size_t offset);", header);
+        Assert.Contains("__attribute__((always_inline, artificial)) inline ::ported::Handle Get(size_t offset);", header);
         Assert.Contains("__minute_packed2 _Get_impl(size_t offset);", header);
-        Assert.Contains("__attribute__((always_inline, artificial)) inline Handle Pool::Get(size_t offset) "
-            + "{ auto __p = _Get_impl(offset); Handle __v; __builtin_memcpy(&__v, &__p, sizeof __v); return __v; }", header);
+        Assert.Contains("__attribute__((always_inline, artificial)) inline ::ported::Handle Pool::Get(size_t offset) "
+            + "{ auto __p = _Get_impl(offset); ::ported::Handle __v; __builtin_memcpy(&__v, &__p, sizeof __v); return __v; }", header);
         // the self-contained register-return helpers ride in the header - no
         // support-header include
         Assert.Contains("#ifndef MINUTE_PACKED2", header);
@@ -2745,7 +2795,7 @@ public class TranspilerTests
         // composes the words in registers (copying through memory spills to stack).
         Assert.Contains("__minute_packed2 Pool::_Get_impl(size_t offset)", cpp);
         Assert.Contains("return __minute_pack2(0, 0);", cpp);
-        Assert.Contains("{ auto&& __v = Handle(this, data + offset); return __minute_pack2((uintptr_t)__v.pool, (uintptr_t)__v.p); }", cpp);
+        Assert.Contains("{ auto&& __v = ::ported::Handle(this, data + offset); return __minute_pack2((uintptr_t)__v.pool, (uintptr_t)__v.p); }", cpp);
     }
 
     [Fact]
@@ -3204,7 +3254,7 @@ public class TranspilerTests
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("static Table* active;", header);
+        Assert.Contains("static ::k::Table* active;", header);
         Assert.Contains("Table* Table::active;", cpp);
     }
 

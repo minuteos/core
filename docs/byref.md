@@ -684,9 +684,10 @@ accepted.
    for a reference class however it is spelled. Exit met: the 838 tests
    that predate it are byte-identical, and `idioms.py`, rewritten without a
    single `?`, reports 22 of 22. `Shapes/ref.shapes` compiles the same
-   programs with a host C++ compiler: 20 of the 21 that must pass do, and
-   the getter idiom names its property like its type (`Engine Engine`),
-   which C++ refuses in either model (`shapes.md`, `member-named-as-type`).
+   programs with a host C++ compiler: all 21 that must pass do. The
+   getter idiom names its property like its type (`Engine Engine`), which
+   C++ refuses in either model; the type is named from the root there
+   (`dialect.md`).
 
    Decided with it, and refused loud: a hierarchy of two models; an
    operator or a conversion declared on a reference class (its operands
