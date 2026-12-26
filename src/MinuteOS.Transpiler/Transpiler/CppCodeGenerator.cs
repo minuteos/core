@@ -1159,6 +1159,15 @@ class CppCodeGenerator
     private string Named(SimpleNameSyntax name)
         => _model.GetSymbolInfo(name).Symbol is IMethodSymbol m ? CppNames.Of(m, _model.Compilation) : name.Identifier.Text;
 
+    // A type of the program that no template stands around: inside a template its name depends on where it is written.
+    private static INamedTypeSymbol? FullyNamed(ISymbol? symbol)
+    {
+        if (symbol is not INamedTypeSymbol { DeclaringSyntaxReferences.Length: > 0 } type) return null;
+        for (var t = type; t != null; t = t.ContainingType)
+            if (t.Arity > 0) return null;
+        return type;
+    }
+
     protected virtual string TranslateIdentifier(IdentifierNameSyntax id)
     {
         var sym = _model.GetSymbolInfo(id).Symbol;
@@ -1169,7 +1178,11 @@ class CppCodeGenerator
         // An [ExternC] reference is the flat C symbol - never type-qualified.
         if (MemberMarkers.ExternCName(sym) is string flat) return flat;
         // a `using` alias is a name only C# has
-        if (_model.GetAliasInfo(id) is { Target: INamedTypeSymbol aliased }) return _typeMapper.MapType(aliased);
+        if (_model.GetAliasInfo(id) is { Target: INamedTypeSymbol aliased })
+            return id.Parent is MemberAccessExpressionSyntax through && through.Expression == id ? _typeMapper.MapObject(aliased) : _typeMapper.MapType(aliased);
+        // a type is named in full: where the name is printed is not where it was written (a frame's state function)
+        if (FullyNamed(sym) is { } type && id.Parent is MemberAccessExpressionSyntax of && of.Expression == id)
+            return _typeMapper.MapObject(type);
         // A C# property maps to a C++ getter method, so a read is a call.
         var call = sym is IPropertySymbol ? "()" : "";
         // In a free friend operator, a bare static-member reference needs its type.
@@ -1448,6 +1461,8 @@ class CppCodeGenerator
         {
             return symbol!.IsStatic || symbol is INamespaceOrTypeSymbol ? Atom(cpp) : Access(access, cpp);
         }
+        // a type written through its namespace or its container is named in full, like any other (TranslateIdentifier)
+        if (FullyNamed(symbol) is { } type) return Atom(_typeMapper.MapObject(type));
 
         // An [ExternC] callee is the flat C symbol - the class qualifier dropped.
         if (MemberMarkers.ExternCName(symbol) is string flat)

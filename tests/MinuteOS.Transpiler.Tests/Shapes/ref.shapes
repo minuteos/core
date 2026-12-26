@@ -59,4 +59,4 @@ refused public class W { static Engine cur; static void Keep(Engine e) { cur = e
 refused public class Node { public static Node head; public void Link() { head = this; } } public class W { static void F() { Node n = new Node(); n.Link(); } }
 refused public class W { static Engine cur; static void F() { cur = Util.Make(); } }
 
-gap(member-named-as-type) public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public Engine Engine => e; } public static class Cars { public static Car Make() { return new Car(); } } public class W { static int F() { Car c = Cars.Make(); return c.Engine.Rpm(); } }
+ok public class Car { [Owned] Engine e; public Car() { e = new Engine(); } public Engine Engine => e; } public static class Cars { public static Car Make() { return new Car(); } } public class W { static int F() { Car c = Cars.Make(); return c.Engine.Rpm(); } }

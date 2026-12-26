@@ -64,14 +64,13 @@ whoever filed the row; the gate checks only that this table names it:
 | `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
 | `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
-| `nested-enum` | an enum declared in a class is named unqualified in a frame's state functions | |
 | `declaration-order` | a one-line body or a fixed buffer's size in the header names a class declared after it | |
-| `member-named-as-type` | a member named like its own type (`Engine Engine`) changes what the name means in the C++ class | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `string` | a `string` chosen by a conditional, compared with `==`, joined with `+` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `extension-await` | an extension method that is awaited, or called with an awaited argument, prints as a member of its receiver | |
+| `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
 | `register-enum` | an enum as a register field's type: a member stored to it is shifted as the enum, and a read comes back as the register word | a constant 0 works |
 | `nullable-value` | `T?` of an enum is emitted as `T`: nothing holds its `null` | |
@@ -79,7 +78,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
 | `volatile-slot` | a `volatile` slot is no reference the slot floor takes | `handoff.md` |
-| `namespace` | a type named from outside its namespace is emitted without the qualifier | |
 | `interface-value` | an interface type written without `?` is emitted as a value of the abstract class | `byref.md` keeps `I?` as the spelling; the plain form is owed a refusal or the reference model |
 | `nested-interface` | an interface declared in a class is not emitted, and its name stays in use | |
 | `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |

@@ -33,6 +33,17 @@ drove every rule, and `ports/README.md` for validation workflow).
   not refused yet; and until delegates have a design, even a lambda that
   captures nothing has nowhere to go but a `var` local (`docs/shapes.md`,
   keys `delegate`, `lambda-frame`).
+- **A type is named so that only one can be meant.** A type in a namespace
+  is written from the root (`::N1::C`), and a nested one through its
+  containers (`Outer::Inner`), wherever it is used: emitted code does not
+  always stand where the C# did (a frame's state function is no member of
+  the class). A type in the global namespace keeps its bare name, unless a
+  member, parameter or local of the program bears the same name
+  (`Engine Engine`): where that name is in scope the bare name is not the
+  type, so the type is `::Engine`. A name that runs through a generic class
+  is not rooted: inside the class C++ needs the short form. Named from
+  outside, a type nested in a generic class still lacks the class's type
+  arguments (`shapes.md`, `generic-nested`).
 - **An enum is an `enum class`, and its arithmetic is written out.** C++
   gives an `enum class` no operators but comparison with itself, so `a | b`
   is `(E)((U)a | (U)b)` on the underlying type `U`, `e |= x` and `e++` are

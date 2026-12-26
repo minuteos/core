@@ -64,10 +64,15 @@ ok public class Pl { public void Free(Seg? p) { } } public class W { [Owned] Seg
 ok namespace N1 { public class C { public uint v; } public class W { static uint F(C c) { return c.v; } } }
 ok namespace N1 { public class C { public uint v; } } namespace N1.Inner { public class W { static uint F(C c) { return c.v; } } }
 ok namespace N1 { public static class U { public static uint One() { return 1; } } } public class W { static uint F() { return N1.U.One(); } }
-gap(namespace) namespace N1 { public class C { public uint v; } } public class W { static uint F(N1.C c) { return c.v; } }
-gap(namespace) namespace N1 { public class C { public uint v; } } namespace N2 { public class W { static uint F(N1.C c) { return c.v; } } }
-gap(namespace) namespace N1 { public struct S { public uint v; } } public class W { static uint F(N1.S c) { return c.v; } }
-gap(namespace) namespace N1 { public enum E { A, B } } public class W { static N1.E F() { return N1.E.B; } }
+ok namespace N1 { public class C { public uint v; } } public class W { static uint F(N1.C c) { return c.v; } }
+ok namespace N1 { public class C { public uint v; } } namespace N2 { public class W { static uint F(N1.C c) { return c.v; } } }
+ok namespace N1 { public struct S { public uint v; } } public class W { static uint F(N1.S c) { return c.v; } }
+ok namespace N1 { public enum E { A, B } } public class W { static N1.E F() { return N1.E.B; } }
+ok namespace N1 { public class C { public static int F() { return 1; } } } public class W { static int G() { return N1.C.F(); } }
+ok namespace N1 { public class Box<T> { public enum M { A, B } public M Get() { return M.B; } } }
+ok public class Box<T> { public enum M { A, B } public M Get() { return M.B; } } public class W { int Box; }
+gap(generic-nested) namespace N1 { public class Box<T> { public class In { public static int K() { return 1; } } } } public class W { static int F() { return N1.Box<int>.In.K(); } }
+ok public struct Pt { public int v; } public class W { static int F(Pt Pt) { Pt q = Pt; return q.v; } }
 
 ok public interface ISink { uint Put(uint s); } public class W { static uint M(ISink? k) { return k.Put(1); } }
 gap(interface-value) public interface ISink { uint Put(uint s); } public class W { static uint M(ISink k) { return k.Put(1); } }

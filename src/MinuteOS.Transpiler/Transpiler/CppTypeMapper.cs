@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace MinuteOS.Transpiler;
 
@@ -139,12 +140,48 @@ class CppTypeMapper
         return Qualify(named, named.Name);
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, HashSet<string>> s_namesInScope = new();
+
+    // Every name a member, a parameter or a local of the program bears: where such a name is in scope it is that, whatever type shares it.
+    private static HashSet<string> NamesInScope(IAssemblySymbol program)
+    {
+        var names = new HashSet<string>();
+        void Walk(INamespaceOrTypeSymbol at)
+        {
+            foreach (var member in at.GetMembers())
+            {
+                if (member is INamespaceOrTypeSymbol inner) Walk(inner);
+                if (at is ITypeSymbol && member is not IMethodSymbol { MethodKind: not MethodKind.Ordinary }) names.Add(member.Name);
+            }
+            // a top-level type's syntax holds that of the types nested in it
+            if (at is not ITypeSymbol { ContainingType: null }) return;
+            foreach (var declared in at.DeclaringSyntaxReferences.SelectMany(r => r.GetSyntax().DescendantNodes()))
+                if (declared switch
+                    {
+                        ParameterSyntax p => p.Identifier,
+                        VariableDeclaratorSyntax v => v.Identifier,
+                        SingleVariableDesignationSyntax v => v.Identifier,
+                        ForEachStatementSyntax f => f.Identifier,
+                        _ => default,
+                    } is { RawKind: not 0 } name)
+                    names.Add(name.ValueText);
+        }
+        Walk(program.GlobalNamespace);
+        return names;
+    }
+
     // Prepends the enclosing-type chain (Outer::Inner) to a mapped type name.
     private static string Qualify(INamedTypeSymbol named, string name)
     {
+        var top = named;
+        var inTemplate = false;
         for (var c = named.ContainingType; c != null; c = c.ContainingType)
-            name = $"{c.Name}::{name}";
-        return name;
+            (name, top, inTemplate) = ($"{c.Name}::{name}", c, inTemplate || c.Arity > 0);
+        // inside a template its own name stands for it with its arguments, which a rooted name would have to spell
+        if (inTemplate) return name;
+        // rooted, so that nothing the name is written in can offer another of that name: a namespace, or a class with such a member
+        return top.ContainingNamespace is { IsGlobalNamespace: false } ns ? $"::{ns.ToDisplayString().Replace(".", "::")}::{name}"
+            : s_namesInScope.GetValue(top.ContainingAssembly, NamesInScope).Contains(top.Name) ? $"::{name}" : name;
     }
 
     // A C# array is a contiguous, writable view, so it maps to the writable span
