@@ -37,8 +37,9 @@ drove every rule, and `ports/README.md` for validation workflow).
     `a ?? b` is `b`, `c ? a : b` a pointer where an arm is, `x = v` is `x`,
     an `await` its task's result;
   - `null` is a pointer; `this`, a `new` and a `default` are what they are
-    handed to - a pointer where the parameter, the store's target, the
-    return or the local is declared `T?`, the object otherwise.
+    handed to - a pointer where the parameter (a receiver's too), the
+    store's target, the return, the local or what it is compared with
+    holds one, the object otherwise; `default(T?)` is null.
 
   Where a pointer meets an object inside one expression nothing converts,
   so it is refused: a cast from one to the other (`(T)p`, `(T?)b`),
@@ -47,8 +48,34 @@ drove every rule, and `ports/README.md` for validation workflow).
   would make C++ hold the object of a reference class: `new T()` where `T`
   is held to one, a call returning a type parameter C++ deduces from a
   `T?` parameter, and `new R()!` as a local's initializer.
-  Passing a `T?` argument to a by-value `T` parameter is rejected loud (no
-  implicit deref/copy is inserted - pass a `T?` parameter).
+  So is a pointer handed to what is declared to hold an object, an object
+  handed to what holds a pointer, and `p == b` over one of each (`b ==
+  null` tests an object). What takes a value:
+  - an argument's parameter - a call's, a constructor's, a chained
+    constructor's, an indexer's - and the parameter an extension gives its
+    receiver; a `ref`, `out` or `in` argument is the place itself, which
+    C++ binds or rejects;
+  - a store's target, a `return`'s member type (an async method's result),
+    an explicitly typed local, field or property for its initializer;
+  - for a method's own type parameter, where the call names no type
+    argument: a `T?` parameter takes a pointer; a `T` whose body takes it
+    for an object - it derives from a `[ByVal]` class, or has `new()` -
+    takes an object; any other is what the first argument given as it
+    that says a type is (`default` and `null` say none), and the others
+    agree. C++ deduces it from the arguments as printed; what Roslyn
+    infers for it is flow state.
+
+  Left to C++, which converts nothing (constructors are `explicit`): an
+  object read off a type parameter - a member of a generic type reached
+  through a call that deduced it (`Wrap(p).f`), a lambda's result - since
+  C++ may hold the pointer there (`shapes.md`, `generic-held`); a `params`
+  element, an array's initializer, a parameter's default, a function
+  pointer's argument, an extension property's receiver; what a native
+  stub's own operator or conversion is given, and a stub's body, which is
+  never emitted.
+  Debt: a deduced type parameter that is the pointer is another
+  instantiation than the object's, so a static of `G<T>` read in its body
+  is another one (`generic-held`).
 - **A lambda is a function, not a closure** (`Closures`). It is emitted as a
   C++ lambda that captures nothing, `[](...) { ... }`, which converts to a
   plain function pointer. One that captures a local, a parameter or `this`

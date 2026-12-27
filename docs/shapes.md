@@ -53,7 +53,6 @@ whoever filed the row; the gate checks only that this table names it:
 
 | Key | Root cause | Owed by |
 |---|---|---|
-| `pointer` | in a `[ByVal]` class, a pointer meets a value and nothing converts or refuses: a `T?` cast to `T`, handed to an extension's by-value receiver, to a constructor's by-value parameter, to a by-value parameter of a call that splits, to a by-value local or return (which a `bool` constructor used to convert, before constructors were `explicit`); an object handed to a `T?` or interface parameter, or compared with `this` | what each side holds has one answer (`dialect.md`, `Held`); the refusal at the crossing is the translator's for a call's argument only |
 | `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |
@@ -85,7 +84,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `params` | a call that passes a `params` array element by element is emitted with those elements as arguments | |
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
-| `generic-held` | a type parameter that a `[ByVal]` class or a reference class may stand for is printed one way: as an object (`.`) where it is a parameter, which a reference-class argument makes a pointer, and as a pointer (`->`) where it is a `var`, which a `[ByVal]` argument makes an object | one text serves both only through an access that takes either; the model (`Held`) leaves a type parameter as it was |
+| `generic-held` | a type parameter that a `[ByVal]` class or a reference class may stand for is printed one way: as an object (`.`) where it is a parameter, which a reference-class argument makes a pointer, and as a pointer (`->`) where it is a `var`, which a `[ByVal]` argument makes an object | one text serves both only through an access that takes either; the model (`Held`) leaves a type parameter as it was, and what a deduced one is inside another type (`Wrap(p).f` of a `Gw<T>`) to Roslyn's inference |
 | `native-conversion` | a conversion a native stub declares into an emitted class is written as nothing, C++'s own: but C++ has none to an emitted class, whose constructors are `explicit` | owed a refusal at the declaration |
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
 | `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |

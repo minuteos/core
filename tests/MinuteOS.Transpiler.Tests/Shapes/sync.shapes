@@ -460,13 +460,13 @@ gap(list) static int M() { Item?[] a = [default, head]; return a[0].v; }
 
 gap(mapped-include) static unsafe int M(Item? p, int x, bool c, int* q) { return (int)(System.Math.Min((x), (n))); }
 
-gap(pointer) static int M(Item? p) { return p.Sum(1); }
-gap(pointer) static int M(Item? p) { return p.Tock(); }
+refused static int M(Item? p) { return p.Sum(1); }
+refused static int M(Item? p) { return p.Tock(); }
 refused static unsafe int M(Item? p, int x, bool c, int* q) { return ((Item)p).v; }
 ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r)!.v; }
 ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r).next.v + (p ?? r)!.next!.v; }
-gap(pointer) bool Same(W? p) { return p == this; }
-gap(pointer) static int M(int x) { Item? e = new Item(x)!; return e.v; }
+ok bool Same(W? p) { return p == this; }
+refused static int M(int x) { Item? e = new Item(x)!; return e.v; }
 
 gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) = 1; }
 gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) += 1; }
@@ -517,4 +517,4 @@ ok static int M() { _ = Next(); return 1; }
 gap(unsafe-cast) static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }
 ok static int M() { var f = () => n; return f(); }
 refused static int M() { const int K = 3; var f = () => K + n; return f(); }
-gap(pointer) static int Take(Item n) { return n.v; } static int M(Item? p, int x, bool c) { return Take(p) + Next(); }
+refused static int Take(Item n) { return n.v; } static int M(Item? p, int x, bool c) { return Take(p) + Next(); }

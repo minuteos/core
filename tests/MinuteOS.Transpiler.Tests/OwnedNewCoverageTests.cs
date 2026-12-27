@@ -59,7 +59,7 @@ public class OwnedNewCoverageTests
             public static class H { public static void U(Node x) {} }
             [ByVal] public class W { static void F(Node? n) { H.U(n); } }
             """));
-        Assert.Contains("by-value parameter", ex.Message);
+        Assert.Contains("is a pointer (T?) handed to parameter `x`, an object", ex.Message);
     }
 
     [Theory]

@@ -230,13 +230,6 @@ public class BorrowFlowTests
     }
 
     [Fact]
-    public void BorrowLocal_DeclaredByValue_IsNotABorrow()
-    {
-        var msg = Rejected(Engines + "[ByVal] public class W { static int F() { Engine? e = new Engine(); Engine g = e; return g.Rpm(); } }");
-        Assert.Contains("escapes via `e`", msg);
-    }
-
-    [Fact]
     public void BorrowLocal_OfAnOwner_IsReadBeforeTheRelease()
     {
         // the return names only the borrow, and the free overwrites the block

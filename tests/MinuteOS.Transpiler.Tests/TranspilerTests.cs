@@ -4501,13 +4501,11 @@ public class TranspilerTests
     [InlineData("static int F(Box? p, Box b) { int r = Take(p ?? b); return r + Next(); }", "chooses between a pointer (T?) and an object")]
     [InlineData("static int F(Box? p, Box b, bool c) { return (c ? p : b).v + Next(); }", "chooses between a pointer (T?) and an object")]
     [InlineData("static int F(Box b, bool c) { return Two(c ? b : null, Next()); }", "chooses between a pointer (T?) and an object")]
-    [InlineData("static T Id<T>(T a) { return a; } static int F(Box? p) { if (p == null) return 0; return Take(Id(p)); }", "passed to by-value parameter `b` of type `Box`")]
-    [InlineData("static int Any<T>(T a, int x) { return x; } static int F(Box? p) { return Any<Box>(p!, 1); }", "passed to by-value parameter `a` of type `Box`")]
-    [InlineData("static int Any<T>(T a, int x) { return x; } static int F(bool c, Box? p, Box? q) { return Any((c ? p : q)!, 1); }", "passed to by-value parameter `a` of type `Box`")]
-    [InlineData("static T Id<T>(T a) { return a; } static int F(Box? p) { if (p == null) return 0; Box y = Id(p); return y.v; }", "passed to by-value parameter `a` of type `Box`")]
-    [InlineData("static int Keep<T>(T a) where T : Box { return a.v; } static int F(Box? p) { return Keep(p!); }", "passed to by-value parameter `a` of type `Box`")]
-    [InlineData("public interface IFoo { int M(); } static int Ifc<T>(T a) where T : IFoo { return a.M(); } [ByVal] public class Im : IFoo { public int M() { return 1; } } static int F(Im? p) { return Ifc(p!); }", "passed to by-value parameter `a` of type `Im`")]
-    [InlineData("static T Sel<T>(T a, T b, bool c) { return c ? a : b; } static int F(Box? p, Box b, bool c) { return Sel(p!, b, c).v; }", "passed to by-value parameter `a` of type `Box`")]
+    [InlineData("static T Id<T>(T a) { return a; } static int F(Box? p) { if (p == null) return 0; return Take(Id(p)); }", "is a pointer (T?) handed to parameter `b`, an object")]
+    [InlineData("static int Any<T>(T a, int x) { return x; } static int F(Box? p) { return Any<Box>(p!, 1); }", "is a pointer (T?) handed to parameter `a`, an object")]
+    [InlineData("static T Id<T>(T a) { return a; } static int F(Box? p) { if (p == null) return 0; Box y = Id(p); return y.v; }", "is a pointer (T?) handed to `y`, an object")]
+    [InlineData("static int Keep<T>(T a) where T : Box { return a.v; } static int F(Box? p) { return Keep(p!); }", "is a pointer (T?) handed to parameter `a`, an object")]
+    [InlineData("static T Sel<T>(T a, T b, bool c) { return c ? a : b; } static int F(Box? p, Box b, bool c) { return Sel(p!, b, c).v; }", "is an object handed to parameter `b`, a pointer (T?)")]
     [InlineData("public class Ref { public int v; } static int G<T>(T u) where T : Ref, new() { T x = new T(); n++; return x.v; }", "creates through a type parameter held to a reference class")]
     [InlineData("public class Ref { public int v; } static T Sure<T>(T? a) where T : class { return a!; } static int F(Ref? rp) { n++; return Sure(rp).v; }", "returns the type parameter C++ deduces from a `T?` parameter")]
     [InlineData("static int F(Box b, Box z) { int r = Take(b ?? z); return r + Next(); }", "tests an object for null")]
@@ -4537,6 +4535,81 @@ public class TranspilerTests
     [InlineData("static int F(string?[] a) { int r = a[0]!.Length + Next(); return r; }", ".Length()")]
     [InlineData("public struct St { public int v; public St(int x) { v = x; } } static int F() { St? x = new St(1)!; return Next(); }", "St(1)")]
     public void Transpile_PointerOrValue_KeepsWhatAlreadyHeld(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    // one check for every route a value takes to what is declared to hold it (Held.Validate)
+    [Theory]
+    [InlineData("static int F(Box? p) { if (p == null) return 0; return Take(p) + Next(); }", "`p` at W.cs: (20,60)-(20,61) is a pointer (T?) handed to parameter `b`, an object")]
+    [InlineData("static async Task<int> F(Box? p) { return Both(p!, await L()); }", "is a pointer (T?) handed to parameter `b`, an object")]
+    [InlineData("[ByVal] public class Pair { public Box a; public Pair(Box a) { this.a = a; } } static int F(Box? p) { Pair x = new Pair(p!); return x.a.v; }", "is a pointer (T?) handed to parameter `a`, an object")]
+    [InlineData("[ByVal] public class Pair { public Box a; public Pair(Box a) { this.a = a; } public Pair(Box? p, int k) : this(p!) { } }", "is a pointer (T?) handed to parameter `a`, an object")]
+    [InlineData("static int F(Box? p) { return p!.Tock() + Next(); } } public static class X { public static int Tock(this Box b) { return b.v; }", "is a pointer (T?) handed to parameter `b`, an object")]
+    [InlineData("static int F(Box b) { return b.Peek(); } } public static class X { public static int Peek(this Box? b) { return b == null ? 0 : b.v; }", "is an object handed to parameter `b`, a pointer (T?)")]
+    [InlineData("static int F(Box? p) { Box x = p!; return x.v; }", "is a pointer (T?) handed to `x`, an object")]
+    [InlineData("static int F() { Box x = null!; return x.v; }", "is a pointer (T?) handed to `x`, an object")]
+    [InlineData("static Box held = new Box(); static int F(Box? p) { held = p!; return held.v; }", "is a pointer (T?) handed to `held`, an object")]
+    [InlineData("static int F(Box? p) { var x = new Box(); x = p!; return x.v; }", "is a pointer (T?) handed to `x`, an object")]
+    [InlineData("static Box F(Box? p) { return p!; }", "is a pointer (T?) handed to the return, an object")]
+    [InlineData("static Box F(Box? p) => p!;", "is a pointer (T?) handed to the return, an object")]
+    [InlineData("static async Task<Box> F(Box? p) { await Task.Yield(); return p!; }", "is a pointer (T?) handed to the return, an object")]
+    [InlineData("static Box Held { get { return held; } } static Box? held;", "is a pointer (T?) handed to the return, an object")]
+    [InlineData("[ByVal] public class V { public static int operator +(V a, V b) { return 1; } } static int F(V? p, V v) { return p! + v; }", "is a pointer (T?) handed to parameter `a`, an object")]
+    [InlineData("static int F(Box b) { Box? x = b; return x.v; }", "is an object handed to `x`, a pointer (T?)")]
+    [InlineData("static int F(Box b) { return Two(b, 1); }", "is an object handed to parameter `a`, a pointer (T?)")]
+    [InlineData("static Box? F(Box b) { return b; }", "is an object handed to the return, a pointer (T?)")]
+    [InlineData("static int F(Box b) { Box? x = null; x ??= b; return x.v; }", "is an object handed to `x`, a pointer (T?)")]
+    [InlineData("static int F(Box? p) { return p!.Twice(); } } public static class X { extension(Box b) { public int Twice() { return b.v * 2; } }", "is a pointer (T?) handed to parameter `b`, an object")]
+    [InlineData("[ByVal] public class Bag { public int this[Box k] => k.v; } static int F(Bag g, Box? p) { return g[p!]; }", "is a pointer (T?) handed to parameter `k`, an object")]
+    [InlineData("[ByVal] public class Q { public Box Kept { get; set; } = null!; }", "is a pointer (T?) handed to `Kept`, an object")]
+    [InlineData("static bool F(Box? p, Box b) { return p == b; }", "compares a pointer (T?) with an object")]
+    // what takes `this`, a `new` or a `default` is asked once, however deep they stand
+    [InlineData("[ByVal] public class Q { public bool Same(Q? p, Q? q) { return (p ?? this) == (q ?? this); } }", "chooses between a pointer (T?) and an object")]
+    [InlineData("static bool F(Box? p, Box? q, bool c) { return (c ? new Box() : p) == (c ? new Box() : q); }", "chooses between a pointer (T?) and an object")]
+    [InlineData("static bool F(Box b) { return b == null; }", "tests an object for null")]
+    [InlineData("static T? Un<T>(T? a) where T : class { return a; } static int F(Box b) { return Un(b) == null ? 0 : 1; }", "is an object handed to parameter `a`, a pointer (T?)")]
+    [InlineData("[ByVal] public class Gw<T> { public T f; public Gw(T a) { f = a; } } static int F(Gw<Box?> g) { return Take(g.f); }", "is a pointer (T?) handed to parameter `b`, an object")]
+    // a type argument the program writes is declared: the class's by a type name or a declared receiver, the method's by the call
+    [InlineData("[ByVal] public class Gg<T> { public T f; public static int Sink(T a) { return 1; } public int Put(T a) { return 1; } } static int F(Box? p) { return Gg<Box>.Sink(p!); }", "is a pointer (T?) handed to parameter `a`, an object")]
+    [InlineData("[ByVal] public class Gg<T> { public T f; public static int Sink(T a) { return 1; } public int Put(T a) { return 1; } } static int F(Gg<Box> g, Box? p) { return g.Put(p!); }", "is a pointer (T?) handed to parameter `a`, an object")]
+    [InlineData("[ByVal] public class Gg<T> { public T f; public static int Sink(T a) { return 1; } public int Put(T a) { return 1; } } static int F(Gg<Box> g) { return Two(g.f, 1); }", "is an object handed to parameter `a`, a pointer (T?)")]
+    // a deduced type parameter is the object where its body takes it for one: a `[ByVal]` class it derives from, a `new T()`
+    [InlineData("static T Mk<T>(T t) where T : new() { return new T(); } static int F(Box? p) { return Mk(p!).v; }", "is a pointer (T?) handed to parameter `t`, an object")]
+    public void Transpile_PointerHandedToAnObject_FailsLoudWhereverItIsHanded(string member, string message)
+        => Assert.Contains(message, Assert.Throws<TranspileException>(() => _transpiler.Transpile(HeldWorld + member + " }", "W.cs")).Message);
+
+    [Theory]
+    // `this` is what takes it: a receiver, what it is compared with
+    [InlineData("[ByVal] public class Q { public int v; public bool Same(Q? p) { return p == this; } }", "return p == this;")]
+    [InlineData("[ByVal] public class Q { public int v; public int Ask() { return this.Peek(); } } } public static class X { public static int Peek(this W.Q? q) { return q == null ? 0 : q.v; }", "Peek(this)")]
+    [InlineData("static bool F(Box? p) { return p == default; }", "p == (void*){}")]
+    // a type parameter C++ deduces is what it is given, whatever Roslyn infers from flow
+    [InlineData("public interface IFoo { int M(); } static T Same<T>(T a) where T : IFoo { return a; } static int F(IFoo? ip) { return Same(ip!).M() + Next(); }", "Same(ip)->M()")]
+    [InlineData("static T First<T>(T a, T[] all) { return a; } static int F(Box? p, Box?[] all) { return First(p!, all).v; }", "First(p, all)->v")]
+    [InlineData("static T? Un<T>(T? a) where T : class { return a; } static int F(Box? p) { return Un(p!).v; }", "Un(p)->v")]
+    [InlineData("static int Any<T>(T a, int x) { return x; } static int F(bool c, Box? p, Box? q) { return Any((c ? p : q)!, 1); }", "Any(c ? p : q, 1)")]
+    [InlineData("static T Sel<T>(T a, T b, bool c) { return c ? a : b; } static int F(Box? p, Box? q, bool c) { return Sel(p!, q!, c).v; }", "Sel(p, q, c)->v")]
+    // what is read off a type argument is sure only where it says pointer: Roslyn inferred `Gw<Box>`, C++ deduces `Gw<Box*>`
+    [InlineData("[ByVal] public class Gw<T> { public T f; public Gw(T a) { f = a; } } static Gw<T> Wrap<T>(T a) { return new Gw<T>(a); } static int F(Box? p) { if (p == null) return 0; return Two(Wrap(p).f, 1); }", "Two(Wrap(p).f, 1)")]
+    // outside the model nothing is refused: a string, an object, what a lambda returns
+    [InlineData("static bool Eq<T>(T a, T b) { return true; } static bool F(string? s, string t) { return Eq(t, s) && Eq(s, t); }", "Eq(t, s)")]
+    [InlineData("static Box? held; static int F() { var f = () => held; return Two(f(), 1); }", "Two(f(), 1)")]
+    // a deduced type parameter is what the first argument is, for `this` too
+    [InlineData("[ByVal] public class Q { public int v; static Q? one; static T Sel<T>(T a, T b, bool c) { return c ? a : b; } public int Me(bool c) { return Sel(one!, this, c).v; } }", "Sel(one, this, c)->v")]
+    // `this` is what a choice of pointers it is compared with holds
+    [InlineData("[ByVal] public class Q { public bool Same(bool c, Q? p, Q? q) { return (c ? p : q) == this; } }", "(c ? p : q) == this")]
+    // a native stub's conversion is C++'s own, and its body is never emitted
+    [InlineData("[CppName(\"NH\")] public struct NH { public static implicit operator Box?(NH h) => default; } static Box? F(NH h) { Box? x = h; return x; }", "Box* x = h;")]
+    [InlineData("[CppName(\"nq_make\")] static Box Made(int k) { return null!; } static int F() { return Take(Made(1)); }", "Take(nq_make(1))")]
+    // a method's name and a lambda are what takes them
+    [InlineData("static int H(int x) { return x; } static int Run(Func<int, int>? f, Func<int, int> g) { return 1; } static int F() { return Run(H, static x => x) + Run(null, H); }", "Run(NULL, ")]
+    // `{}` and `NULL` say no type: C++ deduces from the argument that does
+    [InlineData("static T Sel<T>(T a, T b, bool c) { return c ? a : b; } static int F(Box? p, bool c) { return Sel(default, p!, c).v; }", "Sel({}, p, c)->v")]
+    // `this` is what an operator's parameter holds, and an async local function's result
+    [InlineData("[ByVal] public class Q { public int v; public static int operator +(Q? a, int k) { return k; } public int Up() { return this + 1; } }", "op_Addition(this, 1)")]
+    [InlineData("[ByVal] public class Q { public int v; public Q? Me => this; }", "return this;")]
+    // a `ref` argument is the place, which C++ binds as declared
+    [InlineData("static int F(Box? p) { return Mut(ref p); }", "Mut(p)")]
+    public void Transpile_HandoffThatAgrees_IsPrintedAsHeld(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]
@@ -5575,7 +5648,7 @@ public class TranspilerTests
             [ByVal] public class R : System.IDisposable
             {
                 public void Dispose() { }
-                public static R Open() { return null!; }
+                public static R Open() { return new R(); }
             }
             [ByVal] public class W
             {
