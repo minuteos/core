@@ -417,7 +417,7 @@ public class SlotTests
 
     [Fact]
     public void A_Constexpr_constructor_that_writes_no_slot_is_built_as_before()
-        => Assert.Contains("constexpr Cur6(Ring* r) : at(r->View()), n(1)", Cpp("static uint M() { Cur6 c = new Cur6(ring); return c.n; }",
+        => Assert.Contains("constexpr explicit Cur6(Ring* r) : at(r->View()), n(1)", Cpp("static uint M() { Cur6 c = new Cur6(ring); return c.n; }",
             types: "public ref struct Cur6 { public Span<byte> at; public uint n; [Constexpr] public Cur6(Ring r) { at = r.View(); n = 1; } }"));
 
     [Fact]

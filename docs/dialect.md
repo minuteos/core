@@ -147,9 +147,12 @@ drove every rule, and `ports/README.md` for validation workflow).
     that an object of the type's hierarchy can be given as - a type of
     that hierarchy, an interface, `object`, a type parameter - or, beside
     any other constructor, with an array or a span, which is written as
-    braces C++ would make an object of the class from. Any other is
-    emitted as written: a single-argument one is a converting
-    constructor to native code. Where a tagged one is what C# calls with
+    braces C++ would make an object of the class from; and one whose
+    parameters all have defaults, which is what `{}` would initialize
+    from. Every constructor that takes a parameter is `explicit`: C++
+    would convert to the class by itself - a pointer, through `bool`; a
+    brace list - where C# converts nothing, so native code names the
+    class too. Where a tagged one is what C# calls with
     no argument written, the class also gets a default constructor that
     calls it: C++ constructs a member or a base with nothing. A `default`
     argument of a constructor is written with its type (`(S){}`).

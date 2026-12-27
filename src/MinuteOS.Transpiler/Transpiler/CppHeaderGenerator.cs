@@ -1222,7 +1222,9 @@ class CppHeaderGenerator
                 WriteLine($"{constexprKw}{SimpleName(className)}() : {SimpleName(className)}({tag}()) {{ }}");
         }
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
-        var sig = $"{inlineKw}{constexprKw}{SimpleName(className)}({parms})";
+        // C++ converts through a constructor by itself - a pointer, as `bool` - where C# converts nothing (docs/dialect.md)
+        var explicitKw = ctor.ParameterList.Parameters.Count > 0 ? "explicit " : "";
+        var sig = $"{inlineKw}{constexprKw}{explicitKw}{SimpleName(className)}({parms})";
 
         if (ctor.ExpressionBody != null || MemberMarkers.IsEmptyBody(ctor, _model))
         {
@@ -1241,7 +1243,7 @@ class CppHeaderGenerator
         }
         else
         {
-            WriteLine($"{SimpleName(className)}({parms});");
+            WriteLine($"{explicitKw}{SimpleName(className)}({parms});");
         }
     }
 
