@@ -16,6 +16,14 @@ static class ObjectModel
 
     internal static bool Native(INamedTypeSymbol? c) => c != null && (MemberMarkers.CppName(c) != null || Native(c.ContainingType));
 
+    /// <summary>A member the native side declares: a `[CppName]`, a member of a native type or of a `[Structural]` shape, one a reference brings. Never emitted.</summary>
+    internal static bool NativeMember(ISymbol? member)
+    {
+        var of = (member as IMethodSymbol)?.AssociatedSymbol ?? (member as IFieldSymbol)?.AssociatedSymbol ?? member;
+        return of != null && (MemberMarkers.CppName(of) != null || Native(of.ContainingType) || of.DeclaringSyntaxReferences.IsEmpty && !of.IsImplicitlyDeclared
+            || of.ContainingType?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute") == true);
+    }
+
     /// <summary>A hierarchy has one model: a derived object is its base, so both copy or neither does.</summary>
     public static void Validate(SemanticModel model, SyntaxNode root)
     {

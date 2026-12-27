@@ -299,7 +299,7 @@ class CppCodeGenerator
                 }
                 var lead = operands.Count;
                 for (int ai = 0; ai < arguments.Count; ai++)
-                    operands.Add(CallArgument(arguments[ai], Following(arguments, ai)));
+                    operands.Add(SplitArgument(arguments[ai], Following(arguments, ai)));
                 v = EmitStep(new TacCall(_tempN++, callee, operands, (at, value) => at < lead ? value : Given(hi, at - lead, value), hi));
                 var sym = _model.GetSymbolInfo(hi).Symbol as IMethodSymbol;
                 // a ref it hands out is storage, not a value
@@ -360,15 +360,6 @@ class CppCodeGenerator
         using var anchors = Anchor(a.Expression, after);
         return new TacLeaf(Expr(a.Expression));
     }
-
-    // A brace list as an argument compiles and means something else: a span parameter takes
-    // `{ 0, 2 }` for pointer and length (docs/tac-ir.md, residue 7).
-    private TacVal CallArgument(ArgumentSyntax a, Evaluation after)
-        => a.Expression is CollectionExpressionSyntax or ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax
-            ? throw new TranspileException(
-                $"`{a}` at {a.GetLocation().GetLineSpan()} is not supported - a list of values as a call's argument "
-                + "has no C++ spelling that means the same (docs/tac-ir.md)")
-            : SplitArgument(a, after);
 
     // ===== Evaluation order (docs/tac-ir.md) =====
 
@@ -866,6 +857,8 @@ class CppCodeGenerator
             case RefExpressionSyntax re:
                 return Expr(re.Expression);
             case DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }:
+                return Empty(expr);
+            case CollectionExpressionSyntax { Elements.Count: 0 } or ArrayCreationExpressionSyntax { Initializer.Expressions.Count: 0 } when !Lists.Braced(expr, _model):
                 return Empty(expr);
             case MemberAccessExpressionSyntax access:
                 return InlineRead(access, Member(access));
@@ -1441,7 +1434,7 @@ class CppCodeGenerator
             // operand position: a call argument that is itself a call hoists
             // into its own instruction (calls are instructions - docs/tac-ir.md)
             return Given(invocation, i, split
-                ? TacIr.Expr(CallArgument(a, Following(invocation.ArgumentList.Arguments, i)), TacIr.NoDefs)
+                ? TacIr.Expr(SplitArgument(a, Following(invocation.ArgumentList.Arguments, i)), TacIr.NoDefs)
                 : Expr(a.Expression));
         });
         // an extension's receiver is its first argument

@@ -74,8 +74,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   Left to C++, which converts nothing (constructors are `explicit`): an
   object read off a type parameter - a member of a generic type reached
   through a call that deduced it (`Wrap(p).f`), a lambda's result - since
-  C++ may hold the pointer there (`shapes.md`, `generic-held`); a `params`
-  element, an array's initializer, a parameter's default, a function
+  C++ may hold the pointer there (`shapes.md`, `generic-held`); a native
+  `params` element, an array's initializer, a parameter's default, a function
   pointer's argument, an extension property's receiver; what a native
   stub's own operator or conversion is given, and a stub's body, which is
   never emitted.
@@ -178,9 +178,7 @@ drove every rule, and `ports/README.md` for validation workflow).
     could write as many arguments for, the tags counted, and one a
     by-value type's copy could be taken for: callable with one argument
     that an object of the type's hierarchy can be given as - a type of
-    that hierarchy, an interface, `object`, a type parameter - or, beside
-    any other constructor, with an array or a span, which is written as
-    braces C++ would make an object of the class from; and one whose
+    that hierarchy, an interface, `object`, a type parameter; and one whose
     parameters all have defaults, which is what `{}` would initialize
     from. Every constructor that takes a parameter is `explicit`: C++
     would convert to the class by itself - a pointer, through `bool`; a
@@ -224,7 +222,18 @@ drove every rule, and `ports/README.md` for validation workflow).
     an `[ExternC]` function from a class with a member of its name -
     takes its place, unrefused. Nothing here checks that none did.
   - Arguments are emitted as written, so a named one stands in its
-    parameter's position.
+    parameter's position, and an optional one left out is the default
+    argument C++ declares.
+  - A list of values (`[1, 2]`, `new[] { 1, 2 }`) and the elements a
+    `params` parameter is given one by one are an array C# makes, which
+    has no storage here: refused, except as the initializer of a static
+    array (a C array, one rank) and where a native declaration takes an
+    array - a parameter, a member stored to, its own conversion; a
+    `[CppName]`, a member of a native type or of a `[Structural]` shape,
+    one a reference brings - which reads the braces, or the elements, as
+    its own. A span is this tree's own type and takes no braces. The
+    braces cannot wait in a frame ahead of an `await`. An empty list is
+    the empty value of what takes it, as `default` is.
   - Owed: what the native side names - a `[CppName]`, `[ExternC]` or
     `extern` overload set, a native type's operator - is still resolved
     by C++, from the arguments as emitted. So is an operator generic code
@@ -370,7 +379,8 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 `BitOperations.LeadingZeroCount` = `__builtin_clz` (for a `ulong` too, which
 is wrong: a debt, `status/transpiler.md`); `Task.Delay/Yield` =
 suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
-`fixed T x[n]` = embedded arrays; `stackalloc` = local arrays;
+`fixed T x[n]` = embedded arrays; `stackalloc` = local arrays (declared
+without elements: an initializer is refused);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text: only a literal makes one, a
 byte for each ASCII character, and it converts where a parameter or a local

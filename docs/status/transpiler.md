@@ -48,8 +48,10 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 | In a `[ByVal]` class: a `T?` handed to something declared `T`, or the reverse (an argument, a store, a `return`, an initializer, a cast, `??`) | Refused, naming the place: nothing derefs, copies or takes an address behind the program's back. | Keep `T?` on both sides, or use a reference class, which is the default. |
 | Two operands whose order matters (one changes what the other reads), in a place with no room for a temporary: the arguments of a function written in C++, a lambda body, a field initializer, an `=>` property | `refused`. | Store the first operand in a local. Or give the member a block body. |
 | `head.next = await F();` | Compiles. `head` is read after the await; C# reads it before. No error. | Await into a local first, then store. |
+| `F(1) + F(await G()) + F(2)` | Compiles. `F(2)` runs before `F(...)` of the awaited value; C# runs it after. No error. | Await into a local first. |
 | Identifiers written with `@`, names that start with `__`, named arguments out of parameter order | `refused`. | Rename. Write arguments in the order of the parameters. |
-| Smaller recorded gaps, for example a list of values (`[1, 2, 3]`) nested in an argument or given to a span local, `default` of a struct that has a constructor, a call that passes a `params` array element by element, a value assigned to `object` | Gap: 38 causes in all, each with a key and a count. The holes named in the table above are among them. | Look the key up in [`../shapes.md`](../shapes.md). |
+| A list of values (`[1, 2]`, `new[] { 1, 2 }`) or `params` elements, anywhere but a static array's initializer or a native parameter | `refused`: there is no array to hold them. | Keep them in a static array and index it. Handing that array to a span parameter is a gap (`array-span`). |
+| Smaller recorded gaps, for example `default` of a struct that has a constructor, a value assigned to `object` | Gap: 38 causes in all, each with a key and a count. The holes named in the table above are among them. | Look the key up in [`../shapes.md`](../shapes.md). |
 
 ## Not there yet
 
@@ -63,9 +65,9 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 
 ## How it is checked
 
-- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1664 tests: 563 single tests plus 1101 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
-- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 985 rows in 7 files: 734 `ok`, 137 `refused`, 114 `gap`.
-- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 114 rows have 38 keys. The largest are `declaration-order` (29), `list` (10) and `setter-value` (6).
+- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1697 tests: 565 single tests plus 1132 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
+- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 994 rows in 7 files: 737 `ok`, 152 `refused`, 105 `gap`.
+- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 105 rows have 38 keys. The largest are `declaration-order` (29), `setter-value` (6) and `bcl` (5).
 - **The boot gate.** `eng/check-boot.sh` builds `samples/boot` (3 files, 950 lines) with the OS components, 13 C# files in all. It links the image with `-nostdlib` and boots it under QEMU. The image must print `RESULT:PASS`. CI requires both a gcc and a clang boot. A second boot under Renode is optional (`RENODE=<path>`).
 - **Four more gates** are run by hand before a transpiler change is committed; the repository's `CLAUDE.md` lists them. They are a host `g++` syntax pass over the whole transpiled tree, a self-check of the IR (`CHECK_REFS=1`), a size comparison of the kernel against minuteOS 1.x, and a build through the `mn` driver (see [`build.md`](build.md)).
 - **What the gates see little of:** code that compiles and does the wrong thing. Only the boot sample runs anything. Evaluation order was once such a case; the sample now checks it.

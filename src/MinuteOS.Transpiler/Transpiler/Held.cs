@@ -50,6 +50,8 @@ static class Held
             // null or an empty object, of a type parameter too: the target decides
             : Peeled(e) is DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }
                 && model.GetTypeInfo(e).Type is { IsReferenceType: true } empty ? empty.WithNullableAnnotation(Annotation(Defaulted(Peeled(e), model)))
+            // a list has no type of its own: it is what its taker makes of it
+            : Peeled(e) is CollectionExpressionSyntax ? model.GetTypeInfo(e).ConvertedType
             : model.GetTypeInfo(e).Type;
 
     private static bool Defaulted(ExpressionSyntax e, SemanticModel model)
@@ -91,7 +93,7 @@ static class Held
     private static bool Written(TypeSyntax written, SemanticModel model)
         => Bare(written) is NullableTypeSyntax || ObjectModel.IsPointer(model.GetTypeInfo(Bare(written)).Type);
 
-    private static ExpressionSyntax Peeled(ExpressionSyntax e) => e switch
+    internal static ExpressionSyntax Peeled(ExpressionSyntax e) => e switch
     {
         ParenthesizedExpressionSyntax inner => Peeled(inner.Expression),
         PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } sure => Peeled(sure.Operand),
@@ -219,8 +221,7 @@ static class Held
 
     // A native stub is never emitted: its body is whatever made the C# compile.
     private static bool Stub(SyntaxNode at, SemanticModel model)
-        => model.GetEnclosingSymbol(at.SpanStart) is { } member
-            && (MemberMarkers.CppName((member as IMethodSymbol)?.AssociatedSymbol ?? member) != null || ObjectModel.Native(member.ContainingType));
+        => ObjectModel.NativeMember(model.GetEnclosingSymbol(at.SpanStart));
 
     /// <summary>Whether an expression is handed to a declared pointer (`T?`).</summary>
     public static bool Target(ExpressionSyntax e, SemanticModel model) => Taker(e, model) is { Pointer: true };

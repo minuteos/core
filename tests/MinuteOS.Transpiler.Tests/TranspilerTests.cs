@@ -1987,21 +1987,179 @@ public class TranspilerTests
     }
 
     [Theory]
-    [InlineData("n = Sum([1, 2], Next());")]
-    [InlineData("n = Sum(new[] { 1, n }, Next());")]
-    public void Transpile_ListOfValuesAsAnArgument_FailsLoud(string statement)
+    [InlineData("static void M() { n = Sum([1, 2], 3); }", "`[1, 2]`")]
+    [InlineData("static void M() { n = Sum(new[] { 1, n }, Next()); }", "`new[] { 1, n }`")]
+    [InlineData("static void M() { n = Sum((ReadOnlySpan<int>)[1, 2], 3); }", "`[1, 2]`")]
+    [InlineData("static void M() { int[] a = { 1, 2 }; n = a[0]; }", "`{ 1, 2 }`")]
+    [InlineData("static void M() { n = (new int[] { 1, 2 })[0]; }", "`new int[] { 1, 2 }`")]
+    [InlineData("static void M() { n = new W([1, 2]).v; }", "`[1, 2]`")]
+    [InlineData("static void M() { n = Kept([0, 2], 3); }", "`[0, 2]`")]
+    [InlineData("static void M() { n = Spanned([0, 2]); }", "`[0, 2]`")]
+    [InlineData("static int[]? maybe = [0];", "`[0]`")]
+    [InlineData("static readonly int[][] jagged = { new[] { 1 } };", "`{ new[] { 1 } }`")]
+    [InlineData("static readonly int[,] grid = { { 1, 2 } };", "`{ { 1, 2 } }`")]
+    public void Transpile_ListOfValues_FailsLoudWhereNothingStoresIt(string member, string list)
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile($$"""
             using System;
+            using MinuteOS.Attributes;
             [ByVal] public class W
             {
                 static int n;
+                int v;
+                W(int[] a) { v = 1; }
                 static int Next() { return ++n; }
                 static int Sum(ReadOnlySpan<int> a, int b) { return b; }
-                static void M() { {{statement}} }
+                [ExternC] static int Kept(ReadOnlySpan<int> a, int b) { return b; }
+                [CppName("spanned")] static int Spanned(ReadOnlySpan<int> a) => 0;
+                {{member}}
             }
             """, "W.cs"));
-        Assert.Contains("a list of values as a call's argument", ex.Message);
+        Assert.Contains(list + " at W.cs: (", ex.Message);
+        Assert.Contains("a list of values is an array C# makes, which has no storage here", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("n = Sum([], 3);", "n = Sum({}, 3);")]
+    [InlineData("n = Sum([], Next());", "n = Sum({}, __t0);")]
+    [InlineData("n = Sum(new int[] { }, 3);", "n = Sum({}, 3);")]
+    [InlineData("n = Sum(n > 0 ? [] : none, 3);", "n = Sum(n > 0 ? (ReadOnlySpan<int>){} : none(), 3);")]
+    [InlineData("n = Take([0, 2, 7], 3);", "n = take({ 0, 2, 7 }, 3);")]
+    [InlineData("n = Take(([0, 2, 7])!, 3);", "n = take({ 0, 2, 7 }, 3);")]
+    [InlineData("n = Take(new byte[] { 1, 2 }, Next());", "n = take({ 1, 2 }, Next());")]
+    [InlineData("n = Take([], 3);", "n = take({  }, 3);")]
+    [InlineData("n = Nest([[1, 2], []]);", "n = nest({ { 1, 2 }, {  } });")]
+    [InlineData("held.request = [1, 2];", "held->request = { 1, 2 };")]
+    [InlineData("held.Request = [1, 2];", "held->Request({ 1, 2 });")]
+    [InlineData("pair = new byte[] { 1, 2 };", "pair = { 1, 2 };")]
+    [InlineData("n = Shape<Hold>(held, 1);", "return t->Take(1, k);")]
+    [InlineData("n = new W([]).v;", "n = W((Span<int>){}).v;")]
+    [InlineData("n = Print(\"x\", 1, n);", "n = printf(\"x\", 1, n);")]
+    [InlineData("n = Print(\"x\");", "n = printf(\"x\");")]
+    [InlineData("n = tab[1] + sized[0] + made[0] + wrapped[0];",
+        "int W::tab[] = { 1, 2 };\n\nint W::sized[] = { 3 };\n\nint W::made[] = { 4, 5 };\n\nint W::wrapped[] = { 6 };")]
+    public void Transpile_ListOfValues_IsBracesWhereCppSaysWhatTheyMean(string statement, string emitted)
+    {
+        var unit = _transpiler.Transpile($$"""
+            using System;
+            using MinuteOS.Attributes;
+            [CppName("Hold")] public class Hold : IShape { public byte[] request; public extern byte[] Request { get; set; } public extern int Take(params int[] r); }
+            [CppName("Pair")] public struct Pair { public static extern implicit operator Pair(byte[] of); }
+            [Structural] public interface IShape { int Take(params int[] r); }
+            [ByVal] public class W
+            {
+                static int n;
+                int v;
+                W(int[] a) { v = 1; }
+                W(int a, int b) { v = 2; }
+                static Hold? held;
+                static Pair pair;
+                [CppName("gq")] static byte[] Named { get; set; } = [1, 2];
+                static int Shape<T>(T? t, int k) where T : class, IShape { return t.Take(1, k); }
+                static ReadOnlySpan<int> none => default;
+                static readonly int[] tab = [1, 2];
+                static readonly int[] sized = { 3 };
+                static readonly int[] made = new int[] { 4, 5 };
+                static readonly int[] wrapped = (new[] { 6 })!;
+                static int Next() { return ++n; }
+                static int Sum(ReadOnlySpan<int> a, int b) { return b; }
+                [CppName("take")] static int Take(byte[] request, int b) => 0;
+                [CppName("nest")] static int Nest(byte[][] request) => Many(1, 2);
+                [CppName("printf")] static int Print(string format, params int[] values) => 0;
+                static int Many(params int[] a) { return 0; }
+                static void M() { {{statement}} }
+            }
+            """, "W.cs").OutputFiles.Select(f => f.Content).Aggregate(string.Concat);
+        Assert.Contains(emitted, unit);
+    }
+
+    [Theory]
+    [InlineData("static void M() { n = Many(1, 2); }", "`Many(1, 2)`")]
+    [InlineData("static void M() { n = Many(); }", "`Many()`")]
+    [InlineData("static void M() { n = Spanned(1); }", "`Spanned(1)`")]
+    [InlineData("public class D : W { public D() { } }", "`public D() { }`")]
+    public void Transpile_ParamsGivenItsElements_FailsLoud(string member, string call)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile($$"""
+            using System;
+            public class W
+            {
+                static int n;
+                int v;
+                public W(params int[] a) { v = 1; }
+                static int Many(params int[] a) { return 0; }
+                static int Spanned(params ReadOnlySpan<int> a) { return 0; }
+                {{member}}
+            }
+            """, "W.cs"));
+        Assert.Contains(call + " at W.cs: (", ex.Message);
+        Assert.Contains("gives a `params` parameter its elements one by one", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_StackAllocWithItsElements_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            public unsafe class W { static int M() { int* a = stackalloc int[2] { 1, 2 }; return a[0]; } }
+            """, "W.cs"));
+        Assert.Contains("`{ 1, 2 }` at W.cs: (", ex.Message);
+        Assert.Contains("the local array is declared without its elements", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("return Take([0, 2, 7], await Leaf(x));", "`[0, 2, 7]`")]
+    [InlineData("return Take([], await Leaf(x));", "`[]`")]
+    public void Transpile_ListAheadOfAnAwait_FailsLoud(string statement, string list)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile($$"""
+            using System.Threading.Tasks;
+            using MinuteOS.Attributes;
+            public class W
+            {
+                [CppName("take")] static int Take(byte[] request, int b) => 0;
+                static async Task<int> Leaf(int x) { await Task.Yield(); return x; }
+                static async Task<int> M(int x) { {{statement}} }
+            }
+            """, "W.cs"));
+        Assert.Contains(list + " at W.cs: (", ex.Message);
+        Assert.Contains("is evaluated ahead of an await, and a list of values has no storage to wait in", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_EmptyListAheadOfAnAwait_WaitsAsWhatTakesIt()
+    {
+        var unit = _transpiler.Transpile("""
+            using System;
+            using System.Threading.Tasks;
+            public class W
+            {
+                static int Sum(ReadOnlySpan<int> a, int b) { return b; }
+                static async Task<int> Leaf(int x) { await Task.Yield(); return x; }
+                static async Task<int> M(int x) { return Sum([], await Leaf(x)); }
+            }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("ReadOnlySpan<int> __x0;", unit);
+        Assert.Contains("f.__x0 = {};", unit);
+    }
+
+    [Theory]
+    [InlineData("static int M(int x) { return Three(a: x, b: 2) + Three(x, b: Next(), c: 4); }", "auto&& __t0 = Three(x, 2);", "Three(x, __t1, 4)")]
+    [InlineData("static async Task<int> M(int x) { return Three(a: x, b: 2, c: await Leaf(x)) + Three(x, await Leaf(x)); }", "W::Three(f.__x0, f.__x1, f.__x2)", "W::Three(f.__x3, f._x___x4)")]
+    public void Transpile_NamedAndOptionalArguments_StandWhereTheirParametersDo(string member, string first, string second)
+    {
+        var unit = _transpiler.Transpile($$"""
+            using System.Threading.Tasks;
+            public class W
+            {
+                static int n;
+                static int Next() { return ++n; }
+                static int Three(int a, int b, int c = 3) { return a + b + c; }
+                static async Task<int> Leaf(int x) { await Task.Yield(); return x; }
+                {{member}}
+            }
+            """, "W.cs").OutputFiles.Select(f => f.Content).Aggregate(string.Concat);
+        Assert.Contains(first, unit);
+        Assert.Contains(second, unit);
     }
 
     [Theory]

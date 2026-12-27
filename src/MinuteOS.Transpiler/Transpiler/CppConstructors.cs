@@ -22,7 +22,7 @@ static class CppConstructors
             before = tagged.Count;
             (long Least, long Most) Counts(IMethodSymbol c) => (ArgumentCounts(c).Least + (tagged.Contains(c) ? 1 : 0), ArgumentCounts(c).Most + (tagged.Contains(c) ? 1L : 0));
             tagged.UnionWith(written.Where(c => c.Parameters.Length > 0
-                && (Own(c) || Braced(c) && written.Count > 1 || Defaulted(c) || written.Any(other => !SymbolEqualityComparer.Default.Equals(other, c) && Counts(other).Least <= Counts(c).Most && Counts(c).Least <= Counts(other).Most))).ToList());
+                && (Own(c) || Defaulted(c) || written.Any(other => !SymbolEqualityComparer.Default.Equals(other, c) && Counts(other).Least <= Counts(c).Most && Counts(c).Least <= Counts(other).Most))).ToList());
         }
         return tagged.Contains(ctor) ? "ctor__" + string.Join("_", CppNames.Codes(ctor)) : null;
     }
@@ -30,10 +30,6 @@ static class CppConstructors
     // C++'s copy takes an object of the class, which is whatever one of its hierarchy can be given as
     static bool Own(IMethodSymbol ctor)
         => ObjectModel.IsByValueObject(ctor.ContainingType) && ArgumentCounts(ctor).Least <= 1 && MayBeOfHierarchy(ctor.Parameters[0].Type, ctor.ContainingType);
-
-    // an array is written as braces, which C++ would make an object of the class from, by another constructor, and copy
-    static bool Braced(IMethodSymbol ctor)
-        => ArgumentCounts(ctor).Least <= 1 && ctor.Parameters[0].Type is IArrayTypeSymbol or INamedTypeSymbol { Name: "Span" or "ReadOnlySpan" };
 
     // `{}` initializes from what takes no argument, which must not also convert what is given for its first: the default that calls it does
     static bool Defaulted(IMethodSymbol ctor) => ctor.Parameters.All(p => p.IsOptional);

@@ -53,7 +53,6 @@ whoever filed the row; the gate checks only that this table names it:
 
 | Key | Root cause | Owed by |
 |---|---|---|
-| `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |
 | `value-init` | `{}` where nothing says its type: a `new()` taken into a temp ahead of the call it is an argument of | |
@@ -61,6 +60,8 @@ whoever filed the row; the gate checks only that this table names it:
 | `bcl` | a library call with no mapping passes through as written: a member of a primitive, an enum (`HasFlag`) or a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
 | `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
+| `array-span` | a static array is a C array, which C++ does not take for the `Span` an array or span parameter or local is | owed with the conversions C# makes by itself (`transpiler-architecture.md`) |
+| `params` | a class with no constructor of its own, derived from one whose constructor takes only `params`: C# calls it with nothing, where no call is written to refuse, and C++ has no default constructor | |
 | `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro; `x ??= await F()` on a local keeps the C# operator | |
 | `declaration-order` | code in a class names a type its file declares further down, in its own namespace block or another: a one-line body, a getter, an indexer, a constructor, a member of a generic type, a base class, an enum as a member's or a signature's type, a fixed size, an initial value, a default argument, a `[Constexpr]` body used before its definition | owed one fix: type definitions ordered by what they need, every body defined below them |
@@ -81,7 +82,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `nested-interface` | an interface declared in a class is not emitted, and its name stays in use | |
 | `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |
 | `packed-default` | the register-return wrapper of a `[Packed]` type declares one with no arguments, which a declared constructor takes away; its definition below the class repeats a default argument | |
-| `params` | a call that passes a `params` array element by element is emitted with those elements as arguments | |
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
 | `generic-held` | a type parameter is whatever its argument makes it, an object or a pointer, and only its member access takes either (`_at`): handed to a declared pointer, or compared with `null`, it is printed as it stands; and where C++ deduces it as a pointer and Roslyn inferred the object, what stands inside another type is read as the object (`Wrap(p).f` of a `Gw<T>` prints `.`) | the handoff of a type parameter's value converts through the same `_at`; the model (`Held`) carries what C++ deduces through constructed types |

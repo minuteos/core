@@ -249,11 +249,14 @@ expression as the statement it is.
 7. **Brace lists in operand position** - a parenthesized brace list is a
    GNU statement expression. Value-initialization is its own node
    (`CppBraces`, `{}`): it takes no parentheses and no `[CppType]` pin
-   cast. A collection expression or an array creation as an argument of a
-   split call is refused: bare, it would compile and mean something else -
-   a span parameter reads `{ 0, 2 }` as pointer and length. As the argument
-   of a call that stays folded, or nested in another operand, it still
-   prints bare: the debt.
+   cast. A list of values - a collection expression, an array creation
+   with its elements - is braces only where C++ says what they mean: the
+   initializer of a static array, and what a native declaration takes.
+   Anywhere else it is refused ahead of every route (`Lists.Validate`):
+   bare, it would compile and mean something else - a span reads
+   `{ 0, 2 }` as pointer and length - and there is no array to hold the
+   elements. Ahead of an await it is refused for a native parameter too:
+   the frame slot that would hold it is no longer that parameter.
 
 8. **Register views** (`[RegisterFields]`) - the field values of
    `new R { A = a(), B = b() }` are the operands of one `|`, a `with`
