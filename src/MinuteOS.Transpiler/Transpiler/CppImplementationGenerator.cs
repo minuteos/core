@@ -281,6 +281,8 @@ class CppImplementationGenerator : CppCodeGenerator
         // the async runtime header brings the ABI floor's; no other unit gets it unasked
         if (!asyncRuntime && UsesAbiFloor(_sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt), MiddleEnd?.HasSlots == true))
             _sb.Insert(poolIncludeAt, $"#include <{_options.AsyncAbiInclude}>\n");
+        if (UsesEither(_sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt)))
+            _sb.Insert(poolIncludeAt, $"#include <{EitherInclude}>\n");
         return _sb.ToString();
     }
 

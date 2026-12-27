@@ -203,6 +203,8 @@ class CppHeaderGenerator
         TrackCrossFileIncludes(root);
         if (CppCodeGenerator.UsesAbiFloor(_body.ToString(), Slots))
             _includes.Add(_options.AsyncAbiInclude);
+        if (CppCodeGenerator.UsesEither(_body.ToString()))
+            _includes.Add(CppCodeGenerator.EitherInclude);
 
         // Write header
         _header.AppendLine("/*");

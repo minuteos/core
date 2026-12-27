@@ -25,9 +25,13 @@ drove every rule, and `ports/README.md` for validation workflow).
   `->` or `.`, a frame slot's or a temp's type, a copy or a binding in a
   split statement, the lifetime and ownership checks. It speaks for what
   C++ can hold either way: a class, an interface, a delegate. A string, an
-  object, an array and a struct print one way, and a type parameter is
-  whatever its argument makes it (`shapes.md`, `generic-held`): for those
-  the answer is the declared type of what is named, else Roslyn's.
+  object, an array and a struct print one way: for those the answer is
+  the declared type of what is named, else Roslyn's. A type parameter is
+  whatever its argument makes it, so its value is reached through `_at`,
+  which takes the object or the pointer (`u.M()` is `::_at(u)->M()`) -
+  unless its declaration settles it: a `T?` held to `class` is a pointer,
+  a `T` held to a class is what the class is, one held to a struct is the
+  object, and one held to a `[Structural]` shape is used as it stands.
   - a parameter, a field, a property, a call and an explicitly typed local
     are what their declaration says; a call returning its own type
     parameter is what the argument C++ deduces it from is;
@@ -182,7 +186,8 @@ drove every rule, and `ports/README.md` for validation workflow).
     class too. Where a tagged one is what C# calls with
     no argument written, the class also gets a default constructor that
     calls it: C++ constructs a member or a base with nothing. A `default`
-    argument of a constructor is written with its type (`(S){}`).
+    argument of a constructor is written with its type (`(S){}`), and
+    so is one given as a type parameter C++ deduces.
   - A member inherited from a base that depends on a type parameter
     (`class D<T> : G<T>`), or through one, is reached as `this->x`, a
     static one as `G<T>::x`, from a class nested in `D<T>` too: C++ does

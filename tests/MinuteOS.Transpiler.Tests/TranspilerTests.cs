@@ -4602,14 +4602,32 @@ public class TranspilerTests
     [InlineData("[CppName(\"nq_make\")] static Box Made(int k) { return null!; } static int F() { return Take(Made(1)); }", "Take(nq_make(1))")]
     // a method's name and a lambda are what takes them
     [InlineData("static int H(int x) { return x; } static int Run(Func<int, int>? f, Func<int, int> g) { return 1; } static int F() { return Run(H, static x => x) + Run(null, H); }", "Run(NULL, ")]
-    // `{}` and `NULL` say no type: C++ deduces from the argument that does
-    [InlineData("static T Sel<T>(T a, T b, bool c) { return c ? a : b; } static int F(Box? p, bool c) { return Sel(default, p!, c).v; }", "Sel({}, p, c)->v")]
+    // a `default` given as a type parameter C++ deduces says its type, which is what the argument that has one is
+    [InlineData("static T Sel<T>(T a, T b, bool c) { return c ? a : b; } static int F(Box? p, bool c) { return Sel(default, p!, c).v; }", "Sel((Box*){}, p, c)->v")]
+    [InlineData("static T Any<T>(T a, int b) { return a; } static int F(int x) { return Any(default(int), x); }", "Any((int){}, x)")]
     // `this` is what an operator's parameter holds, and an async local function's result
     [InlineData("[ByVal] public class Q { public int v; public static int operator +(Q? a, int k) { return k; } public int Up() { return this + 1; } }", "op_Addition(this, 1)")]
     [InlineData("[ByVal] public class Q { public int v; public Q? Me => this; }", "return this;")]
     // a `ref` argument is the place, which C++ binds as declared
     [InlineData("static int F(Box? p) { return Mut(ref p); }", "Mut(p)")]
     public void Transpile_HandoffThatAgrees_IsPrintedAsHeld(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    // a type parameter is whatever its argument makes it, so its value is reached through what takes either (shapes.md, generic-held)
+    [Theory]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : IFoo { return u.M(); }", "return ::_at(u)->M();")]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : IFoo { var x = u; return x.M(); }", "return ::_at(x)->M();")]
+    [InlineData("public interface IFoo { int this[int i] { get; } } static int G<T>(T u) where T : IFoo { return u[1]; }", "return (*::_at(u))[1];")]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(Span<T> all) where T : class, IFoo { int s = 0; foreach (var b in all) s += b.M(); return s; }", "s += ::_at(b)->M();")]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : class, IFoo { var x = default(T); x = u; return x.M(); }", "return ::_at(x)->M();")]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : class, IFoo { var x = default(T); x ??= u; return x.M(); }", "return ::_at(x)->M();")]
+    // what its declaration settles is reached as before: a `T?` held to `class`, a `T` held to a class or to a struct, a native shape
+    [InlineData("[Structural] public interface IIx { int M(); } static int G<T>(T u) where T : IIx { return u.M(); }", "return u.M();")]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(T? u) where T : class, IFoo { return u == null ? 0 : u.M(); }", "u->M()")]
+    [InlineData("static int G<T>(T u) where T : Box { return u.v; }", "return u.v;")]
+    [InlineData("public class Ref { public int v; } static int G<T>(T u) where T : Ref { return u.v; }", "return u->v;")]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : struct, IFoo { return u.M(); }", "return u.M();")]
+    public void Transpile_TypeParameterValue_IsReachedThroughWhatTakesAnObjectOrAPointer(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]

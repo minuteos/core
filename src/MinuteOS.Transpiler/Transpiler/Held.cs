@@ -17,7 +17,19 @@ static class Held
     public static bool IsPointer(ExpressionSyntax e, SemanticModel model)
         // `this` or `*this`: what it is handed to decides, of a struct too
         => Peeled(e) is ThisExpressionSyntax self ? Always(Flow(self, model)) || Target(self, model)
-            : Either(Flow(Peeled(e), model)) ? Pointer(e, model) : ObjectModel.IsPointer(Before(e, model));
+            : Either(Flow(Peeled(e), model)) ? Pointer(e, model)
+            // a type parameter's `default` is what it is handed to: Roslyn's `T?` for it is flow state
+            : Flow(Peeled(e), model) is ITypeParameterSymbol of && Peeled(e) is DefaultExpressionSyntax
+                or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression } ? Always(of) || Defaulted(Peeled(e), model)
+            : ObjectModel.IsPointer(Before(e, model));
+
+    /// <summary>Whether an expression is of a type parameter that an object or a pointer may stand for (shapes.md, generic-held):
+    /// C++ reaches what it holds through `_at`, which takes either.</summary>
+    public static bool IsEither(ExpressionSyntax e, SemanticModel model)
+        // a `[Structural]` constraint is a native shape, used as it stands
+        => Flow(Peeled(e), model) is ITypeParameterSymbol { IsValueType: false } of && !ObjectModel.IsReference(of)
+            && !of.ConstraintTypes.Any(held => held.TypeKind == TypeKind.Class || held.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute"))
+            && !IsPointer(e, model);
 
     public static bool IsPointer(ILocalSymbol local, SemanticModel model) => local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() switch
     {
@@ -27,7 +39,8 @@ static class Held
         VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Type: var written } }
             => Either(local.Type) ? Written(written, model) : written is NullableTypeSyntax,
         // `for (auto b : src)` is the element, whatever is declared
-        ForEachStatementSyntax each when Either(local.Type) => ObjectModel.IsPointer(model.GetForEachStatementInfo(each).ElementType),
+        ForEachStatementSyntax each when Either(local.Type) || local.Type is ITypeParameterSymbol
+            => ObjectModel.IsPointer(model.GetForEachStatementInfo(each).ElementType),
         _ => ObjectModel.IsPointer(local.Type),
     };
 
@@ -141,6 +154,11 @@ static class Held
 
     private static bool TypeArguments(SyntaxNode call)
         => call is InvocationExpressionSyntax { Expression: GenericNameSyntax or MemberAccessExpressionSyntax { Name: GenericNameSyntax } };
+
+    /// <summary>Whether C++ deduces the type of an argument's parameter: a method's own type parameter the call does not name.</summary>
+    public static bool Deduces(ArgumentSyntax argument, SemanticModel model)
+        => argument.Parent?.Parent is InvocationExpressionSyntax call && !TypeArguments(call)
+            && Given(call, argument, model)?.Parameter?.OriginalDefinition.Type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method };
 
     // `{}` and `NULL` say no type: C++ deduces from the first argument that does.
     private static IArgumentOperation? DeducedFrom(IInvocationOperation invoked, ITypeSymbol deduced)
