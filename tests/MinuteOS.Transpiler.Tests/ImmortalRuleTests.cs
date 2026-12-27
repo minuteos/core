@@ -40,7 +40,6 @@ public class ImmortalRuleTests
         static Engine Find() { return cur; }
         static object anything;
         static ref Engine Slot() { return ref cur; }
-        static void Many(params Engine[] xs) { cur = xs[0]; }
         static async System.Threading.Tasks.Task Later(Engine e) { await System.Threading.Tasks.Task.Yield(); e.Start(); }
 
         """;
@@ -71,12 +70,10 @@ public class ImmortalRuleTests
     [InlineData("all[0] = e;", "")]
     [InlineData("Auto = e;", "")]
     [InlineData("anything = e;", "")]
-    [InlineData("all = new Engine[] { e };", "")]
     [InlineData("Slot() = e;", "")]
     [InlineData("Keep(e);", ", which `W` keeps in `cur` at W.cs: (")]
     [InlineData("Pass(e);", "")]
     [InlineData("Set(ref cur, e);", ", which `W` keeps in `slot` at W.cs: (")]
-    [InlineData("Many(main, e);", "")]
     [InlineData("Hw.Take(e);", "")]
     [InlineData("Hw.Slot = e;", "")]
     [InlineData("sink.Put(e);", "")]

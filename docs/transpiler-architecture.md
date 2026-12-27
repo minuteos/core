@@ -389,8 +389,22 @@ the operator is built in), not rediscovered from the syntax per site.
   file. An await among a creation's arguments stays refused: a
   construction that spans a suspension is not modelled (`memory.md`).
 
-**Owed**, in the order planned: named, optional and `params` arguments,
-which are printed as written; conversions C# makes by itself; the choices
+- Arguments as written - an argument stands where its parameter does: a
+  name out of its position is refused (`CppOverloads.Validate`) and one in
+  it is dropped, and an optional parameter left out is the default
+  argument C++ declares. What C# would make an array for has no storage:
+  a list of values (`[1, 2]`, `new[] { 1, 2 }`) and the elements a `params`
+  parameter is given one by one are one thing in the bound tree, an array
+  or a collection made there, and `Lists.Validate` refuses it, ahead of
+  every route - unless C++ says what the braces mean: a static array's
+  initializer, or an array a native declaration takes
+  (`ObjectModel.NativeMember`), which reads the braces, or the elements,
+  as its own. An empty list is the empty value of what takes it, as
+  `default` is (`Empty`). Braces the decomposition would hold in a frame
+  slot ahead of an await are refused: the slot is not the native
+  parameter.
+
+**Owed**, in the order planned: conversions C# makes by itself; the choices
 (`?:`, `??`, `&&`, `||`), which the splitter folds and the decomposition
 turns into states. Until a construct has its rule, the routes still differ
 on it, and `shapes.md` holds the differences that stop a compile.

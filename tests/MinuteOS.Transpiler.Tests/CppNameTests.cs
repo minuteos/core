@@ -149,9 +149,6 @@ public class CppNameTests
     [InlineData("public interface IFoo { } [ByVal] public class X : IFoo { public uint v; public X() { v = 1; } public X(IFoo? f) { v = 9; } public static X F(X? a) { return new X(a); } }",
         "return X(X::ctor__IFoo(), ")]
     [InlineData("[ByVal] public class Q { public uint v; public Q() { } public Q(Q? o) { v = 9; } }", "Q(ctor__Q, ")]
-    // `{ 1, 2 }` would make a `P` by the other constructor, for C++'s copy to take
-    [InlineData("[ByVal] public class P { public uint w; public P(int[] a) { w = 1; } public P(int a, int b) { w = 2; } public static P F() { return new P([1, 2]); } }",
-        "return P(P::ctor__int_arr(), { 1, 2 });")]
     // with its tag `X(B)` takes two arguments, and `{}` would be its tag
     [InlineData("public struct Y { } [ByVal] public class B { } [ByVal] public class X : B { public uint v; public X(B o) { v = 1; } public X(Y y, B z) { v = 2; } "
         + "public static X F(B b) { return new X(default, b); } }", "return X(X::ctor__Y_B(), (Y){}, b);")]

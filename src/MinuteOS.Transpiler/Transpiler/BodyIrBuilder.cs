@@ -823,6 +823,10 @@ sealed class BodyIrBuilder
             if (v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax sa
                 && sa.Type is ArrayTypeSyntax saArr)
             {
+                if (sa.Initializer != null)
+                    throw new TranspileException(
+                        $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
+                        + "elements: store them after it (docs/dialect.md)");
                 EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text,
                     new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain))), src: ld);
                 continue;
@@ -1874,6 +1878,11 @@ sealed class BodyIrBuilder
             // local temps capped by a store into the frame temp.
             RecordRefs(e, _curState);
             if (!awaitsFollow) return new ExprPart(e, PartMode.Operand);
+            // braces are what a native parameter makes of them, which a frame slot is not
+            if (Lists.Braced(e, _model))
+                throw new TranspileException(
+                    $"`{e}` at {e.GetLocation().GetLineSpan()} is evaluated ahead of an await, and a list of values has no storage to wait in: "
+                    + "await into a local first (docs/tac-ir.md)");
             var t0 = NewExprTemp(e);
             AssignLive(t0, P(new ExprPart(e, PartMode.Root)));
             return new SlotPart(t0, false);

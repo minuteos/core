@@ -152,3 +152,6 @@ refused public void M() { _ = Task.CompletedTask; }
 refused static void Each(System.Span<Task> all) { }
 refused static void O(out int x) { x = 1; } public void M() { O(out _); }
 refused static void O(out int x) { x = 1; } public void M() { O(out var _); }
+refused static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Sum([1, 2], await Leaf(x)); }
+refused [CppName("native_claim")] static int Claim(byte[] r, int k) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { return Claim([0, 2, 7], await Leaf(x)); }
+ok static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Sum([], await Leaf(x)); }
