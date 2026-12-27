@@ -490,7 +490,7 @@ sealed class BodyIrBuilder
                 foreach (var a in gl.Arguments) refs.AddRange(WalkRefs(a.Expression));
             else if (p is CallVal cl)
             {
-                refs.AddRange(WalkRefs(cl.Call.Expression));
+                refs.AddRange(cl.Receiver != null ? PartsRefs(P(cl.Receiver)) : WalkRefs(cl.Call.Expression));
                 refs.AddRange(PartsRefs(cl.Args));
             }
             else if (p is ResultCastPart rc) refs.AddRange(PartsRefs(rc.Inner));
@@ -1969,11 +1969,39 @@ sealed class BodyIrBuilder
                         + "not yet supported: evaluate them into locals first (docs/memory.md)");
                 var parts = new List<object>();
                 var args = call.ArgumentList.Arguments;
+                // C# reaches the receiver before the arguments: one another task could change while they wait is held ahead of them
+                object? reached = null;
+                if (call.Expression is MemberAccessExpressionSyntax { Expression: var receiver } && args.Any(a => ExprContainsAwait(a.Expression))
+                    && _model.GetSymbolInfo(call).Symbol is IMethodSymbol called)
+                {
+                    // an extension that takes its receiver by value copies it where it stands
+                    bool copied = (called.ReducedFrom?.Parameters[0] ?? called.ContainingType.ExtensionParameter) is { RefKind: RefKind.None };
+                    bool pointer = Held.IsPointer(receiver, _model);
+                    if (copied && !pointer || receiver is not BaseExpressionSyntax && !Own(receiver))
+                    {
+                        if (!copied && !pointer)
+                            throw new TranspileException(
+                                $"`{call}` at {call.GetLocation().GetLineSpan()} calls through `{receiver}`, which is reached after the await among the "
+                                + "arguments where C# reaches it before - reach it through a local of this method");
+                        reached = Decompose(receiver, awaitsFollow: true);
+                    }
+                }
                 for (int i = 0; i < args.Count; i++)
                 {
-                    bool later = awaitsFollow || args.Skip(i + 1).Any(a => ExprContainsAwait(a.Expression));
-                    // hoisted, it waits in the frame for a suspension that may fail, and then the callee never takes it; one that suspends itself is rendered in the call
-                    if (later && !ExprContainsAwait(args[i].Expression) && OwnedContract.IsOwnedArgument(args[i].Expression, _model))
+                    // the call is made ahead of what follows it: its arguments wait only for each other
+                    bool later = args.Skip(i + 1).Any(a => ExprContainsAwait(a.Expression));
+                    // a place cannot wait in the frame, where only a copy of its value would: one of the task's own is named when the call is made
+                    if (later && args[i].RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword)
+                    {
+                        if (!Own(args[i].Expression))
+                            throw new TranspileException(
+                                $"argument `{args[i]}` at {args[i].GetLocation().GetLineSpan()} names a place ahead of a suspension in the same "
+                                + "statement, where only its value can wait: evaluate what suspends into a local first (docs/tac-ir.md)");
+                        parts.Add(new ExprPart(args[i].Expression, PartMode.Operand));
+                        continue;
+                    }
+                    // held, it waits in the frame for a suspension that may fail, and then the callee never takes it
+                    if (later && OwnedContract.IsOwnedArgument(args[i].Expression, _model))
                         throw new TranspileException(
                             $"argument `{args[i]}` at {args[i].GetLocation().GetLineSpan()} hands over an owner ahead of a suspension in the same "
                             + "statement - not yet supported: evaluate what suspends into a local first (docs/memory.md)");
@@ -1983,7 +2011,12 @@ sealed class BodyIrBuilder
                 // so a receiver local/parameter must be recorded there or it escapes
                 // framing and goes out of scope.
                 RecordRefs(call.Expression, _curState);
-                return new CallVal(call, parts);
+                foreach (var named in args.Where(a => !a.RefKindKeyword.IsKind(SyntaxKind.None))) RecordRefs(named.Expression, _curState);
+                if (!awaitsFollow) return new CallVal(call, parts, reached);
+                // C# makes the call before the await that follows it
+                var held = NewExprTemp(call);
+                AssignLive(held, P(new CallVal(call, parts, reached)));
+                return new SlotPart(held, false);
             }
 
             default:
@@ -2009,7 +2042,7 @@ sealed class BodyIrBuilder
         _ when e is ThisExpressionSyntax => true,
         INamedTypeSymbol => true,
         var s when MiddleEnd.IsOwnLocal(s) => true,
-        IFieldSymbol { Type.IsValueType: true } f => e is not MemberAccessExpressionSyntax through || Own(through.Expression),
+        IFieldSymbol f when f.Type.IsValueType || !Held.IsPointer(e, _model) => e is not MemberAccessExpressionSyntax through || Own(through.Expression),
         _ => false,
     };
 
@@ -2062,6 +2095,8 @@ sealed class BodyIrBuilder
                         $"heap `new {Created(ld.Declaration.Type)}` at {nc.GetLocation().GetLineSpan()} has an awaited constructor "
                         + "argument - an allocation whose construction spans a suspension is not supported (docs/memory.md)");
                 var v = DecomposeTop(init.Value);
+                // braces around temps would hide the declaration from the statements that follow (docs/tac-ir.md, residue 4)
+                if (_jumpScope) v = P(v[0] switch { OpVal op => op with { Folded = true }, CallVal made => made with { Folded = true }, var held => held });
                 var sym = _model.GetDeclaredSymbol(vd);
                 if (sym != null) Add(sym, _curState);
                 EmitParts(P(new DeclInitLine(new LocalDeclPart(sym, ld.Declaration.Type, vd.Identifier.Text, Declare: false), v)));

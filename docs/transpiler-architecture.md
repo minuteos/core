@@ -330,7 +330,10 @@ construct-by-route table that nobody had filled in.
 So a construct has one rule, in two halves: the operands it evaluates, in
 C# order, and the value it builds from theirs. A route takes the operands
 from the rule and brings them its own way - `Expr` on each, a `TacOp` step
-over split values, an `OpVal` over decomposed parts - and the rule builds.
+over split values - and the rule builds. The decomposition brings what
+waited in frame slots, and the splitter does the rest: a slot stands in
+for the syntax it holds (`Waited`), so what resumes is ordered and built
+as any split statement is.
 What C# decided about the construct is read from Roslyn's bound tree
 (`IOperation`: the operand types after conversion, the result type, whether
 the operator is built in), not rediscovered from the syntax per site.
@@ -371,9 +374,9 @@ the operator is built in), not rediscovered from the syntax per site.
   receiver as its first argument, or the callee as its read names it. What
   an argument is passed as is decided once: cast to a pinned parameter
   type, bracketed for a macro. The translator, a hoisted call of the
-  splitter (`TacCall`),
-  a call over decomposed arguments (`CallVal`), an awaited call and a
-  worker's all take both from there. Wherever the arguments split ahead of
+  splitter (`TacCall`), an awaited call and a worker's all take both from
+  there; a call over decomposed arguments is one of the first two, its
+  frame slots standing in (`Waited`). Wherever the arguments split ahead of
   the call, what the receiver must not wait for is taken first
   (`AnchorCallee`): the callee itself never splits.
 
@@ -463,10 +466,11 @@ Who builds nodes today:
   diamond, a hoisted call and its pinned arguments. A leaf is the node the
   translator built, so its precedence is known, not guessed;
 - the async back end (`ValueExpr`): the values the await decomposition
-  records (`OpVal`, `CallVal` in `BodyIr.cs`). The walk keeps them free of
-  C++ spelling (the payload rule); at print an `OpVal` is its construct's
-  rule over its frame slots and its split operands, so a decomposed
-  expression is built and grouped as a folded one is.
+  records (`OpVal`, `CallVal` in `BodyIr.cs`) say which operands wait in
+  frame slots. The walk keeps them free of C++ spelling (the payload
+  rule); at print the splitter takes the expression with those slots
+  standing in (`Waited`), so a decomposed expression is ordered, built
+  and grouped as a split one is.
 
 An operator with no translation never reaches a node: `>>>`, `>>>=` and
 `^1` have no C++ spelling, `is` and `as` need the RTTI minuteOS lacks. The

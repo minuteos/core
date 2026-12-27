@@ -765,7 +765,8 @@ public class TranspilerTests
     [InlineData("return e | await One();", "(E)((uint8_t)f.__x0 | (uint8_t)f.__x1)")]
     [InlineData("return ~await One();", "(E)~(uint8_t)f.__x0")]
     [InlineData("e |= await One(); return e;", "e = (E)((uint8_t)f.__x0 | (uint8_t)f.__x1);")]
-    [InlineData("return (E)((await One()) - (await One()));", "(E)(uint8_t)((uint8_t)f.__x0 - (uint8_t)f.__x1)")]
+    [InlineData("return (E)((await One()) - (await One()));", "auto&& __t0 = (uint8_t)((uint8_t)f.__x0 - (uint8_t)f.__x1);")]
+    [InlineData("return (E)((await One()) - (await One()));", "auto&& __t1 = (E)__t0;")]
     public void Transpile_EnumArithmeticOnAnAwaitedValue_IsTheSameRule(string body, string emitted)
     {
         // the await decomposition brings the operands in frame slots; what the operator builds from them is not its to say
@@ -1850,7 +1851,7 @@ public class TranspilerTests
     [InlineData("static int F() { int k = (_ = Next()) + 1; return k; }", "= Next() + 1;")]
     [InlineData("static void F() { _ = n + Next(); }", "auto __t0 = n;")]
     [InlineData("static async System.Threading.Tasks.Task F() { _ = await Leaf(); }", "{ __async_res_t __r { W::Leaf(&s1, __base) };")]
-    [InlineData("static async System.Threading.Tasks.Task F() { _ = await Leaf() + 1; }", "(void)(")]
+    [InlineData("static async System.Threading.Tasks.Task F() { _ = await Leaf() + 1; }", "(void)__t0;")]
     public void Transpile_Discard_IsItsRightSide(string member, string emitted)
     {
         var cpp = _transpiler.Transpile("[ByVal] public class W { static int n; static int Next() { return ++n; } "
@@ -2144,7 +2145,8 @@ public class TranspilerTests
 
     [Theory]
     [InlineData("static int M(int x) { return Three(a: x, b: 2) + Three(x, b: Next(), c: 4); }", "auto&& __t0 = Three(x, 2);", "Three(x, __t1, 4)")]
-    [InlineData("static async Task<int> M(int x) { return Three(a: x, b: 2, c: await Leaf(x)) + Three(x, await Leaf(x)); }", "W::Three(f.__x0, f.__x1, f.__x2)", "W::Three(f.__x3, f._x___x4)")]
+    [InlineData("static async Task<int> M(int x) { return Three(a: x, b: 2, c: await Leaf(x)) + Three(x, await Leaf(x)); }",
+        "f.__x3 = W::Three(f.___x0___x4, f.__x1, f.__x2);", "auto&& __t0 = W::Three(f.___x0___x4, f._x___x5);")]
     public void Transpile_NamedAndOptionalArguments_StandWhereTheirParametersDo(string member, string first, string second)
     {
         var unit = _transpiler.Transpile($$"""
@@ -3890,7 +3892,7 @@ public class TranspilerTests
         Assert.Contains("__x", cpp);                                   // synthesized frame temps
         // every awaited value lands in a synthesized temp (inline from __r, resumed
         // from __in - results ride registers, there is no frame scratch to park in)
-        Assert.Matches(@"f\.\w*__x\d+ = f\.\w*__x\d+ < f\.\w*__x\d+;", cpp);
+        Assert.Matches(@"auto&& __t\d+ = f\.\w*__x\d+ < f\.\w*__x\d+;", cpp);
         Assert.Matches(@"= f\.\w*__x\d+ \+ f\.\w*__x\d+;", cpp);
         // the || branch: left result true skips the right side's states entirely
         Assert.Matches(@"if \(f\.\w*__x\d+\) \{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \} else \{ \[\[clang::musttail, gnu::musttail\]\] return s\d+\(__base, __in\); \}", cpp);
@@ -4105,7 +4107,8 @@ public class TranspilerTests
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
         Assert.Contains("f.__x0 = (int)__r.u.value; }", cpp);
         Assert.Contains("f.__x0 = (int)_ASYNC_RES_VALUE(__in);", cpp);
-        Assert.Contains("int y = f.__x0 + 1;", cpp);
+        Assert.Contains("auto&& __t0 = f.__x0 + 1;", cpp);
+        Assert.Contains("int y = __t0;", cpp);
     }
 
     [Fact]
@@ -4550,7 +4553,8 @@ public class TranspilerTests
 
     [Theory]
     [InlineData("static async Task<int> M() { return await at.PlusAsync(1); }", "Ext::PlusAsync(&s1, __base, C::at, 1)")]
-    [InlineData("static async Task<int> M() { return at.Plus(await Leaf(1)); }", "Ext::Plus(C::at, f.__x0)")]
+    // a receiver an extension takes by value is copied where it stands, ahead of the await
+    [InlineData("static async Task<int> M() { return at.Plus(await Leaf(1)); }", "Ext::Plus(f.__x0, f.__x1)")]
     [InlineData("static int M() { int r = at.Plus(Next()) + Next(); return r; }", "Ext::Plus(at, __t0)")]
     [InlineData("[AsyncOnce][CppName(\"WaitSignal\")] static Task<bool> WS<T>(ref T s) where T : unmanaged => default!; uint st; async Task<bool> M() { bool r = await WS<uint>(ref st); return r; }",
         "{ WaitSignal<unsigned>(__self->st) }")]
@@ -4796,6 +4800,25 @@ public class TranspilerTests
             HeldWorld + "static ref int F(Box b) { n++; var x = b.Me(); return ref x.At(); } }", "W.cs")).Message);
 
     [Fact]
+    public void Transpile_AwaitedValueThroughAnObjectHeldInPlace_IsReachedWhereItLands()
+    {
+        // an object a field holds by value is storage of the task's own `this`: no other task can put another there
+        var cpp = _transpiler.Transpile("""
+            using System.Threading.Tasks;
+            using MinuteOS.Attributes;
+            [ByVal] public class N { public int P { get; set; } public int Calc(int a) { return a; } }
+            [ByVal] public class C
+            {
+                N own;
+                async Task<int> R() { await Task.Yield(); return 1; }
+                public async Task<int> M() { own.P = await R(); return own.Calc(await R()); }
+            }
+            """, "C.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains("__self->own.P(f.___x0___x1);", cpp);
+        Assert.Contains("(__self->own.Calc(f.___x0___x1))", cpp);
+    }
+
+    [Fact]
     public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
@@ -4815,7 +4838,7 @@ public class TranspilerTests
     [InlineData("Speed = await R();", "__self->Speed(f.__x0);")]
     [InlineData("Speed += await R();", "__self->Speed(f.__x0 + f.__x1);")]
     [InlineData("Shared = await R();", "C::Shared(f.__x0);")]
-    [InlineData("_ = await R() + await R();", "(void)(f.__x0 + f.__x1);")]
+    [InlineData("_ = await R() + await R();", "(void)__t0;")]
     [InlineData("_ = (await R());", "(void)f.__x0;")]
     public void Transpile_StoreOfAnAwaitedValue_IsBuiltByTheStoresOneRule(string statement, string emitted)
     {

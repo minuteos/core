@@ -357,23 +357,66 @@ public class EvaluationOrderTests
         => Assert.Matches(emitted, Async("public async Task M() { " + statement + " }"));
 
     [Theory]
-    [InlineData("n = (n + await R()) * 2;", @"C::n = \(f\.__x0 \+ f\.__x1\) \* 2;")]
-    [InlineData("n = n - (total - await R());", @"C::n = f\.__x0 - \(f\.__x1 - f\.__x2\);")]
+    [InlineData("n = (n + await R()) * 2;", @"auto&& __t0 = f\.__x0 \+ f\.__x1; ~ auto&& __t1 = __t0 \* 2; ~ C::n = __t1;")]
+    [InlineData("n = n - (total - await R());", @"auto&& __t0 = f\.__x1 - f\.__x2; ~ auto&& __t1 = f\.__x0 - __t0; ~ C::n = __t1;")]
     // the grouping is the tree's, not the source's parentheses
-    [InlineData("n = n + total * await R();", @"C::n = f\.__x0 \+ f\.__x1 \* f\.__x2;")]
-    [InlineData("total -= n - await R();", @"__self->total = f\.__x0 - \(f\.__x1 - f\.__x2\);")]
-    [InlineData("n = ~await R() & (n | await R());", @"C::n = ~f\.__x0 & \(f\.__x1 \| f\.__x2\);")]
-    [InlineData("n = (byte)await R();", @"C::n = \(uint8_t\)f\.__x0;")]
-    [InlineData("n = (byte)(n + await R());", @"C::n = \(uint8_t\)\(f\.__x0 \+ f\.__x1\);")]
-    // the compiler warns about a shift inside `|` without them
-    [InlineData("n = n << (int)await R() | 1;", @"C::n = \(f\.__x0 << \(int\)f\.__x1\) \| 1;")]
-    [InlineData("peer = Pick(n + await R());", @"__self->peer = C::Pick\(f\.__x0 \+ f\.__x1\);")]
-    [InlineData("while (n + await R() < 5) n++;", @"if \(f\.__x0 \+ f\.__x1 < 5\) \{")]
+    [InlineData("n = n + total * await R();", @"auto&& __t0 = f\.__x1 \* f\.__x2; ~ auto&& __t1 = f\.__x0 \+ __t0; ~ C::n = __t1;")]
+    [InlineData("total -= n - await R();", @"auto&& __t0 = f\.__x1 - f\.__x2; ~ __self->total = f\.__x0 - __t0;")]
+    [InlineData("n = ~await R() & (n | await R());", @"auto&& __t0 = ~f\.__x0; ~ auto&& __t1 = f\.__x1 \| f\.__x2; ~ auto&& __t2 = __t0 & __t1; ~ C::n = __t2;")]
+    [InlineData("n = (byte)await R();", @"auto&& __t0 = \(uint8_t\)f\.__x0; ~ C::n = __t0;")]
+    [InlineData("n = (byte)(n + await R());", @"auto&& __t0 = f\.__x0 \+ f\.__x1; ~ auto&& __t1 = \(uint8_t\)__t0; ~ C::n = __t1;")]
+    [InlineData("n = n << (int)await R() | 1;", @"auto&& __t0 = \(int\)f\.__x1; ~ auto&& __t1 = f\.__x0 << __t0; ~ auto&& __t2 = __t1 \| 1; ~ C::n = __t2;")]
+    [InlineData("peer = Pick(n + await R());", @"auto&& __t0 = f\.__x0 \+ f\.__x1; ~ __self->peer = C::Pick\(__t0\);")]
+    [InlineData("while (n + await R() < 5) n++;", @"auto&& __t0 = f\.__x0 \+ f\.__x1; ~ auto&& __t1 = __t0 < 5; ~ if \(__t1\) \{")]
     // an operand the splitter folded is grouped by what holds it
-    [InlineData("n = await R() + (n > 1 ? 2u : 3u);", @"C::n = f\.__x0 \+ \(C::n > 1 \? 2u : 3u\);")]
+    [InlineData("n = await R() + (n > 1 ? 2u : 3u);", @"auto&& __t2 = f\.__x0 \+ \(C::n > 1 \? 2u : 3u\); ~ C::n = __t2;")]
     [InlineData("n = await R() > 0 ? (n > 1 ? 2u : 3u) : 4u;", @"f\.\w+ = C::n > 1 \? 2u : 3u;")]
-    public void AwaitedOperand_KeepsItsGrouping(string statement, string emitted)
-        => Assert.Matches(emitted, Async("public async Task M() { " + statement + " }"));
+    public void AwaitedOperand_IsGroupedByItsSteps(string statement, string emitted)
+        => Assert.Matches(emitted.Replace(" ~ ", @"\s+(?:#line.*\s+)?"), Async("public async Task M() { " + statement + " }"));
+
+    [Theory]
+    // a call on an awaited value runs before the call written after it
+    [InlineData("n = Next() + Pass(await R()) + Next();",
+        @"f\.__x0 = C::Next\(\);[\s\S]*auto&& __t0 = C::Pass\(f\.__x1\); ~ auto&& __t1 = f\.__x0 \+ __t0; ~ auto&& __t2 = C::Next\(\); ~ auto&& __t3 = __t1 \+ __t2;")]
+    [InlineData("if (Pass(await R()) > Next()) n = 0;", @"auto&& __t0 = C::Pass\(f\.__x0\); ~ auto&& __t1 = C::Next\(\); ~ auto&& __t2 = __t0 > __t1;")]
+    // and before the await written after it: it waits in the frame, and its own arguments do not
+    [InlineData("n = Pass(await R()) + await R();", @"f\.__x1 = C::Pass\(f\.\w+\);[\s\S]*__async_res_t __r[\s\S]*auto&& __t0 = f\.__x1 \+ f\.\w+;")]
+    [InlineData("uint mine = 0; n = Set(await R(), ref mine) + Pass(Next()) + await R();",
+        @"f\.__x1 = C::Set\(f\.\w+, f\.\w+\); ~ auto&& __t0 = C::Next\(\); ~ f\.\w+ = C::Pass\(__t0\);")]
+    // a place of the task's own is named when the call is made: nothing else can move it meanwhile
+    [InlineData("uint mine = 0; n = Set(Put(ref mine, await R()), ref total) + mine;", @"auto&& __t0 = C::Put\(f\.mine, f\.__x0\); ~ auto&& __t1 = C::Set\(__t0, __self->total\);")]
+    // a receiver another task could change is reached before the await among the arguments
+    [InlineData("n = Pick(1).Calc(await R()) + Pass(2);",
+        @"f\.__x0 = C::Pick\(1\);[\s\S]*auto&& __t0 = f\.__x0->Calc\(f\.__x1\); ~ auto&& __t1 = C::Pass\(2\);")]
+    // a native callee's arguments stay where they are, as in any statement
+    [InlineData("n = Nu(await R(), Next()) + Next();", @"auto __t0 = native_use\(f\.__x0, C::Next\(\)\); ~ auto&& __t1 = C::Next\(\);")]
+    // a declaration no braces may hide is one expression
+    [InlineData("again: n++; if (n < 3) goto again; uint k = Pass(await R()) + 1; n = k;", @"unsigned k = C::Pass\(f\.__x0\) \+ 1;")]
+    // what is read after the await is read before a later call can change it
+    [InlineData("n = await R() + n + Next();", @"auto&& __t0 = f\.__x0 \+ C::n; ~ auto&& __t1 = C::Next\(\); ~ auto&& __t2 = __t0 \+ __t1;")]
+    public void AwaitedOperand_KeepsItsOrder(string statement, string emitted)
+        => Assert.Matches(emitted.Replace(" ~ ", @"\s+(?:#line.*\s+)?"),
+            Async("static uint Pass(uint x) { return x + n; } static uint Set(uint a, ref uint b) { b = a; return a; } uint Calc(uint a) { return total + a; } "
+                + "static uint Put(ref uint a, uint b) { a = b; return b; } "
+                + "[MinuteOS.Attributes.CppName(\"native_use\")] static uint Nu(uint a, uint b) => 0; public async Task M() { " + statement + " }"));
+
+    [Theory]
+    [InlineData("Set(ref peer.total, await R());", "`ref peer.total`")]
+    [InlineData("Out(out cells[0], await R());", "`out cells[0]`")]
+    public void PlaceAheadOfAnAwait_FailsLoud(string statement, string argument)
+    {
+        var ex = Assert.Throws<TranspileException>(() => Async("static void Set(ref uint a, uint b) { a = b; } static void Out(out uint a, uint b) { a = b; } "
+            + "public async Task M() { " + statement + " }"));
+        Assert.Contains("argument " + argument + " at C.cs: (", ex.Message);
+        Assert.Contains("names a place ahead of a suspension in the same statement, where only its value can wait", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("n = peer.inner.Calc(await R());", "calls through `peer.inner`, which is reached after the await among the arguments")]
+    [InlineData("n = Nu(await R() + Next(), Next());", "evaluates its operands in an order C++ does not promise")]
+    public void AwaitedArgument_WhoseCallCannotKeepItsOrder_FailsLoud(string statement, string why)
+        => Assert.Contains(why, Assert.Throws<TranspileException>(() => Async("C inner; uint Calc(uint a) { return total + a; } "
+            + "[MinuteOS.Attributes.CppName(\"native_use\")] static uint Nu(uint a, uint b) => 0; public async Task M() { " + statement + " }")).Message);
 
     [Fact]
     public void AwaitedStore_GroupsItsTarget()

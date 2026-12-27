@@ -236,10 +236,21 @@ expression as the statement it is.
    *target* of an awaited store is reached when the value lands, so
    `head.next = await F()` reads `head` after the await where C# reads it
    before. Spilling the path is the pointer-operand spill `memory.md`
-   already owes. Nor is the rest of the expression an await stands in
-   kept in order once it resumes: its calls are taken ahead of the reads
-   that stood before them (`k = await F() + x.a + Bump()` reads `x.a`
-   after `Bump`).
+   already owes. The rest of the expression an await stands in keeps its
+   order: a call over an awaited value is made before the await that
+   follows it and waits in the frame, and what resumes is split by the
+   one splitter, the frame slots standing in for what they hold
+   (`Waited`) - `k = await F() + x.a + Bump()` reads `x.a` before `Bump`,
+   and `F(1) + F(await G()) + F(2)` makes its calls as written. A call's
+   receiver is reached ahead of the awaits among its arguments where
+   another task could change it meanwhile: a pointer is held in the
+   frame, what an extension copies is copied, and a place reached
+   through one is refused. So is a `ref` or `out` argument ahead of an
+   await among the arguments that follow it, unless the place is the
+   task's own: only a value can wait in the frame. A native callee's arguments stay unsplit there as
+   anywhere, so two that run code are refused. In a jump scope the
+   declaration stays one expression (residue 4), and an order it cannot
+   keep is refused.
 
    And the summary is coarse where it could know more: every constructor
    and every native method counts as running code, so a native call beside

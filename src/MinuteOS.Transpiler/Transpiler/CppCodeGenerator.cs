@@ -205,6 +205,7 @@ class CppCodeGenerator
     private TacVal SplitVal(ExpressionSyntax e, bool operand, Evaluation? after = null, bool place = false)
     {
         after ??= Evaluation.Nothing;
+        if (_waited.Contains(e)) return new TacLeaf(_anchored[e]);
         // A compile-time-constant subexpression has no runtime step to observe, and
         // splitting it only perturbs the backend - fold it whole.
         if (_model.GetConstantValue(e).HasValue) return new TacLeaf(Expr(e));
@@ -379,14 +380,20 @@ class CppCodeGenerator
 
     private Evaluation EvaluationOf(ExpressionSyntax e)
     {
+        // what waits in the frame reads as itself only while it stands in: nothing of it is remembered
+        if (_waited.Count > 0) return _waited.Contains(e) ? Evaluation.Nothing : Evaluate(e);
         if (_evaluations.TryGetValue(e, out var known)) return known;
-        if (_model.GetConstantValue(e).HasValue) return _evaluations[e] = Evaluation.Nothing;
+        return _evaluations[e] = Evaluate(e);
+    }
+
+    private Evaluation Evaluate(ExpressionSyntax e)
+    {
+        if (_model.GetConstantValue(e).HasValue) return Evaluation.Nothing;
         var (effect, read, written) = (Effect.None, new HashSet<ISymbol>(SymbolEqualityComparer.Default), new HashSet<ISymbol>(SymbolEqualityComparer.Default));
         void Does(Effect one) { if (one > effect) effect = one; }
         HashSet<ISymbol>? exposed = null;
         bool Private(ISymbol? s) => MiddleEnd.IsOwnLocal(s) && !(exposed ??= Exposed(e)).Contains(s!);
-        // a lambda's body runs when it is called, not where it is written
-        foreach (var n in e.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).OfType<ExpressionSyntax>())
+        foreach (var n in e.DescendantNodesAndSelf(Evaluated).OfType<ExpressionSyntax>().Where(Evaluated))
         {
             if (n is AwaitExpressionSyntax) Does(Effect.Runs);
             if (MiddleEnd.Stored(n) is { } target)
@@ -402,8 +409,11 @@ class CppCodeGenerator
                 || symbol == null && (n is ElementAccessExpressionSyntax || n.IsKind(SyntaxKind.PointerIndirectionExpression)))
                 Does(Effect.Reads);
         }
-        return _evaluations[e] = new Evaluation(effect, read, written);
+        return new Evaluation(effect, read, written);
     }
+
+    // A lambda's body runs when it is called, not where it is written; what waits in the frame was evaluated ahead.
+    private bool Evaluated(SyntaxNode n) => n is not AnonymousFunctionExpressionSyntax && !(n is ExpressionSyntax held && _waited.Contains(held));
 
     // The locals of a member that code elsewhere can reach.
     private HashSet<ISymbol> Exposed(SyntaxNode within)
@@ -490,7 +500,7 @@ class CppCodeGenerator
     // Whether an expression, printed as one C++ expression, relies on an order C++ leaves open.
     internal bool OrderMatters(ExpressionSyntax e)
         => !_model.GetConstantValue(e).HasValue
-        && e.DescendantNodesAndSelf(n => n is not AnonymousFunctionExpressionSyntax).Any(OperandsUnordered);
+        && e.DescendantNodesAndSelf(Evaluated).Where(Evaluated).Any(OperandsUnordered);
 
     // For a node about to print as it stands: nothing can take its operands into temps.
     internal void RequireOrder(SyntaxNode printed)
@@ -511,6 +521,28 @@ class CppCodeGenerator
 
     // Parts of access paths already evaluated into temps: their rendering is the temp.
     private readonly Dictionary<ExpressionSyntax, CppExpr> _anchored = new();
+
+    // Anchored operands that wait in a frame, where nothing later can change them (Waited).
+    private readonly HashSet<ExpressionSyntax> _waited = new();
+
+    /// <summary>Splits an expression around the operands a decomposition already holds: each stands in for its syntax, and the rest keeps its order.</summary>
+    protected CppExpr Waited(ExpressionSyntax e, IReadOnlyList<(ExpressionSyntax Operand, CppExpr Held)> held, bool folded)
+    {
+        foreach (var (operand, value) in held)
+        {
+            _anchored[operand] = value;
+            _waited.Add(operand);
+        }
+        try { return folded ? Expr(e) : SplitExpr(e); }
+        finally
+        {
+            foreach (var (operand, _) in held)
+            {
+                _anchored.Remove(operand);
+                _waited.Remove(operand);
+            }
+        }
+    }
 
     private sealed class Anchors(Dictionary<ExpressionSyntax, CppExpr> anchored) : List<ExpressionSyntax>, IDisposable
     {
@@ -768,7 +800,7 @@ class CppCodeGenerator
     };
 
     // What that operator builds from its operands' values, whichever route brought them.
-    protected CppExpr Operator(ExpressionSyntax e, IReadOnlyList<CppExpr> values) => e switch
+    private CppExpr Operator(ExpressionSyntax e, IReadOnlyList<CppExpr> values) => e switch
     {
         CastExpressionSyntax c => new CppCast(MapType(c.Type), values[0]),
         BinaryExpressionSyntax b => Operate(b, b.OperatorToken.Text, values),
@@ -1458,7 +1490,7 @@ class CppCodeGenerator
             : Unsplit(call.Expression);
 
     // An extension method's receiver, which is its first argument: the call is the holder's static.
-    protected ExpressionSyntax? ExtensionReceiver(InvocationExpressionSyntax call)
+    private ExpressionSyntax? ExtensionReceiver(InvocationExpressionSyntax call)
         => MappedFunction(call) == null ? ExtensionCall(call)?.Receiver : null;
 
     private IParameterSymbol? Parameter(SyntaxNode call, int i)
@@ -1474,7 +1506,7 @@ class CppCodeGenerator
     };
 
     // What argument `i` of a call or a construction is given as, whichever route brought its value: pinned to its parameter's type, safe for a macro.
-    protected CppExpr Given(SyntaxNode call, int i, CppExpr value)
+    private CppExpr Given(SyntaxNode call, int i, CppExpr value)
     {
         if (Parameter(call, i)?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
             && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)

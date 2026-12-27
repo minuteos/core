@@ -1259,14 +1259,26 @@ class CppImplementationGenerator : CppCodeGenerator
     private CppExpr ValueExpr(object value, Func<SlotPart, string> slot) => value switch
     {
         SlotPart sp => new CppText(slot(sp), CppPrec.Postfix),
-        ExprPart { Mode: PartMode.Operand } ep => SplitOperandExpr((ExpressionSyntax)ep.Node),
-        OpVal ov => Operator(ov.Source, ov.Operands.Select(o => ValueExpr(o, slot)).ToList()),
         StoreVal sv => RecordingWrite(sv.Source, () => Store(sv.Source, split: false,
             sv.Old != null ? ValueExpr(sv.Old, slot) : null, _ => ValueExpr(sv.Value, slot))),
-        CallVal cl => new CppCall(Callee(cl.Call), [.. ExtensionReceiver(cl.Call) is { } receiver ? [Expr(receiver)] : Array.Empty<CppExpr>(),
-            .. cl.Args.Select((a, i) => Given(cl.Call, i, ValueExpr(a, slot)))]),
+        OpVal ov => Waited(ov.Source, InFrame(ov.Source, value, slot).ToList(), ov.Folded),
+        CallVal cl => Waited(cl.Call, InFrame(cl.Call, value, slot).ToList(), cl.Folded),
         _ => throw new InvalidOperationException(),
     };
+
+    // The operands of a decomposed value that wait in frame slots, each with the syntax it stands in for.
+    private IEnumerable<(ExpressionSyntax, CppExpr)> InFrame(ExpressionSyntax at, object part, Func<SlotPart, string> slot)
+    {
+        while (at is ParenthesizedExpressionSyntax inner) at = inner.Expression;
+        return part switch
+        {
+            SlotPart => [(at, ValueExpr(part, slot))],
+            OpVal ov => ov.Operands.SelectMany((o, i) => InFrame(OperatorOperands(ov.Source)![i], o, slot)),
+            CallVal cl => cl.Args.SelectMany((a, i) => InFrame(cl.Call.ArgumentList.Arguments[i].Expression, a, slot))
+                .Concat(cl.Receiver != null ? InFrame(((MemberAccessExpressionSyntax)cl.Call.Expression).Expression, cl.Receiver, slot) : []),
+            _ => [],
+        };
+    }
 
     private string SlotText(string raw)
         => "f." + (_slotByRaw.TryGetValue(raw, out var slot) ? slot : raw);
