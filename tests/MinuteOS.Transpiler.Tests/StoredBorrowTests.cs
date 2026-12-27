@@ -58,7 +58,6 @@ public class StoredBorrowTests
     [InlineData("Bus? bus; static Bus? last; public Driver(Bus? b) { last = bus = b; } public void Tx() { }", "escapes via `b`")]
     [InlineData("Bus? bus; public Driver(Bus? b) { bus = b; ref Bus? r = ref b; Hub.last = r; } public void Tx() { }", "keeps in `bus`")]
     [InlineData("Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { } public ref int N() { return ref bus.n; }", "keeps in `bus`")]
-    [InlineData("Bus bus; public Driver(Bus? b) { bus = b; } public void Tx() { }", "keeps in `bus`")]
     [InlineData("[Owned] Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { }", "[Owned] field `bus` is assigned `b`")]
     [InlineData("Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { int L() { return bus.n; } }", "keeps in `bus`")]
     [InlineData("Bus? bus; public Driver(Bus? b) { bus = b; int L() { return b.n; } } public void Tx() { }", "keeps in `bus`")]

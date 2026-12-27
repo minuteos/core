@@ -146,7 +146,7 @@ public class CppNameTests
     [InlineData("[ByVal] public class B { public uint v; public B(uint x = 0) { v = x; } public B(string s) { v = 1; } } [ByVal] public class D : B { public D() { } }",
         "B() : B(ctor__uint()) { }")]
     // a struct or an interface is what an object of the class may be given as, and C++ would copy it
-    [InlineData("public interface IFoo { } [ByVal] public class X : IFoo { public uint v; public X() { v = 1; } public X(IFoo? f) { v = 9; } public static X F(X a) { return new X(a); } }",
+    [InlineData("public interface IFoo { } [ByVal] public class X : IFoo { public uint v; public X() { v = 1; } public X(IFoo? f) { v = 9; } public static X F(X? a) { return new X(a); } }",
         "return X(X::ctor__IFoo(), ")]
     [InlineData("[ByVal] public class Q { public uint v; public Q() { } public Q(Q? o) { v = 9; } }", "Q(ctor__Q, ")]
     // `{ 1, 2 }` would make a `P` by the other constructor, for C++'s copy to take

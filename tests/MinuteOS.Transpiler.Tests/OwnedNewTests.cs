@@ -127,7 +127,6 @@ public class OwnedNewTests
     [InlineData("public static Node? S; public static void U(Node? x) { S = x; }")] // stashes the argument
     [InlineData("public static Node? U(Node? x) { return x; }")]                    // returns the argument
     [InlineData("public static void U(ref Node? x) {}", "ref n")]                   // by-ref: callee may rebind/alias
-    [InlineData("public static void U(Node x) {}")]                                 // by-value copy site (Tier 1)
     public void Argument_ParameterEscapes_FailsLoud(string helper, string arg = "n")
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp($$"""

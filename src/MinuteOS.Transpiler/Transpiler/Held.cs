@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace MinuteOS.Transpiler;
 
@@ -112,7 +113,7 @@ static class Held
                 return ObjectModel.IsPointer(element);
         }
         var symbol = model.GetSymbolInfo(e).Symbol;
-        if (symbol is IMethodSymbol called && e is InvocationExpressionSyntax call && Deduced(called, call) is { } from)
+        if (e is InvocationExpressionSyntax call && Deduced(call, model) is { } from)
             return Starred(from.Returned) || !Starred(from.Parameter.Type) && IsPointer(from.Argument, model);
         return symbol switch
         {
@@ -132,29 +133,39 @@ static class Held
         => type is ITypeParameterSymbol { NullableAnnotation: NullableAnnotation.Annotated, IsReferenceType: true } && !ObjectModel.IsReference(type);
 
     // A call returning its own type parameter, which C++ deduces from an argument as printed: Roslyn infers it from that argument's flow state.
-    private static (ITypeSymbol Returned, IParameterSymbol Parameter, ExpressionSyntax Argument)? Deduced(IMethodSymbol called, InvocationExpressionSyntax call)
-    {
-        var defined = (called.ReducedFrom ?? called).OriginalDefinition;
-        if (defined.ReturnType is not ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } returned
-            || call.Expression is GenericNameSyntax or MemberAccessExpressionSyntax { Name: GenericNameSyntax }
-            || defined.Parameters.FirstOrDefault(p => SymbolEqualityComparer.Default.Equals(p.Type, returned)) is not { } parameter)
-            return null;
-        // an extension's receiver is its first parameter
-        int at = parameter.Ordinal - (called.ReducedFrom != null ? 1 : 0);
-        var argument = at < 0 ? (call.Expression as MemberAccessExpressionSyntax)?.Expression
-            : at < call.ArgumentList.Arguments.Count ? call.ArgumentList.Arguments[at].Expression : null;
-        return argument != null ? (returned, parameter, argument) : null;
-    }
+    private static (ITypeSymbol Returned, IParameterSymbol Parameter, ExpressionSyntax Argument)? Deduced(InvocationExpressionSyntax call, SemanticModel model)
+        => model.GetOperation(call) is IInvocationOperation invoked && Defined(invoked.TargetMethod).ReturnType is var returned
+            && DeducedFrom(invoked, returned) is { Parameter: { } parameter } from ? (returned, parameter.OriginalDefinition, (ExpressionSyntax)from.Value.Syntax) : null;
 
-    /// <summary>Where a pointer meets an object inside one expression, C++ has no conversion and the dialect inserts none.</summary>
+    private static IMethodSymbol Defined(IMethodSymbol called) => (called.ReducedFrom ?? called).OriginalDefinition;
+
+    private static bool TypeArguments(SyntaxNode call)
+        => call is InvocationExpressionSyntax { Expression: GenericNameSyntax or MemberAccessExpressionSyntax { Name: GenericNameSyntax } };
+
+    // `{}` and `NULL` say no type: C++ deduces from the first argument that does.
+    private static IArgumentOperation? DeducedFrom(IInvocationOperation invoked, ITypeSymbol deduced)
+        => deduced is not ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } || TypeArguments(invoked.Syntax) ? null
+            : invoked.Arguments.FirstOrDefault(given => given.ArgumentKind == ArgumentKind.Explicit
+                && SymbolEqualityComparer.Default.Equals(given.Parameter?.OriginalDefinition.Type, deduced)
+                && given.Value.Syntax is ExpressionSyntax said && Peeled(said) is not (DefaultExpressionSyntax or LiteralExpressionSyntax
+                    { RawKind: (int)SyntaxKind.DefaultLiteralExpression or (int)SyntaxKind.NullLiteralExpression }));
+
+    /// <summary>Where a pointer meets an object C++ has no conversion and the dialect inserts none: inside one expression, and where a
+    /// value is handed to what is declared to hold it.</summary>
     public static void Validate(SemanticModel model, SyntaxNode root)
     {
         TranspileException Mixed(SyntaxNode at, string what)
             => new($"`{at}` at {at.GetLocation().GetLineSpan()} {what} - the dialect inserts no deref and takes no address: "
                 + "write the one you mean on both sides (docs/dialect.md)");
+        // only a delegate held by value compares with null
+        bool? Compared(ExpressionSyntax side) => Null(side) ? true
+            : Flow(Peeled(side), model) is { TypeKind: TypeKind.Class or TypeKind.Interface } type && Either(type) ? Surely(side, model) : null;
         foreach (var e in root.DescendantNodes().OfType<ExpressionSyntax>())
             switch (e)
             {
+                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } compared
+                    when !Defined(compared, model) && Compared(compared.Left) is { } left && Compared(compared.Right) is { } right && left != right:
+                    throw Mixed(compared, Null(compared.Left) || Null(compared.Right) ? "tests an object for null" : "compares a pointer (T?) with an object");
                 case CastExpressionSyntax cast when Either(model.GetTypeInfo(cast.Type).Type) && Either(Flow(cast.Expression, model))
                     && Written(cast.Type, model) != IsPointer(cast.Expression, model):
                     throw Mixed(cast, Written(cast.Type, model) ? "casts an object to a pointer (T?)" : "casts a pointer (T?) to the object it points at");
@@ -176,35 +187,60 @@ static class Held
                 case BaseObjectCreationExpressionSyntax born when model.GetTypeInfo(born).Type is ITypeParameterSymbol created && ObjectModel.IsReference(created):
                     throw new TranspileException($"`{born}` at {born.GetLocation().GetLineSpan()} creates through a type parameter held to a "
                         + "reference class, which C++ holds as the pointer - create the class itself (docs/dialect.md)");
-                case InvocationExpressionSyntax call when model.GetSymbolInfo(call).Symbol is IMethodSymbol called && Deduced(called, call) is { } from
+                case InvocationExpressionSyntax call when Deduced(call, model) is { } from
                     && !Starred(from.Returned) && Starred(from.Parameter.Type) && Always(Flow(from.Argument, model)):
                     throw new TranspileException($"`{call}` at {call.GetLocation().GetLineSpan()} returns the type parameter C++ deduces from a `T?` "
                         + "parameter: the object of a reference class, which is only ever pointed at - return `T?` (docs/dialect.md)");
             }
+        foreach (var e in root.DescendantNodes().OfType<ExpressionSyntax>())
+            if (Taker(e, model) is { Declared: true } taker && Surely(e, model) is { } gives && gives != taker.Pointer && !Stub(e, model))
+                throw Mixed(e, gives ? $"is a pointer (T?) handed to {taker.Named}, an object" : $"is an object handed to {taker.Named}, a pointer (T?)");
     }
 
-    /// <summary>Whether an expression is handed to a declared pointer (`T?`): an argument's parameter, a store's target, a
-    /// return's type, an initializer's local.</summary>
-    public static bool Target(ExpressionSyntax e, SemanticModel model)
+    private static bool Null(ExpressionSyntax e) => Peeled(e) is LiteralExpressionSyntax { RawKind: (int)SyntaxKind.NullLiteralExpression };
+
+    // A native stub is never emitted: its body is whatever made the C# compile.
+    private static bool Stub(SyntaxNode at, SemanticModel model)
+        => model.GetEnclosingSymbol(at.SpanStart) is { } member
+            && (MemberMarkers.CppName((member as IMethodSymbol)?.AssociatedSymbol ?? member) != null || ObjectModel.Native(member.ContainingType));
+
+    /// <summary>Whether an expression is handed to a declared pointer (`T?`).</summary>
+    public static bool Target(ExpressionSyntax e, SemanticModel model) => Taker(e, model) is { Pointer: true };
+
+    // What takes an expression where it is handed over. Declared: the model speaks for it, as it does not for an object read off a type parameter.
+    private static (bool Pointer, bool Declared, string Named)? Taker(ExpressionSyntax e, SemanticModel model)
     {
-        // a target reached through parentheses, a conditional arm or a coalesce is the same target; through `!` too, but for a `new`:
+        // what is reached through parentheses, a conditional arm or a coalesce is taken by the same; through `!` too, but for a `new`:
         // what owns one looks for it where it stands
-        bool born = e is BaseObjectCreationExpressionSyntax;
+        bool born = e is BaseObjectCreationExpressionSyntax, chosen = false;
         while (e.Parent is ParenthesizedExpressionSyntax
                || e.Parent is PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } && !born && Either(Flow(e, model))
                || (e.Parent is ConditionalExpressionSyntax ce && ce.Condition != e)
                || e.Parent is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression })
+        {
+            chosen |= e.Parent is ConditionalExpressionSyntax or BinaryExpressionSyntax;
             e = (ExpressionSyntax)e.Parent;
+        }
+        // a native stub's own conversion (one of an emitted class is a call by now) is C++'s to apply
+        if (model.GetConversion(e).IsUserDefined) return null;
         switch (e.Parent)
         {
             case CastExpressionSyntax cast:
-                return ObjectModel.IsPointer(cast.Type, model);
-            case ArgumentSyntax arg when arg.Parent is BaseArgumentListSyntax list
-                && model.GetSymbolInfo(list.Parent!).Symbol is IMethodSymbol m:
-                int idx = list.Arguments.IndexOf(arg);
-                return idx >= 0 && idx < m.Parameters.Length && ObjectModel.IsPointer(m.Parameters[idx].Type);
-            case AssignmentExpressionSyntax a when a.Right == e:
-                return Either(Flow(a.Left, model)) ? IsPointer(a.Left, model) : ObjectModel.IsPointer(model.GetSymbolInfo(a.Left).Symbol switch
+                return (ObjectModel.IsPointer(cast.Type, model), false, "");
+            case ArgumentSyntax { Parent.Parent: { } call } argument when Given(call, argument, model) is { } given:
+                return Parameter(given, argument.RefKindKeyword.IsKind(SyntaxKind.None), model);
+            // an extension's receiver is its first argument
+            case MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax call } access when access.Expression == e:
+                if (Given(call, e, model) is { Parameter: { } receiver } handed)
+                    return Parameter(handed, receiver.RefKind == RefKind.None, model);
+                return model.GetOperation(call) is IInvocationOperation { TargetMethod.ContainingType.ExtensionParameter: { } self, Instance.Syntax: var reached }
+                    && e.Span.Contains(reached.Span)
+                    ? (ObjectModel.IsPointer(self.Type), Either(self.Type) && self.RefKind == RefKind.None, $"parameter `{self.Name}`") : null;
+            case AssignmentExpressionSyntax store when store.Right == e && Either(Flow(store.Left, model)):
+                return (IsPointer(store.Left, model), store.Kind() is SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression
+                    && model.GetSymbolInfo(store.Left).Symbol is not IDiscardSymbol && Surely(store.Left, model) != null, $"`{store.Left}`");
+            case AssignmentExpressionSyntax store when store.Right == e:
+                return (ObjectModel.IsPointer(model.GetSymbolInfo(store.Left).Symbol switch
                 {
                     // outside the model, as it was: a `var` local reads as annotated
                     ILocalSymbol local => local.Type,
@@ -212,41 +248,151 @@ static class Held
                     IPropertySymbol property => property.Type,
                     IParameterSymbol parameter => parameter.Type,
                     IMethodSymbol handsOut => handsOut.ReturnType,
-                    _ => model.GetTypeInfo(a.Left).Type,
-                });
-            // the enclosing member's declared return type (a method, a property or indexer accessor, a local function - not the outer method)
-            case ReturnStatementSyntax:
-            case ArrowExpressionClauseSyntax:
-                var returned = EnclosingReturnType(e);
-                return AsyncResult(returned?.Parent, model, out var result) ? ObjectModel.IsPointer(result) : returned != null && ObjectModel.IsPointer(returned, model);
-            case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax decl } }:
-                return ObjectModel.IsPointer(decl.Type, model);
-            case EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax property }:
-                return ObjectModel.IsPointer(property.Type, model);
+                    _ => model.GetTypeInfo(store.Left).Type,
+                }), false, "");
+            case ReturnStatementSyntax or ArrowExpressionClauseSyntax when Returning(e, model) is { } member
+                && (member.IsAsync ? (member.ReturnType as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() : member.ReturnType) is { } returned:
+                return (ObjectModel.IsPointer(returned), Either(returned) || Starred(returned), "the return");
+            case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Identifier: var name, Parent: VariableDeclarationSyntax { Type: var written } } }:
+                return Bare(written).IsVar ? (ObjectModel.IsPointer(written, model), false, "")
+                    : (Written(written, model), Either(model.GetTypeInfo(Bare(written)).Type), $"`{name}`");
+            case EqualsValueClauseSyntax { Parent: PropertyDeclarationSyntax { Identifier: var name, Type: var written } }:
+                return (Written(written, model), Either(model.GetTypeInfo(Bare(written)).Type), $"`{name}`");
+            // compared with a pointer it is one: the other side says, where that is not itself what takes it
+            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } compared
+                when !chosen && !Defined(compared, model) && (compared.Left == e ? compared.Right : compared.Left) is var other && !Taken(other):
+                return (IsPointer(other, model), false, "");
             default:
-                return false;
+                return null;
         }
     }
 
-    public static bool AsyncResult(SyntaxNode? member, SemanticModel model, out ITypeSymbol? result)
+    // What a parameter takes: of a method's own type parameter that C++ deduces, what its declaration says, not what Roslyn inferred from flow.
+    private static (bool Pointer, bool Declared, string Named) Parameter(IArgumentOperation given, bool byValue, SemanticModel model)
     {
-        result = member is MethodDeclarationSyntax method
-            && model.GetDeclaredSymbol(method) is { IsAsync: true, ReturnType: INamedTypeSymbol { TypeArguments: [var word] } } ? word : null;
-        return result != null;
+        var parameter = given.Parameter!;
+        bool inferred = ObjectModel.IsPointer(parameter.Type);
+        bool? declared = parameter.OriginalDefinition.Type switch
+        {
+            ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method } of when given.Parent is IInvocationOperation invoked && !TypeArguments(invoked.Syntax)
+                => Starred(of) || ObjectModel.IsReference(of) ? true
+                    // its body takes it for an object: a `[ByVal]` class it derives from, a `new T()`
+                    : of.HasConstructorConstraint || of.ConstraintTypes.Any(held => held.TypeKind == TypeKind.Class) ? false
+                    // whatever the first argument given as it is: the others agree, or C++ deduces nothing
+                    : DeducedFrom(invoked, of) is { Parameter: { } deducing } first && first.Syntax != given.Syntax && !Starred(deducing.OriginalDefinition.Type)
+                        && Either(parameter.Type) ? Surely((ExpressionSyntax)first.Value.Syntax, model) : null,
+            // a class's type parameter is what the receiver's type says, which C++ may have deduced
+            ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type } when !inferred && Through(given.Parent?.Syntax) is { } receiver && Inferred(receiver, model)
+                => null,
+            _ => Either(parameter.Type) || Starred(parameter.Type) ? inferred : null,
+        };
+        return (declared ?? inferred, declared != null && byValue && !parameter.IsParams, $"parameter `{parameter.Name}`");
     }
 
-    /// <summary>The declared return type of the member a node returns from. Stops at a lambda: its return type is inferred.</summary>
-    public static TypeSyntax? EnclosingReturnType(SyntaxNode n)
+    // What an expression holds where declarations settle it: not a lambda, a method's name, or a variable a pattern, an `out` or a `catch` declares.
+    private static bool? Surely(ExpressionSyntax e, SemanticModel model)
+        => model.GetConversion(Peeled(e)) is { IsAnonymousFunction: false, IsMethodGroup: false }
+            && model.GetSymbolInfo(Peeled(e)).Symbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not (SingleVariableDesignationSyntax or CatchDeclarationSyntax)
+            ? IsPointer(e, model) ? true : Sure(e, model) ? false : null : null;
+
+    // Whether an object is one by declaration: read off a type parameter it may be a pointer to C++, which deduced it.
+    private static bool Sure(ExpressionSyntax e, SemanticModel model)
     {
-        foreach (var a in n.Ancestors())
-            switch (a)
-            {
-                case AnonymousFunctionExpressionSyntax: return null;
-                case LocalFunctionStatementSyntax lf: return lf.ReturnType;
-                case MethodDeclarationSyntax m: return m.ReturnType;
-                case PropertyDeclarationSyntax p: return p.Type;
-                case IndexerDeclarationSyntax ix: return ix.Type;
-            }
-        return null;
+        switch (e = Peeled(e))
+        {
+            case ConditionalExpressionSyntax choice: return Sure(choice.WhenTrue, model) && Sure(choice.WhenFalse, model);
+            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } either: return Sure(either.Right, model);
+            case AssignmentExpressionSyntax store: return Sure(store.Left, model);
+            case AwaitExpressionSyntax awaited: return !Inferred(awaited.Expression, model);
+            case ElementAccessExpressionSyntax { Expression: var array } element when model.GetSymbolInfo(element).Symbol is null: return !Inferred(array, model);
+        }
+        if (Flow(e, model) is null or ITypeParameterSymbol || e is SwitchExpressionSyntax) return false;
+        return model.GetSymbolInfo(e).Symbol switch
+        {
+            // a lambda's natural type is inferred, its result with it
+            IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } => false,
+            ILocalSymbol local when Initial(local) is { } first => Sure(first, model),
+            ILocalSymbol local when local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ForEachStatementSyntax each => !Inferred(each.Expression, model),
+            IMethodSymbol called when e is InvocationExpressionSyntax call && Defined(called).ReturnType is ITypeParameterSymbol returned
+                => returned.TypeParameterKind == TypeParameterKind.Method
+                    ? TypeArguments(call) || Deduced(call, model) is { } from && Sure(from.Argument, model)
+                    : Through(call) is not { } receiver || !Inferred(receiver, model),
+            IFieldSymbol or IPropertySymbol when Member(model.GetSymbolInfo(e).Symbol) is ITypeParameterSymbol => Through(e) is not { } receiver || !Inferred(receiver, model),
+            _ => true,
+        };
     }
+
+    // Whether C++ deduced the type arguments of an expression's type, where Roslyn inferred them from flow state.
+    private static bool Inferred(ExpressionSyntax e, SemanticModel model) => Peeled(e) switch
+    {
+        ConditionalExpressionSyntax choice => Inferred(choice.WhenTrue, model) || Inferred(choice.WhenFalse, model),
+        BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } either => Inferred(either.Left, model) || Inferred(either.Right, model),
+        AssignmentExpressionSyntax store => Inferred(store.Left, model),
+        AwaitExpressionSyntax awaited => Inferred(awaited.Expression, model),
+        var plain => model.GetSymbolInfo(plain).Symbol switch
+        {
+            ILocalSymbol local when Initial(local) is { } first => Inferred(first, model),
+            IMethodSymbol called when plain is InvocationExpressionSyntax call
+                => !TypeArguments(call) && Mentions(Defined(called).ReturnType, TypeParameterKind.Method)
+                    || Mentions(Defined(called).ReturnType, TypeParameterKind.Type) && Through(call) is { } receiver && Inferred(receiver, model),
+            IFieldSymbol or IPropertySymbol => Mentions(Member(model.GetSymbolInfo(plain).Symbol)!, TypeParameterKind.Type)
+                && Through(plain) is { } receiver && Inferred(receiver, model),
+            _ => false,
+        },
+    };
+
+    private static ITypeSymbol? Member(ISymbol? member)
+        => member switch { IFieldSymbol field => field.OriginalDefinition.Type, IPropertySymbol property => property.OriginalDefinition.Type, _ => null };
+
+    private static ExpressionSyntax? Initial(ILocalSymbol local)
+        => local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax
+            { Initializer.Value: var first, Parent: VariableDeclarationSyntax { Type: var written } } && Bare(written).IsVar ? first : null;
+
+    private static bool Mentions(ITypeSymbol type, TypeParameterKind kind) => type switch
+    {
+        IArrayTypeSymbol array => Mentions(array.ElementType, kind),
+        IPointerTypeSymbol pointer => Mentions(pointer.PointedAtType, kind),
+        INamedTypeSymbol named => named.TypeArguments.Any(argument => Mentions(argument, kind)),
+        ITypeParameterSymbol parameter => parameter.TypeParameterKind == kind,
+        _ => false,
+    };
+
+    private static ExpressionSyntax? Through(SyntaxNode? member) => member switch
+    {
+        InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Expression: var receiver } } => receiver,
+        MemberAccessExpressionSyntax { Expression: var receiver } => receiver,
+        ElementAccessExpressionSyntax { Expression: var receiver } => receiver,
+        _ => null,
+    };
+
+    // Whether an expression is, or chooses among, what holds whatever takes it.
+    private static bool Taken(ExpressionSyntax e) => Peeled(e) switch
+    {
+        ConditionalExpressionSyntax choice => Taken(choice.WhenTrue) || Taken(choice.WhenFalse),
+        BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } either => Taken(either.Left) || Taken(either.Right),
+        var plain => plain is ThisExpressionSyntax or BaseObjectCreationExpressionSyntax or DefaultExpressionSyntax
+            or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression },
+    };
+
+    // A native stub's own operator: C++'s to apply (one of an emitted class is a call by now).
+    private static bool Defined(ExpressionSyntax operation, SemanticModel model)
+        => model.GetSymbolInfo(operation).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator };
+
+    // The argument a call is given where `written` stands, a receiver too. Asked of the call: Roslyn has no operation for an argument under `!`.
+    private static IArgumentOperation? Given(SyntaxNode call, SyntaxNode written, SemanticModel model)
+        => (model.GetOperation(call) switch
+        {
+            IInvocationOperation invoked => invoked.Arguments,
+            IObjectCreationOperation created => created.Arguments,
+            IPropertyReferenceOperation indexed => indexed.Arguments,
+            _ => [],
+        }).FirstOrDefault(given => given.Parameter != null && written.Span.Contains(given.Syntax.Span));
+
+    /// <summary>The member a node returns from: none in a lambda, whose return type is inferred.</summary>
+    public static IMethodSymbol? Returning(SyntaxNode at, SemanticModel model) => model.GetEnclosingSymbol(at.SpanStart) switch
+    {
+        IMethodSymbol { MethodKind: not MethodKind.AnonymousFunction } member => member,
+        IPropertySymbol property => property.GetMethod,
+        _ => null,
+    };
 }

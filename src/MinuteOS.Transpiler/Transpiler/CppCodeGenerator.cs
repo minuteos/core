@@ -752,8 +752,7 @@ class CppCodeGenerator
             EqualsValueClauseSyntax { Parent: ParameterSyntax or PropertyDeclarationSyntax } => true,
             AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } store => store.Right == e,
             // an async method's value goes under the cast to the result word; a lambda's return type is deduced
-            ReturnStatementSyntax or ArrowExpressionClauseSyntax
-                => Held.EnclosingReturnType(e) is { Parent: var member } && !Held.AsyncResult(member, _model, out _),
+            ReturnStatementSyntax or ArrowExpressionClauseSyntax => Held.Returning(e, _model) is { IsAsync: false },
             // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
             ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
             ArgumentSyntax or CastExpressionSyntax or InitializerExpressionSyntax => true,
@@ -1433,7 +1432,6 @@ class CppCodeGenerator
         if (!split) RequireOrder(invocation);
         var given = invocation.ArgumentList.Arguments.Select((a, i) =>
         {
-            RejectPointerByValue(invocation, i);
             // operand position: a call argument that is itself a call hoists
             // into its own instruction (calls are instructions - docs/tac-ir.md)
             return Given(invocation, i, split
@@ -1466,20 +1464,6 @@ class CppCodeGenerator
 
     private IParameterSymbol? Parameter(SyntaxNode call, int i)
         => _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
-
-    // A pointer (T?) handed to a by-value class parameter: the dialect inserts no deref or copy (docs/dialect.md).
-    private void RejectPointerByValue(InvocationExpressionSyntax call, int i)
-    {
-        var a = call.ArgumentList.Arguments[i];
-        if (a.RefKindKeyword.IsKind(SyntaxKind.None)
-            && Parameter(call, i) is { IsParams: false, Type: { IsReferenceType: true, TypeKind: TypeKind.Class, SpecialType: SpecialType.None } taken } parameter
-            && !ObjectModel.IsPointer(taken)
-            && IsPointerReceiver(a.Expression))
-            throw new TranspileException(
-                $"pointer (T?) argument at {a.GetLocation().GetLineSpan()} passed to by-value parameter "
-                + $"`{parameter.Name}` of type `{parameter.Type.Name}` - pass a T? parameter "
-                + "or copy explicitly; the dialect does not deref here (docs/dialect.md)");
-    }
 
     // The arguments C# wrote for a call, a creation or a chained constructor.
     private static SeparatedSyntaxList<ArgumentSyntax> Written(SyntaxNode call) => call switch
