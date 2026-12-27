@@ -4621,6 +4621,8 @@ public class TranspilerTests
     [InlineData("public interface IFoo { int M(); } static int G<T>(Span<T> all) where T : class, IFoo { int s = 0; foreach (var b in all) s += b.M(); return s; }", "s += ::_at(b)->M();")]
     [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : class, IFoo { var x = default(T); x = u; return x.M(); }", "return ::_at(x)->M();")]
     [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : class, IFoo { var x = default(T); x ??= u; return x.M(); }", "return ::_at(x)->M();")]
+    // and made through what refuses to make a pointer's object (generic-new)
+    [InlineData("static T Mk<T>() where T : new() { return new T(); }", "return T(::_made<T>());")]
     // what its declaration settles is reached as before: a `T?` held to `class`, a `T` held to a class or to a struct, a native shape
     [InlineData("[Structural] public interface IIx { int M(); } static int G<T>(T u) where T : IIx { return u.M(); }", "return u.M();")]
     [InlineData("public interface IFoo { int M(); } static int G<T>(T? u) where T : class, IFoo { return u == null ? 0 : u.M(); }", "u->M()")]

@@ -51,7 +51,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   which is never null (a delegate held by value is tested). So is what
   would make C++ hold the object of a reference class: `new T()` where `T`
   is held to one, a call returning a type parameter C++ deduces from a
-  `T?` parameter, and `new R()!` as a local's initializer.
+  `T?` parameter, and `new R()!` as a local's initializer. `new T()` of
+  any other type parameter is made through `_made`, by which C++ refuses
+  an instantiation that gives it a pointer (`shapes.md`, `generic-new`).
   So is a pointer handed to what is declared to hold an object, an object
   handed to what holds a pointer, and `p == b` over one of each (`b ==
   null` tests an object). What takes a value:
@@ -77,9 +79,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   pointer's argument, an extension property's receiver; what a native
   stub's own operator or conversion is given, and a stub's body, which is
   never emitted.
-  Debt: a deduced type parameter that is the pointer is another
-  instantiation than the object's, so a static of `G<T>` read in its body
-  is another one (`generic-held`).
+  `G<T>` and `G<T?>` are two types in C++ where C# has one: a static of
+  one is not the other's, and a type parameter C++ deduces as the pointer
+  instantiates the second where C# names the first (`generic-held`).
 - **A lambda is a function, not a closure** (`Closures`). It is emitted as a
   C++ lambda that captures nothing, `[](...) { ... }`, which converts to a
   plain function pointer. One that captures a local, a parameter or `this`
