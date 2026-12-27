@@ -1647,11 +1647,11 @@ public class TranspilerTests
             [ByVal] public class Swapped { public int A { get; } public int B { get; } [Constexpr] public Swapped(int v) { B = v; A = B + 1; } }
             """, "K.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("constexpr K(int v) : raw(v), _prop_Value(v)", header);
+        Assert.Contains("constexpr explicit K(int v) : raw(v), _prop_Value(v)", header);
         // the backing field is declared after `raw`: hoisted, `raw(v)` would run first
-        Assert.Matches(@"constexpr Early\(int v\) : _prop_Value\(v\)\s*\{[^}]*raw = v;", header);
+        Assert.Matches(@"constexpr explicit Early\(int v\) : _prop_Value\(v\)\s*\{[^}]*raw = v;", header);
         // and `_prop_A` before `_prop_B`, whatever order the statements are in
-        Assert.Matches(@"constexpr Swapped\(int v\) : _prop_B\(v\)\s*\{[^}]*_prop_A = ", header);
+        Assert.Matches(@"constexpr explicit Swapped\(int v\) : _prop_B\(v\)\s*\{[^}]*_prop_A = ", header);
     }
 
     [Fact]
@@ -2091,7 +2091,32 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_ConstexprField_AndConvertingCtor()
+    public void Transpile_ConstructorThatTakesAnything_ConvertsNothingByItself()
+    {
+        var header = _transpiler.Transpile("""
+            [ByVal] public class Box
+            {
+                public int v;
+                public Box() { v = 0; }
+                public Box(bool on) { v = on ? 1 : 0; }
+                public Box(int a, int b) { v = a + b; }
+            }
+            [ByVal] public class Opt { public int v; public Opt(bool on = false) { v = on ? 1 : 0; } }
+            [ByVal] public class Some { public int v; public Some(bool on, int n = 0) { v = n; } }
+            """, "Box.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+
+        // a `Box*` is a `bool` to C++, and `{1, 2}` a `Box`
+        Assert.Contains("    explicit Box(bool on);", header);
+        Assert.Contains("    explicit Box(int a, int b);", header);
+        Assert.Contains("    explicit Some(bool on, int n = 0);", header);
+        Assert.Contains("    Box();", header);
+        // `{}` is an object where one is declared, by a default that converts nothing
+        Assert.Contains("    Opt() : Opt(ctor__bool()) { }", header);
+        Assert.Contains("    explicit Opt(ctor__bool, bool on = false);", header);
+    }
+
+    [Fact]
+    public void Transpile_ConstexprField_AndExplicitCtor()
     {
         var result = _transpiler.Transpile("""
             namespace kernel
@@ -2109,8 +2134,8 @@ public class TranspilerTests
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         // [Constexpr] on a non-primitive static field -> a static constexpr token.
         Assert.Contains("static constexpr ::kernel::InfiniteTimeout Infinite = ::kernel::InfiniteTimeout();", header);
-        // A single-arg ctor is a (implicit) converting constructor in C++.
-        Assert.Contains("constexpr Timeout(::kernel::InfiniteTimeout infinite) : value(0)", header);
+        // C# has no conversion here, so C++ gets none either.
+        Assert.Contains("constexpr explicit Timeout(::kernel::InfiniteTimeout infinite) : value(0)", header);
     }
 
     [Fact]
@@ -2639,7 +2664,7 @@ public class TranspilerTests
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         // A C++17 constexpr ctor must use a member-init list, not body assignment.
-        Assert.Contains("constexpr Timeout(unsigned v) : value(v)", header);
+        Assert.Contains("constexpr explicit Timeout(unsigned v) : value(v)", header);
     }
 
     [Fact]
@@ -2665,7 +2690,7 @@ public class TranspilerTests
             """, "Mask.cs");
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
-        Assert.Contains("constexpr Mask(unsigned m, bool wide) : mask(m)", header);
+        Assert.Contains("constexpr explicit Mask(unsigned m, bool wide) : mask(m)", header);
         Assert.Contains("if (wide)", header);
         Assert.Contains("bits = 32;", header);
         Assert.DoesNotContain("mask = m;", header);
