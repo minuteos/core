@@ -1707,7 +1707,9 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
         var type = _typeMapper.MapObject(_model.GetTypeInfo(born).Type!);
-        return new CppCall(Atom(type), Constructing(born, type, CreationArguments(born.ArgumentList)));
+        // a type parameter may be a pointer where it is instantiated, and `T()` of one is null: `_made` has C++ refuse it there
+        return _model.GetTypeInfo(born).Type is ITypeParameterSymbol ? new CppCall(Atom(type), [new CppCall(Atom($"::_made<{type}>"), [])])
+            : new CppCall(Atom(type), Constructing(born, type, CreationArguments(born.ArgumentList)));
     }
 
     // The creation whose arguments split: the one the splitter is rendering, never one nested in a folded operand.
@@ -1793,11 +1795,11 @@ class CppCodeGenerator
     internal static bool UsesAbiFloor(string text, bool slots)
         => text.Contains("MemPoolGet<") || text.Contains("_temporary(") || text.Contains("new (__own_") || slots && s_slotFloor.IsMatch(text);
 
-    /// <summary>Whether emitted text reaches a type parameter's value through `::_at`, whose header it then needs.</summary>
+    /// <summary>Whether emitted text reaches or makes a type parameter's value through `::_at` or `::_made`, whose header it then needs.</summary>
     internal static bool UsesEither(string text) => s_either.IsMatch(text);
 
     internal const string EitherInclude = "base/Either.h";
-    private static readonly Regex s_either = new(@"(?<![A-Za-z0-9_>])::_at\(");
+    private static readonly Regex s_either = new(@"(?<![A-Za-z0-9_>])::_(at\(|made<)");
 
     // not a longer name that ends like one of the floor's
     private static readonly Regex s_slotFloor = new(@"(?<![A-Za-z0-9_>])::_own_(put|drop|take)\(");
