@@ -755,7 +755,9 @@ class CppCodeGenerator
             ReturnStatementSyntax or ArrowExpressionClauseSyntax => Held.Returning(e, _model) is { IsAsync: false },
             // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
             ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
-            ArgumentSyntax or CastExpressionSyntax or InitializerExpressionSyntax => true,
+            // a type parameter C++ deduces is deduced from what says a type
+            ArgumentSyntax given => !Held.Deduces(given, _model),
+            CastExpressionSyntax or InitializerExpressionSyntax => true,
             _ => false,
         };
         // null or an empty object: the declared target decides (Held)
@@ -1041,7 +1043,8 @@ class CppCodeGenerator
                 $"write to `{elem}` at {elem.GetLocation().GetLineSpan()} is not supported - an indexer has no "
                 + "setter here: return a `ref` from its getter");
         var recv = Expr(elem.Expression);
-        return new CppIndex(indexer != null && IsPointerReceiver(elem.Expression) ? new CppUnary("*", recv) : recv,
+        return new CppIndex(indexer == null ? recv : Held.IsEither(elem.Expression, _model) ? new CppUnary("*", At(recv))
+                : IsPointerReceiver(elem.Expression) ? new CppUnary("*", recv) : recv,
             elem.ArgumentList.Arguments.Select(a => Expr(a.Expression)).ToList());
     }
 
@@ -1173,7 +1176,7 @@ class CppCodeGenerator
         if (assign.OperatorToken.IsKind(SyntaxKind.QuestionQuestionEqualsToken))
         {
             // the target prints three times, so it must be storage that reads the same each time
-            if (!IsPointerReceiver(assign.Left) || !IsRepeatableRead(assign.Left))
+            if (!(IsPointerReceiver(assign.Left) || Held.IsEither(assign.Left, _model)) || !IsRepeatableRead(assign.Left))
                 throw new TranspileException(
                     $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - `??=` needs a "
                     + "pointer (T?) field, local or parameter, reached without a call, to test and assign");
@@ -1333,11 +1336,14 @@ class CppCodeGenerator
     private CppExpr Access(MemberAccessExpressionSyntax access, string name)
     {
         var through = Expr(access.Expression);
-        return _model.GetSymbolInfo(access.Expression).Symbol is INamespaceOrTypeSymbol
-            ? Atom($"{through.Print()}::{name}")
+        return _model.GetSymbolInfo(access.Expression).Symbol is INamespaceOrTypeSymbol ? Atom($"{through.Print()}::{name}")
+            : Held.IsEither(access.Expression, _model) ? new CppMember(At(through), "->", name)
             : new CppMember(through,
                 access.IsKind(SyntaxKind.PointerMemberAccessExpression) || IsPointerReceiver(access.Expression) ? "->" : ".", name);
     }
+
+    // What a type parameter's value is reached through: the object or the pointer, whichever C++ was given for it.
+    private static CppExpr At(CppExpr either) => new CppCall(Atom("::_at"), [either]);
 
     private CppExpr Member(MemberAccessExpressionSyntax access)
     {
@@ -1786,6 +1792,12 @@ class CppCodeGenerator
     /// the witness: bodies render through generators that share no flag.</summary>
     internal static bool UsesAbiFloor(string text, bool slots)
         => text.Contains("MemPoolGet<") || text.Contains("_temporary(") || text.Contains("new (__own_") || slots && s_slotFloor.IsMatch(text);
+
+    /// <summary>Whether emitted text reaches a type parameter's value through `::_at`, whose header it then needs.</summary>
+    internal static bool UsesEither(string text) => s_either.IsMatch(text);
+
+    internal const string EitherInclude = "base/Either.h";
+    private static readonly Regex s_either = new(@"(?<![A-Za-z0-9_>])::_at\(");
 
     // not a longer name that ends like one of the floor's
     private static readonly Regex s_slotFloor = new(@"(?<![A-Za-z0-9_>])::_own_(put|drop|take)\(");

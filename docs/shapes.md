@@ -56,7 +56,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `list` | a brace list where C++ takes none | `tac-ir.md`, folded residue 7 |
 | `setter-value` | an assignment to a property is a setter call, which has no value | |
 | `property-place` | a parenthesized property is not seen as the target it is | |
-| `value-init` | `{}` as an argument C++ cannot deduce from: a generic callee, an overloaded constructor, a temp the argument is taken into, `Task.FromResult` | |
+| `value-init` | `{}` where nothing says its type: a `new()` taken into a temp ahead of the call it is an argument of | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
 | `bcl` | a library call with no mapping passes through as written: a member of a primitive, an enum (`HasFlag`) or a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
@@ -84,7 +84,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `params` | a call that passes a `params` array element by element is emitted with those elements as arguments | |
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
-| `generic-held` | a type parameter that a `[ByVal]` class or a reference class may stand for is printed one way: as an object (`.`) where it is a parameter, which a reference-class argument makes a pointer, and as a pointer (`->`) where it is a `var`, which a `[ByVal]` argument makes an object | one text serves both only through an access that takes either; the model (`Held`) leaves a type parameter as it was, and what a deduced one is inside another type (`Wrap(p).f` of a `Gw<T>`) to Roslyn's inference |
+| `generic-held` | a type parameter is whatever its argument makes it, an object or a pointer, and only its member access takes either (`_at`): handed to a declared pointer, or compared with `null`, it is printed as it stands; and where C++ deduces it as a pointer and Roslyn inferred the object, what stands inside another type is read as the object (`Wrap(p).f` of a `Gw<T>` prints `.`) | the handoff of a type parameter's value converts through the same `_at`; the model (`Held`) carries what C++ deduces through constructed types |
 | `native-conversion` | a conversion a native stub declares into an emitted class is written as nothing, C++'s own: but C++ has none to an emitted class, whose constructors are `explicit` | owed a refusal at the declaration |
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
 | `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
