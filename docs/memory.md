@@ -459,10 +459,12 @@ is spec-first — the correctness is in the placement, not the allocation.
      it is itself the argument of an `[Owned]` parameter
      (`Sink(Make(await N()))`): the lowering renders such a call apart
      from whatever else receives it, where no release is placed. And an
-     argument that hands an owner over is followed by no suspension in its
-     statement (`Sink2(Make(1), await N())`), unless it suspends itself:
-     hoisted, it would wait in the frame, and if the wait fails nothing
-     releases it.
+     argument that hands an owner over is followed by no suspension among
+     the arguments after it (`Sink2(Make(1), await N())`, `Sink2(Make(await
+     N()), await N())`): made where C# makes it, it would wait in the
+     frame, and if the wait fails nothing releases it. An await after the
+     call is no such wait: the call is made, and takes the owner, ahead
+     of it.
    - **Callee side is free.** The parameter joins the owner list from entry,
      and the whole placement machinery of slices 1b–3 applies verbatim: freed
      (with its recursive field teardown) on every return, fall-off, `DrThrow`

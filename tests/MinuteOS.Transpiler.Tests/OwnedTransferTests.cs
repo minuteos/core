@@ -79,12 +79,13 @@ public class OwnedTransferTests
     {
         var cpp = Flat(Cpp(Makers + "public class W { [Owned] static Seg Mk(uint n) { return new Seg(n); } "
             + "static async System.Threading.Tasks.Task<uint> N() { await System.Threading.Tasks.Task.Yield(); return 1; } "
-            + "static uint Sink([Owned] Seg s) { return s.n; } static uint Both([Owned] Seg s, uint k) { return s.n + k; } "
+            + "static uint Sink([Owned] Seg s) { return s.n; } static uint Both(uint k, [Owned] Seg s) { return s.n + k; } "
             + "static async System.Threading.Tasks.Task<uint> F() { return Sink(Mk(await N())); } "
-            + "static async System.Threading.Tasks.Task<uint> G() { return Both(Mk(await N()), await N()); } }"));
-        Assert.Contains("W::Sink(W::Mk(f.", cpp);
-        // made in the call itself, after every wait: it is never held in the frame
-        Assert.Contains("W::Both(W::Mk(f.", cpp);
+            + "static async System.Threading.Tasks.Task<uint> G() { return Both(await N(), Mk(1)) + await N(); } }"));
+        // made in the state that hands it over: it is never held in the frame
+        Assert.Contains("auto&& __t0 = W::Mk(f.__x0); return _drComplete(::MemPoolGet<__frame_W_F>(), __base, (intptr_t)(W::Sink(__t0)));", cpp);
+        // and the call that takes it is made ahead of the await written after it
+        Assert.Matches(@"auto&& __t0 = W::Mk\(1\); f\.__x1 = W::Both\(f\.\w+, __t0\); \{ __async_res_t __r", cpp);
     }
 
     [Fact]
@@ -134,7 +135,7 @@ public class OwnedTransferTests
         + "static uint Both([Owned] Seg s, uint k) { return s.n + k; } static async System.Threading.Tasks.Task<uint> Bad() { return Both(Mk(1), await N()); } }",
         "hands over an owner ahead of a suspension in the same statement")]
     [InlineData("public class W { [Owned] static Seg Mk(uint n) { return new Seg(n); } static async System.Threading.Tasks.Task<uint> N() { await System.Threading.Tasks.Task.Yield(); return 1; } "
-        + "static uint Both(uint k, [Owned] Seg s) { return s.n + k; } static async System.Threading.Tasks.Task<uint> Bad() { return Both(await N(), Mk(1)) + await N(); } }",
+        + "static uint Both([Owned] Seg s, uint k) { return s.n + k; } static async System.Threading.Tasks.Task<uint> Bad() { return Both(Mk(await N()), await N()); } }",
         "hands over an owner ahead of a suspension in the same statement")]
     [InlineData("public struct O { public uint k; [Operator(\"<<\")] public static void Shl(O o, [Owned] Seg a) { } }", "needs a non-virtual ordinary method or a constructor")]
     [InlineData("public class Box { [Owned] Seg seg; public Box([Owned] Seg s) { seg = s; s.n = 1; } }", "[Owned] field `seg` is assigned `s`")]

@@ -155,3 +155,9 @@ refused static void O(out int x) { x = 1; } public void M() { O(out var _); }
 refused static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Sum([1, 2], await Leaf(x)); }
 refused [CppName("native_claim")] static int Claim(byte[] r, int k) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { return Claim([0, 2, 7], await Leaf(x)); }
 ok static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Sum([], await Leaf(x)); }
+ok static int g; static int Bump() { return ++g; } static int Use2(int a, int b) { return a + b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Bump() + Use2(await Leaf(x), g) + Bump() + Use2(Use2(await Leaf(x), 1), Bump()) + await Leaf(x); }
+ok static int Set2(int a, ref int b) { b = a; return a; } public async Task<int> M(Node? p, Node? r, int x, bool c) { int y = 1; return Set2(await Leaf(x), ref y) + await Leaf(x) + y; }
+ok static int g; static Node? Pick() { return head; } public async Task<int> M(Node? p, Node? r, int x, bool c) { again: x++; if (x < 3) goto again; int k = (await Leaf(x)) + 1; g = Pick().v + head.P + k; return p.next.P + (await Leaf(k)); }
+ok static void Set(ref int a, int b) { a = b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { Set(ref x, await Leaf(x)); return x; }
+refused static void Set(ref int a, int b) { a = b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { Set(ref p.next.v, await Leaf(x)); return x; }
+refused static int g; static int Bump() { return ++g; } [CppName("native_use")] static int NU(int a, int b) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { return NU(await Leaf(x) + Bump(), Bump()); }
