@@ -61,7 +61,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `bcl` | a library call with no mapping passes through as written: a member of a primitive, an enum (`HasFlag`) or a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ neither compares with `NULL` or a pointer nor takes `NULL` into | |
 | `params` | a class with no constructor of its own, derived from one whose constructor takes only `params`: C# calls it with nothing, where no call is written to refuse, and C++ has no default constructor | |
-| `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
+| `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, `Timeout` in a file with no `async` method, and a `string` local in a file whose header names no span | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `declaration-order` | code in a class names a type its file declares further down, in its own namespace block or another: a one-line body, a getter, an indexer, a constructor, a member of a generic type, a base class, an enum as a member's or a signature's type, a fixed size, an initial value, a default argument, a `[Constexpr]` body used before its definition | owed one fix: type definitions ordered by what they need, every body defined below them |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
@@ -89,6 +89,9 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
 | `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
+| `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |
+| `char-literal` | a character past ASCII is written as it stands: more than the one byte a `char` is | |
+| `float-literal` | a `float` literal with no decimal point keeps its `f`, which C++ reads as a suffix of an integer | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`
@@ -108,8 +111,8 @@ of rediscovering it.
 ## What it does not see
 
 - **A shape that compiles and is wrong.** Evaluation order was one: the
-  C++ compiled and ran its operands in another order. Seeing that takes
-  running the C# and the C++ and comparing, which this gate does not do yet.
+  C++ compiled and ran its operands in another order. That is the run
+  gate's to see (`runs.md`).
 - **Whole-program effects.** Each row is transpiled alone.
 - **The cross toolchains.** The host compiler stands in for them; the boot
   gate builds with the real ones.

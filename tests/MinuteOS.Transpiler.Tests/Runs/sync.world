@@ -1,0 +1,112 @@
+using MinuteOS.Attributes;
+[CppName("Out"), Include("run.h")] public static class Out
+{
+    public static long[] said = new long[4096];
+    public static int count;
+    [CppName("out_put")] public static void Put(long v) { said[count++] = v; }
+}
+public enum Hue : byte { Red = 1, Green = 2, Blue = 4 }
+public struct Pt
+{
+    public int x, y;
+    [Constexpr] public Pt(int x, int y) { this.x = x; this.y = y; }
+    public int Sum() { return x + y; }
+    public int Bump() { x += 1; return x; }
+    public static Pt operator +(Pt a, Pt b) { return new Pt(a.x + b.x, a.y + b.y); }
+}
+public struct Box<T>
+{
+    public T v;
+    public Box(T v) { this.v = v; }
+    public T Get() { return v; }
+}
+public static class Ext
+{
+    public static int Twice(this int v) { return v * 2; }
+}
+[ByVal] public class Item
+{
+    public int v;
+    public Item? next;
+    public Item(int v) { this.v = v; next = null; }
+    public int P { get { return v; } set { v = value; } }
+    public int Add(int by) { v += by; return v; }
+    public int Double => v * 2;
+}
+[ByVal] public class Holder
+{
+    public readonly Pt at = new Pt(1, 2);
+    public int Poke() { at.Bump(); return at.x; }
+}
+[ByVal] public class Row
+{
+    int a, b;
+    public Row(int a, int b) { this.a = a; this.b = b; }
+    public int this[int i] => i == 0 ? a : b;
+}
+[ByVal] public class Init
+{
+    public int a = 5;
+    public int b;
+    public Init() { b = a * 2; }
+}
+public static class Mark
+{
+    public static int Tag(int v) { Out.Put(v); return v; }
+}
+[ByVal] public class B1
+{
+    public int t;
+    public B1(int x) { t = x; Mark.Tag(1); }
+}
+[ByVal] public class D1 : B1
+{
+    public int u = Mark.Tag(2);
+    public D1() : base(Mark.Tag(3)) { Mark.Tag(4); }
+}
+[ByVal] public class VB
+{
+    public int w;
+    public VB() { w = Who(); }
+    public virtual int Who() { return 1; }
+    public int Call() { return Who() * 10; }
+}
+[ByVal] public class VD : VB
+{
+    public override int Who() { return 2; }
+}
+public class Node
+{
+    public int v;
+    public Node? next;
+    public Node(int v) { this.v = v; }
+}
+public class Animal
+{
+    public virtual int Legs() { return 4; }
+    public int Twice() { return Legs() * 2; }
+}
+public class Bird : Animal
+{
+    public override int Legs() { return 2; }
+}
+[ByVal] public class W
+{
+    static int n;
+    static int[] cells = { 10, 20, 30, 40 };
+    static Pt[] pts = { new Pt(1, 2), new Pt(3, 4) };
+    static byte[] bytes = { 250, 5 };
+    static readonly Pt origin = new Pt(1, 2);
+    const int K = 5;
+    static readonly int R = K * 2;
+    public static int SQ { get; set; }
+    static int Len(string s) { return s.Length; }
+    static ref int Cell(int i) { return ref cells[i]; }
+    static int Rd(in Pt p) { return p.x; }
+    static Pt Mk(int x) { return new Pt(x, x); }
+    static void Say(long v) { Out.Put(v); }
+    static int Next() { return ++n; }
+    static int Use(int a, int b) { return a * 100 + b; }
+    static int Raise(ref int x) { x += 1; return x; }
+    /*SHAPE*/
+}
