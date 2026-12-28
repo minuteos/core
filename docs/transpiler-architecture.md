@@ -354,8 +354,8 @@ the operator is built in), not rediscovered from the syntax per site.
   `base`, or as the static of an extension's holder with the receiver
   first. The one store that skips the rule is an awaited result landing in
   plain storage as it arrives (`x = await F()`), which is the same
-  assignment - but for `??=`, which that path still prints as written
-  (`shapes.md`, `await`).
+  assignment. `??=` over an await is a branch on its target and, in the
+  state only an empty target reaches, that store.
 
   Over an await the store is printed after it, and its target is reached
   ahead of it as C# reaches it: what the path goes through that could
@@ -421,9 +421,16 @@ the operator is built in), not rediscovered from the syntax per site.
   (`shapes.md`, `nullable-value`), and a table compared with `null`
   (`array-null`).
 
-**Owed**: the choices (`?:`, `??`, `&&`, `||`), which the splitter folds
-and the decomposition turns into states. Until a construct has its rule, the routes still differ
-on it, and `shapes.md` holds the differences that stop a compile.
+- Choices (`?:`, `??`, `&&`, `||`) - an arm runs only where it is chosen.
+  The translator prints C++'s own operator (GNU `?:` for `??`), the
+  splitter folds a diamond back to it unless its steps need their order
+  (`TacCond`), and over an await the decomposition makes the choice a
+  branch between states. `??` and `??=` test a pointer on every route
+  (`Held.Validate`, `Store`); `??=` over an await is that branch and the
+  store its empty target leads to.
+
+Where the routes still differ on a construct, `shapes.md` holds the
+difference that stops a compile.
 
 ## The C++ expression form
 
@@ -489,7 +496,8 @@ An operator with no translation never reaches a node: `>>>`, `>>>=` and
 `^1` have no C++ spelling, `is` and `as` need the RTTI minuteOS lacks. The
 translator and the await walk refuse them by one check (`RequireOperator`).
 `a ?? b` is a node only where the translator builds it (GNU `?:`); over an
-await it would need branch states like `||`, and is refused (a debt).
+await it is branch states, like `||`. It tests a pointer on every route: on
+a nullable value it is refused (`Held.Validate`).
 
 **Still text** (a debt: each is an escape the form exists to close). What a
 translator renders whole enters the tree as `CppText`: text labelled with

@@ -62,7 +62,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `array-null` | an array is a `Span`, which C++ neither compares with `NULL` or a pointer nor takes `NULL` into | |
 | `params` | a class with no constructor of its own, derived from one whose constructor takes only `params`: C# calls it with nothing, where no call is written to refuse, and C++ has no default constructor | |
 | `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
-| `await` | an await the lowering does not reach prints as the `await(...)` macro; `x ??= await F()` on a local keeps the C# operator | |
+| `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `declaration-order` | code in a class names a type its file declares further down, in its own namespace block or another: a one-line body, a getter, an indexer, a constructor, a member of a generic type, a base class, an enum as a member's or a signature's type, a fixed size, an initial value, a default argument, a `[Constexpr]` body used before its definition | owed one fix: type definitions ordered by what they need, every body defined below them |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `string` | a `string` chosen by a conditional, compared with `==`, joined with `+` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
@@ -71,7 +71,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
 | `register-enum` | an enum as a register field's type: a member stored to it is shifted as the enum, and a read comes back as the register word | a constant 0 works |
-| `nullable-value` | `T?` of a value type is emitted as `T`: nothing holds its `null` | |
+| `nullable-value` | `T?` of a value type is emitted as `T`: nothing holds its `null` (`??` on one is refused) | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |

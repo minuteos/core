@@ -144,7 +144,11 @@ the choice runs only when chosen, so nothing of it is taken ahead.
 **Choices.** The arms of `&&`, `||`, `??` and `?:` are lowered the same
 way, and a diamond whose source expression relies on an order C++ leaves
 open (`TacCond.Ordered`) prints as branches: folded back into that
-expression, its steps would be siblings again.
+expression, its steps would be siblings again. Over an await a choice is
+states: the left side, or the condition, branches to the state that runs
+the arm. `x ??= v` branches on its target the same way and stores in the
+state only an empty target reaches - unconditionally, as C# does, whatever
+the target holds once the await is over.
 
 **Where nothing can take an operand.** What the splitter does not lower
 prints as one C++ expression, and each node of it is checked as it prints

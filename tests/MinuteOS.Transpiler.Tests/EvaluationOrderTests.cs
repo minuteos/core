@@ -338,15 +338,50 @@ public class EvaluationOrderTests
         Assert.Contains("f.mine += ", cpp);
     }
 
-    [Theory]
-    [InlineData("cells[Next()] += await R();", "would run twice")]        // the target prints for the read and again for the store
-    [InlineData("peer ??= await Make();", "not supported")]
-    public void AwaitedCompoundStore_ThatCannotBeOrdered_FailsLoud(string statement, string why)
+    [Fact]
+    public void AwaitedCompoundStore_ThatCannotBeOrdered_FailsLoud()
     {
-        var ex = Assert.Throws<TranspileException>(() => Async("async Task<C?> Make() { await Async.DelayTicks(1); return null; }\n"
-            + "public async Task M() { " + statement + " }"));
-        Assert.Contains(why, ex.Message);
+        // the target prints for the read and again for the store
+        var ex = Assert.Throws<TranspileException>(() => Async("public async Task M() { cells[Next()] += await R(); }"));
+        Assert.Contains("would run twice", ex.Message);
     }
+
+    [Theory]
+    [InlineData("int Or(int? k) { return k ?? 1; }")]
+    [InlineData("async Task<uint> Or(uint? k) { return k ?? await R(); }")]
+    public void Coalesce_OnANullableValue_FailsLoud(string member)
+        => Assert.Contains("tests a nullable value for null", Assert.Throws<TranspileException>(() => Async(member)).Message);
+
+    private string Chosen(string statement) => Async(
+        "async Task<C?> Make() { await Async.DelayTicks(1); return null; } public async Task M(C? given) { " + statement + " }");
+
+    [Theory]
+    // the left side decides whether the right one runs, awaits included
+    [InlineData("peer = given ?? await Make();", @"f\.(__x\d+) = f\.\w+;\s+if \(f\.\1\) \{[^\n]*return s2\(__base, __in\); \} else \{[^\n]*return s1\(")]
+    [InlineData("peer = await Make() ?? given;", @"f\.(__x\d+) = f\.__x\d+;\s+if \(f\.\1\) \{")]
+    public void AwaitedCoalesce_BranchesOnItsLeftSide(string statement, string emitted)
+        => Assert.Matches(emitted, Chosen(statement));
+
+    [Theory]
+    // the target is tested where the statement starts, and stored into in the state only a target holding nothing reaches
+    [InlineData("given ??= await Make();", "if (f.given) {", "f.given = f.__x0;")]
+    [InlineData("peer ??= await Make();", "if (__self->peer) {", "__self->peer = f.__x0;")]
+    // what the target goes through is held ahead of the await, like any store's
+    [InlineData("given!.peer ??= await Make();", "if (f.given->peer) {", "f.given->peer = f.__x0;")]
+    [InlineData("peer!.peer ??= await Make();", "f.__x0 = __self->peer;", "f.__x0->peer = f.__x1;")]
+    public void AwaitedCoalescingStore_TestsItsTargetAheadOfTheAwait(string statement, string test, string store)
+    {
+        var cpp = Chosen(statement);
+        Assert.Contains(test, cpp);
+        Assert.Contains(store, cpp);
+        Assert.DoesNotContain("??", cpp);
+    }
+
+    [Theory]
+    [InlineData("uint? kept = null; kept ??= await R();")]
+    [InlineData("Pick(1)!.peer ??= await Make();")]   // tested and stored into, the target would be reached twice
+    public void AwaitedCoalescingStore_IntoAnythingButPointerStorage_FailsLoud(string statement)
+        => Assert.Contains("`??=` needs a pointer", Assert.Throws<TranspileException>(() => Chosen(statement)).Message);
 
     [Theory]
     [InlineData("n = await Add(n, Next());", @"auto __t0 = C::n;\s+auto&& __t1 = C::Next\(\);[^;]*Add\(&s1, __base, __t0, __t1\)")]
@@ -430,7 +465,6 @@ public class EvaluationOrderTests
     [InlineData("System.Index i = ^(int)await R();", "C++ has no such operator")]
     [InlineData("n = await Make() is C ? 1u : 0u;", "minuteOS has no RTTI")]
     [InlineData("peer = await Make() as C;", "minuteOS has no RTTI")]
-    [InlineData("peer = peer ?? await Make();", "await inside a CoalesceExpression is not supported")]
     public void AwaitedOperand_UnderAnOperatorWithNoTranslation_FailsLoud(string statement, string reason)
         => Assert.Contains(reason, Assert.Throws<TranspileException>(() => Async(
             "async Task<int> I() { await Async.DelayTicks(1); return 1; } async Task<C?> Make() { await Async.DelayTicks(1); return null; } "

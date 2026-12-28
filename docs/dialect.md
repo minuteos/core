@@ -296,7 +296,9 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **`a ??= b`** tests and assigns pointer (`T?`) storage whose read runs no
   code (`a ? a : (a = b)`: the target prints three
   times); any other target fails loud. **`a ?? b`** is GNU `a ?: b`, which
-  reads `a` once.
+  reads `a` once. Both test a pointer: a `T?` of a value type is refused
+  under `??` (`shapes.md`, `nullable-value`). Over an await the test runs
+  ahead of it, and `??=` then stores whatever the target holds by then.
 - **A discard has no storage.** `_ = x` is its right side, dropped
   explicitly as a statement (`(void)(x)`). `out _` is refused: the callee
   still writes somewhere, so declare a local and pass that.

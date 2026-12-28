@@ -1206,7 +1206,8 @@ class CppCodeGenerator
 
     // The one rule of a store, whichever route brings the value (transpiler-architecture.md): where it lands decides what storing there is.
     // `old`: the target's value as it was, where the route read it ahead of the value (a compound store over an await).
-    protected CppExpr Store(AssignmentExpressionSyntax assign, bool split, CppExpr? old, Func<ValueAs, CppExpr> value)
+    // `tested`: the route found a `??=` target empty ahead of the value, in the state this store prints in (over an await).
+    protected CppExpr Store(AssignmentExpressionSyntax assign, bool split, CppExpr? old, Func<ValueAs, CppExpr> value, bool tested = false)
     {
         // a discard has no storage: the assignment is its right side
         if (_model.GetSymbolInfo(assign.Left).Symbol is IDiscardSymbol)
@@ -1254,7 +1255,9 @@ class CppCodeGenerator
                     $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - `??=` needs a "
                     + "pointer (T?) field, local or parameter, reached without a call, to test and assign");
             var storage = Expr(assign.Left);
-            return new CppCond(storage, storage, new CppAssign(storage, "=", value(ValueAs.Folded)));
+            var stored = new CppAssign(storage, "=", value(ValueAs.Folded));
+            // C# stores whatever the target holds once the await is over
+            return tested ? stored : new CppCond(storage, storage, stored);
         }
 
         // A ref the getter hands out is assigned through like any lvalue, and an indexer has a getter only.
