@@ -11,8 +11,9 @@ shapes gate keeps them.
 `tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes`. A row is a record, a
 space, and one line of C#, placed at `/*SHAPE*/` in the world of the same
 name (`sync.world`, `async.world`, `unit.world`, and `ref.world` for
-reference classes), transpiled on its own, and
-compiled by GNU `g++` (`CXX` names another binary of it) with
+reference classes), transpiled on its own with the frame-ref
+self-check on (`CHECK_REFS`: an async body no gate tree holds is checked
+here), and compiled by GNU `g++` (`CXX` names another binary of it) with
 `-fsyntax-only -Wall -Werror` against the real native headers and the
 transpiled kernel. The record says what happens:
 

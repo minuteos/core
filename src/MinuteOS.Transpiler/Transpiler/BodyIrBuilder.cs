@@ -402,13 +402,13 @@ sealed class BodyIrBuilder
     // else (compound targets, ++/--, ref args) reads. The conditional flag mirrors
     // GenerateEmbeddedStatement: a ref inside the embedded body of an if/loop or a
     // switch section may not execute. nameof arguments never render, so no refs.
-    private FrameRef[] WalkRefs(SyntaxNode stmt)
+    private FrameRef[] WalkRefs(SyntaxNode stmt, IReadOnlyCollection<SyntaxNode>? held = null)
     {
         // Unfiltered: framing is decided after the walk, and the coloring filters the
         // refs to the framed names anyway. Ref names are the unique raw slot names.
         bool outerCond = _condDepth > 0;
         var refs = new List<FrameRef>();
-        foreach (var node in stmt.DescendantNodesAndSelf(n => !IsNameofCall(n)))
+        foreach (var node in Printed(stmt, held, n => !IsNameofCall(n)))
         {
             if (node is IdentifierNameSyntax id)
             {
@@ -425,6 +425,9 @@ sealed class BodyIrBuilder
         }
         return refs.ToArray();
     }
+    // The nodes of `at` that print where it stands: not what was held ahead of an await, which a frame slot stands in for (StoreVal.Reached).
+    private static IEnumerable<SyntaxNode> Printed(SyntaxNode at, IReadOnlyCollection<SyntaxNode>? held, Func<SyntaxNode, bool>? into = null)
+        => at.DescendantNodesAndSelf(n => held?.Contains(n) != true && into?.Invoke(n) != false).Where(n => held?.Contains(n) != true);
     private bool IsNameofCall(SyntaxNode n)
         => n is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } inv
         && _model.GetConstantValue(inv).HasValue;
@@ -481,7 +484,8 @@ sealed class BodyIrBuilder
             else if (p is OpVal ov) refs.AddRange(PartsRefs(ov.Operands));
             else if (p is StoreVal sv)
             {
-                refs.AddRange(WalkRefs(sv.Source.Left));
+                refs.AddRange(WalkRefs(sv.Source.Left, sv.Reached.Select(part => part.At).ToList()));
+                foreach (var (_, part) in sv.Reached) refs.AddRange(PartsRefs(P(part)));
                 if (sv.Old != null) refs.AddRange(PartsRefs(P(sv.Old)));
                 refs.AddRange(PartsRefs(P(sv.Value)));
             }
@@ -2024,16 +2028,39 @@ sealed class BodyIrBuilder
                     $"await inside a {e.Kind()} is not supported by the expression decomposition at {e.GetLocation().GetLineSpan()}");
         }
     }
-    // C# reaches a store's target before the await; the store is printed after it. Through a setter that is accepted only where it cannot show:
-    // the receiver is the task's own. Into storage the late reach is the standing debt (docs/tac-ir.md, residue 6).
-    private void RequireReachedAhead(AssignmentExpressionSyntax asg)
+    // C# reaches a store's target before it evaluates the value, and the store is printed after the await: what the target's path goes through
+    // that could change meanwhile - a pointer, an index - is to be held ahead of it (docs/tac-ir.md, residue 6).
+    private List<ExpressionSyntax> Reached(AssignmentExpressionSyntax asg)
     {
-        if (CppCodeGenerator.Accessed(asg.Left, _model) == null
-            || asg.Left is not MemberAccessExpressionSyntax { Expression: var receiver } || Own(receiver))
-            return;
-        throw new TranspileException(
-            $"`{asg}` at {asg.GetLocation().GetLineSpan()} stores an awaited value through `{receiver}`, which is reached after the await "
-            + "where C# reaches it before - reach it through a local of this method");
+        var held = new List<ExpressionSyntax>();
+        // the value stores to it, steps it, or hands it out as a `ref` or `out` place
+        bool Rewritten(ExpressionSyntax local) => _model.GetSymbolInfo(local).Symbol is { } named
+            && asg.Right.DescendantNodes().Any(n => (n is ArgumentSyntax { RefKindKeyword.RawKind: not (int)SyntaxKind.None } place ? place.Expression : MiddleEnd.Stored(n))
+                is { } target && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(target).Symbol, named));
+        // nothing changes a constant, or a local of the task's own that the value leaves alone
+        bool Stays(ExpressionSyntax index) => _model.GetConstantValue(index).HasValue
+            || index.DescendantNodesAndSelf().OfType<ExpressionSyntax>().All(n => MiddleEnd.Stored(n) == null
+                && (_model.GetConstantValue(n).HasValue
+                    || n is BinaryExpressionSyntax or ParenthesizedExpressionSyntax or CastExpressionSyntax or PrefixUnaryExpressionSyntax or PredefinedTypeSyntax
+                    || MiddleEnd.IsOwnLocal(_model.GetSymbolInfo(n).Symbol) && !Rewritten(n)));
+        void Through(ExpressionSyntax place)
+        {
+            while (place is ParenthesizedExpressionSyntax inner) place = inner.Expression;
+            var through = place switch
+            {
+                MemberAccessExpressionSyntax { Expression: not BaseExpressionSyntax } member => member.Expression,
+                ElementAccessExpressionSyntax element => element.Expression,
+                _ => null,
+            };
+            if (through == null) return;
+            // a place held by value is reached through what holds it
+            if (!Held.IsPointer(through, _model)) Through(through);
+            else if (!Own(through) || Rewritten(through)) held.Add(through);
+            if (place is ElementAccessExpressionSyntax indexed)
+                held.AddRange(indexed.ArgumentList.Arguments.Select(a => a.Expression).Where(index => !Stays(index)));
+        }
+        Through(asg.Left);
+        return held;
     }
 
     // What no other task can change while this one waits: `this`, a local, a parameter, a type, and storage embedded in one of those.
@@ -2065,13 +2092,13 @@ sealed class BodyIrBuilder
                 when !asg.IsKind(SyntaxKind.CoalesceAssignmentExpression):
             {
                 if (ExprContainsAwait(asg.Left)) return false;
-                RequireReachedAhead(asg);
+                var reached = Reached(asg).Select(part => (part, Decompose(part, awaitsFollow: true))).ToList();
                 // C# reads a compound store's target before it evaluates the value: the old one is spilled
                 var old = asg.IsKind(SyntaxKind.SimpleAssignmentExpression) || _model.GetSymbolInfo(asg.Left).Symbol is IDiscardSymbol ? null : OldValue(asg);
                 var v = Decompose(asg.Right, awaitsFollow: false);
-                RecordRefs(asg.Left, _curState);
+                RecordRefs(asg.Left, _curState, reached.Select(part => part.part).ToList());
                 // where the value lands decides what storing it is; a framed identifier under a simple `=` is the write (kill)
-                EmitParts(P(new StmtLine(P(new StoreVal(asg, old, v)))));
+                EmitParts(P(new StmtLine(P(new StoreVal(asg, old, v, reached)))));
                 return true;
             }
 
@@ -2178,6 +2205,8 @@ sealed class BodyIrBuilder
                 // a compound store reads its target before the await; only a local, in the task's own frame, can wait
                 if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression) && !MiddleEnd.IsOwnLocal(_model.GetSymbolInfo(asg.Left).Symbol))
                     return null;
+                // the result lands as it arrives only where nothing of the target's path has to be held ahead of it
+                if (Reached(asg).Count > 0) return null;
                 return (op, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);
 
             case LocalDeclarationStatementSyntax { Declaration.Variables: { Count: 1 } vars } ld when SuspendingOperand(vars[0].Initializer?.Value) is { } op:
@@ -2197,9 +2226,9 @@ sealed class BodyIrBuilder
             _ir.LocalStates[sym] = set = new HashSet<int>();
         set.Add(state);
     }
-    private void RecordRefs(SyntaxNode node, int state)
+    private void RecordRefs(SyntaxNode node, int state, IReadOnlyCollection<SyntaxNode>? held = null)
     {
-        foreach (var id in node.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+        foreach (var id in Printed(node, held).OfType<IdentifierNameSyntax>())
         {
             var sym = _model.GetSymbolInfo(id).Symbol;
             if (sym is ILocalSymbol or IParameterSymbol)

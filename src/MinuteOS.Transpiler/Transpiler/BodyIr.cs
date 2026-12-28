@@ -82,10 +82,10 @@ readonly record struct SiteStorageLine(string Name, TypeSyntax Type);
 /// same release lands in sync and async bodies. Type is the un-annotated
 /// element type: it names the pool, or the class whose release runs.</summary>
 readonly record struct OwnedFreeLine(ITypeSymbol Type, ISymbol Sym, string Raw, bool Guarded);
-/// <summary>A source operator over decomposed operands, split at print with its frame slots standing in (CppCodeGenerator.Waited); Folded where a declaration has no room for temps.</summary>
+/// <summary>A source operator over decomposed operands, split at print with its frame slots standing in (CppCodeGenerator.Waiting); Folded where a declaration has no room for temps.</summary>
 readonly record struct OpVal(ExpressionSyntax Source, List<object> Operands, bool Folded = false);
-/// <summary>A store of a decomposed value, and of the target's old value where that was read ahead; the store's one rule builds it at print (CppCodeGenerator.Store).</summary>
-readonly record struct StoreVal(AssignmentExpressionSyntax Source, object? Old, object Value);
+/// <summary>A store of a decomposed value, of the target's old value where that was read ahead, through what of the target's path was held ahead (CppCodeGenerator.Store).</summary>
+readonly record struct StoreVal(AssignmentExpressionSyntax Source, object? Old, object Value, List<(ExpressionSyntax At, object Part)> Reached);
 /// <summary>A call over decomposed arguments, and a receiver held ahead of them, printed as an OpVal is.</summary>
 readonly record struct CallVal(InvocationExpressionSyntax Call, List<object> Args, object? Receiver = null, bool Folded = false);
 /// <summary>The synthesized always-true condition of a condition-less `for`.</summary>

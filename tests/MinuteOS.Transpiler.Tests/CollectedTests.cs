@@ -209,7 +209,8 @@ public class CollectedTests
     [Fact]
     public void New_StoreShapes_AndDiscard()
     {
-        // A static target, a field through a framed pointer, a discarded
+        // A static target, a field through a pointer another task could change
+        // (held ahead of the allocation, in a slot the map lists), a discarded
         // allocation (still constructed), and an argument position (hoisted
         // to a framed temp the map lists).
         var cpp = Cpp(AsyncScaffold + """
@@ -225,11 +226,13 @@ public class CollectedTests
                     return c; } }
             """);
         Assert.Contains("W::head = new ((void*)__r.u.value) Node(); }", cpp);
-        Assert.Contains("W::head->next = new ((void*)__r.u.value) Node(); }", cpp);
+        Assert.Contains("f.___x0___x2 = W::head;", cpp);
+        Assert.Contains("f.__x1 = new ((void*)__r.u.value) Node(); }", cpp);
+        Assert.Contains("f.___x0___x2->next = f.__x1;", cpp);
         Assert.Contains("    new ((void*)__r.u.value) Node();\n", cpp);
-        Assert.Contains("f.__x0 = new ((void*)__r.u.value) Node(); }", cpp);
-        Assert.Contains("offsetof(__frame_W_M, __x0)", cpp);
-        Assert.Contains("Node* __x0;", cpp);
+        Assert.Contains("f.___x0___x2 = new ((void*)__r.u.value) Node(); }", cpp);
+        Assert.Contains("{ offsetof(__frame_W_M, ___x0___x2), offsetof(__frame_W_M, __x1) }", cpp);
+        Assert.Contains("Node* ___x0___x2; Node* __x1;", cpp);
     }
 
     [Fact]

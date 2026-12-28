@@ -232,15 +232,19 @@ expression as the statement it is.
    whose target other code could change meanwhile spills the old value
    first (`total += await F()` on a field) - refused when the target
    would not read the same twice, since it prints for the read and again
-   for the store. Still in the wrong order, with no diagnostic: the
-   *target* of an awaited store is reached when the value lands, so
-   `head.next = await F()` reads `head` after the await where C# reads it
-   before. Spilling the path is the pointer-operand spill `memory.md`
-   already owes. The rest of the expression an await stands in keeps its
+   for the store. The *target* of an awaited store is reached ahead of
+   the await, as C# reaches it: what its path goes through that could
+   change meanwhile - a pointer that is not the task's own or that the
+   value rewrites (a store, a step, a `ref` or `out` argument), an index
+   that is not a constant or a local the value leaves alone - is held in the
+   frame, and the store goes through that (`Reached`):
+   `head.next = await F()` stores into the object `head` named before the
+   await. An array that is a field is read when the value lands: it is a
+   span, which no frame holds (`memory.md`). The rest of the expression an await stands in keeps its
    order: a call over an awaited value is made before the await that
    follows it and waits in the frame, and what resumes is split by the
    one splitter, the frame slots standing in for what they hold
-   (`Waited`) - `k = await F() + x.a + Bump()` reads `x.a` before `Bump`,
+   (`Waiting`) - `k = await F() + x.a + Bump()` reads `x.a` before `Bump`,
    and `F(1) + F(await G()) + F(2)` makes its calls as written. A call's
    receiver is reached ahead of the awaits among its arguments where
    another task could change it meanwhile: a pointer is held in the

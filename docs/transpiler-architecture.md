@@ -332,7 +332,7 @@ C# order, and the value it builds from theirs. A route takes the operands
 from the rule and brings them its own way - `Expr` on each, a `TacOp` step
 over split values - and the rule builds. The decomposition brings what
 waited in frame slots, and the splitter does the rest: a slot stands in
-for the syntax it holds (`Waited`), so what resumes is ordered and built
+for the syntax it holds (`Waiting`), so what resumes is ordered and built
 as any split statement is.
 What C# decided about the construct is read from Roslyn's bound tree
 (`IOperation`: the operand types after conversion, the result type, whether
@@ -357,11 +357,10 @@ the operator is built in), not rediscovered from the syntax per site.
   assignment - but for `??=`, which that path still prints as written
   (`shapes.md`, `await`).
 
-  Over an await, a store through a setter is accepted only where the
-  receiver is the task's own (`this`, a local, a parameter, storage
-  embedded in one): the store is printed after the await, and what another
-  task could change meanwhile would be reached too late. Into storage that
-  late reach is the standing debt (`tac-ir.md`, residue 6).
+  Over an await the store is printed after it, and its target is reached
+  ahead of it as C# reaches it: what the path goes through that could
+  change while the task waits is held in the frame, a setter's receiver
+  included (`Reached`; `tac-ir.md`, residue 6).
 
 - Steps (`Step`) - `++` and `--` are stores of what is there, plus or
   minus one: C++'s own operator on storage, the written-out store on an
@@ -376,7 +375,7 @@ the operator is built in), not rediscovered from the syntax per site.
   type, bracketed for a macro. The translator, a hoisted call of the
   splitter (`TacCall`), an awaited call and a worker's all take both from
   there; a call over decomposed arguments is one of the first two, its
-  frame slots standing in (`Waited`). Wherever the arguments split ahead of
+  frame slots standing in (`Waiting`). Wherever the arguments split ahead of
   the call, what the receiver must not wait for is taken first
   (`AnchorCallee`): the callee itself never splits.
 
@@ -483,7 +482,7 @@ Who builds nodes today:
   records (`OpVal`, `CallVal` in `BodyIr.cs`) say which operands wait in
   frame slots. The walk keeps them free of C++ spelling (the payload
   rule); at print the splitter takes the expression with those slots
-  standing in (`Waited`), so a decomposed expression is ordered, built
+  standing in (`Waiting`), so a decomposed expression is ordered, built
   and grouped as a split one is.
 
 An operator with no translation never reaches a node: `>>>`, `>>>=` and
