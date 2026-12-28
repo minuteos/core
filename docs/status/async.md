@@ -1,6 +1,6 @@
 # Async, the kernel and workers
 
-*Last checked against the code: 25 December 2026.*
+*Last checked against the code: 28 December 2026.*
 
 C# `async` methods are the tasks of minuteOS 2. The transpiler turns each one into a block of memory for its locals (its frame) and a few plain C++ functions (its states). There is no `Task` object and no .NET runtime on the device. A cooperative kernel, itself written in C#, runs the tasks and sleeps until the next deadline; it is tickless, meaning no periodic timer interrupt drives it. A task waits for time to pass or for a word in memory to change, which is also how an interrupt handler wakes a task. A `[Worker]` method is the escape hatch: it runs on a stack of its own, so it can call code that blocks.
 
@@ -25,7 +25,7 @@ The time base is young: read the rows on time under "Known limitations" before r
 | Capability | State | Notes |
 | --- | --- | --- |
 | `async Task` and `async Task<T>` methods | works | Each becomes a frame from a memory pool plus state functions. Only values that live across an `await` go into the frame. A method that never suspends, or that only ends in one delay, gets no frame at all. |
-| `await` in statements, conditions and expressions | works | In `if`, `while` and `for`, also as the loop condition, and inside expressions with `&&`, `\|\|` and `?:`. The right side of a short-circuit runs only when C# would run it. |
+| `await` in statements, conditions and expressions | works | In `if`, `while` and `for`, also as the loop condition, and inside expressions with `&&`, `\|\|`, `?:`, `??` and `??=`. The right side of a short-circuit runs only when C# would run it, and the operands around an `await` run in C#'s order: what comes before it is read before it, the target of a store included. |
 | Results | works | A method hands back one 32-bit word in registers: a `bool`, a `char`, an enum, an integer of up to 32 bits, or a class reference. |
 | Tasks and the scheduler | works | `KernelTask.Run(obj, obj.Method)` starts a task, with up to two arguments; the method runs at once until it first suspends. `Kernel.Run()` runs every task and returns when none is left. A task runs until its next `await`. When nothing can run, the kernel asks the platform to sleep until the nearest deadline. |
 | Delays and yields in ticks | partial | `Async.DelayTicks`, `DelayUntil` and `Yield` run in the boot test, as does a wait with an absolute deadline. An absolute bound on a `Sleep...` form is checked by reading only: the emulation platform's sleep does nothing with it. `DelayTimeout` and the `Sleep...` forms, which keep the task runnable and only limit how long the kernel may sleep, are in no boot test. |
