@@ -16,6 +16,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   one model.
 - A `[ByVal]` `class` = C++ **value class** (inheritance included); C# `struct` = value
   struct; `internal` = `public` (no assembly visibility in C++).
+  A struct's method called on a `readonly` field works on the field, where
+  C# gives it a copy (`runs.md`, `readonly-copy`).
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable

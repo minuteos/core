@@ -19,8 +19,9 @@
 Run all of these before committing transpiler/emission changes:
 
 1. `dotnet test` — all suites. The shapes gate in it (`docs/shapes.md`)
-   compiles what the transpiler emits, so it needs a host GNU `g++` (`CXX`
-   names another binary of it).
+   compiles what the transpiler emits and the run gate (`docs/runs.md`) runs
+   it beside the C#, so it needs a host GNU `g++` (`CXX` names another binary
+   of it).
 2. `eng/check-boot.sh` — QEMU boot `RESULT:PASS` on every installed toolchain
    (gcc `arm-none-eabi-` and/or clang/LLVM; both build the same `-nostdlib`
    image through mn).
@@ -57,3 +58,7 @@ implicit.
   `tests/MinuteOS.Transpiler.Tests/Shapes` (`docs/shapes.md`): pinned text can
   still fail to compile. One that does not compile is recorded there as a
   `gap`, never only in prose.
+- A shape you run to see what it does becomes a row in
+  `tests/MinuteOS.Transpiler.Tests/Runs` (`docs/runs.md`): what compiles can
+  still do something else than the C#. One that does is recorded there as
+  `differs`.

@@ -305,7 +305,8 @@ public partial class TranspilerDriver
         }
         """;
 
-    public IReadOnlyList<TranspileResult> Transpile(IReadOnlyList<SourceFile> files)
+    /// <summary>The program as C# sees it, with the dialect's own surface: what is transpiled, and what the run gate executes beside it (docs/runs.md).</summary>
+    internal (CSharpCompilation Program, List<SyntaxTree> Trees) Compile(IReadOnlyList<SourceFile> files)
     {
         // C# 14 is the minimum target - the dialect uses its extension blocks
         // (base/ByteSpan.cs) and pins the version so newer previews don't leak in.
@@ -341,6 +342,12 @@ public partial class TranspilerDriver
         if (errors.Count > 0)
             throw new TranspileException(FormatDiagnostics(
                 "C# did not compile - cannot transpile without full semantic resolution", errors));
+        return (compilation, trees);
+    }
+
+    public IReadOnlyList<TranspileResult> Transpile(IReadOnlyList<SourceFile> files)
+    {
+        var (compilation, trees) = Compile(files);
 
         // ahead of every check: one that reads a type these forms declare would answer for them
         foreach (var node in trees.SelectMany(t => t.GetRoot().DescendantNodes()))

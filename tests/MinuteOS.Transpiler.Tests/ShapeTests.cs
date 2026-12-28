@@ -6,23 +6,11 @@ namespace MinuteOS.Transpiler.Tests;
 
 public class ShapeTests
 {
-    private const string Marker = "/*SHAPE*/";
-    private static readonly string Root = FindRoot(AppContext.BaseDirectory);
+    private const string Marker = HostCxx.Marker;
+    private static readonly string Root = HostCxx.Root;
     private static readonly string Shapes = Path.Combine(Root, "tests", "MinuteOS.Transpiler.Tests", "Shapes");
 
-    private static string FindRoot(string from)
-        => File.Exists(Path.Combine(from, "MinuteOS.slnx")) ? from : FindRoot(Path.GetDirectoryName(from)!);
-
     private sealed record Row(string Where, string World, string Recorded, string Source);
-
-    private static TranspilerOptions Options(string? rootNamespace) => new()
-    {
-        LineDirectives = false,
-        RootNamespace = rootNamespace,
-        AsyncRuntimeInclude = "minuteos/async.h",
-        AsyncAbiInclude = "minuteos/abi.h",
-        CheckRefs = true,
-    };
 
     [Fact]
     public void Shapes_BehaveAsRecorded()
@@ -31,15 +19,7 @@ public class ShapeTests
         bool keep = false;
         try
         {
-            // async code includes the kernel's own headers; the startup code calls a program's entry
-            var kernel = SourceRoots.Collect([Path.Combine(Root, "components")])
-                .Select(f => new SourceFile(f.RelativePath, File.ReadAllText(f.FullPath)))
-                .Append(new SourceFile("Program.cs", "public static class Program { public static void Main() { } }")).ToList();
-            foreach (var unit in new TranspilerDriver(Options("os")).Transpile(kernel))
-                Write(Path.Combine(work, "kernel"), unit);
-            var includes = Directory.GetDirectories(Path.Combine(Root, "components")).Select(c => Path.Combine(c, "native"))
-                .Append(Path.Combine(Root, "targets", "cortex-m")).Append(Path.Combine(Root, "eng", "harness"))
-                .Append(Path.Combine(work, "kernel")).Append(Shapes).ToList();
+            var includes = HostCxx.Includes(work, Shapes);
 
             var keys = File.ReadAllText(Path.Combine(Root, "docs", "shapes.md"));
             var rows = new List<Row>();
@@ -80,7 +60,7 @@ public class ShapeTests
     {
         try
         {
-            Write(dir, new TranspilerDriver(Options(null)).Transpile(source, "W.cs"));
+            HostCxx.Write(dir, new TranspilerDriver(HostCxx.Options(null)).Transpile(source, "W.cs"));
         }
         catch (TranspileException e)
         {
@@ -91,31 +71,7 @@ public class ShapeTests
         {
             return "crashed: " + e;
         }
-        var said = Compile(dir, includes);
+        var said = HostCxx.Compile(dir, includes, "-fsyntax-only");
         return said.Length == 0 ? "ok" : "gap: " + said;
-    }
-
-    private static void Write(string dir, TranspileResult unit)
-    {
-        foreach (var f in unit.OutputFiles)
-        {
-            var path = Path.Combine(dir, f.RelativePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, f.Content);
-        }
-    }
-
-    private static string Compile(string dir, IEnumerable<string> includes)
-    {
-        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("CXX") ?? "g++") { RedirectStandardError = true };
-        foreach (var arg in (string[])["-std=gnu++17", "-fsyntax-only", "-Wall", "-Werror", "-fno-exceptions", "-fno-rtti", "-fwrapv", "-I", dir])
-            start.ArgumentList.Add(arg);
-        foreach (var include in includes) { start.ArgumentList.Add("-I"); start.ArgumentList.Add(include); }
-        foreach (var unit in Directory.GetFiles(dir, "*.cpp", SearchOption.AllDirectories)) start.ArgumentList.Add(unit);
-        using var cxx = Process.Start(start)!;
-        var said = cxx.StandardError.ReadToEnd();
-        cxx.WaitForExit();
-        if (cxx.ExitCode == 0) return "";
-        return said.Split('\n').FirstOrDefault(l => l.Contains("error:"))?.Trim() ?? $"exit {cxx.ExitCode} {said.Trim()}";
     }
 }

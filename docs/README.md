@@ -41,6 +41,8 @@ Two kinds of pages live here.
   and the evaluation-order contract.
 - [`shapes.md`](shapes.md): the gate that compiles what the transpiler
   accepts, and the list of known gaps.
+- [`runs.md`](runs.md): the gate that runs the emitted C++ beside the C# it
+  came from, and the list of known differences.
 - [`reverse-interop.md`](reverse-interop.md): C++ headers to a C# reference
   assembly.
 

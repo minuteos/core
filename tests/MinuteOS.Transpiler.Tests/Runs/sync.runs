@@ -1,0 +1,129 @@
+same public static long M() { int x = 5; Say(Use(x, Raise(ref x))); Say(Use(Next(), Next())); return n; }
+same public static long M() { int i = 0; cells[i] = i = 2; Say(cells[0]); Say(cells[2]); return i; }
+same public static long M() { int i = 1; cells[i++] = cells[i] + i; Say(cells[1]); return i; }
+same public static long M() { int a = 1; a = a++ + ++a; return a; }
+same public static long M() { int a = 2; a += a++ * Next(); return a; }
+same public static long M() { return Use(Next(), Next()) + Use(n, Next()); }
+same public static long M() { int x = 1; int y = (x = 5) + x * 2; return y; }
+same public static long M() { var p = new Pt(1, 2); int r = p.Bump() + p.x; return r; }
+same public static long M() { int i = 0; int r = cells[i++] - cells[i++]; return r * 10 + i; }
+same public static long M() { bool b = Next() > 5 && Next() > 0; Say(n); b = Next() > 0 || Next() > 0; Say(n); return b ? 1 : 0; }
+same public static long M() { int r = Next() > 0 ? Next() : Next() * 100; return r * 10 + n; }
+same public static long M() { var it = new Item(3); it.P += it.Add(4); return it.v; }
+same public static long M() { var it = new Item(3); it.P = it.P + it.Add(1) + it.P; return it.v; }
+same public static long M() { int x = 1; return Use(Raise(ref x), x) + Use(x, Raise(ref x)); }
+same public static long M() { int big = 2147483647; big += 1; Say(big); uint u = 0; u -= 1; Say(u); long l = big; return l * 2; }
+same public static long M() { int i = -7; Say(i / 2); Say(i % 2); Say(i >> 1); uint u = (uint)i; Say(u >> 28); return (uint)i / 3; }
+same public static long M() { int i = -5; uint u = 3; long w = i + u; Say(w); Say(i < u ? 1 : 0); Say(i * u); return i / u; }
+same public static long M() { int c = 33; int x = 1; Say(x << c); Say(x << 35); long L = 1; Say(L << c); Say(-8 >> 1); uint u = 0x80000000; Say(u >> 31); return x << -1; }
+same public static long M() { int i = 300; byte b = (byte)i; sbyte s = (sbyte)i; int big = 70000; short h = (short)big; Say(b); Say(s); Say(h); ushort us = (ushort)i; return us; }
+same public static long M() { byte b = 200; b += 100; Say(b); b++; Say(b); sbyte s = 127; s++; return s; }
+same public static long M() { byte a = 200, c = 100; int r = a + c; Say(r); byte d = (byte)(a + c); return d; }
+same public static long M() { char ch = 'A'; ch++; int k = ch + 1; return k; }
+same public static long M() { long a = 0x7fffffffffffffff; a += 1; Say(a); ulong b = 0; b--; Say((long)b); return a / 3; }
+same public static long M() { uint a = 1, b = 2; Say(a - b > 0 ? 1 : 0); int d = (int)(a - b); return d; }
+same public static long M() { int a = 100000; long r = a * a; Say(r); r = (long)a * a; return r; }
+same public static long M() { int m = -2147483648; Say(-m); return m - 1; }
+same public static long M() { int a = 0x0f0f; uint b = 0xf0f0f0f0; Say(~a); Say(a ^ 0xff); long r = a | b; return r; }
+same public static long M() { Hue h = Hue.Red | Hue.Blue; Say((int)h); h &= ~Hue.Red; Say((int)h); h++; Say((int)h); return h == Hue.Blue ? 1 : 0; }
+same public static long M() { int a = -7, b = 3; Say(a % b); Say(-a % -b); return a / b; }
+same public static long M() { uint u = 7; return u / 2 * 2 + u % 2; }
+same public static long M() { const int K = 1 << 30; int k = K; long r = k * 4; return r; }
+same public static long M() { double d = 3.7; Say((int)d); Say((int)-d); float f = 0.1f; double e = f; Say((long)(e * 1000000)); return (long)(d * 10); }
+same public static long M() { var a = new Pt(1, 2); var b = a; b.x = 9; Say(a.x); return b.x; }
+differs(byval-copy) public static long M() { var a = new Item(1); var b = a; b.v = 9; return a.v * 10 + b.v; }
+differs(byval-copy) static void Touch(Item i) { i.v = 5; } public static long M() { var a = new Item(1); Touch(a); return a.v; }
+same static Item Make(int v) { return new Item(v); } public static long M() { var a = Make(3); a.v++; return a.v; }
+same public static long M() { pts[0].x = 7; var c = pts[0]; c.x = 8; return pts[0].x * 10 + c.x; }
+same public static long M() { var p = new Pt(1, 2); p.Bump(); return p.x; }
+same static int Poke(Pt p) { p.x = 100; return p.x; } public static long M() { var p = new Pt(1, 2); Say(Poke(p)); return p.x; }
+same static void Inc(ref Pt p) { p.x++; } public static long M() { var p = new Pt(1, 2); Inc(ref p); return p.x; }
+same public static long M() { Item? p = null; var it = new Item(4); Say(p == null ? 1 : 0); return it.next == null ? 1 : 0; }
+same public static long M() { int s = 0; for (int i = 0; i < 5; i++) { if (i == 2) continue; if (i == 4) break; s += i; } return s; }
+same public static long M() { int i = 0, s = 0; do { s += i; } while (++i < 4); while (i-- > 0) s += 10; return s * 10 + i; }
+same public static long M() { int r = 0; for (int i = 0; i < 4; i++) { switch (i) { case 0: r += 1; break; case 1: case 2: r += 10; break; default: r += 100; break; } } return r; }
+same public static long M() { int s = 0; foreach (var c in cells) s += c; return s; }
+same public static long M() { int s = 0; for (int i = 0, j = 10; i < j; i++, j--) s += j - i; return s; }
+same public static long M() { cells[1] += cells[0]; cells[cells.Length - 1]++; return cells[1] * 100 + cells[3]; }
+same public static long M() { string s = "hello"; return s.Length + s[1]; }
+same public static long M() { int i = 0; cells[i++] += 5; return cells[0] * 10 + i; }
+same public static long M() { cells[Next()] += Next(); return cells[1] * 100 + n; }
+same public static long M() { SQ = 5; SQ += SQ + Next(); return SQ; }
+same static int a0 = Next() + 5; static int b0 = a0 * 2; public static long M() { return a0 * 100 + b0 + n * 10000; }
+same static int F(int a) { return 1; } static int F(long a) { return 2; } static int F(uint a) { return 3; } public static long M() { byte b = 1; short s = 1; uint u = 1; return F(b) * 100 + F(u) * 10 + F(s + u); }
+same static int G(int a, int b = 7) { return a * b; } public static long M() { return G(2) + G(2, 3); }
+same static int Fib(int k) { return k < 2 ? k : Fib(k - 1) + Fib(k - 2); } public static long M() { return Fib(15); }
+same static void Div(int a, int b, out int q, out int r) { q = a / b; r = a % b; } public static long M() { int q, r; Div(17, 5, out q, out r); return q * 10 + r; }
+same static T Pick<T>(bool c, T a, T b) { return c ? a : b; } public static long M() { return Pick(true, 3, 4) + Pick(false, 30L, 40L); }
+same public static long M() { var d = new Derived(); d.k = 3; return d.Call(); }
+same static int Twice(int a) { return a * 2; } public static unsafe long M() { delegate*<int, int> f = &Twice; return f(21); }
+differs(char-byte) public static long M() { string s = "é"; return s.Length; }
+differs(char-byte) public static long M() { char c = (char)300; return c; }
+same static long Wide(long a) { return a; } public static long M() { int i = -1; uint u = 4000000000; return Wide(i) + Wide(u); }
+same public static long M() { short s = 10; s *= 1000; s *= 10; return s; }
+same public static long M() { uint u = 4000000000; int i = (int)u; return i; }
+same public static long M() { int i = 0; if (i++ == 0 && i++ == 1) i += 10; return i; }
+same public static long M() { ref int r = ref cells[1]; r += 5; return cells[1]; }
+same public static long M() { bool a = true, b = false; return (a & b ? 1 : 0) + (a | b ? 10 : 0) + (a ^ b ? 100 : 0) + (!a ? 1000 : 0); }
+same public static long M() { bool r = Next() > 5 & Next() > 0; return n + (r ? 10 : 0); }
+same public static long M() { int i = -1; uint u = 1; long r = n == 0 ? i : u; return r; }
+same public static long M() { return sizeof(int) - 5; }
+same public static long M() { return cells.Length - 5; }
+same public static long M() { var it = new Item(1); int r = it.v++ + ++it.v; return r * 10 + it.v; }
+same public static long M() { uint i = 3; int k = 0; while (i-- > 0) k++; return k * 10 + (int)(i & 0xf); }
+same public static long M() { long a = 4000000000; int b = -294967296; return a == b ? 1 : (int)a == b ? 2 : 3; }
+same public static long M() { byte b = 0x0f; int r = ~b; Say(r); byte c = (byte)~b; return c; }
+same public static long M() { uint u = 5; long r = -u; return r; }
+same public static long M() { var a = new Node(1); var b = a; b.v = 9; return a.v; }
+same static void Touch(Node x) { x.v = 5; } public static long M() { var a = new Node(1); Touch(a); return a.v; }
+same public static long M() { var b = new Bird(); Animal a = b; return a.Twice() + a.Legs(); }
+same public static long M() { var b = new Box<int>(4); var c = new Box<long>(5); return b.Get() + c.Get(); }
+same public static long M() { return Mk(3).Sum() + Mk(4).x; }
+same public static long M() { var i = new Init(); return i.a * 100 + i.b; }
+differs(construction-order) public static long M() { var d = new D1(); return d.t * 10 + d.u; }
+differs(construction-order) public static long M() { var d = new VD(); return d.w; }
+differs(divide) public static long M() { int z = n; return 5 / z; }
+differs(divide) public static long M() { int m = -2147483647 - 1; int d = n - 1; return m / d; }
+same public static long M() { float f = 1.1f; f *= 3; return (long)(f * 1000); }
+same public static long M() { return Len("abc") + Len(""); }
+same public static long M() { Hue h = default; Hue g = (Hue)7; return (int)h * 10 + (int)g; }
+same public static long M() { bytes[0] += 10; bytes[1] -= 10; return bytes[0] * 1000 + bytes[1]; }
+same public static long M() { ushort a = 65535; int r = a + 1; a++; return r + a; }
+same public static long M() { uint u = 5; return u > -1 ? 1 : 0; }
+same public static long M() { ulong a = 0xffffffff; a *= a; return (long)(a >> 32); }
+same public static long M() { sbyte s = -1; uint u = (uint)s; byte b = 255; sbyte t = (sbyte)b; int i = t; return u + i; }
+same public static long M() { return 2 + 3 * 4 - (10 - 4) / 2 % 2 + (1 << 2 + 1) + (~1 & 3 | 4 ^ 2); }
+same public static long M() { int x = 3, y = 4; return x - -y + - -x + (x++ + ++y); }
+same public static long M() { int v = Next() - 1; return v > 0 ? 1 : v < 0 ? 2 : 3; }
+differs(byval-copy) public static long M() { var a = new Item(1); var b = new Item(2); a = b; b.v = 7; return a.v; }
+same public static long M() { int c = 0; while (Next() < 5 && Use(n, 0) > 0) c++; return c * 10 + n; }
+same public static long M() { var it = new Item(4); return it.Double + it.P; }
+same public static long M() { var r = new Row(3, 4); return r[0] * 10 + r[Next()]; }
+same public static long M() { var p = new Pt(1, 2) + new Pt(10, 20); return p.x * 100 + p.y; }
+same public static long M() { return 4.Twice() + Next().Twice(); }
+same public static long M() { Cell(1) += 5; Cell(2) = Cell(1); return cells[1] + cells[2]; }
+same public static long M() { var p = new Pt(6, 2); return Rd(p) + Rd(new Pt(3, 3)); }
+same public static long M() { return K + R; }
+same public static long M() { return sizeof(long) + sizeof(byte); }
+same public static long M() { long l = 0x100000001; int m = -1; uint um = 0xffffffff; return (l & m) + (l & um); }
+same public static long M() { long l = 1; l <<= 40; int s = (int)(l >> 38); return s; }
+same public static long M() { byte b = 1; b <<= 9; int i = -8; return b + (i >> 1) + (int)((uint)i >> 30); }
+same public static long M() { var it = new Item(1); var p = new Pt(1, 2); return Raise(ref cells[1]) + Raise(ref it.v) + Raise(ref p.x) + cells[1] + it.v + p.x; }
+same public static long M() { pts[0].Bump(); return pts[0].x; }
+differs(readonly-copy) public static long M() { origin.Bump(); return origin.x; }
+same public static long M() { foreach (var p in pts) { var q = p; q.x = 100; Say(q.x); } return pts[0].x; }
+same public static long M() { int[] a = cells; a[0] = 99; return cells[0]; }
+same public static long M() { int c = 0; for (uint i = 2; i < 3; i--) c++; return c; }
+same public static long M() { int x = 1; x += x > 0 ? Raise(ref x) : 0; return x; }
+same public static long M() { long a = -7; int b = 2; return a / b * 10 + a % b; }
+same public static long M() { uint u = 4000000000; return u / 3 + u % 7; }
+same public static long M() { char c = '7'; return c - '0' + (c >= '0' && c <= '9' ? 10 : 0); }
+same public static long M() { string s = "hello"; return s.Length + s[1]; }
+same public static long M() { int a = 5, b = 7; a ^= b; b ^= a; a ^= b; return a * 10 + b; }
+same public static long M() { int i = 3; int j = i--; i = j + i++; return i * 10 + j; }
+same static int Sum(Node? at) { int s = 0; while (at != null) { s += at.v; at = at.next; } return s; } public static long M() { return Sum(null); }
+same public static long M() { var a = new Pt(1, 2); var b = a; b.Bump(); a = b; a.Bump(); return a.x * 10 + b.x; }
+same public static long M() { cells[0] = 1; cells[cells[0]] = cells[0]++ + cells[0]; return cells[0] * 100 + cells[1]; }
+same public static long M() { int x = 2; int y = x + (x = 10) + x; return y; }
+same public static long M() { int s = 0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { if (j == i) continue; if (i + j == 3) break; s += i * 3 + j; } return s; }
+differs(readonly-copy) public static long M() { var h = new Holder(); return h.Poke(); }
