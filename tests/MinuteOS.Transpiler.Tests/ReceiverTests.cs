@@ -16,6 +16,7 @@ public class ReceiverTests
             /*PT*/
             public int Auto { get; set; }
         }
+        public interface IStep { int Step(); }
         public struct Line { public Pt a; public readonly Pt b; public Line(int k) { a = default; b = default; b.Bump(); } }
         [ByVal] public class W
         {
@@ -62,6 +63,7 @@ public class ReceiverTests
     [InlineData("static unsafe int M(Pt* p) { return p->Bump() + (*p).Bump() + p[1].Bump(); }")]
     [InlineData("static int M() { return Make().Bump() + new Pt().Bump() + ((Pt)Make()).Bump(); }")]
     [InlineData("static int M(in Pt p) { return origin.Peek() + p.Peek() + p.Auto + line.b.Peek() + origin.GetHashCode(); }")]
+    [InlineData("static int M<T>() where T : struct, IStep { return new T().Step(); }")]
     [InlineData("static readonly int first = origin.Bump();")]
     [InlineData("W() { mine.Bump(); }")]
     [InlineData("static int M() { foreach (var p in pts) p.Bump(); return 0; }")]

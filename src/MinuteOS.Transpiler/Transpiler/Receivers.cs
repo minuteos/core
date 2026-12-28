@@ -54,7 +54,7 @@ static class Receivers
     {
         IConversionOperation c => Fresh(c.Operand),
         IInvocationOperation { TargetMethod.RefKind: RefKind.None } or IPropertyReferenceOperation { Property.RefKind: RefKind.None } => true,
-        IObjectCreationOperation or IDefaultValueOperation or IWithOperation or IAwaitOperation or IBinaryOperation or IUnaryOperation or ILiteralOperation => true,
+        IObjectCreationOperation or ITypeParameterObjectCreationOperation or IDefaultValueOperation or IWithOperation or IAwaitOperation or IBinaryOperation or IUnaryOperation or ILiteralOperation => true,
         _ => false,
     };
 
