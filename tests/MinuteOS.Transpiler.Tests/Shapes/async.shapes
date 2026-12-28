@@ -161,3 +161,6 @@ ok static int g; static Node? Pick() { return head; } public async Task<int> M(N
 ok static void Set(ref int a, int b) { a = b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { Set(ref x, await Leaf(x)); return x; }
 refused static void Set(ref int a, int b) { a = b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { Set(ref p.next.v, await Leaf(x)); return x; }
 refused static int g; static int Bump() { return ++g; } [CppName("native_use")] static int NU(int a, int b) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { return NU(await Leaf(x) + Bump(), Bump()); }
+ok static readonly int[] tbl = { 1, 2 }; static int Sum(System.ReadOnlySpan<int> a, int b) { return a[0] + b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { uint u = 1; long w = x + u + await Leaf(x); return Sum(tbl, await Leaf(x)) + (await Leaf(x) < u ? 1 : (int)w); }
+gap(nullable-value) static int Tk(int? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : default, await Leaf(x)); }
+gap(array-null) static int Tk(int[]? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : null, await Leaf(x)); }

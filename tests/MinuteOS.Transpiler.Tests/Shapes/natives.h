@@ -26,3 +26,4 @@ int native_print(const char* f, ...);
 struct NPair { unsigned char a, b; };
 struct NNest { NPair x, y; };
 int native_nest(NNest r);
+int native_table(const int* a, int n);

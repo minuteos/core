@@ -14,7 +14,11 @@ namespace MinuteOS.Transpiler;
 static class MemberMarkers
 {
     public static bool IsConstexpr(MemberDeclarationSyntax member, SemanticModel model)
-        => HasAttribute(member, model, "MinuteOS.Attributes.ConstexprAttribute");
+        => HasAttribute(member, model, Constexpr);
+
+    public static bool IsConstexpr(ISymbol member) => member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == Constexpr);
+
+    private const string Constexpr = "MinuteOS.Attributes.ConstexprAttribute";
 
     public static bool IsInline(MemberDeclarationSyntax member, SemanticModel model)
         => HasAttribute(member, model, "MinuteOS.Attributes.InlineAttribute")

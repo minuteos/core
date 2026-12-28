@@ -281,8 +281,8 @@ sealed class MiddleEnd
                 when x is not (SimpleNameSyntax or MemberAccessExpressionSyntax):
                 yield return m;
                 break;
-            // an instance [CppName] property is a duck-typed field
-            case IPropertySymbol { GetMethod: { } getter } p when p.IsStatic || MemberMarkers.CppName(p) == null:
+            // an instance [CppName] property is a duck-typed field, and an array's length is the array's own
+            case IPropertySymbol { GetMethod: { } getter, ContainingType.SpecialType: not SpecialType.System_Array } p when p.IsStatic || MemberMarkers.CppName(p) == null:
                 yield return getter;
                 break;
         }

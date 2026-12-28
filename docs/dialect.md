@@ -124,6 +124,18 @@ drove every rule, and `ports/README.md` for validation workflow).
   0 meets a register field it stays the word it is positioned as; an enum
   member there is not covered (`register-enum`), nor is `E?`
   (`nullable-value`).
+- **A number is computed in the type C# gave it.** C++ converts a
+  printed operand as C# does wherever the two promote alike, and nothing
+  is written. Where they do not - an `int` beside a `uint`, which C#
+  widens to `long` and C++ makes unsigned - one operand is cast to the
+  type C# computes in: for an operator, a comparison, a negation, and the
+  arms of a conditional whose target names their type. What C++ counts
+  in `size_t` and C# in `int` is cast where it is read: an array's or a
+  string's `Length`, `sizeof`. A decimal literal past `int` is a `uint`;
+  negated, one past the largest `int` or `long` is the smallest. Left to
+  C++, and different there: a shift count at or past the width (C# masks
+  it), signed overflow (C# wraps; the build passes no `-fwrapv`), and
+  `char`, which is a byte here.
 - **C# chooses the callee, once** (`CppNames`, `BoundNames`,
   `CppConstructors`, `CppOverloads`). The emitted call reaches the one C#
   bound: C++ is given nothing to choose between.
@@ -216,7 +228,7 @@ drove every rule, and `ports/README.md` for validation workflow).
     (`::MemPoolGet<T>()`), so no member of that name takes the call.
   - *Not reached:* everything else the emitted code names of its floor
     and of the native side is a plain name (`_drEnter`, `_ASYNC_RES`,
-    `countof`, `AsyncResult`), and so is an `[ExternC]` callee. C++ looks
+    `AsyncResult`), and so is an `[ExternC]` callee. C++ looks
     a plain name up in the class first: a program that gives a member, a
     nested type or an `[ExternC]` function one of those names - or calls
     an `[ExternC]` function from a class with a member of its name -
@@ -378,7 +390,10 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 `BitConverter.SingleToUInt32Bits`/back = `unsafe_cast<>`;
 `BitOperations.LeadingZeroCount` = `__builtin_clz` (for a `ulong` too, which
 is wrong: a debt, `status/transpiler.md`); `Task.Delay/Yield` =
-suspends; array fields with initializers = C arrays (+ `.Length` = `countof`);
+suspends; array fields with initializers = C arrays (`.Length` = the
+initializer's count; taken as a value, the span of its elements - a
+`[Constexpr]` one only as a `ReadOnlySpan`; the native side takes the array
+itself); any other array = a `Span` (`.Length` = `(int)Length()`);
 `fixed T x[n]` = embedded arrays; `stackalloc` = local arrays (declared
 without elements: an initializer is refused);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
