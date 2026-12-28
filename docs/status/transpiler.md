@@ -4,7 +4,7 @@
 
 minuteOS 2 is written in **minute-cs**, a dialect of C#. A tool of the same name turns it into C++ for stock GNU and clang embedded toolchains. It uses Roslyn (the C# compiler) to parse and type-check the code, looks at the whole program at once, and writes a `.h` and a `.cpp` file per source file. No .NET runtime runs on the device. Where the transpiler knows it cannot translate code faithfully, it stops with an error that names the file and line. Where it does not know, the C++ compiler usually complains instead; the known cases are listed below.
 
-**In short:** the transpiler builds the whole sample image (startup, kernel, I/O and tests), and that image boots on gcc and on clang; the dialect is a deliberate subset of C#, and what the OS itself uses is what is well tested. Off that path there are holes: 105 one-line cases are on record where the transpiler accepts the code and the C++ compiler does not.
+**In short:** the transpiler builds the whole sample image (startup, kernel, I/O and tests), and that image boots on gcc and on clang; the dialect is a deliberate subset of C#, and what the OS itself uses is what is well tested. Off that path there are holes: 108 one-line cases are on record where the transpiler accepts the code and the C++ compiler does not.
 
 ## What works
 
@@ -45,32 +45,34 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 | A lambda that captures a local, a parameter or `this`, or names a constant local; a lambda with a block body | 🛑 `refused`. A lambda is a function, not a closure: nothing would hold what it captures. | Hand it what it needs as an argument, or write a static method. |
 | `Func<>` and `Action<>` delegates, and the lambdas given to them | 🟠 Gap (2 rows): the C++ names a `Delegate` header that this tree does not have. | Use a function pointer (`delegate*<…>`), or an interface (typed `I?`; only a `static readonly` object can be passed through one, see [`memory.md`](memory.md)). |
 | Collections, `foreach` over your own type, strings built at run time | No collection type exists: `List<>` and `Dictionary<,>` are unknown names. `foreach` works over arrays, spans and ranges of hand-written C++ only. A `string` can only be a literal: `$"…"` is `refused`, while `a + "x"` and `ToString()` are accepted and do not compile. | Use arrays, spans, fixed buffers and indexed loops. |
+| A method of a struct, called on a `readonly` field | Compiles, and changes the field. C# calls it on a copy and leaves the field alone. No error. | Mark the method `readonly`, or do not call a changing method on a `readonly` field. |
 | Fields without an initializer | They are not zeroed, as in C++. Reading a field that is never written is `refused` for an object on the stack and passes in silence elsewhere. Field initializers also run after the base constructor; in C# they run before it; no error. | Initialize every field. Do not read a field from a base constructor. |
 | In a `[ByVal]` class: a `T?` handed to something declared `T`, or the reverse (an argument, a store, a `return`, an initializer, a cast, `??`) | 🛑 Refused, naming the place: nothing derefs, copies or takes an address behind the program's back. | Keep `T?` on both sides, or use a reference class, which is the default. |
 | Two operands whose order matters (one changes what the other reads), in a place with no room for a temporary: the arguments of a function written in C++, a lambda body, a field initializer, an `=>` property | 🛑 `refused`. | Store the first operand in a local. Or give the member a block body. |
 | `cells[i] = await F();` with `cells` an array field that something reassigns during the await | Compiles, and stores into the new array; C# stores into the old one. A field that never changes is unaffected. `i`, and a pointer the target goes through, are read before. No error. | Keep the field `readonly`, or take the array into a local first. |
 | Identifiers written with `@`, names that start with `__`, named arguments out of parameter order | 🛑 `refused`. | Rename. Write arguments in the order of the parameters. |
 | A list of values (`[1, 2]`, `new[] { 1, 2 }`) or `params` elements, anywhere but a static array's initializer or a native parameter | 🛑 `refused`: there is no array to hold them. | Keep them in a static array: it is indexed and walked as it stands, and handed on as the span of its elements. |
-| Smaller recorded gaps, for example `default` of a struct that has a constructor, a value assigned to `object` | 🟠 Gap: 36 causes in all, each with a key and a count. The holes named in the table above are among them. | Look the key up in [`../shapes.md`](../shapes.md). |
+| Smaller recorded gaps, for example `default` of a struct that has a constructor, a value assigned to `object` | 🟠 Gap: 38 causes in all, each with a key and a count. The holes named in the table above are among them. | Look the key up in [`../shapes.md`](../shapes.md). |
 
 ## Not there yet
 
 | Item | Notes |
 |---|---|
 | A compiler backend that is not GNU | The switch exists (`--backend`). `gnu`, which covers gcc and clang, is the only choice. |
-| Tests that run the C# and the C++ and compare results | Today's checks prove that emitted C++ compiles and that the sample boots. They do not prove that every accepted line behaves as it does in C#. |
+| Running `async` code and owned objects beside the C# | The run gate (below) compares straight-line code only. An `async` body and an object in a pool need the kernel, which it does not link. It also runs on the host, not on the target. |
 | C# deciding overloads of native functions | A `[CppName]`, `[ExternC]` or `extern` overload set is still resolved by the C++ compiler. So is an operator that generic code reaches through a type parameter. |
 | The remaining checks on reference classes | For example, the emitted class does not yet delete its copy operations. The list is in [`../byref.md`](../byref.md), step 4; see also [`memory.md`](memory.md). |
 | Size parameters of templates (`template<size_t N>`) | C# has no way to write one. Such types take their storage from outside, or stay native. |
 
 ## How it is checked
 
-- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1797 tests: 567 single tests plus 1230 data rows, in 24 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
-- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 1039 rows in 7 files: 778 `ok`, 156 `refused`, 105 `gap`.
-- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 105 rows have 36 keys. The largest are `declaration-order` (29), `setter-value` (6) and `bcl` (5).
+- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1798 tests: 568 single tests plus 1230 data rows, in 25 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
+- **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 1042 rows in 7 files: 778 `ok`, 156 `refused`, 108 `gap`.
+- **The run gate**, part of the same run. A row is one line of C#. It is run on .NET, and transpiled, compiled with the host `g++ -Os` and run; both must print and return the same. There are 129 rows: 118 `same`, 11 `differs`. A `differs` row is a known difference with a key: a `[ByVal]` class is copied where C# shares it, `char` is a byte, construction runs in C++'s order, a division that throws in C# does not, and a struct method called on a `readonly` field changes the field. The keys are in [`../runs.md`](../runs.md).
+- **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 108 rows have 38 keys. The largest are `declaration-order` (29), `setter-value` (6) and `bcl` (5).
 - **The boot gate.** `eng/check-boot.sh` builds `samples/boot` (3 files, 950 lines) with the OS components, 13 C# files in all. It links the image with `-nostdlib` and boots it under QEMU. The image must print `RESULT:PASS`. CI requires both a gcc and a clang boot. A second boot under Renode is optional (`RENODE=<path>`).
 - **Four more gates** are run by hand before a transpiler change is committed; the repository's `CLAUDE.md` lists them. They are a host `g++` syntax pass over the whole transpiled tree, a self-check of the IR (`CHECK_REFS=1`), a size comparison of the kernel against minuteOS 1.x, and a build through the `mn` driver (see [`build.md`](build.md)).
-- **What the gates see little of:** code that compiles and does the wrong thing. Only the boot sample runs anything. Evaluation order was once such a case; the sample now checks it.
+- **What the gates see little of:** `async` code that compiles and does the wrong thing. The run gate covers straight-line code; of the rest, only the boot sample runs anything.
 - **The record of gaps is not complete.** The rows are the gaps someone has met. The check of this page alone added 23.
 
 ## Read more
@@ -80,6 +82,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 - [`../transpiler-architecture.md`](../transpiler-architecture.md): how a source file becomes C++, phase by phase.
 - [`../tac-ir.md`](../tac-ir.md): the intermediate form, the evaluation-order rules and their open debts.
 - [`../shapes.md`](../shapes.md): the shapes gate and the table of gap keys.
+- [`../runs.md`](../runs.md): the run gate and the table of known differences.
 - [`../reverse-interop.md`](../reverse-interop.md): generating C# references from C++ headers.
 - [`../byref.md`](../byref.md): reference classes and `[ByVal]`, and what is still owed.
 - [`../design.md`](../design.md): the design narrative, including the async emission and the boot test.
