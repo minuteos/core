@@ -522,18 +522,18 @@ class CppCodeGenerator
     // Parts of access paths already evaluated into temps: their rendering is the temp.
     private readonly Dictionary<ExpressionSyntax, CppExpr> _anchored = new();
 
-    // Anchored operands that wait in a frame, where nothing later can change them (Waited).
+    // Anchored operands that wait in a frame, where nothing later can change them (Waiting).
     private readonly HashSet<ExpressionSyntax> _waited = new();
 
-    /// <summary>Splits an expression around the operands a decomposition already holds: each stands in for its syntax, and the rest keeps its order.</summary>
-    protected CppExpr Waited(ExpressionSyntax e, IReadOnlyList<(ExpressionSyntax Operand, CppExpr Held)> held, bool folded)
+    /// <summary>Prints around the operands a decomposition already holds: each stands in for its syntax, and the rest keeps its order.</summary>
+    protected CppExpr Waiting(IReadOnlyList<(ExpressionSyntax Operand, CppExpr Held)> held, Func<CppExpr> print)
     {
         foreach (var (operand, value) in held)
         {
             _anchored[operand] = value;
             _waited.Add(operand);
         }
-        try { return folded ? Expr(e) : SplitExpr(e); }
+        try { return print(); }
         finally
         {
             foreach (var (operand, _) in held)

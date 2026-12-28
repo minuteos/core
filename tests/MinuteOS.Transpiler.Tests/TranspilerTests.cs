@@ -4914,20 +4914,47 @@ public class TranspilerTests
         Assert.Contains("(__self->own.Calc(f.___x0___x1))", cpp);
     }
 
-    [Fact]
-    public void Transpile_AwaitedValueStoredThroughWhatAnotherTaskCanChange_FailsLoud()
+    [Theory]
+    // a pointer another task could change is read before the await, as C# reads it
+    [InlineData("mine.P = await R();", "f.__x0 = __self->mine;", "f.__x0->P(f.__x1);")]
+    [InlineData("mine.v = await R();", "f.__x0 = __self->mine;", "f.__x0->v = f.__x1;")]
+    [InlineData("mine.next.v += await R();", "f.__x0 = __self->mine->next;", "f.__x0->v = f.__x1 + f.__x2;")]
+    [InlineData("Pick().v = await R();", "f.__x0 = C::Pick();", "f.__x0->v = f.__x1;")]
+    // and so is an index
+    [InlineData("cells[at] = await R();", "f.__x0 = C::at;", "C::cells[f.__x0] = f.__x1;")]
+    [InlineData("int i = 0; cells[i] = await R() + i++;", "f.__x0 = f.i;", "C::cells[f.__x0] = __t")]
+    // what is the task's own lands where it arrives
+    [InlineData("N? mine = this.mine; mine.v = await R();", "f.mine->v = (int)__r.u.value; }", "")]
+    [InlineData("own.v = await R();", "__self->own.v = (int)__r.u.value; }", "")]
+    [InlineData("int i = at; cells[i + 1] = await R();", "C::cells[f.i + 1] = (int)__r.u.value; }", "")]
+    // what the value rewrites is not the task's to keep: a `ref` place, the pointer a by-value place is embedded through
+    [InlineData("int i = at; cells[i] = await V(Bump(ref i));", "f.__x0 = i;", "C::cells[f.__x0] = f.__x1;")]
+    [InlineData("C? a = Self(); a.own.v = await V(Drop(ref a));", "f.__x0 = a;", "f.__x0->own.v = f.__x1;")]
+    // a constant index waits nowhere
+    [InlineData("cells[(int)2L] = await R();", "C::cells[(int)2LL] = (int)__r.u.value; }", "")]
+    public void Transpile_AwaitedStore_ReachesItsTargetAheadOfTheAwait(string statement, string ahead, string store)
     {
-        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+        var cpp = _transpiler.Transpile($$"""
             using System.Threading.Tasks;
-            public class N { public int P { get; set; } }
-            public class C
+            using MinuteOS.Attributes;
+            [ByVal] public class N { public int v; public N? next; public int P { get; set; } }
+            [ByVal] public class C
             {
                 N? mine;
+                N own;
+                static int at;
+                static int[] cells;
+                static N? Pick() { return null; }
+                static C? Self() { return null; }
+                static int Bump(ref int a) { return ++a; }
+                static int Drop(ref C? a) { a = null; return 1; }
                 async Task<int> R() { await Task.Yield(); return 1; }
-                public async Task M() { mine.P = await R(); }
+                async Task<int> V(int a) { await Task.Yield(); return a; }
+                public async Task M() { {{statement}} }
             }
-            """, "C.cs"));
-        Assert.Contains("stores an awaited value through `mine`, which is reached after the await where C# reaches it before - reach it through a local of this method", ex.Message);
+            """, "C.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
+        Assert.Contains(ahead, cpp);
+        Assert.Contains(store, cpp);
     }
 
     [Theory]

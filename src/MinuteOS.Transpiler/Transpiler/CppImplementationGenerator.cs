@@ -1259,10 +1259,10 @@ class CppImplementationGenerator : CppCodeGenerator
     private CppExpr ValueExpr(object value, Func<SlotPart, string> slot) => value switch
     {
         SlotPart sp => new CppText(slot(sp), CppPrec.Postfix),
-        StoreVal sv => RecordingWrite(sv.Source, () => Store(sv.Source, split: false,
-            sv.Old != null ? ValueExpr(sv.Old, slot) : null, _ => ValueExpr(sv.Value, slot))),
-        OpVal ov => Waited(ov.Source, InFrame(ov.Source, value, slot).ToList(), ov.Folded),
-        CallVal cl => Waited(cl.Call, InFrame(cl.Call, value, slot).ToList(), cl.Folded),
+        StoreVal sv => Waiting(sv.Reached.SelectMany(part => InFrame(part.At, part.Part, slot)).ToList(), () => RecordingWrite(sv.Source,
+            () => Store(sv.Source, split: false, sv.Old != null ? ValueExpr(sv.Old, slot) : null, _ => ValueExpr(sv.Value, slot)))),
+        OpVal ov => Waiting(InFrame(ov.Source, value, slot).ToList(), () => ov.Folded ? Expr(ov.Source) : SplitExpr(ov.Source)),
+        CallVal cl => Waiting(InFrame(cl.Call, value, slot).ToList(), () => cl.Folded ? Expr(cl.Call) : SplitExpr(cl.Call)),
         _ => throw new InvalidOperationException(),
     };
 

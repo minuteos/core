@@ -21,6 +21,7 @@ public class ShapeTests
         RootNamespace = rootNamespace,
         AsyncRuntimeInclude = "minuteos/async.h",
         AsyncAbiInclude = "minuteos/abi.h",
+        CheckRefs = true,
     };
 
     [Fact]
