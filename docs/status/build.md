@@ -1,6 +1,6 @@
 # The build driver, components and targets
 
-*Last checked against the code: 25 December 2026.*
+*Last checked against the code: 28 December 2026.*
 
 `mn` is the command-line tool that builds a minuteOS 2 project. It reads the
 project's `minuteos.yaml`, works out which components (directories of C# code)
@@ -20,7 +20,7 @@ and some pages of `docs/driver/` still describe that tool.
 |---|---|---|
 | `mn build` | works | Transpiles all C# in one pass, compiles each generated `.cpp`, links `out/<configuration>/<name>.elf`. `-c` picks one configuration; without it, all are built. |
 | Components and targets | works | A component is a directory of C# with a `component.yaml` (`requires`, `native`, `settings`). A target is a `target.yaml` with no code: parent targets, the components it switches on, and settings. Files under `<component>/targets/<name>/` are compiled only when target `<name>` is active. |
-| Settings and profiles | works | Toolchain flags live in one key/value map, merged from the target chain, then the components, then the project. `config:` is `Release` (default; gcc `-Os`, clang `-Oz`), `Debug` (`-Og`) or `Trace`. Each active component and target defines a symbol (`Ckernel`, `Tcortex_m3`) that C# `#if` and the C++ compiler both see. |
+| Settings and profiles | works | Toolchain flags live in one key/value map, merged from the target chain, then the components, then the project. `config:` is `Release` (default; gcc `-Os`, clang `-Oz`), `Debug` (`-Og`) or `Trace`. C++ is always built with `-fwrapv`: integers wrap, as in C#. Each active component and target defines a symbol (`Ckernel`, `Tcortex_m3`) that C# `#if` and the C++ compiler both see. |
 | Toolchains: gcc and clang | works | gcc (`arm-none-eabi-`) is the default. Adding the `clang` target to a configuration's `targets:` switches to `clang++`, `ld.lld` and the `llvm-*` tools. |
 | Incremental builds | partial | A second build with no changes runs no compiler. `--hash` compares content instead of timestamps; `-w` rebuilds when files change (not tested). `-n` lists steps without building, but for C# sources its list is wrong: it shows a link when nothing changed and no compile after an edit. |
 | Packages and `mn restore` | works | A package is a repository with `components/` and `targets/` at its root. `sources:` says where each comes from: `github:owner/repo[@ref]`, `git:url[@ref]`, a directory, or `none`. `core` is part of every project without being listed. `mn restore` downloads only the package part of a repository and pins branches in `minuteos.lock`. |
