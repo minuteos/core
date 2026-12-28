@@ -305,7 +305,6 @@ public partial class TranspilerDriver
         }
         """;
 
-    /// <summary>The program as C# sees it, with the dialect's own surface: what is transpiled, and what the run gate executes beside it (docs/runs.md).</summary>
     internal (CSharpCompilation Program, List<SyntaxTree> Trees) Compile(IReadOnlyList<SourceFile> files)
     {
         // C# 14 is the minimum target - the dialect uses its extension blocks

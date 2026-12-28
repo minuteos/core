@@ -1,5 +1,3 @@
-// What a run gate row says (docs/runs.md): the C++ side of `Out.Put`.
-#pragma once
-#include <stdio.h>
+#include <cstdio>
 
-static inline void out_put(long long said) { printf("%lld\n", said); }
+static inline void out_put(long long said) { printf("%lld ", said); }

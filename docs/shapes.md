@@ -91,6 +91,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |
 | `char-literal` | a character past ASCII is written as it stands: more than the one byte a `char` is | |
+| `float-literal` | a `float` literal with no decimal point keeps its `f`, which C++ reads as a suffix of an integer | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`
@@ -110,8 +111,8 @@ of rediscovering it.
 ## What it does not see
 
 - **A shape that compiles and is wrong.** Evaluation order was one: the
-  C++ compiled and ran its operands in another order. Seeing that takes
-  running the C# and the C++ and comparing, which this gate does not do yet.
+  C++ compiled and ran its operands in another order. That is the run
+  gate's to see (`runs.md`).
 - **Whole-program effects.** Each row is transpiled alone.
 - **The cross toolchains.** The host compiler stands in for them; the boot
   gate builds with the real ones.

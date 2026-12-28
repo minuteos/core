@@ -59,6 +59,5 @@ implicit.
   still fail to compile. One that does not compile is recorded there as a
   `gap`, never only in prose.
 - A shape you run to see what it does becomes a row in
-  `tests/MinuteOS.Transpiler.Tests/Runs` (`docs/runs.md`): what compiles can
-  still do something else than the C#. One that does is recorded there as
-  `differs`.
+  `tests/MinuteOS.Transpiler.Tests/Runs` (`docs/runs.md`); one that does
+  something else than the C# is recorded there as `differs`.

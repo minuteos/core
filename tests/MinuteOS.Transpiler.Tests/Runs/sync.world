@@ -14,7 +14,6 @@ public struct Pt
     public int Bump() { x += 1; return x; }
     public static Pt operator +(Pt a, Pt b) { return new Pt(a.x + b.x, a.y + b.y); }
 }
-public struct Line { public Pt a, b; }
 public struct Box<T>
 {
     public T v;
@@ -70,6 +69,7 @@ public static class Mark
     public int w;
     public VB() { w = Who(); }
     public virtual int Who() { return 1; }
+    public int Call() { return Who() * 10; }
 }
 [ByVal] public class VD : VB
 {
@@ -81,13 +81,6 @@ public class Node
     public Node? next;
     public Node(int v) { this.v = v; }
 }
-public interface IShape { int Area(); }
-public class Sq : IShape
-{
-    public int s;
-    public Sq(int s) { this.s = s; }
-    public int Area() { return s * s; }
-}
 public class Animal
 {
     public virtual int Legs() { return 4; }
@@ -96,17 +89,6 @@ public class Animal
 public class Bird : Animal
 {
     public override int Legs() { return 2; }
-}
-[ByVal] public class Base
-{
-    public int k;
-    public Base() { k = 0; }
-    public virtual int Who() { return 1; }
-    public int Call() { return Who() * 10 + k; }
-}
-[ByVal] public class Derived : Base
-{
-    public override int Who() { return 2; }
 }
 [ByVal] public class W
 {
