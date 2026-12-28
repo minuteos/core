@@ -22,20 +22,20 @@ limitations, and what is not there yet.
 
 ## How to read a status page
 
-The tables use three words.
+The tables use four words, each with a colour.
 
 | Word | Meaning |
 |---|---|
-| `works` | Tested, and used by the test suite or the boot image as described. |
-| `partial` | Usable, with holes that the notes name. |
-| `planned` | Decided or designed, and not built. |
-| `refused` | Deliberately unsupported. The tool stops with an error that names the place, so that nothing wrong is built in silence. |
+| 🟢 `works` | Tested, and used by the test suite or the boot image as described. |
+| 🟡 `partial` | Usable, with holes that the notes name. |
+| 🔵 `planned` | Decided or designed, and not built. |
+| 🛑 `refused` | Deliberately unsupported. The tool stops with an error that names the place, so that nothing wrong is built in silence. |
 
 Two more terms come up often.
 
 - A **gate** is a check that must pass before a change goes in: the
   test suites, and a boot of the sample image under QEMU.
-- A **gap** is a known hole of one particular kind: code the transpiler
+- A **gap** (🟠) is a known hole of one particular kind: code the transpiler
   accepts whose C++ then fails to compile. Every known gap is a row in a
   test file, so the list cannot go stale
   ([`../shapes.md`](../shapes.md)).
