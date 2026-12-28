@@ -21,19 +21,9 @@ static class HostCxx
         CheckRefs = true,
     };
 
-    /// <summary>Transpiles the OS components into `work`, and gives the include path a unit of a gate's own compiles against.</summary>
-    public static List<string> Includes(string work, string own)
-    {
-        // async code includes the kernel's own headers; the startup code calls a program's entry
-        var kernel = SourceRoots.Collect([Path.Combine(Root, "components")])
-            .Select(f => new SourceFile(f.RelativePath, File.ReadAllText(f.FullPath)))
-            .Append(new SourceFile("Program.cs", "public static class Program { public static void Main() { } }")).ToList();
-        foreach (var unit in new TranspilerDriver(Options("os")).Transpile(kernel))
-            Write(Path.Combine(work, "kernel"), unit);
-        return Directory.GetDirectories(Path.Combine(Root, "components")).Select(c => Path.Combine(c, "native"))
-            .Append(Path.Combine(Root, "targets", "cortex-m")).Append(Path.Combine(Root, "eng", "harness"))
-            .Append(Path.Combine(work, "kernel")).Append(own).ToList();
-    }
+    /// <summary>Where the native side of the OS components is found.</summary>
+    public static IEnumerable<string> Natives => Directory.GetDirectories(Path.Combine(Root, "components")).Select(c => Path.Combine(c, "native"))
+        .Append(Path.Combine(Root, "targets", "cortex-m")).Append(Path.Combine(Root, "eng", "harness"));
 
     public static void Write(string dir, TranspileResult unit)
     {

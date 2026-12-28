@@ -24,7 +24,7 @@ public class RunTests
         bool keep = false;
         try
         {
-            var includes = HostCxx.Includes(work, Runs);
+            var includes = HostCxx.Natives.Append(Runs).ToList();
             var keys = File.ReadAllText(Path.Combine(HostCxx.Root, "docs", "runs.md"));
             var rows = new List<Row>();
             foreach (var file in Directory.GetFiles(Runs, "*.runs").Order())

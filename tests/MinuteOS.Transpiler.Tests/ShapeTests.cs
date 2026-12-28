@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.RegularExpressions;
 using MinuteOS.Transpiler;
 
@@ -19,7 +18,13 @@ public class ShapeTests
         bool keep = false;
         try
         {
-            var includes = HostCxx.Includes(work, Shapes);
+            // async code includes the kernel's own headers; the startup code calls a program's entry
+            var kernel = SourceRoots.Collect([Path.Combine(Root, "components")])
+                .Select(f => new SourceFile(f.RelativePath, File.ReadAllText(f.FullPath)))
+                .Append(new SourceFile("Program.cs", "public static class Program { public static void Main() { } }")).ToList();
+            foreach (var unit in new TranspilerDriver(HostCxx.Options("os")).Transpile(kernel))
+                HostCxx.Write(Path.Combine(work, "kernel"), unit);
+            var includes = HostCxx.Natives.Append(Path.Combine(work, "kernel")).Append(Shapes).ToList();
 
             var keys = File.ReadAllText(Path.Combine(Root, "docs", "shapes.md"));
             var rows = new List<Row>();
