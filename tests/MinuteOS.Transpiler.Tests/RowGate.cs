@@ -36,7 +36,18 @@ static class RowGate
         bool keep = false;
         try
         {
-            var behave = does(work, own);
+            var inner = does(work, own);
+            string behave(string source, string dir)
+            {
+                try
+                {
+                    return inner(source, dir);
+                }
+                catch (Exception e)
+                {
+                    return "crashed: " + e;
+                }
+            }
             var keys = File.ReadAllText(Path.Combine(Root, "docs", kind + ".md"));
             var rows = new List<(string Where, string World, string Recorded, string Source)>();
             foreach (var file in Directory.GetFiles(own, "*." + kind).Order())
@@ -58,16 +69,7 @@ static class RowGate
 
             var actual = new string[rows.Count];
             Parallel.For(0, rows.Count, i =>
-            {
-                try
-                {
-                    actual[i] = behave(rows[i].World.Replace(Marker, rows[i].Source), Path.Combine(work, i.ToString()));
-                }
-                catch (Exception e)
-                {
-                    actual[i] = "crashed: " + e;
-                }
-            });
+                actual[i] = behave(rows[i].World.Replace(Marker, rows[i].Source), Path.Combine(work, i.ToString())));
 
             var wrong = Enumerable.Range(0, rows.Count)
                 .Where(i => actual[i].Split(':')[0] != rows[i].Recorded.Split('(')[0])

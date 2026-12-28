@@ -22,7 +22,7 @@ returned. A row says something through the world's `Say(long)`: plain C#,
 so what is said is lowered like any argument. `Say` hands it to `Out.Put`,
 a native stub: its C# body keeps the value, its C++ side (`Runs/run.h`)
 prints it. An exception is the C# side's answer, a failing exit code the
-C++ side's, and a side still running after ten seconds does not end.
+C++ side's.
 
 | Record | Meaning |
 |---|---|
@@ -33,14 +33,14 @@ As in the shapes gate, a row has to do what it records, the gate compares
 the record only - not what a `differs` row's sides answer - and checks of a
 key only that the table below names it. A row one side does not run - not
 C#, refused, or C++ that does not compile - fits no record: it is a shapes
-row. A world has to run by itself.
+row. Nor does a row a side of which is still running after ten seconds,
+or one whose statics need a constructor run: the image runs none
+(`dialect.md`), so it does not link there. A world has to run by itself.
 
 ## What it does not see
 
 - **The target.** The host is 64-bit: a pointer, `nint` and `size_t` are
-  wider than on a Cortex-M. It also runs static constructors, which the
-  image does not have (`dialect.md`): a static that needs one is a link
-  error there, so no row has one.
+  wider than on a Cortex-M.
 - **What C++ leaves undefined and this build happens to do as C#.** A field
   nothing initialized is zero in C# and whatever the stack held in C++
   (`dialect.md`): such a row would agree or not by luck, so there is none.

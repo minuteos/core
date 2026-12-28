@@ -9,7 +9,7 @@ public enum Hue : byte { Red = 1, Green = 2, Blue = 4 }
 public struct Pt
 {
     public int x, y;
-    public Pt(int x, int y) { this.x = x; this.y = y; }
+    [Constexpr] public Pt(int x, int y) { this.x = x; this.y = y; }
     public int Sum() { return x + y; }
     public int Bump() { x += 1; return x; }
     public static Pt operator +(Pt a, Pt b) { return new Pt(a.x + b.x, a.y + b.y); }
