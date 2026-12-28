@@ -417,6 +417,8 @@ the operator is built in), not rediscovered from the syntax per site.
   with its elements, a C array - is the span of its elements where an
   array or a span takes it as a value (`Table`), its length its
   initializer's; the native side takes the array itself (`Lists.Native`).
+  Integers wrap as C#'s do: a shift's count is masked to the width of
+  what it shifts (`Count`), and the build passes `-fwrapv`.
   Not covered: `T?` of a value type, which holds no null
   (`shapes.md`, `nullable-value`), and a table compared with `null`
   (`array-null`).

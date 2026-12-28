@@ -2225,6 +2225,8 @@ sealed class BodyIrBuilder
                     return null;
                 // `??=` awaits only where its target holds nothing: a branch, not a store
                 if (asg.IsKind(SyntaxKind.CoalesceAssignmentExpression)) return null;
+                // a shift's count is the store's rule to mask
+                if (asg.Kind() is SyntaxKind.LeftShiftAssignmentExpression or SyntaxKind.RightShiftAssignmentExpression) return null;
                 // the result lands as it arrives only where nothing of the target's path has to be held ahead of it
                 if (Reached(asg).Count > 0) return null;
                 return (op, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);

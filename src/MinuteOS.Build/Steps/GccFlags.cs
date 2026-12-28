@@ -64,7 +64,8 @@ internal static class GccFlags
         }
         else if (language == SourceLanguage.Cpp)
         {
-            args.AddRange(["-std=gnu++17", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit"]);
+            // C# integers wrap; without -fwrapv the optimizer may assume a signed one never does
+            args.AddRange(["-std=gnu++17", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fwrapv"]);
             args.AddRange(s.List($"{d}.cxx-flags"));
         }
         // Assembly (.S): no -std / language flags.

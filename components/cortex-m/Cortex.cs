@@ -45,8 +45,8 @@ public static unsafe class Nvic
     [CppName("((volatile uint32_t*)0xE000E100)")] static uint* SetEnable => null;
     [CppName("((volatile uint32_t*)0xE000E200)")] static uint* SetPending => null;
 
-    public static void Enable(int irq) { SetEnable[irq / 32] = 1u << irq % 32; }
-    public static void Pend(int irq) { SetPending[irq / 32] = 1u << irq % 32; }
+    public static void Enable(int irq) { SetEnable[irq / 32] = 1u << irq; }
+    public static void Pend(int irq) { SetPending[irq / 32] = 1u << irq; }
 }
 
 public static unsafe class Cortex

@@ -237,7 +237,7 @@ public class EvaluationOrderTests
             + "else { __t0 = 0; } int r = __t0; n = r;", Body("int r = c ? Use(Next(), Next()) : 0; n = r;"));
         Assert.Equal("int r = c ? Use(x, Next()) : 0; n = r;", Body("int r = c ? Use(x, Next()) : 0; n = r;"));
         // C++17 sequences a shift's operands
-        Assert.Equal("int r = c ? n << Next() : 0; n = r;", Body("int r = c ? n << Next() : 0; n = r;"));
+        Assert.Equal("int r = c ? n << (Next() & 31) : 0; n = r;", Body("int r = c ? n << Next() : 0; n = r;"));
     }
 
     [Theory]
@@ -400,7 +400,7 @@ public class EvaluationOrderTests
     [InlineData("n = ~await R() & (n | await R());", @"auto&& __t0 = ~f\.__x0; ~ auto&& __t1 = f\.__x1 \| f\.__x2; ~ auto&& __t2 = __t0 & __t1; ~ C::n = __t2;")]
     [InlineData("n = (byte)await R();", @"auto&& __t0 = \(uint8_t\)f\.__x0; ~ C::n = __t0;")]
     [InlineData("n = (byte)(n + await R());", @"auto&& __t0 = f\.__x0 \+ f\.__x1; ~ auto&& __t1 = \(uint8_t\)__t0; ~ C::n = __t1;")]
-    [InlineData("n = n << (int)await R() | 1;", @"auto&& __t0 = \(int\)f\.__x1; ~ auto&& __t1 = f\.__x0 << __t0; ~ auto&& __t2 = __t1 \| 1; ~ C::n = __t2;")]
+    [InlineData("n = n << (int)await R() | 1;", @"auto&& __t0 = \(int\)f\.__x1; ~ auto&& __t1 = f\.__x0 << \(__t0 & 31\); ~ auto&& __t2 = __t1 \| 1; ~ C::n = __t2;")]
     [InlineData("peer = Pick(n + await R());", @"auto&& __t0 = f\.__x0 \+ f\.__x1; ~ __self->peer = C::Pick\(__t0\);")]
     [InlineData("while (n + await R() < 5) n++;", @"auto&& __t0 = f\.__x0 \+ f\.__x1; ~ auto&& __t1 = __t0 < 5; ~ if \(__t1\) \{")]
     // an operand the splitter folded is grouped by what holds it
@@ -479,7 +479,7 @@ public class EvaluationOrderTests
 
     [Theory]
     [InlineData("int r = Native.Use(x, Next()); n = r;", "int r = native_use(x, Next()); n = r;")]
-    [InlineData("int r = Native.Use(n << Next(), 1); n = r;", "int r = native_use(n << Next(), 1); n = r;")]   // C++17 sequences a shift's operands
+    [InlineData("int r = Native.Use(n << Next(), 1); n = r;", "int r = native_use(n << (Next() & 31), 1); n = r;")]   // C++17 sequences a shift's operands
     [InlineData("int r = Native.Take(ref n, Next()); n = r;", "int r = native_take(n, Next()); n = r;")]       // a `ref` names a place, it reads nothing
     public void NativeCall_WhoseArgumentsNeedNoOrder_StaysFolded(string statements, string emitted)
         => Assert.Equal(emitted, Body(statements));
