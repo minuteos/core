@@ -108,7 +108,7 @@ public class ShapeTests
     private static string Compile(string dir, IEnumerable<string> includes)
     {
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("CXX") ?? "g++") { RedirectStandardError = true };
-        foreach (var arg in (string[])["-std=gnu++17", "-fsyntax-only", "-Wall", "-Werror", "-fno-exceptions", "-fno-rtti", "-I", dir])
+        foreach (var arg in (string[])["-std=gnu++17", "-fsyntax-only", "-Wall", "-Werror", "-fno-exceptions", "-fno-rtti", "-fwrapv", "-I", dir])
             start.ArgumentList.Add(arg);
         foreach (var include in includes) { start.ArgumentList.Add("-I"); start.ArgumentList.Add(include); }
         foreach (var unit in Directory.GetFiles(dir, "*.cpp", SearchOption.AllDirectories)) start.ArgumentList.Add(unit);

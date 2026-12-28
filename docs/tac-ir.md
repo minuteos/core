@@ -243,8 +243,9 @@ expression as the statement it is.
    that is not a constant or a local the value leaves alone - is held in the
    frame, and the store goes through that (`Reached`):
    `head.next = await F()` stores into the object `head` named before the
-   await. An array that is a field is read when the value lands: it is a
-   span, which no frame holds (`memory.md`). The rest of the expression an await stands in keeps its
+   await. An array that is a field is read when the value lands, which
+   costs no slot and differs from C# only where the field is reassigned
+   meanwhile. The rest of the expression an await stands in keeps its
    order: a call over an awaited value is made before the await that
    follows it and waits in the frame, and what resumes is split by the
    one splitter, the frame slots standing in for what they hold

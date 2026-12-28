@@ -132,10 +132,14 @@ drove every rule, and `ports/README.md` for validation workflow).
   arms of a conditional whose target names their type. What C++ counts
   in `size_t` and C# in `int` is cast where it is read: an array's or a
   string's `Length`, `sizeof`. A decimal literal past `int` is a `uint`;
-  negated, one past the largest `int` or `long` is the smallest. Left to
-  C++, and different there: a shift count at or past the width (C# masks
-  it), signed overflow (C# wraps; the build passes no `-fwrapv`), and
-  `char`, which is a byte here.
+  negated, one past the largest `int` or `long` is the smallest.
+  Integers wrap as in C#: the build passes `-fwrapv`, so a signed
+  overflow is the wrapped value and not the optimizer's to assume away,
+  and a shift takes its count modulo the width of what it shifts
+  (`x << (n & 31)`, `& 63` for a `long`; a constant count is folded).
+  Left to C++, and different there: `char`, which is a byte here, a
+  division C# would throw on (by zero, `int.MinValue / -1`), and a shift
+  through generic math (`IShiftOperators`), whose count nothing masks.
 - **C# chooses the callee, once** (`CppNames`, `BoundNames`,
   `CppConstructors`, `CppOverloads`). The emitted call reaches the one C#
   bound: C++ is given nothing to choose between.

@@ -179,3 +179,4 @@ ok static int[] arr; public async Task<int> M(Node? p, Node? r, int x, bool c) {
 ok static Node?[] arr; static int Bump(ref int a) { return ++a; } static Node? Swap(ref Node? a) { a = head; return a; } async Task<Node?> Sel(Node? n) { await Task.Yield(); return n; } public async Task<int> M(Node? p, Node? r, int x, bool c) { p.next ??= await Sel(Swap(ref p)); arr[x] ??= await Sel(arr[Bump(ref x)]); return 0; }
 gap(nullable-value) static int Tk(int? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : default, await Leaf(x)); }
 gap(array-null) static int Tk(int[]? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : null, await Leaf(x)); }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { x <<= await Leaf(x); fld >>= await Leaf(1); p.v <<= await Leaf(2); return x << await Leaf(x); }

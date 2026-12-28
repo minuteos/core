@@ -826,8 +826,32 @@ class CppCodeGenerator
             return Atom(least.Value is int ? "(-2147483647 - 1)" : "(-9223372036854775807LL - 1)");
         if (at is not AssignmentExpressionSyntax && OperatorOperands(at) is { } written && Widened(written) is { } wide)
             taken[0] = new CppCast(wide, taken[0]);
+        if (token is "<<" or ">>") taken[1] = Count(at, taken[1]);
+        // a constant shift of a negative is no constant expression in C++17, whatever the build makes of it at run time
+        if (token == "<<" && at is BinaryExpressionSyntax { Left: var left } && _model.GetConstantValue(at) is { HasValue: true, Value: int or long } folded
+            && _model.GetConstantValue(left) is { HasValue: true, Value: < 0 or < 0L })
+            return Atom(folded.Value is long ? $"({folded.Value}LL)" : $"({folded.Value})");
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
         return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Bare(result)!), value) : value;
+    }
+
+    // C# takes a shift's count modulo the width of what it shifts, where C++ leaves one at or past the width undefined.
+    private CppExpr Count(ExpressionSyntax shift, CppExpr count)
+    {
+        var shifted = _model.GetOperation(shift) switch
+        {
+            IBinaryOperation { OperatorMethod: null } binary => binary.LeftOperand.Type,
+            // a compound store shifts its target as the operator takes it, which a conversion of the target's own may decide
+            ICompoundAssignmentOperation { OperatorMethod: null } stored => stored.InConversion.MethodSymbol?.ReturnType ?? stored.Target.Type,
+            _ => null,
+        };
+        if (shifted == null) return count;
+        int mask = Bare(shifted)!.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 ? 63 : 31;
+        var written = Held.Peeled(shift is AssignmentExpressionSyntax assign ? assign.Right : ((BinaryExpressionSyntax)shift).Right);
+        if (_model.GetConstantValue(written) is not { HasValue: true, Value: int by }) return new CppBinary(count, "&", Atom(mask.ToString()));
+        // a name keeps its use, and the compiler folds the mask
+        return by == (by & mask) ? count : written is LiteralExpressionSyntax or PrefixUnaryExpressionSyntax { Operand: LiteralExpressionSyntax }
+            ? Atom((by & mask).ToString()) : new CppBinary(count, "&", Atom(mask.ToString()));
     }
 
     // The type C# converts every operand to where none has it and C++'s own promotion stops short: `long` for an `int` beside a `uint`. One operand is told.
@@ -1303,7 +1327,8 @@ class CppCodeGenerator
     {
         var readsFirst = old == null && ReadsFirst(assign, split);
         if (old == null && !IsEnumArithmetic(_model, assign) && !readsFirst)
-            return new CppAssign(target, assign.OperatorToken.Text, value(ValueAs.Root));
+            return new CppAssign(target, assign.OperatorToken.Text, assign.Kind() is SyntaxKind.LeftShiftAssignmentExpression
+                or SyntaxKind.RightShiftAssignmentExpression ? Count(assign, value(ValueAs.Root)) : value(ValueAs.Root));
         // a target that would not read the same twice is reached once, and held
         if (!IsRepeatableRead(assign.Left) && !_anchored.ContainsKey(assign.Left))
             target = split ? Taken(target, place: true, assign.Left) : throw TwiceRead(assign, assign.Left);

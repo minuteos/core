@@ -2144,6 +2144,30 @@ public class TranspilerTests
     }
 
     [Theory]
+    // C# takes the count modulo the width of what it shifts
+    [InlineData("static int M(int x, int c) { return x << c; }", "return x << (c & 31);")]
+    [InlineData("static long M(long x, int c) { return x >> c; }", "return x >> (c & 63);")]
+    [InlineData("static int M(byte x, int c) { return x << c; }", "return x << (c & 31);")]
+    [InlineData("static void M(int x, int c) { x <<= c; }", "x <<= c & 31;")]
+    // a constant count is its remainder, written out only where it differs
+    [InlineData("static uint M(uint x) { return x << 3 | x >> 35; }", "return (x << 3) | (x >> 3);")]
+    [InlineData("static long M(long x) { return x << 40 | x >> 70; }", "return (x << 40) | (x >> 6);")]
+    // a named count past the width keeps its name
+    [InlineData("const int K = 40; static int M(int x) { return x << K; }", "return x << (K & 31);")]
+    // a compound store shifts what its target converts to
+    [InlineData("static void M(Wide w, int c) { w <<= c; }", "w <<= c & 63;")]
+    [InlineData("static void M(Wide w, int c) { w >>= 40; }", "w >>= 40;")]
+    // C++17 has no constant for a negative shifted left
+    [InlineData("const int K = -1 << 3; static long M() { return K + (-1L << 40); }", "static constexpr int K = (-8);")]
+    [InlineData("static long M(int x) { return -1L << 40; }", "return (-1099511627776LL);")]
+    public void Transpile_ShiftCount_IsMaskedAsCSharpMasksIt(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            [CppName("int64_t")] public struct Wide { public static implicit operator long(Wide v) => 0; public static implicit operator Wide(long v) => default; }
+            [ByVal] public class C {
+            """ + member + " }", "C.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
     // an `int` beside a `uint` is a `long` in C#, where C++ would make both unsigned: one operand says so
     [InlineData("static long M(int a, uint b) { return a + b; }", "return (int64_t)a + b;")]
     [InlineData("static long? M(int? a, uint b) { return a + b; }", "return (int64_t)a + b;")]
