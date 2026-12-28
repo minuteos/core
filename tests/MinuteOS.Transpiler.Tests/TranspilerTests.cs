@@ -4895,7 +4895,7 @@ public class TranspilerTests
     public void Transpile_HandoffThatAgrees_IsPrintedAsHeld(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
-    // a type parameter is whatever its argument makes it, so its value is reached through what takes either (shapes.md, generic-held)
+    // a type parameter is whatever its argument makes it, so its value is reached through what takes either
     [Theory]
     [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : IFoo { return u.M(); }", "return ::_at(u)->M();")]
     [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : IFoo { var x = u; return x.M(); }", "return ::_at(x)->M();")]
@@ -4903,7 +4903,10 @@ public class TranspilerTests
     [InlineData("public interface IFoo { int M(); } static int G<T>(Span<T> all) where T : class, IFoo { int s = 0; foreach (var b in all) s += b.M(); return s; }", "s += ::_at(b)->M();")]
     [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : class, IFoo { var x = default(T); x = u; return x.M(); }", "return ::_at(x)->M();")]
     [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : class, IFoo { var x = default(T); x ??= u; return x.M(); }", "return ::_at(x)->M();")]
-    // and made through what refuses to make a pointer's object (generic-new)
+    // handed on to what holds a pointer, or tested for null, it is printed as it stands: an object has neither an address the dialect takes nor a null
+    [InlineData("public interface IFoo { int M(); } static int K(IFoo? f) { return 1; } static int G<T>(T u) where T : IFoo { return K(u); }", "return K(u);")]
+    [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : IFoo { return u == null ? 0 : u.M(); }", "return u == NULL ? 0 : ::_at(u)->M();")]
+    // and made through what refuses to make a pointer's object
     [InlineData("static T Mk<T>() where T : new() { return new T(); }", "return T(::_made<T>());")]
     // what its declaration settles is reached as before: a `T?` held to `class`, a `T` held to a class or to a struct, a native shape
     [InlineData("[Structural] public interface IIx { int M(); } static int G<T>(T u) where T : IIx { return u.M(); }", "return u.M();")]
@@ -4913,6 +4916,30 @@ public class TranspilerTests
     [InlineData("public interface IFoo { int M(); } static int G<T>(T u) where T : struct, IFoo { return u.M(); }", "return u.M();")]
     public void Transpile_TypeParameterValue_IsReachedThroughWhatTakesAnObjectOrAPointer(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    // a type argument is what C++ deduces it from the argument as printed, whatever Roslyn inferred from flow state
+    [Theory]
+    [InlineData("static int F(Box? p) { if (p == null) return 0; return Wrap(p).f.v; }", "Wrap(p).f->v")]
+    [InlineData("static int F(Box b) { return Wrap(b).f.v; }", "Wrap(b).f.v")]
+    [InlineData("static int F(Box? p) { if (p == null) return 0; var w = Wrap(p); return w.f.v + w.Get().v; }", "w.f->v + w.Get()->v")]
+    [InlineData("static int F(Box? p) { if (p == null) return 0; return Wrap(Wrap(p)).f.f.v; }", "Wrap(Wrap(p)).f.f->v")]
+    [InlineData("static Gw<Box?> held; static int F() { return held.f.v + held.Get().v; }", "held.f->v + held.Get()->v")]
+    // through an array, a function pointer's result and a class nested in a generic one
+    [InlineData("static T First<T>(T[] a) { return a[0]; } static Gw<Box?[]> kept; static int F() { return First(kept.f).v; }", "First(kept.f)->v")]
+    [InlineData("static Box? Same(Box? a) { return a; } static unsafe int F(Box? p) { delegate*<Box?, Box?> f = &Same; return Wrap(f(p)).f.v; }", "Wrap(f(p)).f->v")]
+    [InlineData("[ByVal] public class Outer<T> { [ByVal] public class Inner { public T f; } public Inner i; } static int F(Outer<Box?> o) { return o.i.f.v; }", "o.i.f->v")]
+    public void Transpile_TypeArgument_IsWhatCppDeducesIt(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld
+            + "[ByVal] public class Gw<T> { public T f; public Gw(T a) { f = a; } public T Get() { return f; } } static Gw<T> Wrap<T>(T a) { return new Gw<T>(a); } "
+            + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    // a `T?` inside the type of a parameter deduces as a bare one does
+    [InlineData("static T Val<T>(Gw<T?> g) where T : class { return default!; } static int F(Gw<Ref> g) { var x = Val(g); return x.v; }")]
+    [InlineData("static T Val<T>(T?[] g) where T : class { return default!; } static int F(Ref[] g) { return Val(g).v; }")]
+    public void Transpile_ReferenceClassDeducedOffItsPointer_FailsLoud(string member)
+        => Assert.Contains("the object of a reference class, which is only ever pointed at", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            HeldWorld + "public class Ref { public int v; } [ByVal] public class Gw<T> { public T f; } " + member + " }", "W.cs")).Message);
 
     [Fact]
     public void Transpile_RefIntoAVarLocalHeldByValue_IsRefusedAsIntoAnExplicitOne()

@@ -23,7 +23,7 @@ static class Held
                 or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression } ? Always(of) || Defaulted(Peeled(e), model)
             : ObjectModel.IsPointer(Before(e, model));
 
-    /// <summary>Whether an expression is of a type parameter that an object or a pointer may stand for (shapes.md, generic-held):
+    /// <summary>Whether an expression is of a type parameter that an object or a pointer may stand for:
     /// C++ reaches what it holds through `_at`, which takes either.</summary>
     public static bool IsEither(ExpressionSyntax e, SemanticModel model)
         // a `[Structural]` constraint is a native shape, used as it stands
@@ -40,7 +40,7 @@ static class Held
             => Either(local.Type) ? Written(written, model) : written is NullableTypeSyntax,
         // `for (auto b : src)` is the element, whatever is declared
         ForEachStatementSyntax each when Either(local.Type) || local.Type is ITypeParameterSymbol
-            => ObjectModel.IsPointer(model.GetForEachStatementInfo(each).ElementType),
+            => ObjectModel.IsPointer(Element(each, model)),
         _ => ObjectModel.IsPointer(local.Type),
     };
 
@@ -121,25 +121,153 @@ static class Held
                 return IsPointer(either.Right, model);
             case AssignmentExpressionSyntax store:
                 return IsPointer(store.Left, model);
-            case AwaitExpressionSyntax { Expression: var awaited } when Flow(awaited, model) is INamedTypeSymbol { TypeArguments: [var result] }:
-                return ObjectModel.IsPointer(result);
-            // an array's element: its annotation is declared, the expression's own is flow state
-            case ElementAccessExpressionSyntax { Expression: var array } when Flow(array, model) is IArrayTypeSymbol { ElementType: var element }:
-                return ObjectModel.IsPointer(element);
+            // a task's result, an array's element: as declared, where the expression's own annotation is flow state
+            case AwaitExpressionSyntax { Expression: var awaited } when Flow(awaited, model) is INamedTypeSymbol { TypeArguments: [_] }:
+            case ElementAccessExpressionSyntax { Expression: var array } when Flow(array, model) is IArrayTypeSymbol:
+                return Declared(e, model).Pointer;
         }
-        var symbol = model.GetSymbolInfo(e).Symbol;
-        if (e is InvocationExpressionSyntax call && Deduced(call, model) is { } from)
-            return Starred(from.Returned) || !Starred(from.Parameter.Type) && IsPointer(from.Argument, model);
-        return symbol switch
+        return model.GetSymbolInfo(e).Symbol switch
         {
             ILocalSymbol local => IsPointer(local, model),
             IParameterSymbol parameter => ObjectModel.IsPointer(parameter.Type),
-            IFieldSymbol field => ObjectModel.IsPointer(field.Type),
-            IPropertySymbol property => ObjectModel.IsPointer(property.Type),
+            IFieldSymbol or IPropertySymbol => Declared(e, model).Pointer,
             // a method that is named, not called, is a delegate's value
-            IMethodSymbol method when e is not (SimpleNameSyntax or MemberAccessExpressionSyntax or AnonymousFunctionExpressionSyntax)
-                => ObjectModel.IsPointer(method.ReturnType),
+            IMethodSymbol when e is not (SimpleNameSyntax or MemberAccessExpressionSyntax or AnonymousFunctionExpressionSyntax) => Declared(e, model).Pointer,
             _ => ObjectModel.IsPointer(Flow(e, model)),
+        };
+    }
+
+    // The type C++ has for what an expression names, and whether it holds a pointer of it. Its type arguments are what declarations say
+    // and what C++ deduces from the arguments as printed; Roslyn's are inferred from flow state (`Wrap(p)` of a `T?` that was tested is
+    // a `Gw<T>` to it, a `Gw<T*>` here).
+    private static (ITypeSymbol? Type, bool Pointer) Declared(ExpressionSyntax e, SemanticModel model)
+    {
+        if (s_declared.TryGetValue(e, out var known)) return known.Value;
+        var declared = Find();
+        s_declared.AddOrUpdate(e, new(declared));
+        return declared;
+
+        static (ITypeSymbol?, bool) Of(ITypeSymbol? type) => (type, ObjectModel.IsPointer(type));
+        (ITypeSymbol?, bool) Find()
+        {
+            switch (Peeled(e))
+            {
+                case var peeled when peeled != e:
+                    return Declared(peeled, model);
+                case ConditionalExpressionSyntax choice:
+                    return Declared(Null(choice.WhenTrue) ? choice.WhenFalse : choice.WhenTrue, model);
+                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } either:
+                    return Declared(either.Right, model);
+                case AssignmentExpressionSyntax store:
+                    return Declared(store.Left, model);
+                case AwaitExpressionSyntax awaited when Declared(awaited.Expression, model).Type is INamedTypeSymbol { TypeArguments: [var result] }:
+                    return Of(result);
+                case ElementAccessExpressionSyntax { Expression: var array } when Declared(array, model).Type is IArrayTypeSymbol { ElementType: var element }:
+                    return Of(element);
+                case CastExpressionSyntax cast:
+                    return Of(model.GetTypeInfo(cast.Type).Type);
+                case ObjectCreationExpressionSyntax made:
+                    return Of(model.GetTypeInfo(made.Type).Type);
+            }
+            return model.GetSymbolInfo(e).Symbol switch
+            {
+                ILocalSymbol local when Initial(local) is { } first => Declared(first, model),
+                ILocalSymbol local when local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ForEachStatementSyntax each => Of(Element(each, model)),
+                ILocalSymbol local => Of(local.Type),
+                IParameterSymbol parameter => Of(parameter.Type),
+                IFieldSymbol field => As(field.OriginalDefinition.Type, Bound(field, e, model), model),
+                IPropertySymbol property => As(property.OriginalDefinition.Type, Bound(property, e, model), model),
+                IMethodSymbol { MethodKind: not MethodKind.FunctionPointerSignature } called when e is InvocationExpressionSyntax
+                    => As(Defined(called).ReturnType, Bound(called, e, model), model),
+                // an operator C++ applies itself, a method that is named: what it is declared to return
+                IMethodSymbol { MethodKind: not MethodKind.FunctionPointerSignature } named => Of(named.ReturnType),
+                ITypeSymbol named when e is TypeSyntax => Of(named),
+                _ => Of(model.GetTypeInfo(e).Type),
+            };
+        }
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ExpressionSyntax, System.Runtime.CompilerServices.StrongBox<(ITypeSymbol?, bool)>> s_declared = new();
+
+    // What a `foreach` walks: an array's or a span's elements as its type declares them, anything else's as Roslyn has them.
+    private static ITypeSymbol? Element(ForEachStatementSyntax each, SemanticModel model)
+        => model.GetForEachStatementInfo(each).ElementType is var walked && Declared(each.Expression, model).Type switch
+        {
+            IArrayTypeSymbol array => array.ElementType,
+            INamedTypeSymbol { Name: "Span" or "ReadOnlySpan", TypeArguments: [var of] } => of,
+            _ => null,
+        } is { } declared && SymbolEqualityComparer.Default.Equals(declared, walked) ? declared : walked;
+
+    // The same, as the pointer or the object the expression is.
+    private static (ITypeSymbol? Type, bool Pointer) Seen(ExpressionSyntax e, SemanticModel model)
+        => (Declared(e, model).Type, Flow(Peeled(e), model) is ITypeParameterSymbol ? Declared(e, model).Pointer : IsPointer(e, model));
+
+    // What C++ has for the type parameters a member's type names: its class's, and those of the classes that one is nested in, from
+    // what it is reached through; a method's own from the type arguments the call names, else from its arguments as printed. What
+    // nothing says is what Roslyn made of it.
+    private static Dictionary<ITypeParameterSymbol, Binding> Bound(ISymbol member, ExpressionSyntax at, SemanticModel model)
+    {
+        var to = new Dictionary<ITypeParameterSymbol, Binding>(SymbolEqualityComparer.Default);
+        // a delegate is reached through what is invoked
+        var receiver = member is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } && at is InvocationExpressionSyntax invoke ? invoke.Expression : Through(at);
+        if (member.ContainingType is { IsGenericType: true } holder)
+        {
+            if (receiver != null) Bind(holder.OriginalDefinition, Seen(receiver, model), to);
+            foreach (var (own, given) in Arguments(holder.OriginalDefinition).Zip(Arguments(holder))) to.TryAdd((ITypeParameterSymbol)own, new(given, ObjectModel.IsPointer(given)));
+        }
+        if (member is not IMethodSymbol { IsGenericMethod: true } called || model.GetOperation(at) is not IInvocationOperation invoked) return to;
+        if (!TypeArguments(at))
+            foreach (var given in invoked.Arguments)
+                if (given is { ArgumentKind: ArgumentKind.Explicit, Parameter: { } parameter, Value.Syntax: ExpressionSyntax said } && Peeled(said) is not
+                    (DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression or (int)SyntaxKind.NullLiteralExpression }))
+                    Bind(parameter.OriginalDefinition.Type, Seen(said, model), to);
+        foreach (var (own, given) in Defined(called).TypeParameters.Zip(invoked.TargetMethod.TypeArguments)) to.TryAdd(own, new(given, ObjectModel.IsPointer(given)));
+        return to;
+    }
+
+    // A type's own type arguments after those of the types it is nested in.
+    private static IEnumerable<ITypeSymbol> Arguments(INamedTypeSymbol type)
+        => (type.ContainingType is { } outer ? Arguments(outer) : []).Concat(type.TypeArguments);
+
+    // What a type parameter is to C++. Stripped: a reference class taken off the pointer a `T?` was given, which `T` then holds by value.
+    private readonly record struct Binding(ITypeSymbol Type, bool Pointer, bool Stripped = false);
+
+    // C++ deduces a type parameter from the first argument that says a type: `T*` takes what is pointed at, `T` whatever is given.
+    private static void Bind(ITypeSymbol pattern, (ITypeSymbol? Type, bool Pointer) given, Dictionary<ITypeParameterSymbol, Binding> to)
+    {
+        switch (pattern)
+        {
+            case ITypeParameterSymbol parameter when given.Type != null:
+                to.TryAdd(parameter, new(given.Type, given.Pointer && !Starred(pattern), Starred(pattern) && Always(given.Type)));
+                break;
+            case IArrayTypeSymbol array when given.Type is IArrayTypeSymbol { ElementType: var element }:
+                Bind(array.ElementType, (element, ObjectModel.IsPointer(element)), to);
+                break;
+            case INamedTypeSymbol { IsGenericType: true } generic:
+                for (var held = given.Type as INamedTypeSymbol; held != null; held = held.BaseType)
+                    foreach (var same in held.AllInterfaces.Prepend(held).Where(has => SymbolEqualityComparer.Default.Equals(has.OriginalDefinition, generic.OriginalDefinition)).Take(1))
+                        foreach (var (inner, argument) in Arguments(generic).Zip(Arguments(same))) Bind(inner, (argument, ObjectModel.IsPointer(argument)), to);
+                break;
+        }
+    }
+
+    // A declared type with its type parameters as C++ has them: `T?` of one held to a class is the pointer to it, of any other it is `T`.
+    private static (ITypeSymbol? Type, bool Pointer) As(ITypeSymbol declared, Dictionary<ITypeParameterSymbol, Binding> bound, SemanticModel model)
+    {
+        ITypeSymbol Inner(ITypeSymbol type) => As(type, bound, model) is var (made, pointer) && made!.IsReferenceType
+            ? made.WithNullableAnnotation(Annotation(pointer)) : made!;
+        // a class nested in a generic one is that one's member
+        INamedTypeSymbol In(INamedTypeSymbol type) => type.ContainingType is { IsGenericType: true } outer
+            ? In(outer).GetTypeMembers(type.Name, type.Arity).FirstOrDefault() is { } nested ? Own(nested, type) : type : Own(type.ConstructedFrom, type);
+        INamedTypeSymbol Own(INamedTypeSymbol open, INamedTypeSymbol type) => type.Arity == 0 || type.IsUnboundGenericType ? open
+            : type.TypeArguments.Select(Inner).ToArray() is var inner ? open.Construct([.. inner], [.. inner.Select(given => given.NullableAnnotation)]) : open;
+        return declared switch
+        {
+            ITypeParameterSymbol parameter when bound.TryGetValue(parameter, out var given) => (given.Type, given.Pointer || Starred(declared)),
+            IArrayTypeSymbol array when Inner(array.ElementType) is var element
+                => (model.Compilation.CreateArrayTypeSymbol(element, array.Rank, element.NullableAnnotation), false),
+            INamedTypeSymbol { IsGenericType: true } generic => (In(generic), ObjectModel.IsPointer(generic)),
+            _ => (declared, ObjectModel.IsPointer(declared)),
         };
     }
 
@@ -212,8 +340,10 @@ static class Held
                 case BaseObjectCreationExpressionSyntax born when model.GetTypeInfo(born).Type is ITypeParameterSymbol created && ObjectModel.IsReference(created):
                     throw new TranspileException($"`{born}` at {born.GetLocation().GetLineSpan()} creates through a type parameter held to a "
                         + "reference class, which C++ holds as the pointer - create the class itself (docs/dialect.md)");
-                case InvocationExpressionSyntax call when Deduced(call, model) is { } from
-                    && !Starred(from.Returned) && Starred(from.Parameter.Type) && Always(Flow(from.Argument, model)):
+                case InvocationExpressionSyntax call when model.GetSymbolInfo(call).Symbol
+                        is IMethodSymbol { MethodKind: not (MethodKind.DelegateInvoke or MethodKind.FunctionPointerSignature) } called
+                    && Defined(called).ReturnType is ITypeParameterSymbol returned && !Starred(returned)
+                    && Bound(called, call, model).TryGetValue(returned, out var given) && given.Stripped:
                     throw new TranspileException($"`{call}` at {call.GetLocation().GetLineSpan()} returns the type parameter C++ deduces from a `T?` "
                         + "parameter: the object of a reference class, which is only ever pointed at - return `T?` (docs/dialect.md)");
             }
