@@ -282,7 +282,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   (next) is storage, never `null`, before the initializer or statement
   that makes it. Code that reads or calls a part ahead of that - from a
   base constructor handed `this`, an earlier initializer, a statement
-  ahead of the one that makes it - reads what is not initialized. `default`
+  ahead of the one that makes it - reads what is not initialized. A
+  virtual call from a constructor reaches the class being built, not an
+  override. `default`
   of a struct is C++'s `S{}`: its field initializers and a constructor
   callable with no arguments run. A class with
   a **static instance** may have neither field initializers nor a
