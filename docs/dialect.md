@@ -28,13 +28,20 @@ drove every rule, and `ports/README.md` for validation workflow).
   object, an array and a struct print one way: for those the answer is
   the declared type of what is named, else Roslyn's. A type parameter is
   whatever its argument makes it, so its value is reached through `_at`,
-  which takes the object or the pointer (`u.M()` is `::_at(u)->M()`) -
-  unless its declaration settles it: a `T?` held to `class` is a pointer,
+  which takes the object or the pointer (`u.M()` is `::_at(u)->M()`).
+  Handed to what holds a pointer, or tested for `null`, it is printed as
+  it stands and compiles for a pointer only: an object's address is not
+  the dialect's to take, and an object is never null (`shapes.md`,
+  `generic-held`). Its declaration may settle it: a `T?` held to `class`
+  is a pointer,
   a `T` held to a class is what the class is, one held to a struct is the
   object, and one held to a `[Structural]` shape is used as it stands.
   - a parameter, a field, a property, a call and an explicitly typed local
-    are what their declaration says; a call returning its own type
-    parameter is what the argument C++ deduces it from is;
+    are what their declaration says, with its type parameters as C++ has
+    them (`Declared`): a class's are the type arguments of what the member
+    is reached through, a method's own what the call names, else what
+    C++ deduces from the arguments as printed - `Wrap(p).f` of a `Gw<T>`
+    is the pointer `p` is, whatever Roslyn inferred from flow state;
   - a `var` local is what initializes it, a `foreach` variable is the
     element (C++ deduces both), an array's element what the array declares;
   - `!`, parentheses and `ref` change nothing; a cast is its written type;
@@ -51,9 +58,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   which is never null (a delegate held by value is tested). So is what
   would make C++ hold the object of a reference class: `new T()` where `T`
   is held to one, a call returning a type parameter C++ deduces from a
-  `T?` parameter, and `new R()!` as a local's initializer. `new T()` of
-  any other type parameter is made through `_made`, by which C++ refuses
-  an instantiation that gives it a pointer (`shapes.md`, `generic-new`).
+  `T?` - a parameter's, or one inside a parameter's type - and
+  `new R()!` as a local's initializer. `new T()` of any other type
+  parameter is made through `_made`, by which C++ refuses an
+  instantiation that gives it a pointer (`shapes.md`, `generic-new`).
   So is a pointer handed to what is declared to hold an object, an object
   handed to what holds a pointer, and `p == b` over one of each (`b ==
   null` tests an object). What takes a value:
@@ -71,17 +79,16 @@ drove every rule, and `ports/README.md` for validation workflow).
     agree. C++ deduces it from the arguments as printed; what Roslyn
     infers for it is flow state.
 
-  Left to C++, which converts nothing (constructors are `explicit`): an
-  object read off a type parameter - a member of a generic type reached
-  through a call that deduced it (`Wrap(p).f`), a lambda's result - since
-  C++ may hold the pointer there (`shapes.md`, `generic-held`); a native
-  `params` element, an array's initializer, a parameter's default, a function
-  pointer's argument, an extension property's receiver; what a native
-  stub's own operator or conversion is given, and a stub's body, which is
-  never emitted.
+  Left to C++, which converts nothing (constructors are `explicit`): a
+  lambda's result, and an object read off a type argument C++ deduced
+  that is handed to a pointer (`K(Wrap(b).f)`: printed right, not yet
+  refused); a native `params` element, an array's initializer, a
+  parameter's default, a function pointer's argument, an extension
+  property's receiver; what a native stub's own operator or conversion is
+  given, and a stub's body, which is never emitted.
   `G<T>` and `G<T?>` are two types in C++ where C# has one: a static of
   one is not the other's, and a type parameter C++ deduces as the pointer
-  instantiates the second where C# names the first (`generic-held`).
+  instantiates the second where C# names the first.
 - **A lambda is a function, not a closure** (`Closures`). It is emitted as a
   C++ lambda that captures nothing, `[](...) { ... }`, which converts to a
   plain function pointer. One that captures a local, a parameter or `this`
