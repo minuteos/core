@@ -114,8 +114,8 @@ public class Pipe
     //! Whether the readable bytes from `offset` on begin with `text`.
     public bool Matches(string text, uint offset = 0)
     {
-        if (offset + text.Length > written - read) return false;
-        for (uint k = 0; k < text.Length; k++) if (Peek(offset + k) != text[(int)k]) return false;
+        if (offset + (uint)text.Length > written - read) return false;
+        for (uint k = 0; k < (uint)text.Length; k++) if (Peek(offset + k) != text[(int)k]) return false;
         return true;
     }
     public void AdvanceTo(uint position) { Advance(position - read); }
@@ -186,7 +186,7 @@ public class Pipe
     public async Task<bool> Write(string text)
     {
         uint sent = 0;
-        while (sent < text.Length)
+        while (sent < (uint)text.Length)
         {
             if (!await Room()) return false;
             Span<byte> room = Writable();

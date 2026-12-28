@@ -58,9 +58,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `value-init` | `{}` where nothing says its type: a `new()` taken into a temp ahead of the call it is an argument of | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
 | `bcl` | a library call with no mapping passes through as written: a member of a primitive, an enum (`HasFlag`) or a string literal, a `Math` or `BitOperations` function | |
-| `array-null` | an array is a `Span`, which C++ compares with neither `NULL` nor a pointer | |
-| `array-length` | an array's `Length` is emitted as `Count()`, which `base/Span.h` does not have, or as `countof(...)`, which nothing defines | |
-| `array-span` | a static array is a C array, which C++ does not take for the `Span` an array or span parameter or local is | owed with the conversions C# makes by itself (`transpiler-architecture.md`) |
+| `array-null` | an array is a `Span`, which C++ neither compares with `NULL` or a pointer nor takes `NULL` into | |
 | `params` | a class with no constructor of its own, derived from one whose constructor takes only `params`: C# calls it with nothing, where no call is written to refuse, and C++ has no default constructor | |
 | `mapped-include` | a mapped function or type whose header nothing includes: `<algorithm>`, `<cstdlib>`, `<math.h>`, and `Timeout` in a file with no `async` method | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro; `x ??= await F()` on a local keeps the C# operator | |
@@ -72,7 +70,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
 | `register-enum` | an enum as a register field's type: a member stored to it is shifted as the enum, and a read comes back as the register word | a constant 0 works |
-| `nullable-value` | `T?` of an enum is emitted as `T`: nothing holds its `null` | |
+| `nullable-value` | `T?` of a value type is emitted as `T`: nothing holds its `null` | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |

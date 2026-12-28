@@ -407,9 +407,23 @@ the operator is built in), not rediscovered from the syntax per site.
   slot ahead of an await are refused: the slot is not the native
   parameter.
 
-**Owed**, in the order planned: conversions C# makes by itself; the choices
-(`?:`, `??`, `&&`, `||`), which the splitter folds and the decomposition
-turns into states. Until a construct has its rule, the routes still differ
+- Conversions C# makes by itself - a value that is printed with the type
+  C# gave it converts in C++ as it does in C#, so nothing is written for
+  it. Where the printed operands would lead C++ elsewhere, the rule says
+  the type (`Widened`, from the bound tree, on every route): an `int`
+  beside a `uint` is computed, compared and chosen as `long`, where C++
+  would make both unsigned; both arms of a conditional go to the type its
+  target names; a decimal literal past `int` is a `uint`; a length C++
+  counts in `size_t` is the `int` C# counts in. A table - an array field
+  with its elements, a C array - is the span of its elements where an
+  array or a span takes it as a value (`Table`), its length its
+  initializer's; the native side takes the array itself (`Lists.Native`).
+  Not covered: `T?` of a value type, which holds no null
+  (`shapes.md`, `nullable-value`), and a table compared with `null`
+  (`array-null`).
+
+**Owed**: the choices (`?:`, `??`, `&&`, `||`), which the splitter folds
+and the decomposition turns into states. Until a construct has its rule, the routes still differ
 on it, and `shapes.md` holds the differences that stop a compile.
 
 ## The C++ expression form

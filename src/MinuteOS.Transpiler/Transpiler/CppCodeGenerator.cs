@@ -270,7 +270,7 @@ class CppCodeGenerator
             {
                 var cond = CaptureArm(ce.Condition);
                 int dst = _tempN++;
-                var whenTrue = CaptureArm(ce.WhenTrue);
+                var whenTrue = CaptureArm(ce.WhenTrue, ArmType(ce));
                 var whenFalse = CaptureArm(ce.WhenFalse);
                 v = EmitCond(new TacCond(dst, TacShape.Conditional, ExprCppType(ce),
                     cond.Steps, cond.Value, whenTrue, whenFalse, OrderMatters(ce), ce));
@@ -638,12 +638,13 @@ class CppCodeGenerator
         return new TacTemp(c.Dst);
     }
 
-    private TacArm CaptureArm(ExpressionSyntax e)
+    private TacArm CaptureArm(ExpressionSyntax e, string? told = null)
     {
         var prev = _tacCapture;
         var buf = new List<TacInstr>();
         _tacCapture = buf;
         var v = SplitVal(e, operand: true);
+        if (told != null) v = EmitStep(new TacOp(_tempN++, [v], built => new CppCast(told, built[0]), e));
         _tacCapture = prev;
         return new TacArm(buf, v);
     }
@@ -787,6 +788,10 @@ class CppCodeGenerator
         return initializes ? new CppBraces() : Atom($"({_typeMapper.MapType(Held.Type(value, _model)!)}){{}}");
     }
 
+    // The type C# converts both arms of a conditional to where the target names one: told to the first arm (Widened).
+    private string? ArmType(ConditionalExpressionSyntax chosen)
+        => Widened([chosen.WhenTrue, chosen.WhenFalse]);
+
     // An operator's operands, in C# order: a binary, a prefix, a cast, and a compound assignment taken for the value it stores (transpiler-architecture.md).
     internal static IReadOnlyList<ExpressionSyntax>? OperatorOperands(ExpressionSyntax e) => e switch
     {
@@ -816,9 +821,19 @@ class CppCodeGenerator
         var arithmetic = token is not ("==" or "!=" or "<" or "<=" or ">" or ">=");
         var through = operands.Select(t => arithmetic && ProgramEnum(t) is { } en ? _typeMapper.MapType(en.EnumUnderlyingType!) : null).ToList();
         var taken = values.Select((v, i) => i < through.Count && through[i] is { } under ? new CppCast(under, v) : v).ToList();
+        // C# folds a negated literal one past the largest `int` or `long` to the smallest, which C++ has no literal for
+        if (at.IsKind(SyntaxKind.UnaryMinusExpression) && _model.GetConstantValue(at) is { HasValue: true, Value: int.MinValue or long.MinValue } least)
+            return Atom(least.Value is int ? "(-2147483647 - 1)" : "(-9223372036854775807LL - 1)");
+        if (at is not AssignmentExpressionSyntax && OperatorOperands(at) is { } written && Widened(written) is { } wide)
+            taken[0] = new CppCast(wide, taken[0]);
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
         return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Bare(result)!), value) : value;
     }
+
+    // The type C# converts every operand to where none has it and C++'s own promotion stops short: `long` for an `int` beside a `uint`. One operand is told.
+    private string? Widened(IReadOnlyList<ExpressionSyntax> operands)
+        => operands.All(o => _model.GetConversion(o) is { IsImplicit: true, IsIdentity: false } converted && (converted.IsNumeric || converted.IsNullable))
+            && Bare(_model.GetTypeInfo(operands[0]).ConvertedType) is { SpecialType: not SpecialType.System_Int32, IsValueType: true } to ? _typeMapper.MapType(to) : null;
 
     // The types a built-in operator takes its operands as and gives its result as, from the bound tree; nothing for any other.
     private static (ITypeSymbol?[] Operands, ITypeSymbol? Result) Signature(SemanticModel model, ExpressionSyntax at) => model.GetOperation(at) switch
@@ -848,7 +863,32 @@ class CppCodeGenerator
     protected CppExpr Expr(ExpressionSyntax expr)
     {
         if (_anchored.TryGetValue(expr, out var temp)) return temp;
+        if (Table(expr) is { } span) return span;
         return ZeroAsEnum(_model, expr) is { } en ? new CppCast(_typeMapper.MapType(en), Node(expr)) : Node(expr);
+    }
+
+    // A table is a C array where it is indexed, measured or walked, and where the native side takes it (Lists); what else takes it as an array
+    // or a span takes the span of its elements, which C++ makes of no array.
+    private CppExpr? Table(ExpressionSyntax read)
+    {
+        if (read is not (IdentifierNameSyntax or MemberAccessExpressionSyntax) || _model.GetSymbolInfo(read).Symbol is not IFieldSymbol table
+            || CArrayLength(table) is not { } length || _model.GetOperation(read) is not { } given)
+            return null;
+        static bool Spanned(ITypeSymbol? t) => t is IArrayTypeSymbol or INamedTypeSymbol { Name: "Span" or "ReadOnlySpan" };
+        // through the conversions C# makes by itself, and the choices it is an arm of
+        while (given.Parent is IConversionOperation { IsImplicit: true, OperatorMethod: null } or IConditionalOperation or ICoalesceOperation)
+            given = given.Parent;
+        if (!Spanned(given.Type) || given.Parent is IArrayElementReferenceOperation or IMemberReferenceOperation or IForEachLoopOperation
+            || given.Parent is IConversionOperation cast && !Spanned(cast.Type)
+            || given.Parent is ISimpleAssignmentOperation { Target: var target } && target == given || Lists.Native(given))
+            return null;
+        var elements = _typeMapper.MapType(((IArrayTypeSymbol)table.Type).ElementType);
+        if (!MemberMarkers.IsConstexpr(table)) return new CppCall(Atom($"Span<{elements}>"), [Node(read), Atom(length.ToString())]);
+        if (given.Type is not INamedTypeSymbol { Name: "ReadOnlySpan" })
+            throw new TranspileException(
+                $"`{read}` at {read.GetLocation().GetLineSpan()} is a `[Constexpr]` table, constant storage, handed to what could write it: "
+                + "take it as a `ReadOnlySpan` (docs/dialect.md)");
+        return new CppCall(Atom($"ReadOnlySpan<{elements}>"), [Node(read), Atom(length.ToString())]);
     }
 
     // The enum a constant 0 becomes by itself, which C++ wants told: not a native one (its header's), nor where it meets a register field (a word).
@@ -884,7 +924,7 @@ class CppCodeGenerator
             case ParenthesizedExpressionSyntax paren:
                 return Expr(paren.Expression);
             case ConditionalExpressionSyntax cond:
-                return new CppCond(Expr(cond.Condition), Expr(cond.WhenTrue), Expr(cond.WhenFalse));
+                return new CppCond(Expr(cond.Condition), ArmType(cond) is { } wide ? new CppCast(wide, Expr(cond.WhenTrue)) : Expr(cond.WhenTrue), Expr(cond.WhenFalse));
             // `ref x` (ref returns/locals) - C++ references need no marker
             case RefExpressionSyntax re:
                 return Expr(re.Expression);
@@ -951,7 +991,7 @@ class CppCodeGenerator
                 ? (_asyncSelf ?? "this")
                 : (_asyncSelf != null ? $"(*{_asyncSelf})" : "(*this)"),
             AwaitExpressionSyntax awaitExpr => TranslateAwait(awaitExpr),
-            SizeOfExpressionSyntax so => $"sizeof({MapType(so.Type)})",
+            SizeOfExpressionSyntax so => $"(int)sizeof({MapType(so.Type)})",
             InitializerExpressionSyntax init => $"{{ {string.Join(", ", init.Expressions.Select(TranslateExpression))} }}",
             ArrayCreationExpressionSyntax ac when ac.Initializer != null => TranslateExpression(ac.Initializer),
             ImplicitArrayCreationExpressionSyntax iac => TranslateExpression(iac.Initializer),
@@ -1014,7 +1054,10 @@ class CppCodeGenerator
             SyntaxKind.TrueLiteralExpression => "true",
             SyntaxKind.FalseLiteralExpression => "false",
             SyntaxKind.NullLiteralExpression => "NULL",
-            SyntaxKind.NumericLiteralExpression => TranslateNumericLiteral(lit.Token),
+            // a decimal literal past `int` is a `uint` in C#, a 64-bit signed one in C++
+            SyntaxKind.NumericLiteralExpression => TranslateNumericLiteral(lit.Token) is var number
+                && _model.GetTypeInfo(lit).Type?.SpecialType == SpecialType.System_UInt32 && char.IsDigit(number[^1]) && !(number.Length > 1 && number[1] is 'x' or 'X' or 'b' or 'B')
+                    ? number + "u" : number,
             _ => lit.Token.Text,
         };
     }
@@ -1043,13 +1086,18 @@ class CppCodeGenerator
 
     protected bool IsPointerReceiver(ExpressionSyntax receiver) => Held.IsPointer(receiver, _model);
 
-    // A field emitted as a C-style array (`T x[]`): an array-typed field with an
-    // initializer (the table idiom). Matches GenerateField; every other C# array
-    // is a TypedSpan value.
-    private static bool IsCArrayField(ISymbol? symbol)
-        => symbol is IFieldSymbol f
-        && f.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
-            is VariableDeclaratorSyntax { Initializer: not null, Parent: VariableDeclarationSyntax { Type: ArrayTypeSyntax } };
+    // The element count of a table: an array-typed field with its elements, emitted as a C array (`T x[]`, GenerateField) that has no bound to ask.
+    private static int? CArrayLength(ISymbol? symbol)
+        => symbol is IFieldSymbol f && f.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()
+            is VariableDeclaratorSyntax { Initializer.Value: var table, Parent: VariableDeclarationSyntax { Type: ArrayTypeSyntax } }
+            ? Held.Peeled(table) switch
+            {
+                InitializerExpressionSyntax list => list.Expressions.Count,
+                ArrayCreationExpressionSyntax { Initializer: { } list } => list.Expressions.Count,
+                ImplicitArrayCreationExpressionSyntax made => made.Initializer.Expressions.Count,
+                CollectionExpressionSyntax list => list.Elements.Count,
+                _ => null,
+            } : null;
 
     // A class indexer lowers to `operator[]` on the value class; on a `T?` (= T*)
     // receiver, bare `n[i]` is C++'s built-in pointer subscript and bypasses the
@@ -1402,14 +1450,13 @@ class CppCodeGenerator
             return new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
         }
 
-        // `.Length` on an array: countof() for a C-style array (a const/constexpr
-        // static table field emitted as `T x[]`), else the array is a TypedSpan
-        // value, whose element count is Count().
+        // a table's length is its initializer's (the C array is declared without a bound); any other array, and a string, is a span,
+        // which counts in `size_t` where C# counts in `int`
         if (access.Name.Identifier.Text == "Length"
-            && _model.GetTypeInfo(access.Expression).Type is IArrayTypeSymbol)
-            return IsCArrayField(_model.GetSymbolInfo(access.Expression).Symbol)
-                ? new CppCall(Atom("countof"), [Expr(access.Expression)])
-                : new CppCall(new CppMember(Expr(access.Expression), ".", "Count"), []);
+            && _model.GetTypeInfo(access.Expression).Type is IArrayTypeSymbol or { SpecialType: SpecialType.System_String })
+            return CArrayLength(_model.GetSymbolInfo(access.Expression).Symbol) is { } length
+                ? Atom(length.ToString())
+                : new CppCast("int", new CppCall(new CppMember(Expr(access.Expression), ".", "Length"), []));
 
         var right = Named(access.Name);
         if (access.Name is GenericNameSyntax generic && symbol is IMethodSymbol && !ObjectModel.Native(symbol.ContainingType))

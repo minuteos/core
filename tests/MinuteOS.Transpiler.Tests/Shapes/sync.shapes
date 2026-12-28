@@ -436,7 +436,7 @@ refused static unsafe bool M(Item? p, Item? r, int x, bool c) { return (p ?? r) 
 refused static unsafe int M(Item? p, int x, bool c, int* q) { var a = new int[(x) + 1]; return a.Length; }
 refused static int M(Item? p, int x) { return Copy(p, x); }
 
-gap(array-length) static unsafe int M(Item? p, int x, bool c, int* q) { return (cells).Length + (cells.Length); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (cells).Length + (cells.Length); }
 
 gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (-x).GetHashCode(); }
 gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (nameof(x)).Length + (sizeof(int)); }
@@ -509,8 +509,16 @@ gap(mapped-include) static MinuteOS.Timeout M() { return MinuteOS.Timeout.Infini
 gap(bcl) static double M(double x) { return System.Math.Sqrt(x); }
 gap(bcl) static int M(uint x) { return System.Numerics.BitOperations.PopCount(x); }
 gap(string) static string M(string a) { return a + "x"; }
-gap(array-length) static readonly uint[] tbl = { 1, 2, 3 }; static int M() { return tbl.Length; }
-gap(array-span) static readonly int[] tbl = { 1, 2, 3 }; static int Sum(System.ReadOnlySpan<int> a) { return a[0]; } static int M() { System.ReadOnlySpan<int> a = tbl; return Sum(tbl) + a[1]; }
+ok static readonly uint[] tbl = { 1, 2, 3 }; static int M() { return tbl.Length; }
+ok static readonly int[] tbl = { 1, 2, 3 }; static int Sum(System.ReadOnlySpan<int> a) { return a[0]; } static int M() { System.ReadOnlySpan<int> a = tbl; return Sum(tbl) + a[1]; }
+ok static readonly int[] tbl = [1, 2]; static int Sum(int[] a) { return a.Length; } static System.Span<int> Get() { return tbl; } static int M(bool c) { var a = tbl; System.Span<int> s = c ? tbl : Get(); int k = 0; foreach (var x in tbl) k += x; return Sum(tbl) + Sum(tbl!) + a[0] + s.Length + k + tbl[1] + Sum(tbl) * Next(); }
+ok [Constexpr] static readonly int[] fixedTbl = { 1, 2 }; static int Sum(System.ReadOnlySpan<int> a) { return a[0]; } static int M() { return Sum(fixedTbl) + fixedTbl.Length; }
+ok static long M(int a, uint b, short s, bool c) { long r = c ? a : b; double d = c ? a : b; var w = a + b; return r + (long)d + w + (a - b) * (s | b) + -b + (a < b ? 1 : 0) + (b >= s ? 1 : 0) + (b + (-1)) + Next() % b; }
+ok static long M() { var x = 2147483648; return x + x; }
+ok static long M(long a) { var x = -2147483648; long r = -0x80000000; return x + r + (a > -2147483648 ? 1 : 0) + -9223372036854775808 + -(2147483648); }
+ok static bool M(int[] a, string s, int x) { return a.Length - x < 0 || s.Length - x < 0 || x - sizeof(int) < 0; }
+ok [CppName("native_table")] static int Nu(int[] a, int n) => 0; static readonly int[] tbl = { 1, 2 }; static int M(bool c) { return Nu(tbl, tbl.Length) + Nu(tbl!, 2) + Nu(c ? tbl : (tbl), 2); }
+refused [Constexpr] static readonly int[] fixedTbl = { 1, 2 }; static int All(int[] a) { return a[0]; } static int M() { return All(fixedTbl); }
 ok static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static int M(bool c) { System.ReadOnlySpan<int> a = []; return Sum([], 3) + Sum([], Next()) + Sum(c ? [] : a, 3); }
 ok [CppName("native_claim")] static int Claim(byte[] r, int k) => 0; static int M(int x) { return Claim([0, 2, 7], x) + Claim(new byte[] { 1, 2, 3 }, Next()) + Claim(([1, 2, 3])!, x); }
 ok [CppName("native_nest")] static int Nest(byte[][] r) => 0; static int M() { return Nest([[1, 2], [3, 4]]) + Nest([[], []]); }

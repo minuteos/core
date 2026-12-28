@@ -1085,9 +1085,9 @@ public class TranspilerTests
         Assert.Contains("return A::Count();", header);
         // property write through a T? pointer uses -> (read path already did)
         Assert.Contains("n->Value(3);", cpp);
-        // .Length: Count() for a span-mapped array, countof() for a C-array table field
-        Assert.Contains("a.Count()", header);
-        Assert.Contains("countof(Table)", header);
+        // .Length: the span's for an array that is one, the initializer's count for a table
+        Assert.Contains("return (int)a.Length();", header);
+        Assert.Contains("int TableLen() { return 3; }", header);
     }
 
     [Fact]
@@ -2144,6 +2144,101 @@ public class TranspilerTests
     }
 
     [Theory]
+    // an `int` beside a `uint` is a `long` in C#, where C++ would make both unsigned: one operand says so
+    [InlineData("static long M(int a, uint b) { return a + b; }", "return (int64_t)a + b;")]
+    [InlineData("static long? M(int? a, uint b) { return a + b; }", "return (int64_t)a + b;")]
+    [InlineData("static bool M(int a, uint b) { return a < b; }", "return (int64_t)a < b;")]
+    [InlineData("static long M(uint b) { return -b; }", "return -(int64_t)b;")]
+    [InlineData("static long M(uint b) { return b + (-1); }", "return (int64_t)b + -1;")]
+    [InlineData("static long M(int a, uint b) { long r = a + b + Next(); return r; }", "auto&& __t0 = (int64_t)a + b;")]
+    [InlineData("static async Task<int> M(int x) { uint u = 1; long w = x + u + await Leaf(x); return (int)w; }", "auto&& __t0 = (int64_t)f._x___x1 + u;")]
+    // both arms of a conditional go to the type its target names
+    [InlineData("static long M(int a, uint b, bool c) { return c ? a : b; }", "return c ? (int64_t)a : b;")]
+    [InlineData("static double M(int a, uint b, bool c) { return c ? a : b; }", "return c ? (double)a : b;")]
+    [InlineData("static long M(int a, uint b, bool c) { long r = (c ? a : b) + Next(); return r; }", "(c ? (int64_t)a : b) + __t2;")]
+    [InlineData("static long? M(int a, uint b, bool c) { return c ? a : b; }", "return c ? (int64_t)a : b;")]
+    [InlineData("static long M(uint b, bool c) { long r = c ? Next() + Next() : b; return r; }", "auto&& __t4 = (int64_t)__t3;")]
+    [InlineData("static long M(uint b) { return -(b + 1); }", "return -(int64_t)(b + 1);")]
+    // in a frame the choice waits as the type it was made in
+    [InlineData("static async Task<int> M(int x, bool c) { uint u = 1; long w = c ? await Leaf(x) : u; return (int)w; }", "int64_t __x0;")]
+    // where C++ promotes as C# does, nothing is said
+    [InlineData("static long M(int a, long l) { return a + l; }", "return a + l;")]
+    [InlineData("static int M(short s, ushort t) { return s + t; }", "return s + t;")]
+    [InlineData("static uint M(uint b) { return b - 1; }", "return b - 1;")]
+    [InlineData("static long M(int a, long l, bool c) { return c ? a : l; }", "return c ? a : l;")]
+    // a decimal literal past `int` is a `uint`
+    [InlineData("static long M() { var x = 2147483648; return x + x; }", "auto x = 2147483648u;")]
+    [InlineData("static long M() { var y = 0b1000_0000_0000_0000_0000_0000_0000_0000; return y - (2147483649); }", "auto y = 0b10000000000000000000000000000000;")]
+    [InlineData("static long M() { var y = 0b1000_0000_0000_0000_0000_0000_0000_0000; return y - (2147483649); }", "auto&& __t0 = y - 2147483649u;")]
+    // negated, a literal one past the largest `int` or `long` is the smallest, which C++ has no literal for
+    [InlineData("static long M() { var x = -2147483648; return x + -0x80000000 + -9223372036854775808; }", "auto x = (-2147483647 - 1);")]
+    [InlineData("static long M() { var x = -2147483648; return x + -0x80000000 + -9223372036854775808; }", "auto&& __t1 = __t0 + (-9223372036854775807LL - 1);")]
+    [InlineData("static long M() { return -2147483649 + -(2147483648); }", "return -(int64_t)2147483649u + -(int64_t)2147483648u;")]
+    [InlineData("static long M() { var x = 0x80000000; var y = 4294967296; return x + y; }", "auto x = 0x80000000;")]
+    public void Transpile_NumericConversion_IsToldWhereCppWouldMakeAnother(string member, string emitted)
+        => Assert.Contains(emitted, _transpiler.Transpile($$"""
+            using System.Threading.Tasks;
+            public class W
+            {
+                static int n;
+                static int Next() { return ++n; }
+                static async Task<int> Leaf(int x) { await Task.Yield(); return x; }
+                {{member}}
+            }
+            """, "W.cs").OutputFiles.Select(f => f.Content).Aggregate(string.Concat));
+
+    [Theory]
+    [InlineData("static int M() { return Sum(tbl) + All(tbl); }", "auto&& __t0 = Sum(Span<int>(tbl, 3));")]
+    [InlineData("static int M() { return Sum(tbl) + All(tbl); }", "auto&& __t1 = All(Span<int>(tbl, 3));")]
+    [InlineData("static int M() { ReadOnlySpan<int> a = tbl; var b = tbl!; return a[0] + b[1]; }", "ReadOnlySpan<int> a = Span<int>(tbl, 3);")]
+    [InlineData("static int M() { ReadOnlySpan<int> a = tbl; var b = tbl!; return a[0] + b[1]; }", "auto b = Span<int>(tbl, 3);")]
+    // constant storage is only ever read
+    [InlineData("static int M() { return Sum(fixedTbl) + fixedTbl.Length; }", "auto&& __t0 = Sum(ReadOnlySpan<int>(fixedTbl, 2));")]
+    [InlineData("static int M() { return Sum(fixedTbl) + fixedTbl.Length; }", "auto&& __t1 = __t0 + 2;")]
+    // indexed, measured or walked it is the C array, and a native parameter takes it as its declaration reads it
+    [InlineData("static int M() { int k = tbl[1]; foreach (var x in tbl) k += x; return k; }", "for (auto x : tbl)")]
+    [InlineData("static int M() { return Native(tbl, tbl.Length); }", "return native_sum(tbl, 3);")]
+    [InlineData("static int M() { return Sum(W.tbl) + W.wrapped.Length + made.Length + brackets.Length; }", "auto&& __t0 = Sum(Span<int>(W::tbl, 3));")]
+    [InlineData("static int M() { return Sum(W.tbl) + W.wrapped.Length + made.Length + brackets.Length; }", "auto&& __t1 = __t0 + 2;")]
+    [InlineData("static int M() { return Sum(W.tbl) + W.wrapped.Length + made.Length + brackets.Length; }", "auto&& __t2 = __t1 + 4;")]
+    [InlineData("static int M() { return Sum(W.tbl) + W.wrapped.Length + made.Length + brackets.Length; }", "auto&& __t3 = __t2 + 1;")]
+    [InlineData("static int M() { return Native(tbl!, 3) + Native((tbl), 3); }", "auto&& __t1 = __t0 + native_sum(tbl, 3);")]
+    [InlineData("static int M(bool c) { return Sum(c ? tbl : wrapped) + tbl.Head(); }", "Sum(c ? Span<int>(tbl, 3) : Span<int>(wrapped, 2))")]
+    [InlineData("static int M(bool c) { return Sum(c ? tbl : wrapped) + tbl.Head(); }", "Ext::Head(Span<int>(tbl, 3))")]
+    // an array's length, and a string's, is an `int` in C# and a `size_t` on the span
+    [InlineData("static bool M(int[] a, string s, int x) { return a.Length - x < 0 || s.Length - x < 0; }", "(int)a.Length() - x < 0 || (int)s.Length() - x < 0")]
+    [InlineData("static bool M(int x) { return x - sizeof(int) < 0; }", "return x - (int)sizeof(int) < 0;")]
+    public void Transpile_TableTakenAsAValue_IsTheSpanOfItsElements(string member, string emitted)
+        => Assert.Contains(emitted, _transpiler.Transpile($$"""
+            using System;
+            using MinuteOS.Attributes;
+            public class W
+            {
+                static readonly int[] tbl = { 1, 2, 3 };
+                static readonly int[] wrapped = (new int[] { 1, 2 })!;
+                static readonly int[] made = new[] { 1, 2, 3, 4 };
+                static readonly int[] brackets = [1];
+                [Constexpr] static readonly int[] fixedTbl = { 1, 2 };
+                static int Sum(ReadOnlySpan<int> a) { return a[0]; }
+                static int All(int[] a) { return a.Length; }
+                [CppName("native_sum")] static int Native(int[] a, int n) => 0;
+                {{member}}
+            }
+            public static class Ext { public static int Head(this int[] a) { return a[0]; } }
+            """, "W.cs").OutputFiles.Select(f => f.Content).Aggregate(string.Concat));
+
+    [Fact]
+    public void Transpile_ConstantTableHandedToWhatCouldWriteIt_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public class W { [Constexpr] static readonly int[] fixedTbl = { 1, 2 }; static int All(int[] a) { return a[0]; } static int M() { return All(fixedTbl); } }
+            """, "W.cs"));
+        Assert.Contains("`fixedTbl` at W.cs: (", ex.Message);
+        Assert.Contains("is a `[Constexpr]` table, constant storage, handed to what could write it", ex.Message);
+    }
+
+    [Theory]
     [InlineData("static int M(int x) { return Three(a: x, b: 2) + Three(x, b: Next(), c: 4); }", "auto&& __t0 = Three(x, 2);", "Three(x, __t1, 4)")]
     [InlineData("static async Task<int> M(int x) { return Three(a: x, b: 2, c: await Leaf(x)) + Three(x, await Leaf(x)); }",
         "f.__x3 = W::Three(f.___x0___x4, f.__x1, f.__x2);", "auto&& __t0 = W::Three(f.___x0___x4, f._x___x5);")]
@@ -2184,7 +2279,7 @@ public class TranspilerTests
     [InlineData("return (a ?? b) == a ? 1 : 2;", "return (a ?: b) == a ? 1 : 2;")]
     [InlineData("a.P += c ? 1 : 2; return 0;", "a->P(a->P() + (c ? 1 : 2));")]
     [InlineData("int x = 0; n = (x = 5) + Next(); return x;", "= (x = 5) + __t0;")]
-    [InlineData("return sizeof(int) * n;", "return sizeof(int) * n;")]
+    [InlineData("return sizeof(int) * n;", "return (int)sizeof(int) * n;")]
     // a register view built from its fields is their `|`
     [InlineData("return Pin(new Bits { Lo = 1, Hi = 2 }, 3);",
         "Pin((uint8_t)(((1 << REG_Lo_Pos) & REG_Lo_Msk) | ((2 << REG_Hi_Pos) & REG_Hi_Msk)), 3)")]
@@ -3192,7 +3287,8 @@ public class TranspilerTests
 
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("static constexpr unsigned Data[] = { 1, 2, 3 };", header);
-        Assert.Contains("countof(Data)", header);
+        // a `uint` beside the `int` a length is: C# compares them as `long`
+        Assert.Contains("return (int64_t)i < 3;", header);
     }
 
     [Fact]

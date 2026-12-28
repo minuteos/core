@@ -50,8 +50,8 @@ static class Held
             // null or an empty object, of a type parameter too: the target decides
             : Peeled(e) is DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }
                 && model.GetTypeInfo(e).Type is { IsReferenceType: true } empty ? empty.WithNullableAnnotation(Annotation(Defaulted(Peeled(e), model)))
-            // a list has no type of its own: it is what its taker makes of it
-            : Peeled(e) is CollectionExpressionSyntax ? model.GetTypeInfo(e).ConvertedType
+            // a list, and a choice between arms of two types, has no type of its own: it is what its taker makes of it
+            : Peeled(e) is CollectionExpressionSyntax or ConditionalExpressionSyntax ? model.GetTypeInfo(e).Type ?? model.GetTypeInfo(e).ConvertedType
             : model.GetTypeInfo(e).Type;
 
     private static bool Defaulted(ExpressionSyntax e, SemanticModel model)

@@ -32,7 +32,7 @@ static class Lists
 
     static bool Listed(IOperation op) => op is IArrayCreationOperation { Initializer: not null } or ICollectionExpressionOperation;
 
-    // Where C++ says what the braces mean: a static array's initializer, and an array a native declaration takes (a span is this tree's own) - a list within that one too.
+    // Where C++ says what the braces mean: a static array's initializer, and what a native declaration takes - a list within that one too.
     static bool Braced(IOperation list, bool within = false)
     {
         var given = list;
@@ -41,14 +41,21 @@ static class Lists
         {
             IFieldInitializerOperation field => !within && field.InitializedFields.All(f
                 => f.Type is IArrayTypeSymbol { Rank: 1, ElementType: not IArrayTypeSymbol, NullableAnnotation: not NullableAnnotation.Annotated }),
-            // `params` elements are printed one by one, whatever would have held them
-            IArgumentOperation { Parameter: { } to, ArgumentKind: var kind }
-                => (kind != ArgumentKind.Explicit || to.Type is IArrayTypeSymbol) && ObjectModel.NativeMember(to.ContainingSymbol),
-            ISimpleAssignmentOperation { Target: IMemberReferenceOperation { Member: var target, Type: IArrayTypeSymbol } } => ObjectModel.NativeMember(target),
-            IConversionOperation { OperatorMethod: { Parameters: [{ Type: IArrayTypeSymbol }] } by } => ObjectModel.NativeMember(by),
             IArrayInitializerOperation { Parent: IArrayCreationOperation outer } => Braced(outer, true),
             ICollectionExpressionOperation outer => Braced(outer, true),
-            _ => false,
+            _ => Native(given),
         };
     }
+
+    /// <summary>Whether the native side takes an array where it stands, to read as its own declaration says: its parameter, its member, its conversion.
+    /// A span is this tree's own type.</summary>
+    public static bool Native(IOperation given) => given.Parent switch
+    {
+        // `params` elements are printed one by one, whatever would have held them
+        IArgumentOperation { Parameter: { } to, ArgumentKind: var kind }
+            => (kind != ArgumentKind.Explicit || to.Type is IArrayTypeSymbol) && ObjectModel.NativeMember(to.ContainingSymbol),
+        ISimpleAssignmentOperation { Target: IMemberReferenceOperation { Member: var target, Type: IArrayTypeSymbol } } => ObjectModel.NativeMember(target),
+        IConversionOperation { OperatorMethod: { Parameters: [{ Type: IArrayTypeSymbol }] } by } => ObjectModel.NativeMember(by),
+        _ => false,
+    };
 }

@@ -186,7 +186,7 @@ public class CppNameTests
     [InlineData("public struct V { public static implicit operator V(long x) => default; } public class C { public uint v; public C(V a) { v = 1; } public C(int x) { v = 2; } } "
         + "public class W { static C F(long k) { return new C(k); } }", "V::op_Implicit__long_V(k)")]
     [InlineData("public struct V { public uint v; public static V operator +(V a, long b) { return a; } public static V operator +(V a, uint b) { return a; } } "
-        + "public class W { static V F(V a, uint u, int i) { return a + (u + i); } }", "return V::op_Addition__V_long(a, u + i);")]
+        + "public class W { static V F(V a, uint u, int i) { return a + (u + i); } }", "return V::op_Addition__V_long(a, (int64_t)u + i);")]
     [InlineData("public struct V { public uint v; public static implicit operator V(ushort x) { return default; } public static implicit operator V(int x) { return default; } } "
         + "public class W { static V F(byte b) { V v = b; return v; } }", "V v = V::op_Implicit__ushort_V(b);")]
     [InlineData("public struct V { public uint v; public static implicit operator byte(V x) => 0; public static implicit operator int(V x) => 1; } "
