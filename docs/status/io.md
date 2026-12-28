@@ -22,17 +22,17 @@ The first driver built on this, an STM32 USART, lives in the separate [`minuteos
 
 | Capability | State | Notes |
 | --- | --- | --- |
-| A pipe between tasks | works | A `Pipe` is either a `static readonly` object that tasks share, or a local that is released at the end of its scope. Each side uses a small holder: `PipeWriter` or `PipeReader`. |
-| Reading | works | `await Require(n)` waits until `n` bytes can be read and returns how many can. `Readable()` gives them in place as a span; `Advance(n)` consumes them. Also `Available`, `Position` and `AdvanceTo`. |
-| Reading with a time limit | works | `Require(n, timeout)` gives up when nothing has changed for that long, and returns what is there. |
-| Parsing helpers | works | `Peek(offset)`, `Matches("text", offset)`, and `RequireUntil(byte)`, which waits for a terminator and returns the length up to and including it. |
-| Writing | works | `await Room()` waits while the pipe is full. `Writable()` gives free space as a span; `Commit(n)` publishes it. `await Write("text")` writes ASCII text. |
-| Closing | works | `Close()` wakes a waiting reader. After it, `Room()` and `Write` return `false`, `Require` returns what is left, and `IsCompleted` turns true once that is read. |
-| Pipe to pipe | works | `MoveTo(writer, count)` copies up to `count` bytes into another pipe, waiting for room there. |
-| Memory that follows the data | works | A pipe holds up to 128 bytes in four 32-byte segments. A segment is taken from the memory pool when the writer needs it and given back when the reader has passed it. A pipe that was read empty holds none. |
-| Bytes between a handler and a task | works | `ByteRing` is a 32-byte ring. One side only calls `Put`, the other only `Take`. `await ring.DrainTo(writer)` moves received bytes into a pipe; `await ring.FillFrom(reader)` moves bytes to send out of one. A driver's task is a loop around one of these steps. |
-| `Order.Barrier()` | works | In the `base` component. The compiler moves nothing across it. The ring uses it so that a byte is stored before its count says so. |
-| An interrupt at any instruction, without masking | partial | This is the ring's design: each count has one writer, and the barrier fixes the order. The automated test runs the handler only between pump steps. An interrupt inside `Put` or `Take` was tried once by hand, under QEMU's debugger. |
+| A pipe between tasks | 🟢 works | A `Pipe` is either a `static readonly` object that tasks share, or a local that is released at the end of its scope. Each side uses a small holder: `PipeWriter` or `PipeReader`. |
+| Reading | 🟢 works | `await Require(n)` waits until `n` bytes can be read and returns how many can. `Readable()` gives them in place as a span; `Advance(n)` consumes them. Also `Available`, `Position` and `AdvanceTo`. |
+| Reading with a time limit | 🟢 works | `Require(n, timeout)` gives up when nothing has changed for that long, and returns what is there. |
+| Parsing helpers | 🟢 works | `Peek(offset)`, `Matches("text", offset)`, and `RequireUntil(byte)`, which waits for a terminator and returns the length up to and including it. |
+| Writing | 🟢 works | `await Room()` waits while the pipe is full. `Writable()` gives free space as a span; `Commit(n)` publishes it. `await Write("text")` writes ASCII text. |
+| Closing | 🟢 works | `Close()` wakes a waiting reader. After it, `Room()` and `Write` return `false`, `Require` returns what is left, and `IsCompleted` turns true once that is read. |
+| Pipe to pipe | 🟢 works | `MoveTo(writer, count)` copies up to `count` bytes into another pipe, waiting for room there. |
+| Memory that follows the data | 🟢 works | A pipe holds up to 128 bytes in four 32-byte segments. A segment is taken from the memory pool when the writer needs it and given back when the reader has passed it. A pipe that was read empty holds none. |
+| Bytes between a handler and a task | 🟢 works | `ByteRing` is a 32-byte ring. One side only calls `Put`, the other only `Take`. `await ring.DrainTo(writer)` moves received bytes into a pipe; `await ring.FillFrom(reader)` moves bytes to send out of one. A driver's task is a loop around one of these steps. |
+| `Order.Barrier()` | 🟢 works | In the `base` component. The compiler moves nothing across it. The ring uses it so that a byte is stored before its count says so. |
+| An interrupt at any instruction, without masking | 🟡 partial | This is the ring's design: each count has one writer, and the barrier fixes the order. The automated test runs the handler only between pump steps. An interrupt inside `Put` or `Take` was tried once by hand, under QEMU's debugger. |
 
 ## Known limitations
 
@@ -42,12 +42,12 @@ The first driver built on this, an STM32 USART, lives in the separate [`minuteos
 | --- | --- | --- |
 | A pipe holds 128 bytes, a ring 32. Both sizes are constants in the source | A writer waits in `Room()` until the reader advances. `Require(n)` with `n` above 128 is not caught: the reader waits for bytes that cannot fit while the writer waits for room, and both hang. `RequireUntil` returns 0 when a full pipe holds no terminator. | Never require more than 128 bytes; read in pieces. On a 0 from `RequireUntil` with a full pipe, consume or drop what is there. |
 | A span covers one segment only | `Readable()` and `Writable()` can return fewer bytes than `Require` counted, and never more than 32. | Loop: take a span, use it, `Advance` or `Commit`, take the next. |
-| A span kept across an `await`, or used after `Advance` | Refused at build time: the segment may be gone. | Call `Readable()` again. |
+| A span kept across an `await`, or used after `Advance` | 🛑 Refused at build time: the segment may be gone. | Call `Readable()` again. |
 | Time limits | Only `Require` takes one, and it measures time without a change, not total time. It counts from the task's last deadline, not from the call; see [async.md](async.md). It reports by the returned count, not by an exception. `RequireUntil`, `MoveTo`, `Write` and `Room` wait without limit. | Compare the returned count with what you asked for. |
 | `Peek(offset)`, `Commit(n)` and the ring's `Take()` do not check | `Peek` trusts that the caller has required that many bytes, `Commit` that `Writable()` gave that much room. `Take()` on an empty ring returns a stale byte and corrupts the count. | Call `Require` first. Commit no more than the span you were given. Test `Count` before `Take`. |
 | The memory pool runs out | The writer does not wait for memory. When the heap is used up, the allocator hangs. | Size the heap for the pipes that can be full at the same time. |
 | Where a holder may live | A `PipeReader` or `PipeWriter` only borrows its pipe. It can be a local, or a member of an object when the pipe is static. It cannot be handed to a longer-lived object. | Build a holder in each task from the static pipe. |
-| Taking room in a pipe, or advancing it, from an interrupt handler | Refused: both allocate or free a segment, which a handler may not do. | Use a `ByteRing` and a pump step. |
+| Taking room in a pipe, or advancing it, from an interrupt handler | 🛑 Refused: both allocate or free a segment, which a handler may not do. | Use a `ByteRing` and a pump step. |
 | `Put` on a full ring | Returns `false`; the byte is dropped. | Check `Count` in the handler, as the boot test's handler does, or count the drops. |
 | `Room()` on a pipe that is full when it is closed | It goes on waiting until the reader advances, and only then returns `false`. | Keep the reader running until `IsCompleted`. |
 | A pump waiting on a silent line | `DrainTo` sees that its pipe was closed only when another byte arrives, so the task cannot be stopped until then. | None yet. |
