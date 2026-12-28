@@ -1917,8 +1917,8 @@ sealed class BodyIrBuilder
                 return new SlotPart(tmp, false);
             }
 
-            case BinaryExpressionSyntax bin when bin.IsKind(SyntaxKind.LogicalAndExpression)
-                                              || bin.IsKind(SyntaxKind.LogicalOrExpression):
+            case BinaryExpressionSyntax bin when bin.Kind() is SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression
+                                                                or SyntaxKind.CoalesceExpression:
             {
                 bool isAnd = bin.IsKind(SyntaxKind.LogicalAndExpression);
                 var tmp = NewExprTemp(bin);
@@ -1926,8 +1926,8 @@ sealed class BodyIrBuilder
                 var l = Decompose(bin.Left, awaitsFollow: false);
                 AssignLive(tmp, P(l));   // the left result is consumed here
                 // && evaluates the right side only when the left is true; || only
-                // when false - the short-circuit branches on the left result (a
-                // read of the temp)
+                // when false, ?? only when it holds nothing - the short-circuit
+                // branches on the left result (a read of the temp)
                 CloseTerm(isAnd ? new DrBranch(P(new SlotPart(tmp, false)), rightState, done)
                     : new DrBranch(P(new SlotPart(tmp, false)), done, rightState));
                 SwitchTo(rightState);
@@ -1954,7 +1954,7 @@ sealed class BodyIrBuilder
                 return new SlotPart(tmp, false);
             }
 
-            // `??` is a pick, not an operator C++ has: it would take branch states like `||`. A compound assignment is a store, not a value.
+            // A compound assignment is a store, not a value.
             case BinaryExpressionSyntax or PrefixUnaryExpressionSyntax or CastExpressionSyntax
                 when CppCodeGenerator.OperatorOperands(e) is { } operands:
                 return new OpVal(e, operands.Select((o, i) =>
@@ -2102,6 +2102,24 @@ sealed class BodyIrBuilder
                 return true;
             }
 
+            // C# tests the target before it evaluates the value, and stores after the await whatever the target holds by then
+            case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }:
+            {
+                if (ExprContainsAwait(asg.Left)) return false;
+                int store = NewState(), done = NewState();
+                RecordRefs(asg.Left, _curState);
+                CloseTerm(new DrBranch(P(new ExprPart(asg.Left, PartMode.Root)), done, store));
+                SwitchTo(store);
+                // nothing suspends since the test: the target's path is still what was tested
+                var reached = Reached(asg).Select(part => (part, Decompose(part, awaitsFollow: true))).ToList();
+                var v = Decompose(asg.Right, awaitsFollow: false);
+                RecordRefs(asg.Left, _curState, reached.Select(part => part.part).ToList());
+                EmitParts(P(new StmtLine(P(new StoreVal(asg, null, v, reached)))));
+                Goto(done);
+                SwitchTo(done);
+                return true;
+            }
+
             case ExpressionStatementSyntax es:
             {
                 var v = DecomposeTop(es.Expression);
@@ -2205,6 +2223,8 @@ sealed class BodyIrBuilder
                 // a compound store reads its target before the await; only a local, in the task's own frame, can wait
                 if (!asg.IsKind(SyntaxKind.SimpleAssignmentExpression) && !MiddleEnd.IsOwnLocal(_model.GetSymbolInfo(asg.Left).Symbol))
                     return null;
+                // `??=` awaits only where its target holds nothing: a branch, not a store
+                if (asg.IsKind(SyntaxKind.CoalesceAssignmentExpression)) return null;
                 // the result lands as it arrives only where nothing of the target's path has to be held ahead of it
                 if (Reached(asg).Count > 0) return null;
                 return (op, AwaitKind.Assign, asg.Left, null, asg.OperatorToken.Text);

@@ -531,3 +531,4 @@ gap(unsafe-cast) static uint M(float f) { return System.BitConverter.SingleToUIn
 ok static int M() { var f = () => n; return f(); }
 refused static int M() { const int K = 3; var f = () => K + n; return f(); }
 refused static int Take(Item n) { return n.v; } static int M(Item? p, int x, bool c) { return Take(p) + Next(); }
+refused static int M(int? k, int x) { return k ?? x; }

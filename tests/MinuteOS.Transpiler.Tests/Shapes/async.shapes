@@ -57,12 +57,12 @@ ok public async Task<object> M() { await Task.Yield(); return default; }
 ok public async Task<int?> M() { await Task.Yield(); return default; }
 ok public async Task<int> M() => default;
 
-refused public async Task<int> M(int a, Node? p) { Node? q = await Get(); q.next ??= await Get(); return q.v; }
+ok public async Task<int> M(int a, Node? p) { Node? q = await Get(); q.next ??= await Get(); return q.v; }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await Get()).v; }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await Get())!.v + (x); }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (Leaf(x)); }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return (await (Leaf(x))); }
-refused public async Task<Node?> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return (await Get()) ?? r; }
+ok public async Task<Node?> M(Node? p, Node? r, int x, bool c) { await Task.Yield(); return (await Get()) ?? r; }
 refused public Task<int> M(Node? p, Node? r, int x, bool c) { return (Leaf(x)); }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { switch ((await Leaf(x))) { case (1): return (2); default: return (3); } }
 ok public async Task<int> M(Node? p, Node? r, int x, bool c) { tim.R.Lo = (uint)(await Leaf(x)); return 0; }
@@ -100,7 +100,7 @@ ok public async Task M() { var m = mine; m.P = await Leaf(1); m.P += await Leaf(
 ok static int SP { get; set; } [Worker] public async Task W1() { SP = 5; SP += 2; await Task.Yield(); }
 gap(property-place) public async Task M(Node? p) { (p.P) = await Leaf(1); }
 refused public async Task M() => fld = await Leaf(1);
-gap(await) public async Task<Node?> M(Node? p) { p ??= await Get(); return p; }
+ok public async Task<Node?> M(Node? p) { p ??= await Get(); return p; }
 
 ok public async Task<int> M(Node? p, Node? r, int x, bool c) { return await (p ?? r)!.Work((x)); }
 refused public async Task<int> M(Node? p, Node? r, int x, bool c) { return await ((Node)p).Work(x); }
@@ -163,7 +163,19 @@ refused static void Set(ref int a, int b) { a = b; } public async Task<int> M(No
 refused static int g; static int Bump() { return ++g; } [CppName("native_use")] static int NU(int a, int b) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { return NU(await Leaf(x) + Bump(), Bump()); }
 ok static readonly int[] tbl = { 1, 2 }; static int Sum(System.ReadOnlySpan<int> a, int b) { return a[0] + b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { uint u = 1; long w = x + u + await Leaf(x); return Sum(tbl, await Leaf(x)) + (await Leaf(x) < u ? 1 : (int)w); }
 ok static int g; static int[] arr; static Node? Pick() { return head; } public async Task<int> M(Node? p, Node? r, int x, bool c) { head.next = await Get(); head.next.next.v += await Leaf(x) + g; Pick().v = await Leaf(x); arr[g] = await Leaf(x); arr[x] = await Leaf(x++); arr[g++] = await Leaf(1); p.next.v = await Leaf(3); return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { var q = p ?? await Get() ?? r; return q.v; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { if ((p ?? await Get()) != null) x++; mine ??= await Get() ?? r; head ??= await Get(); return x; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { mine.next ??= await Get(); head.next ??= c ? await Get() : r; return 0; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { p ??= await Get(); r ??= p ?? await Get(); return (p ?? r).v; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { var q = (await Get() ?? await Get()) ?? (c ? p : await Get()); return q.v + x; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { while ((p ?? await Get()) == null) x++; return x; }
+ok public async Task<int> M(Node? p, Node? r, int x, bool c) { if (c && (p ?? await Get()) != null || (await Get() ?? r) == null) x++; return x; }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { int? k = x; k ??= await Leaf(x); return 0; }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { int? k = x; int j = k ?? await Leaf(x); return j; }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { head ??= mine ??= await Get(); return 0; }
+refused public async Task<int> M(Node? p, Node? r, int x, bool c) { var q = p ??= await Get(); return q.v; }
 ok static int[] cells; static int Bump(ref int a) { return ++a; } static Node? Swap(ref Node? a) { a = head; return a; } public async Task<int> M(Node? p, Node? r, int x, bool c) { cells[x] = await Leaf(Bump(ref x)); cells[x] += await Leaf(Bump(ref x)); p.v = await Leaf(Swap(ref p).v); return x; }
 ok static int[] arr; public async Task<int> M(Node? p, Node? r, int x, bool c) { arr[(int)2L] = await Leaf(1); int i = Next(); arr[i] = await Leaf(i); p.next.next.v = await Leaf(1); return 0; }
+ok static Node?[] arr; static int Bump(ref int a) { return ++a; } static Node? Swap(ref Node? a) { a = head; return a; } async Task<Node?> Sel(Node? n) { await Task.Yield(); return n; } public async Task<int> M(Node? p, Node? r, int x, bool c) { p.next ??= await Sel(Swap(ref p)); arr[x] ??= await Sel(arr[Bump(ref x)]); return 0; }
 gap(nullable-value) static int Tk(int? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : default, await Leaf(x)); }
 gap(array-null) static int Tk(int[]? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : null, await Leaf(x)); }
