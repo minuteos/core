@@ -12,6 +12,7 @@ public struct Pt
     [Constexpr] public Pt(int x, int y) { this.x = x; this.y = y; }
     public int Sum() { return x + y; }
     public int Bump() { x += 1; return x; }
+    public readonly int Peek() { return x; }
     public static Pt operator +(Pt a, Pt b) { return new Pt(a.x + b.x, a.y + b.y); }
 }
 public struct Box<T>
@@ -36,7 +37,8 @@ public static class Ext
 [ByVal] public class Holder
 {
     public readonly Pt at = new Pt(1, 2);
-    public int Poke() { at.Bump(); return at.x; }
+    public Pt At { get; set; } = new Pt(3, 4);
+    public Holder() { at.Bump(); }
 }
 [ByVal] public class Row
 {

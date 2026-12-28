@@ -53,6 +53,7 @@ or one whose statics need a constructor run: the image runs none
 Where the dialect says C++'s behaviour is the contract, the row pins that
 the two still differ. Where it does not, the key is a debt, closed as a gap
 is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
+There is none now.
 
 | Key | What differs | Standing |
 |---|---|---|
@@ -60,4 +61,3 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 | `char-byte` | `char` is a byte: a value past 255 is cut, and a string counts its UTF-8 bytes where C# counts UTF-16 units | left to C++ (`dialect.md`) |
 | `construction-order` | an object is built in C++'s order: the base's constructor runs ahead of the derived class's field initializers, and a virtual call from a constructor reaches the class being built, not the override | the model (`dialect.md`) |
 | `divide` | a division C# throws on - by zero, the smallest `int` by -1 - is undefined in C++: the host traps, a Cortex-M does not | left to C++ (`dialect.md`) |
-| `readonly-copy` | a struct's method called on a `readonly` field changes the field: C# calls it on a copy | debt |

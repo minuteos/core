@@ -158,7 +158,6 @@ public class ViewTests
     [InlineData("static Span<byte> M() { Pair v = default; return v.second.All(); }")]
     [InlineData("static Span<byte> M() { Bytes v = default; return v[1]; }")]
     [InlineData("static Span<byte> M() { Bytes v = default; return Through(ref v); }")]
-    [InlineData("static Span<byte> M(bool f) { Bytes v = default; Bytes w = default; return (f ? v : w).All(); }")]
     [InlineData("static Span<byte> M() { Bytes v = default; Span<byte> s; v.Take(out s); return s; }")]
     [InlineData("static Span<byte> M() { Val v = Val.Fresh(); return v.All(); }")]
     [InlineData("static Span<byte> M(Val? kept) { Val v = kept!; return v.All(); }")]
@@ -208,7 +207,7 @@ public class ViewTests
         "static Span<byte> M(Shelf h) { return h[0].All(); }", "is a view of `h[0]`, which is a temporary")]
     [InlineData("public unsafe struct Wide { public fixed byte at[8]; public static unsafe implicit operator Span<byte>(scoped in Wide v) => new Span<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in v.at[0])), 8); }",
         "static Span<byte> M() { Wide w = default; return w; }", " dies with this body, and is returned")]
-    [InlineData("", "static Span<byte> ThroughIn(scoped in Bytes v) => v.All();", "is a view of `v`, which dies with this body, and is returned")]
+    [InlineData("public unsafe struct Seen { public fixed byte at[8]; public readonly Span<byte> All() { return new Span<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in at[0])), 8); } }", "static Span<byte> ThroughIn(scoped in Seen v) => v.All();", "is a view of `v`, which dies with this body, and is returned")]
     [InlineData("public struct One { public int x; }", "static ref readonly int Pick(in One v) => ref v.x;", "leads into `v`, which dies with this body, and is returned")]
     [InlineData("public static class Y { extension(scoped ref Bytes v) { public Span<byte> Ext() => v.All(); } }", "", "is a view of `v`, which dies with this body")]
     [InlineData("public ref struct K { Span<byte> at; public K(Span<byte> s) { at = s; } public readonly byte First => at[0]; public static unsafe K operator +(K c, scoped in Bytes v) => new K(new Span<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in v.at[0])), 8)); }",

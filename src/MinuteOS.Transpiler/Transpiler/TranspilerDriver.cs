@@ -397,6 +397,7 @@ public partial class TranspilerDriver
             CppOverloads.Validate(model, tree.GetRoot());
             Held.Validate(model, tree.GetRoot());
             Lists.Validate(model, tree.GetRoot());
+            Receivers.Validate(model, tree.GetRoot());
             CppConstructors.Validate(model, tree.GetRoot());
         }
         for (int i = 0; i < files.Count; i++)
