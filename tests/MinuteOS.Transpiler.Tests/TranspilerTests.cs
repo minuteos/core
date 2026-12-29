@@ -1870,6 +1870,14 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_AsyncMethodOfAStruct_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "public struct Q { public int v; public async System.Threading.Tasks.Task<int> Go() { await System.Threading.Tasks.Task.Yield(); return v; } }", "G.cs"));
+        Assert.Contains("`async Go` at G.cs: (0,78)-(0,80) is a method of a struct: C# runs it on a copy it keeps", ex.Message);
+    }
+
+    [Fact]
     public void Transpile_AsyncVoid_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
