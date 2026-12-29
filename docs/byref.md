@@ -533,6 +533,14 @@ view of a buffer of its own makes that promise in unsafe code.
 A view of what an owned slot holds ends sooner, when a slot may empty
 (`handoff.md`, C).
 
+*A task borrows too.* A call that yields a task is an activation, and it
+holds the place of what the call was given by reference - a `ref`
+argument, a receiver held by value - until it ends. So it is checked as a
+view of those: awaited in the body that holds them, whose frame then keeps
+them to the end of the await (`async-lowering/README.md`), never returned
+from it, and of no use on a temporary. What it is given as a pointer is
+the owner rules' to follow, not this check's.
+
 **Not delivered:**
 
 - *A view variable that exists takes no view of what dies in the body*,

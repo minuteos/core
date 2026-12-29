@@ -43,6 +43,8 @@ sealed class Views
         Source from;
         if (e is RefExpressionSyntax taken) from = Place(taken.Expression);
         else if (IsViewHere(e) && !IsName(e)) from = Reach(e);
+        else if (e is InvocationExpressionSyntax call && AsyncClassifier.IsTask(Type(e)))
+            from = Kept(call, _model).Aggregate(Lasting, (shortest, kept) => Shorter(shortest, Place(kept)));
         else return;
         if (from.Life == Life.Outlives) return;
         if (e is AssignmentExpressionSyntax store && _model.GetSymbolInfo(store.Left).Symbol is not IDiscardSymbol)
@@ -58,6 +60,8 @@ sealed class Views
             ForEachStatementSyntax each when each.Expression == e => null,
             AssignmentExpressionSyntax => null,
             EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax d } when _model.GetDeclaredSymbol(d) is ILocalSymbol => null,
+            // the frame holds what the awaited call was given until the call ends (BodyIrBuilder.EmitAwaitInvocation)
+            AwaitExpressionSyntax => null,
             ReturnStatementSyntax or ArrowExpressionClauseSyntax or LambdaExpressionSyntax => ", and is returned",
             _ => ", and is used where it may outlive it",
         };
@@ -88,6 +92,16 @@ sealed class Views
         string dies = from.Life == Life.Statement ? "is a temporary" : "dies with this body";
         string what = from.Of == at ? dies : $"{(IsViewHere(at) ? "is a view of" : "leads into")} `{from.Of}`, which {dies}";
         return new($"{where} {what}{how} (docs/byref.md, views)");
+    }
+
+    /// <summary>What an activation holds the place of until it ends: what its call is given by reference, a receiver held by value among it.</summary>
+    internal static IEnumerable<ExpressionSyntax> Kept(InvocationExpressionSyntax call, SemanticModel model)
+    {
+        if (model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && Receiver(call) is { } on
+            && (callee.ReducedFrom is { } extension ? ByReference(extension.Parameters[0]) : !callee.IsStatic && !Carries(Held.Type(on, model))))
+            yield return on;
+        foreach (var given in call.ArgumentList.Arguments)
+            if (given.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword) yield return given.Expression;
     }
 
     ITypeSymbol? Type(ExpressionSyntax e) => _model.GetTypeInfo(e).Type;

@@ -194,7 +194,10 @@ of states that reference it. **A variable referenced in >= 2 states must be
 framed** — it cannot live in a single `case` scope; one confined to a single
 state stays a plain C++ local. (This is the exact, simple liveness rule for the
 case-per-state shape; it subsumes the data-flow analysis and correctly frames
-loop counters and await-argument temporaries.) Pass 2 emits with framing known.
+loop counters and await-argument temporaries.) What an awaited call is given
+the place of - a `ref` argument, a receiver held by value - counts as
+referenced in the state the call resumes in: the callee holds that place
+until it ends (`byref.md`, views). Pass 2 emits with framing known.
 
 Parameters are treated as locals **assigned in state 0**: a parameter read in any
 other state is framed and snapshotted once (`f.p = p;` in state 0), so its value

@@ -17,6 +17,10 @@ public struct Qt
     public int v;
     public async Task<int> Go() { await Async.Yield(); v += 1; return v; }
 }
+[ByVal] public class Two
+{
+    public Bv one = new Bv();
+}
 public class Base
 {
     public virtual async Task<int> Rate(uint ticks) { await Async.DelayTicks(ticks); return 1; }

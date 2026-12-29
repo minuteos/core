@@ -215,6 +215,34 @@ public class ViewTests
     public void AViewLeavesNoOtherWay(string types, string members, string said)
         => Assert.Contains(said, Rejected(members, types + "\n"));
 
+    private const string Runner = "[ByVal] public class Bv { public int v; public async System.Threading.Tasks.Task<int> Go() { await System.Threading.Tasks.Task.Yield(); v += 1; return v; } "
+        + "public static System.Threading.Tasks.Task<int> By(ref Bv b) { return b.Go(); } } [ByVal] public class Pair2 { public Bv one = new Bv(); }";
+
+    [Theory]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var b = new Bv(); return b.Go(); }", "`b.Go()` at W.cs: (61,64)-(61,70) leads into `b`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M(Bv b) { return b.Go(); }", "leads into `b`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var p = new Pair2(); return p.one.Go(); }", "leads into `p`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var b = new Bv(); return Bv.By(ref b); }", "`Bv.By(ref b)` at W.cs: (61,64)-(61,76) leads into `b`, which dies with this body, and is returned")]
+    [InlineData("async System.Threading.Tasks.Task<int> M() { return await new Bv().Go(); }", "leads into `new Bv()`, which is a temporary: name that in a local first")]
+    public void AnActivation_DoesNotOutliveWhatItsCallWasGiven(string member, string said) => Assert.Contains(said, Rejected(member, Runner + "\n"));
+
+    [Fact]
+    public void AnActivation_KeepsWhatItsCallWasGivenInTheFrame()
+    {
+        var cpp = Cpp("async System.Threading.Tasks.Task<int> M() { var b = new Bv(); return await b.Go(); } "
+            + "async System.Threading.Tasks.Task<int> N() { var p = new Pair2(); var c = new Bv(); return await p.one.Go() + await Bv.By(ref c); }", Runner + "\n");
+        Assert.Contains("_DrLink __dr; W* __self; Bv b;", cpp);
+        Assert.Contains("f.b.Go(", cpp);
+        Assert.Contains("Pair2 p;", cpp);
+        Assert.Contains("Bv c;", cpp);
+    }
+
+    [Theory]
+    [InlineData("static Bv kept = new Bv(); System.Threading.Tasks.Task<int> M() { return kept.Go(); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(ref Bv b) { return b.Go(); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(Bv? p) { return p.Go(); }")]
+    public void AnActivation_OfWhatOutlivesTheBody_IsForwarded(string member) => Cpp(member, Runner + "\n");
+
     [Fact]
     public void AView_IsOneMoreNameOfAnOwner()
     {

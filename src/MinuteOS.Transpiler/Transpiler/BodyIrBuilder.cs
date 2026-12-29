@@ -1721,6 +1721,13 @@ sealed class BodyIrBuilder
         // on resume; a full-frame native child is re-called on resume, so its
         // arguments are evaluated there. The assigned target is written on both paths.
         RecordRefs(inv, transpiled || asyncOnce ? _curState : resume);
+        // the call holds the place of what it was given by reference until it ends, which is past the resume: a local among it lives in the frame
+        foreach (var kept in Views.Kept(inv, _model))
+        {
+            var root = kept;
+            while (root is MemberAccessExpressionSyntax { Expression: var holder } && !ObjectModel.IsPointer(Held.Type(holder, _model))) root = holder;
+            if (_model.GetSymbolInfo(root).Symbol is { } named and (ILocalSymbol or IParameterSymbol)) Add(named, resume);
+        }
         if (declLocal != null) { Add(declLocal, _curState); Add(declLocal, resume); }
         if (lhs != null) { RecordRefs(lhs, _curState); RecordRefs(lhs, resume); }
 

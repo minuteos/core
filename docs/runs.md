@@ -86,7 +86,6 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 
 | Key | What differs | Standing |
 |---|---|---|
-| `byval-receiver` | an `async` method keeps the address of the object it was called on: on a `[ByVal]` local or temporary of a method that is not `async`, it resumes on a stack slot that is gone, and the sanitizer ends the run | a debt: such a call is to be refused |
 | `spawn-receiver` | `KernelTask.Run(x, x.M)` reaches `x` once, where C# reaches it for the object and again for the method | a debt: an `x` that runs code is to be refused |
 | `byval-copy` | a `[ByVal]` class is a value: an assignment and an argument copy it, where C# has one object under two names | the model (`dialect.md`); a reference class is shared |
 | `char-byte` | `char` is a byte: a value past 255 is cut, and a string counts its UTF-8 bytes where C# counts UTF-16 units | left to C++ (`dialect.md`) |
