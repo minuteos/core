@@ -25,10 +25,6 @@ public class Hold
 {
     public Bv one = new Bv();
 }
-[ByVal] public class Box
-{
-    public readonly Item it = new Item(1);
-}
 public class Base
 {
     public virtual async Task<int> Rate(uint ticks) { await Async.DelayTicks(ticks); return 1; }
@@ -48,6 +44,10 @@ public class Item
     public int v;
     public Item(int v) { this.v = v; }
     public async Task<int> Grow(int by) { await Async.Yield(); v += by; return v; }
+}
+[ByVal] public class Box
+{
+    public readonly Item it = new Item(1);
 }
 public class W
 {
