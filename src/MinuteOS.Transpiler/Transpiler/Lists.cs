@@ -9,10 +9,7 @@ static class Lists
 {
     public static void Validate(SemanticModel model, SyntaxNode root)
     {
-        // an attribute's arguments and a native stub's body are never emitted
-        var emitted = root.DescendantNodes().Select(n => model.GetOperation(n)).OfType<IOperation>().Where(op => op is { Parent: null } and not IAttributeOperation)
-            .Where(op => !ObjectModel.NativeMember(model.GetDeclaredSymbol(op.Syntax) ?? model.GetEnclosingSymbol(op.Syntax.SpanStart)));
-        foreach (var list in emitted.SelectMany(op => op.DescendantsAndSelf()).Where(Listed))
+        foreach (var list in ObjectModel.Emitted(model, root).Where(Listed))
         {
             if (Braced(list)) continue;
             if (list.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.ParamArray or ArgumentKind.ParamCollection })

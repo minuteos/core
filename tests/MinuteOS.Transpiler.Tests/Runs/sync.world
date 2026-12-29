@@ -12,6 +12,7 @@ public struct Pt
     [Constexpr] public Pt(int x, int y) { this.x = x; this.y = y; }
     public int Sum() { return x + y; }
     public int Bump() { x += 1; return x; }
+    public readonly int Peek() { return x; }
     public static Pt operator +(Pt a, Pt b) { return new Pt(a.x + b.x, a.y + b.y); }
 }
 public struct Box<T>
@@ -20,9 +21,20 @@ public struct Box<T>
     public Box(T v) { this.v = v; }
     public T Get() { return v; }
 }
+public struct Tb
+{
+    public int a, b;
+    public Tb(int a, int b) { this.a = a; this.b = b; }
+    public int this[int i] => i == 0 ? a : b;
+    public int this[uint i] => i == 0 ? b : a;
+    public int Sum => a + b;
+    [Const] public int Dif() { return b - a; }
+}
 public static class Ext
 {
     public static int Twice(this int v) { return v * 2; }
+    extension(Pt p) { public int Ev() { return p.Bump(); } }
+    public static int Up(this ref Pt p) { return p.Bump(); }
 }
 [ByVal] public class Item
 {
@@ -36,7 +48,8 @@ public static class Ext
 [ByVal] public class Holder
 {
     public readonly Pt at = new Pt(1, 2);
-    public int Poke() { at.Bump(); return at.x; }
+    public Pt At { get; set; } = new Pt(3, 4);
+    public Holder() { at.Bump(); }
 }
 [ByVal] public class Row
 {

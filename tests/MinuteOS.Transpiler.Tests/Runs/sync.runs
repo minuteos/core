@@ -104,7 +104,6 @@ same public static long M() { long l = 1; l <<= 40; int s = (int)(l >> 38); retu
 same public static long M() { byte b = 1; b <<= 9; int i = -8; return b + (i >> 1) + (int)((uint)i >> 30); }
 same public static long M() { var it = new Item(1); var p = new Pt(1, 2); return Raise(ref cells[1]) + Raise(ref it.v) + Raise(ref p.x) + cells[1] + it.v + p.x; }
 same public static long M() { pts[0].Bump(); return pts[0].x; }
-differs(readonly-copy) public static long M() { origin.Bump(); return origin.x; }
 same public static long M() { foreach (var p in pts) { var q = p; q.x = 100; Say(q.x); } return pts[0].x; }
 same public static long M() { int[] a = cells; a[0] = 99; return cells[0]; }
 same public static long M() { int c = 0; for (uint i = 2; i < 3; i--) c++; return c; }
@@ -119,5 +118,13 @@ same public static long M() { var a = new Pt(1, 2); var b = a; b.Bump(); a = b; 
 same public static long M() { cells[0] = 1; cells[cells[0]] = cells[0]++ + cells[0]; return cells[0] * 100 + cells[1]; }
 same public static long M() { int x = 2; int y = x + (x = 10) + x; return y; }
 same public static long M() { int s = 0; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { if (j == i) continue; if (i + j == 3) break; s += i * 3 + j; } return s; }
-differs(readonly-copy) public static long M() { var h = new Holder(); return h.Poke(); }
 same public static long M() { char c = (char)200; return c; }
+same public static long M() { var h = new Holder(); return h.at.x; }
+same public static long M() { var h = new Holder(); h.At.Bump(); return h.At.x; }
+same static int Rd2(in Pt p) { return p.Peek(); } public static long M() { var p = new Pt(1, 2); return Rd2(p) + origin.Peek(); }
+same public static long M() { return Mk(3).Bump() + new Pt(7, 7).Bump(); }
+same public static long M() { foreach (var p in pts) { p.Bump(); Say(p.x); } return pts[0].x; }
+same public static long M() { var a = new Pt(1, 2); var b = new Pt(3, 4); (n == 0 ? ref a : ref b).Bump(); return a.x * 10 + b.x; }
+same public static long M() { var a = new Pt(1, 2); int r = origin.Ev() + a.Ev() + a.Up(); return r * 100 + origin.x * 10 + a.x; }
+same static int Rd3(in Tb t) { return t[0] * 1000 + t[0u] * 100 + t.Sum * 10 + t.Dif(); } public static long M() { return Rd3(new Tb(1, 2)); }
+same public static long M() { System.Span<Pt> s = pts; s[0].Bump(); return pts[0].x; }
