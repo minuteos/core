@@ -86,7 +86,9 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 
 | Key | What differs | Standing |
 |---|---|---|
-| `byval-receiver` | an `async` method keeps the address of the object it was called on: on a `[ByVal]` local or temporary of a method that is not `async`, it resumes on a stack slot that is gone, and the sanitizer ends the run | a debt: such a call is to be refused |
+| `frame-alias` | a local that only a `ref` local or a view still names can share its frame slot with a local declared after it, which then overwrites it | a debt: a use of the alias is to count as a use of what it names |
+| `inline-pointer` | an awaited call given a pointer to an inline member of a `[ByVal]` local, as what it is called on or as an argument: the local is not kept in the frame, and the callee resumes on a stack slot that is gone | a debt: such a pointer is to lend its local as a place does |
+| `ref-rebind` | `r = ref other` on a `ref` local copies `other` into what `r` names, where C# makes `r` name `other` | a debt: to be refused |
 | `spawn-receiver` | `KernelTask.Run(x, x.M)` reaches `x` once, where C# reaches it for the object and again for the method | a debt: an `x` that runs code is to be refused |
 | `byval-copy` | a `[ByVal]` class is a value: an assignment and an argument copy it, where C# has one object under two names | the model (`dialect.md`); a reference class is shared |
 | `char-byte` | `char` is a byte: a value past 255 is cut, and a string counts its UTF-8 bytes where C# counts UTF-16 units | left to C++ (`dialect.md`) |
