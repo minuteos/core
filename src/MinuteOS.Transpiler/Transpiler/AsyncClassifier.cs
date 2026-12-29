@@ -49,6 +49,10 @@ static class AsyncClassifier
             if (isAsync && model.GetTypeInfo(method.ReturnType).Type?.SpecialType == SpecialType.System_Void)
                 throw new TranspileException(
                     $"`async void {method.Identifier.Text}` at {at} can be neither awaited nor started as a task - declare it `async Task`");
+            if (isAsync && model.GetDeclaredSymbol(method) is { IsStatic: false, ContainingType.TypeKind: TypeKind.Struct })
+                throw new TranspileException(
+                    $"`async {method.Identifier.Text}` at {at} is a method of a struct: C# runs it on a copy it keeps, and a frame has only the "
+                    + "address of the struct, which may be gone by the time it resumes - make it `static` and pass what it needs (docs/async-lowering/README.md)");
             if (!isAsync && MemberMarkers.IsWorker(method, model))
                 throw new TranspileException(
                     $"`[Worker] {method.Identifier.Text}` at {at} is not `async`: a worker is an `async` method run on a stack of its own "
