@@ -533,16 +533,17 @@ view of a buffer of its own makes that promise in unsafe code.
 A view of what an owned slot holds ends sooner, when a slot may empty
 (`handoff.md`, C).
 
-*A task borrows too.* A call that yields a task is an activation, and it
-holds the place of what the call was given by reference - a `ref` or `out`
-argument, a receiver held by value or taken by `this ref` - until it ends.
-So it is checked as a view of those: awaited in the body that holds them,
-never returned from it, and of no use on a temporary. Awaited, the frame
-keeps the local such a place lies in to the end of the await
-(`async-lowering/README.md`); the check and the frame ask one question
-(`Views.Root`), so a place that is not one local - a choice between two,
-an element of a `stackalloc` - is refused there. What the call is given as
-a pointer is the owner rules' to follow, not this check's.
+*A task borrows too.* A call that yields a task is an activation, and
+until it ends it holds what the call was given by reference - a `ref`
+argument, a receiver held by value or taken by `this ref` - and what a
+view it was given leads to. So it is checked as a view of those: awaited
+in the body that holds them, never returned from it, and of no use on a
+temporary. Awaited, the frame keeps every local that lies in to the end
+of the await (`async-lowering/README.md`). The frame takes those locals
+from this check (`Views.Kept`), so what the check lets through is what is
+kept; what lies in no local - a `stackalloc` - is refused there. What the
+call is given as a pointer is the owner rules' to follow, not this
+check's.
 
 **Not delivered:**
 

@@ -21,6 +21,10 @@ public struct Qt
 {
     public Bv one = new Bv();
 }
+public class Hold
+{
+    public Bv one = new Bv();
+}
 public class Base
 {
     public virtual async Task<int> Rate(uint ticks) { await Async.DelayTicks(ticks); return 1; }
