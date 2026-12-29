@@ -16,15 +16,20 @@ drove every rule, and `ports/README.md` for validation workflow).
   one model.
 - A `[ByVal]` `class` = C++ **value class** (inheritance included); C# `struct` = value
   struct; `internal` = `public` (no assembly visibility in C++).
-- **A struct's member is called on the struct** (`Receivers`). C# calls one
-  that may change it - any not marked `readonly` - on a copy wherever the
-  struct is read-only there: a `readonly` field outside its constructor, an
-  `in` parameter, a `ref readonly` local or result, `this` in a `readonly`
-  member. C++ has one object. So such a member is called only on what both
-  take for the same thing: a variable C# lets it change, or a value that
-  is nobody else's (a call's result, a `new`). Anything else is refused -
-  a conditional or an assignment as well, a value in C# and a variable in
-  C++: mark the member `readonly`, or call it on a local copy.
+- **A struct's method is called on the struct** (`Receivers`). C# calls one
+  that may change it - any that the struct or an interface declares and
+  does not mark `readonly` - on a copy wherever the struct is read-only
+  there: a `readonly` field outside its constructor, an `in` or
+  `ref readonly` parameter, a `ref readonly` local or result, `this` in a
+  `readonly` member. C++ has one object. So such a method is called only on
+  what both take for the same thing: a variable C# lets it change, or a
+  value that is nobody else's (a call's result, a `new`). Anything else is
+  refused - a conditional, an assignment or a cast as well, a value in C#:
+  mark the method `readonly`, or call it on a local copy. A getter is a
+  const member function and changes nothing (`const-getter`, `shapes.md`).
+  An extension block is given a copy of what its members are called on, in
+  C# too, so `extension(ref T)` is refused: a `this ref` extension method
+  is given the variable.
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable

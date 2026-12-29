@@ -53,7 +53,6 @@ or one whose statics need a constructor run: the image runs none
 Where the dialect says C++'s behaviour is the contract, the row pins that
 the two still differ. Where it does not, the key is a debt, closed as a gap
 is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
-There is none now.
 
 | Key | What differs | Standing |
 |---|---|---|

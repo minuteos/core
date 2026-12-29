@@ -124,3 +124,5 @@ same public static long M() { var h = new Holder(); h.At.Bump(); return h.At.x; 
 same static int Rd2(in Pt p) { return p.Peek(); } public static long M() { var p = new Pt(1, 2); return Rd2(p) + origin.Peek(); }
 same public static long M() { return Mk(3).Bump() + new Pt(7, 7).Bump(); }
 same public static long M() { foreach (var p in pts) { p.Bump(); Say(p.x); } return pts[0].x; }
+same public static long M() { var a = new Pt(1, 2); var b = new Pt(3, 4); (n == 0 ? ref a : ref b).Bump(); return a.x * 10 + b.x; }
+same public static long M() { var a = new Pt(1, 2); int r = origin.Ev() + a.Ev() + a.Up(); return r * 100 + origin.x * 10 + a.x; }

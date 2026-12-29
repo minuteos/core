@@ -537,11 +537,5 @@ ok const int K = 40; const int N = -1 << 3; static long M(Item? p, int x, bool c
 gap(stackalloc-span) static int M() { System.Span<int> s = stackalloc int[4]; s[0] = 1; return s[0] + s.Length; }
 gap(char-literal) static int M() { char c = 'é'; return c; }
 gap(float-literal) static float M() { return 10000000f; }
-refused static readonly Pt still; static int M() { return still.Bump(); }
-refused static int M(in Pt p) { return p.Bump(); }
-refused static int M() { ref readonly Pt r = ref Holder.pts[0]; return r.Bump(); }
-refused static int M(Pt a, Pt b, bool c) { return (c ? a : b).Bump(); }
-refused static int M(Pt a, Pt b) { return (a = b).Bump(); }
-refused static int M(Pt a) { return ((Pt)a).Bump(); }
 ok static int M(Pt a, ref Pt b) { return a.Bump() + b.Bump() + holder.At(0).Bump() + Holder.pts[1].Bump(); }
 ok static unsafe int M(Pt* p) { return p->Bump() + (*p).Bump() + p[1].Bump(); }

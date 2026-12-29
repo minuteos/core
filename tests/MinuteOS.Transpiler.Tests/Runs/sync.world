@@ -24,6 +24,8 @@ public struct Box<T>
 public static class Ext
 {
     public static int Twice(this int v) { return v * 2; }
+    extension(Pt p) { public int Ev() { return p.Bump(); } }
+    public static int Up(this ref Pt p) { return p.Bump(); }
 }
 [ByVal] public class Item
 {

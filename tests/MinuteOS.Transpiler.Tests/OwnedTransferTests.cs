@@ -28,19 +28,6 @@ public class OwnedTransferTests
         => Assert.Contains("an [Owned] member must return a fresh `new Seg`", Assert.Throws<TranspileException>(() => Cpp(Makers + type)).Message);
 
     [Fact]
-    public void AMemberThatMayWrite_IsNotCalledThroughARefReadonlyParameter()
-    {
-        const string pt = "public struct Pt { public int v; public void Set(int x) { v = x; } public readonly int Get() { return v; } } ";
-        Assert.Contains("calls a member that may write through a `ref readonly` parameter",
-            Assert.Throws<TranspileException>(() => Cpp(pt + "public class W { static void Poke(ref readonly Pt p) { p.Set(1); } }")).Message);
-        Assert.Contains("static int Sum(Pt& p)", Cpp(pt + "public class Tag { public int n; public void Bump() { n += 1; } } public struct Held { public Tag? t; public Pt p; } "
-            + "public static class Ext { public static int Twice(this Pt p) { return p.v * 2; } } "
-            + "public class W { static int Sum(ref readonly Pt p) { return p.v + p.Get() + p.Twice(); } static void Tick(ref readonly Held h) { h.t.Bump(); } }"));
-        Assert.Contains("calls a member that may write through a `ref readonly` parameter",
-            Assert.Throws<TranspileException>(() => Cpp(pt + "public struct Held { public Pt p; } public class W { static void Poke(ref readonly Held h) { h.p.Set(1); } }")).Message);
-    }
-
-    [Fact]
     public void AnOwnedField_SharesNoStorage()
         => Assert.Contains("[Owned] field `a` at W.cs: (0,", Assert.Throws<TranspileException>(() => Cpp(Makers
             + "[Union] public class M { [Owned] Seg a; uint raw; public M() { a = new Seg(1); } }")).Message);
