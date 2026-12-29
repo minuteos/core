@@ -21,9 +21,9 @@ public struct AsyncRes
 {
     nint value;
     AsyncResult type;
-    [CppName("_ASYNC_RES_TYPE")] public static AsyncResult Type(AsyncRes r) => r.type;
-    [CppName("_ASYNC_RES_VALUE")] public static nint Value(AsyncRes r) => r.value;
-    [CppName("_ASYNC_RES")] public static AsyncRes Of(nint value, AsyncResult type) => new AsyncRes { value = value, type = type };
+    [CppName("_ASYNC_RES_TYPE")] internal static AsyncResult Type(AsyncRes r) => r.type;
+    [CppName("_ASYNC_RES_VALUE")] internal static nint Value(AsyncRes r) => r.value;
+    [CppName("_ASYNC_RES")] internal static AsyncRes Of(nint value, AsyncResult type) => new AsyncRes { value = value, type = type };
 }
 
 //! Result/wait type codes - values mirror minuteos/abi.h (ABI, change together).

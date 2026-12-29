@@ -15,8 +15,9 @@ and one line of C# that declares `public static long M()`, placed at
 - **as C++**: transpiled, compiled by host GNU `g++` (`CXX` names another
   binary of it) with `-std=gnu++17 -Os -fwrapv -funsigned-char
   -fno-exceptions -fno-rtti -Wall -Werror` against the native headers, and
-  executed under the address and undefined-behaviour sanitizers, which end
-  a run that would only agree by what memory happens to hold.
+  executed under the address and undefined-behaviour sanitizers (the
+  compiler's `libasan` and `libubsan`), which end a run that reads the
+  stack or a static it should not.
 
 Every row is a program on the kernel: the `kernel` component is part of it
 on both sides, with the platform of `Runs/host/Platform.cs`, whose clock
@@ -65,7 +66,9 @@ or one whose statics need a constructor run: the image runs none
 - **What C++ leaves undefined and this build happens to do as C#.** A field
   nothing initialized is zero in C# and whatever the stack held in C++
   (`dialect.md`): such a row would agree or not by luck, so there is none.
-  One compiler at one optimization level is run.
+  One compiler at one optimization level is run. The sanitizers do not
+  see into the pools: frames, tasks and pool objects are carved from one
+  block, so a freed one that is read again ends no run.
 - **Tasks that wait on a word.** The kernel keeps the word's address, and
   on .NET only a static has one that stays: `WaitMask` and its family have
   no row yet. Nor has a `[Worker]` or an interrupt handler: the worker
@@ -83,6 +86,7 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 
 | Key | What differs | Standing |
 |---|---|---|
+| `byval-receiver` | an `async` method keeps the address of the object it was called on: on a `[ByVal]` local or temporary of a method that is not `async`, it resumes on a stack slot that is gone, and the sanitizer ends the run | a debt: such a call is to be refused |
 | `spawn-receiver` | `KernelTask.Run(x, x.M)` reaches `x` once, where C# reaches it for the object and again for the method | a debt: an `x` that runs code is to be refused |
 | `byval-copy` | a `[ByVal]` class is a value: an assignment and an argument copy it, where C# has one object under two names | the model (`dialect.md`); a reference class is shared |
 | `char-byte` | `char` is a byte: a value past 255 is cut, and a string counts its UTF-8 bytes where C# counts UTF-16 units | left to C++ (`dialect.md`) |
