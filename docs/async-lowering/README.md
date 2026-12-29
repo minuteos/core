@@ -46,7 +46,8 @@ kernel's only view of an activation is the TCB.
   Anywhere else — a statement, a local, an argument — it is refused
   (`AsyncClassifier.ValidateTasks`), and so are an `async` instance method
   of a struct, whose frame would outlive the struct it points at, and
-  `async void`, which yields nothing to await. Nothing holds a task either: a local, field, parameter,
+  `async void`, which yields nothing to await. Nothing holds a task
+  either: a local, field, parameter,
   property or operator whose type is a task or contains one (an array, a type
   argument; a delegate that returns one holds none) is refused where it is
   declared, and so is any other expression of such a type that is neither
