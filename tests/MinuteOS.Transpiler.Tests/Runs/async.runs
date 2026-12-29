@@ -54,3 +54,4 @@ same async Task A() { var h = new Hold(); h.one.v = 7; n = await h.one.Go(); } p
 same Task<int> Mk(out Bv b) { b = new Bv(); b.v = 5; return b.Go(); } async Task A() { Bv b; n = await Mk(out b); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same static Task<int> Copy(in int q) { return w.Twice(q); } async Task A() { int k = 2; n = await Copy(k + 1); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 differs(frame-alias) async Task A() { var b = new Bv(); b.v = 5; ref Bv r = ref b; var c = new Bv(); c.v = 1; n = await r.Go(); n = n * 10 + c.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+differs(inline-pointer) async Task A() { var x = new Box(); n = await x.it.Grow(3); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }

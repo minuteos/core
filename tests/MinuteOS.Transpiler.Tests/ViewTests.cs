@@ -262,7 +262,7 @@ public class ViewTests
     [InlineData("System.Threading.Tasks.Task<int> M(Bv? p) { return p.Go(); }")]
     [InlineData("unsafe System.Threading.Tasks.Task<int> M(Qw* p) { return Bv.Word(ref p->v); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(Span<uint> s) { return Bv.Over(s); }")]
-    [InlineData("unsafe System.Threading.Tasks.Task<int> M(uint* p, Qw* q) { return Bv.Word(ref *p); }")]
+    [InlineData("unsafe System.Threading.Tasks.Task<int> M(uint* p) { return Bv.Word(ref *p); }")]
     [InlineData("unsafe System.Threading.Tasks.Task<int> M(Qw* q) { return Bv.Word(ref (*q).v); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(int k) { return Bv.Copy(k + 1); }")]
     public void AnActivation_OfWhatOutlivesTheBody_IsForwarded(string member) => Cpp(member, Runner + "\n");
