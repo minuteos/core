@@ -23,8 +23,9 @@ whose clock moves only where the kernel sleeps, so a run is the same every
 time. So the kernel's C# is run as well, beside what it transpiles to. Two
 things stand in for the native floor on .NET:
 
-- a native stub's C# body is what its C++ does (`dialect.md`), and the
-  kernel's stubs are written so;
+- a native stub a row reaches has a C# body that does what its C++ does
+  (`dialect.md`): the kernel's result packing and its task pool, and
+  `Ptr.Construct`;
 - the async surface (`Async`, `Timeout`, `KernelTask`), which the
   transpiler reads as declarations, is `Runs/host/Async.cs` there: it hands
   a suspension to the kernel and resumes .NET's own state machine, as

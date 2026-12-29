@@ -275,9 +275,9 @@ public partial class TranspilerDriver
             public static void* Of<T>(T? r) where T : class => default;
             //! Placement construction: emits new (mem) T(args...)
             public static T? Construct<T>(void* mem) where T : class => (T?)System.Activator.CreateInstance(typeof(T));
-            public static T? Construct<T, A>(void* mem, A a) where T : class => (T?)System.Activator.CreateInstance(typeof(T), a);
-            public static T? Construct<T, A, B>(void* mem, A a, B b) where T : class => (T?)System.Activator.CreateInstance(typeof(T), a, b);
-            public static T? Construct<T, A, B, C>(void* mem, A a, B b, C c) where T : class => (T?)System.Activator.CreateInstance(typeof(T), a, b, c);
+            public static T? Construct<T, A>(void* mem, A a) where T : class => default;
+            public static T? Construct<T, A, B>(void* mem, A a, B b) where T : class => default;
+            public static T? Construct<T, A, B, C>(void* mem, A a, B b, C c) where T : class => default;
         }
 
         public static class Own

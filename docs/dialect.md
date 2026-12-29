@@ -374,7 +374,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const |
 | `[Friend(typeof(X))]` | friend declaration |
 | `[Operator("||")]` | static method emits as an operator C# cannot overload (incl. `+=`) |
-| `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body is what its C++ does, for the run gate (`runs.md`) runs it on .NET |
+| `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches does there what its C++ does |
 | `[Include("h")]` | header a native stub lives in |
 | `[ExternC]` | static method emitted as a free `extern "C"` function under its C# name: the linker-facing surface (libc entry points, `__aeabi_` helpers) |
 | `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back, a `ref` or `out` argument as a reference to it) |
