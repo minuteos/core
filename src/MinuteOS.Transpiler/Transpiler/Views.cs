@@ -44,7 +44,17 @@ sealed class Views
         if (e is RefExpressionSyntax taken) from = Place(taken.Expression);
         else if (IsViewHere(e) && !IsName(e)) from = Reach(e);
         else if (e is InvocationExpressionSyntax call && AsyncClassifier.IsTask(Type(e)))
-            from = Kept(call, _model).Aggregate(Lasting, (shortest, kept) => Shorter(shortest, Place(kept)));
+        {
+            from = Lasting;
+            foreach (var kept in Kept(call, _model))
+            {
+                var place = Place(kept);
+                // awaited, the frame keeps the local a place lies in (BodyIrBuilder.EmitAwaitInvocation); it can keep nothing else
+                if (place.Life == Life.Body && e.Parent is AwaitExpressionSyntax && Root(kept, _model) == null)
+                    throw Refused(kept, place, ", and is not one local the frame can keep across the await: name it in a local of its own first");
+                from = Shorter(from, place);
+            }
+        }
         else return;
         if (from.Life == Life.Outlives) return;
         if (e is AssignmentExpressionSyntax store && _model.GetSymbolInfo(store.Left).Symbol is not IDiscardSymbol)
@@ -60,7 +70,6 @@ sealed class Views
             ForEachStatementSyntax each when each.Expression == e => null,
             AssignmentExpressionSyntax => null,
             EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax d } when _model.GetDeclaredSymbol(d) is ILocalSymbol => null,
-            // the frame holds what the awaited call was given until the call ends (BodyIrBuilder.EmitAwaitInvocation)
             AwaitExpressionSyntax => null,
             ReturnStatementSyntax or ArrowExpressionClauseSyntax or LambdaExpressionSyntax => ", and is returned",
             _ => ", and is used where it may outlive it",
@@ -103,6 +112,24 @@ sealed class Views
         foreach (var given in call.ArgumentList.Arguments)
             if (given.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword) yield return given.Expression;
     }
+
+    /// <summary>The local or parameter a place lies in, for a frame to keep: the place itself, a field of it held by value, what a `ref` local was bound to.</summary>
+    internal static ISymbol? Root(ExpressionSyntax place, SemanticModel model) => place switch
+    {
+        ParenthesizedExpressionSyntax p => Root(p.Expression, model),
+        RefExpressionSyntax r => Root(r.Expression, model),
+        PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } sure => Root(sure.Operand, model),
+        MemberAccessExpressionSyntax { Expression: var holder } when model.GetSymbolInfo(place).Symbol is IFieldSymbol { IsStatic: false }
+            => ObjectModel.IsPointer(Held.Type(holder, model)) ? null : Root(holder, model),
+        _ => model.GetSymbolInfo(place).Symbol switch
+        {
+            ILocalSymbol { IsRef: true } bound => bound.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var to }
+                ? Root(to, model) : null,
+            ILocalSymbol local => local,
+            IParameterSymbol p when !ByReference(p) => p,
+            _ => null,
+        },
+    };
 
     ITypeSymbol? Type(ExpressionSyntax e) => _model.GetTypeInfo(e).Type;
     bool IsView(ExpressionSyntax e) => ObjectModel.IsView(Type(e));
@@ -298,6 +325,7 @@ sealed class Views
         {
             case ParenthesizedExpressionSyntax p: return Place(p.Expression);
             case RefExpressionSyntax r: return Place(r.Expression);
+            case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } sure: return Place(sure.Operand);
             case ConditionalExpressionSyntax c: return Shorter(Place(c.WhenTrue), Place(c.WhenFalse));
             case ThisExpressionSyntax or BaseExpressionSyntax: return Lasting;
         }

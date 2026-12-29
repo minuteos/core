@@ -216,25 +216,31 @@ public class ViewTests
         => Assert.Contains(said, Rejected(members, types + "\n"));
 
     private const string Runner = "[ByVal] public class Bv { public int v; public async System.Threading.Tasks.Task<int> Go() { await System.Threading.Tasks.Task.Yield(); v += 1; return v; } "
-        + "public static System.Threading.Tasks.Task<int> By(ref Bv b) { return b.Go(); } } [ByVal] public class Pair2 { public Bv one = new Bv(); }";
+        + "public static System.Threading.Tasks.Task<int> By(ref Bv b) { return b.Go(); } public static System.Threading.Tasks.Task<int> Word(ref uint w) { return System.Threading.Tasks.Task.FromResult(1); } } "
+        + "[ByVal] public class Pair2 { public Bv one = new Bv(); }";
 
     [Theory]
     [InlineData("System.Threading.Tasks.Task<int> M() { var b = new Bv(); return b.Go(); }", "`b.Go()` at W.cs: (61,64)-(61,70) leads into `b`, which dies with this body, and is returned")]
     [InlineData("System.Threading.Tasks.Task<int> M(Bv b) { return b.Go(); }", "leads into `b`, which dies with this body, and is returned")]
     [InlineData("System.Threading.Tasks.Task<int> M() { var p = new Pair2(); return p.one.Go(); }", "leads into `p`, which dies with this body, and is returned")]
     [InlineData("System.Threading.Tasks.Task<int> M() { var b = new Bv(); return Bv.By(ref b); }", "`Bv.By(ref b)` at W.cs: (61,64)-(61,76) leads into `b`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var p = new Pair2(); return p.one!.Go(); }", "leads into `p`, which dies with this body, and is returned")]
     [InlineData("async System.Threading.Tasks.Task<int> M() { return await new Bv().Go(); }", "leads into `new Bv()`, which is a temporary: name that in a local first")]
+    [InlineData("async System.Threading.Tasks.Task<int> M(bool c) { var a = new Bv(); var b = new Bv(); return await (c ? a : b).Go(); }",
+        "`(c ? a : b)` at W.cs: (61,100)-(61,111) leads into `a`, which dies with this body, and is not one local the frame can keep across the await: name it in a local of its own first")]
+    [InlineData("async System.Threading.Tasks.Task<int> M() { Span<uint> s = stackalloc uint[2]; return await Bv.Word(ref s[0]); }", "and is not one local the frame can keep across the await")]
     public void AnActivation_DoesNotOutliveWhatItsCallWasGiven(string member, string said) => Assert.Contains(said, Rejected(member, Runner + "\n"));
 
     [Fact]
     public void AnActivation_KeepsWhatItsCallWasGivenInTheFrame()
     {
         var cpp = Cpp("async System.Threading.Tasks.Task<int> M() { var b = new Bv(); return await b.Go(); } "
-            + "async System.Threading.Tasks.Task<int> N() { var p = new Pair2(); var c = new Bv(); return await p.one.Go() + await Bv.By(ref c); }", Runner + "\n");
+            + "async System.Threading.Tasks.Task<int> N() { var p = new Pair2(); return await (p.one!).Go(); } "
+            + "async System.Threading.Tasks.Task<int> O() { var c = new Bv(); ref Bv r = ref c; return await Bv.By(ref r); }", Runner + "\n");
         Assert.Contains("_DrLink __dr; W* __self; Bv b;", cpp);
         Assert.Contains("f.b.Go(", cpp);
-        Assert.Contains("Pair2 p;", cpp);
-        Assert.Contains("Bv c;", cpp);
+        Assert.Contains("_DrLink __dr; W* __self; Pair2 p;", cpp);
+        Assert.Contains("_DrLink __dr; W* __self; Bv c;", cpp);
     }
 
     [Theory]
