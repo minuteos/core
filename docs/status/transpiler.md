@@ -67,7 +67,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 
 ## How it is checked
 
-- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1823 tests: 569 single tests plus 1254 data rows, in 26 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
+- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1822 tests: 569 single tests plus 1253 data rows, in 26 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
 - **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 1046 rows in 7 files: 781 `ok`, 156 `refused`, 109 `gap`.
 - **The run gate**, part of the same run. A row is one line of C#. It is run on .NET, and transpiled, compiled with the host `g++ -Os` and run; both must print and return the same. There are 128 rows: 119 `same`, 9 `differs`. A `differs` row is a known difference with a key; the 4 keys are in [`../runs.md`](../runs.md).
 - **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 109 rows have 39 keys. The largest are `declaration-order` (29), `setter-value` (6) and `bcl` (5).

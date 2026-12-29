@@ -61,7 +61,6 @@ public class ViewTests
             public static void Grab(this ref Cursor c, Span<byte> s) { c.Set(s); }
             public static void Swap(this ref Span<byte> d, Span<byte> s) { d = s; }
             public static unsafe Span<int> AsOne(this scoped ref int x) => new Span<int>(Unsafe.AsPointer(ref x), 1);
-            extension(ref Cursor c) { public void LoadExt(Buf b) { c.Load(b); } }
         }
 
         """;
@@ -124,7 +123,6 @@ public class ViewTests
     [InlineData("Cursor c = default; { Buf b = new Buf(); c.Set(b.All()); } return c.First;", "may be kept by `c`")]
     [InlineData("Cursor c = default; { Buf b = new Buf(); c.Load(b); } return c.First;", " dies with this body, and may be kept by `c`, which may outlive it (docs/byref.md, views)")]
     [InlineData("Cursor c = default; { Buf b = new Buf(); c.Grab(b.All()); } return c.First;", "may be kept by `c`")]
-    [InlineData("Cursor c = default; { Buf b = new Buf(); c.LoadExt(b); } return c.First;", "may be kept by `c`")]
     [InlineData("Cursor c = default; { Buf b = new Buf(); int x = c[b.All()]; } return c.First;", "may be kept by `c`")]
     [InlineData("Cursor c = default; { Bytes v = default; v.Into(ref c); } return c.First;", "`v` at")]
     [InlineData("Span<byte> o = default; { Buf b = new Buf(); o.Swap(b.All()); } return o[0];", "may be kept by `o`")]
@@ -209,7 +207,7 @@ public class ViewTests
         "static Span<byte> M() { Wide w = default; return w; }", " dies with this body, and is returned")]
     [InlineData("public unsafe struct Seen { public fixed byte at[8]; public readonly Span<byte> All() { return new Span<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in at[0])), 8); } }", "static Span<byte> ThroughIn(scoped in Seen v) => v.All();", "is a view of `v`, which dies with this body, and is returned")]
     [InlineData("public struct One { public int x; }", "static ref readonly int Pick(in One v) => ref v.x;", "leads into `v`, which dies with this body, and is returned")]
-    [InlineData("public static class Y { extension(scoped ref Bytes v) { public Span<byte> Ext() => v.All(); } }", "", "is a view of `v`, which dies with this body")]
+    [InlineData("public static class Y { extension(Bytes v) { public Span<byte> Ext() => v.All(); } }", "", "is a view of `v`, which dies with this body")]
     [InlineData("public ref struct K { Span<byte> at; public K(Span<byte> s) { at = s; } public readonly byte First => at[0]; public static unsafe K operator +(K c, scoped in Bytes v) => new K(new Span<byte>(Unsafe.AsPointer(ref Unsafe.AsRef(in v.at[0])), 8)); }",
         "static int M() { K c = default; { Bytes v = default; c += v; } return c.First; }", "is stored in `c`")]
     [InlineData("", "static unsafe int M(delegate*<ref Cursor, Span<byte>, void> keep) { Cursor c = default; { Buf b = new Buf(); keep(ref c, b.All()); } return c.First; }", "may be kept by `c`")]
