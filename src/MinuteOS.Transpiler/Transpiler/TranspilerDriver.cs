@@ -364,6 +364,7 @@ public partial class TranspilerDriver
         foreach (var tree in trees)
         {
             ObjectModel.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());
+            Receivers.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());
             AsyncClassifier.ValidateTimeouts(compilation.GetSemanticModel(tree), tree.GetRoot());
             AsyncClassifier.ValidateTasks(compilation.GetSemanticModel(tree), tree.GetRoot(), _options);
             Closures.Validate(compilation.GetSemanticModel(tree), tree.GetRoot());

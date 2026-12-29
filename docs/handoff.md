@@ -288,8 +288,8 @@ what its author says it is.
   names no base constructor runs the one that takes no arguments, an
   extension block's receiver is followed as the parameter it is, a place
   handed out by reference is reached before the operands after it
-  (`tac-ir.md`), no member that may write is called through a
-  `ref readonly` parameter (`byref.md`), and an accessor is no `[Owned]`
+  (`tac-ir.md`), no member that may change a struct is called where C#
+  would copy it (`dialect.md`), and an accessor is no `[Owned]`
   producer (`memory.md`).
 
 *Owed:* sound shapes that are refused. An expression-bodied member that

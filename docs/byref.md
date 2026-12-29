@@ -499,8 +499,8 @@ given lives one of three lengths:
   and a `stackalloc`. A parameter is by value unless it is written `ref`
   or `out`: the emitter copies an `in` argument and the receiver of an
   extension block, so in the callee those die with its body. A
-  `ref readonly` parameter is a reference; a member that may write is not
-  called through one, since C# would run it on a copy.
+  `ref readonly` parameter is a reference; a method that may change it is
+  not called through one (`dialect.md`, `Receivers`).
 - *It is a temporary*: a `new` in the expression, a producer's result, any
   by-value result or copy. The statement splitter may end one before its
   statement does, so a view of a temporary has no use at all: the object
