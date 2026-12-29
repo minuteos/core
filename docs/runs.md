@@ -86,6 +86,7 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 
 | Key | What differs | Standing |
 |---|---|---|
+| `frame-alias` | a local that only a `ref` local or a view still names can share its frame slot with a local declared after it, which then overwrites it | a debt: a use of the alias is to count as a use of what it names |
 | `ref-rebind` | `r = ref other` on a `ref` local copies `other` into what `r` names, where C# makes `r` name `other` | a debt: to be refused |
 | `spawn-receiver` | `KernelTask.Run(x, x.M)` reaches `x` once, where C# reaches it for the object and again for the method | a debt: an `x` that runs code is to be refused |
 | `byval-copy` | a `[ByVal]` class is a value: an assignment and an argument copy it, where C# has one object under two names | the model (`dialect.md`); a reference class is shared |

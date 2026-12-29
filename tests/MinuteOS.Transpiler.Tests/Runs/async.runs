@@ -51,3 +51,6 @@ same Task<int> By(ref Bv b) { return b.Go(); } async Task A() { var t = new Two(
 same async Task A() { var b = new Bv(); b.v = 5; ref Bv r = ref b; n = await r.Go(); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task A(bool c) { var a = new Bv(); var b = new Bv(); a.v = 1; b.v = 5; n = await (c ? a : b).Go() * 10 + await (c ? b : a).Go(); } public static long M() { KernelTask.Run(w, w.A, true); return Ran(); }
 same async Task A() { var h = new Hold(); h.one.v = 7; n = await h.one.Go(); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same Task<int> Mk(out Bv b) { b = new Bv(); b.v = 5; return b.Go(); } async Task A() { Bv b; n = await Mk(out b); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same static Task<int> Copy(in int q) { return w.Twice(q); } async Task A() { int k = 2; n = await Copy(k + 1); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+differs(frame-alias) async Task A() { var b = new Bv(); b.v = 5; ref Bv r = ref b; var c = new Bv(); c.v = 1; n = await r.Go(); n = n * 10 + c.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }

@@ -20,8 +20,8 @@ sealed class Views
         public IEnumerable<SyntaxNode?> Parts => (Also ?? []).Prepend(Of);
     }
 
-    /// <summary>What a call is given: `At` is null for an implicit `this`; `Keeps` when the callee can write a view into it; `Owner` for a pointer, which the owner rules follow.</summary>
-    readonly record struct Operand(ExpressionSyntax? At, Source From, bool Keeps, bool Owner = false);
+    /// <summary>What a call is given: `At` is null for an implicit `this`; `Keeps` when the callee can write a view into it; `Type` and `Kind` as the callee takes it.</summary>
+    readonly record struct Operand(ExpressionSyntax? At, Source From, bool Keeps, ITypeSymbol? Type = null, RefKind Kind = RefKind.None, bool Receiver = false);
 
     static readonly Source Lasting = new(Life.Outlives);
 
@@ -101,10 +101,16 @@ sealed class Views
         return new($"{where} {what}{how} (docs/byref.md, views)");
     }
 
-    /// <summary>What a call that yields a task holds until the task ends: the places it was given by reference, a receiver held by value among them,
-    /// and what the views it was given lead to.</summary>
+    /// <summary>What a call that yields a task holds until the task ends.</summary>
     Source Borrowed(InvocationExpressionSyntax call)
-        => Operands(call, _model.GetSymbolInfo(call).Symbol).Where(o => !o.Owner).Aggregate(Lasting, (held, o) => Shorter(held, o.From));
+        => Operands(call, _model.GetSymbolInfo(call).Symbol).Aggregate(Lasting, (held, o) => Shorter(held, Lent(o)));
+
+    // Not what a view the call returned could show: an `out` is held and an `in` is a copy. Of a pointer only a temporary
+    // the call is made on is this check's; the rest is the owner rules' to follow.
+    Source Lent(Operand o)
+        => o.Type == null || ObjectModel.IsView(o.Type) ? o.From
+            : Carries(o.Type) ? o.Receiver && o.From.Life == Life.Statement ? o.From : Lasting
+            : o.Kind is RefKind.None or RefKind.In ? Lasting : Place(o.At!);
 
     ISymbol? InFrame(SyntaxNode? part) => part != null && _model.GetSymbolInfo(part).Symbol is { } named and (ILocalSymbol or IParameterSymbol) ? named : null;
 
@@ -176,9 +182,9 @@ sealed class Views
         {
             var type = Declared(receiver);
             yield return ((member as IMethodSymbol)?.ReducedFrom?.Parameters[0] ?? own?.ExtensionParameter) is { } self
-                ? Given(receiver, self.RefKind, self.Type)
-                : Carries(type) ? new(receiver, Value(receiver), ObjectModel.IsView(type) && Writes(member!, type!), !ObjectModel.IsView(type))
-                : new(receiver, Place(receiver), false);
+                ? Given(receiver, self.RefKind, self.Type) with { Receiver = true }
+                : Carries(type) ? new(receiver, Value(receiver), ObjectModel.IsView(type) && Writes(member!, type!), type, RefKind.None, true)
+                : new(receiver, Place(receiver), false, type, RefKind.Ref, true);
         }
         // inside a view, a call on `this` or a chained constructor writes the view the caller holds
         else if (ObjectModel.IsView(own) && (call is ConstructorInitializerSyntax || (instance && Writes(member!, own!))))
@@ -207,9 +213,9 @@ sealed class Views
         return kind switch
         {
             // written before it is read
-            RefKind.Out => new(e, Lasting, view && _model.GetSymbolInfo(e).Symbol is not IDiscardSymbol),
-            RefKind.None => new(e, Carries(type) || Carries(Declared(e)) ? Reach(e) : Lasting, false, !view),
-            _ => new(e, view ? Value(e) : Place(e), view && kind == RefKind.Ref),
+            RefKind.Out => new(e, Lasting, view && _model.GetSymbolInfo(e).Symbol is not IDiscardSymbol, type, kind),
+            RefKind.None => new(e, Carries(type) || Carries(Declared(e)) ? Reach(e) : Lasting, false, type, kind),
+            _ => new(e, view ? Value(e) : Place(e), view && kind == RefKind.Ref, type, kind),
         };
     }
 
@@ -314,9 +320,11 @@ sealed class Views
             case PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression } sure: return Place(sure.Operand);
             case ConditionalExpressionSyntax c: return Shorter(Place(c.WhenTrue), Place(c.WhenFalse));
             case ThisExpressionSyntax or BaseExpressionSyntax: return Lasting;
+            // a raw pointer's target is whatever its author says (the floor)
+            case PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PointerIndirectionExpression }: return Lasting;
         }
         var symbol = _model.GetSymbolInfo(e).Symbol;
-        // built-in indexing: a raw pointer's target is whatever its author says (the floor); a fixed buffer lies in its container
+        // built-in indexing: a raw pointer's target is the floor too; a fixed buffer lies in its container
         if (symbol == null && e is ElementAccessExpressionSyntax element)
             return Type(element.Expression) is IPointerTypeSymbol && _model.GetSymbolInfo(element.Expression).Symbol is not IFieldSymbol { IsFixedSizeBuffer: true }
                 ? Lasting : Whole(element.Expression);
@@ -324,7 +332,7 @@ sealed class Views
         {
             case ILocalSymbol local: return local.IsRef || ObjectModel.IsView(local.Type) ? Local(local, e) : new(Life.Body, e);
             case IParameterSymbol p: return ByReference(p) || ObjectModel.IsView(p.Type) ? Lasting : new(Life.Body, e);
-            // a raw pointer's target is whatever its author says, through `->` as through an index
+            // through `->` as through `*` and an index
             case IFieldSymbol f:
                 return e is MemberAccessExpressionSyntax through && !f.IsStatic && !e.IsKind(SyntaxKind.PointerMemberAccessExpression) ? Whole(through.Expression) : Lasting;
             case IMethodSymbol { RefKind: not RefKind.None } or IPropertySymbol { RefKind: not RefKind.None }: return Shortest(e, symbol);
