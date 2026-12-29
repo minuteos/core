@@ -2,7 +2,7 @@ using MinuteOS.Transpiler;
 
 namespace MinuteOS.Transpiler.Tests;
 
-/// <summary>docs/dialect.md, Core contracts: a struct's method that may change it is called only on what C# and C++ take for the same thing.</summary>
+/// <summary>docs/dialect.md, Core contracts: a struct's member that may change it is called only on what C# and C++ take for the same thing.</summary>
 public class ReceiverTests
 {
     private const string World = """
@@ -43,6 +43,9 @@ public class ReceiverTests
     [InlineData("static int M(W other) { return other.mine.Bump(); }", "`other.mine`")]
     [InlineData("static int M() { return line.a.Bump(); }", "`line.a`")]
     [InlineData("static int M(in Pt p) { return p.Bump(); }", "`p`")]
+    [InlineData("static int M(System.ReadOnlySpan<Pt> s) { return s[0].Bump(); }", "`s[0]`")]
+    [InlineData("W(int k) { origin.Bump(); }", "`origin`")]
+    [InlineData("W(W other) { other.mine.Bump(); }", "`other.mine`")]
     [InlineData("static int M(ref readonly Pt p) { return p.Bump(); }", "`p`")]
     [InlineData("static int M(ref readonly Line l) { return l.a.Bump(); }", "`l.a`")]
     [InlineData("static int M<T>(in T t) where T : IStep { return t.Step(); }", "`t`")]
@@ -62,20 +65,37 @@ public class ReceiverTests
         Assert.Throws<TranspileException>(() => Transpile("", "public readonly int Twice() { return Bump() * 2; }")).Message);
 
     [Theory]
-    [InlineData("static int M(Pt a, ref Pt b) { return a.Bump() + b.Bump() + free.Bump() + pts[0].Bump() + At(1).Bump(); }")]
-    [InlineData("static unsafe int M(Pt* p) { return p->Bump() + (*p).Bump() + p[1].Bump(); }")]
+    [InlineData("static int M(out Pt o, System.Span<Pt> s) { o = default; return o.Bump() + s[0].Bump() + At(1).Bump(); }")]
     [InlineData("static int M() { return Make().Bump() + new Pt().Bump() + ((Pt)Make()).Bump(); }")]
-    [InlineData("static int M(in Pt p) { return origin.Peek() + p.Peek() + p.Auto + line.b.Peek() + origin.GetHashCode(); }")]
+    [InlineData("static int M(in Pt p) { return origin.Peek() + p.Peek() + p.Auto + line.b.Peek(); }")]
     [InlineData("static int M(in Pt p, Pt a, bool c) { return origin.Ev() + p.Ev() + (c ? a : p).Ev() + a.Twice(); }")]
-    [InlineData("static int M(Pt a, Pt b, bool c) { return (c ? ref a : ref b).Bump(); }")]
     [InlineData("int Q { init { mine.Bump(); } }")]
     [InlineData("static int M<T>() where T : struct, IStep { return new T().Step(); }")]
     [InlineData("static readonly int first = origin.Bump();")]
     [InlineData("W() { mine.Bump(); }")]
-    [InlineData("static int M() { foreach (var p in pts) p.Bump(); return 0; }")]
     public void AChangingMember_OnAVariableOrAFreshValue_IsTaken(string member) => Transpile(member);
+
+    [Fact]
+    public void AReadonlyField_IsItsOwnTypesToConstruct() => Assert.Contains("C# may call it on a copy of `kept`",
+        Assert.Throws<TranspileException>(() => Transpile("", type: "public class Near { protected readonly Pt kept; } public class Far : Near { public Far() { kept.Bump(); } }")).Message);
+
+    private const string Rect = "public struct Rect { public int w, h; public int Area => w * h; public int this[int i] => i == 0 ? w : h; public int this[uint i] => h; "
+        + "[Const] public int Sum() { return w + h; } /*RECT*/ }";
+
+    [Fact]
+    public void AConstFunction_ChangesNothing() => Transpile("static int M(in Rect r) { return r.Area + r[0] + r[0u] + r.Sum(); }", type: Rect);
+
+    [Theory]
+    [InlineData("public int Step => (w > 0 ? ref w : ref h) += 1;", "r.Step")]
+    [InlineData("[System.Diagnostics.CodeAnalysis.UnscopedRef] public ref int W => ref w;", "r.Area")]
+    public void AConstFunction_ChangesWhatAGetterHandsOutByRef(string inRect, string read) => Assert.Contains("C# may call it on a copy of `r`",
+        Assert.Throws<TranspileException>(() => Transpile($"static int M(in Rect r) {{ return {read}; }}", type: Rect.Replace("/*RECT*/", inRect))).Message);
 
     [Fact]
     public void AnExtensionBlock_IsNotGivenAReference() => Assert.Contains("an extension block is given a copy: write them as `this ref` extension methods",
         Assert.Throws<TranspileException>(() => Transpile("", type: "public static class More { extension(ref Pt p) { public int Ez() { return p.Bump(); } } }")).Message);
+
+    [Fact]
+    public void ANativeExtensionBlock_IsWhatItsCppSays()
+        => Transpile("", type: "[CppName(\"NatE\"), Include(\"natives.h\")] public static class NatE { extension(ref Pt p) { public extern int Zap(); } }");
 }

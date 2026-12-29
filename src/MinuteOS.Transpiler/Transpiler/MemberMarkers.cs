@@ -35,6 +35,38 @@ static class MemberMarkers
         && (HasAttribute(method, model, "MinuteOS.Attributes.ConstAttribute")
             || method.Modifiers.Any(m => m.IsKind(SyntaxKind.ReadOnlyKeyword)));
 
+    // A getter is a C++ const member function, so a field it hands out by `ref` - or one held
+    // by value that it reaches through - is declared mutable. A pointer it holds needs nothing.
+    public static bool HandedOutByRef(IFieldSymbol field, Compilation compilation)
+    {
+        IFieldSymbol? Root(ExpressionSyntax e, SemanticModel model)
+        {
+            while (e is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
+                e = e is ParenthesizedExpressionSyntax p ? p.Expression : ((PostfixUnaryExpressionSyntax)e).Operand;
+            return e switch
+            {
+                MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own => Root(own.Name, model),
+                MemberAccessExpressionSyntax ma when model.GetSymbolInfo(ma).Symbol is IFieldSymbol
+                    && Root(ma.Expression, model) is { } root
+                    && model.GetSymbolInfo(ma.Expression).Symbol is IFieldSymbol { Type: var held }
+                    && held.TypeKind != TypeKind.Pointer
+                    && !ObjectModel.IsPointer(held) => root,
+                IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol as IFieldSymbol,
+                _ => null,
+            };
+        }
+        return field.ContainingType.DeclaringSyntaxReferences
+            .SelectMany(r => r.GetSyntax().ChildNodes())
+            .SelectMany(p => p is PropertyDeclarationSyntax { ExpressionBody: { } arrow } ? [arrow]
+                : p is IndexerDeclarationSyntax { ExpressionBody: { } indexed } ? [indexed]
+                // an indexer BoundNames named is a `const` function as it was
+                : p is MethodDeclarationSyntax named && IsConst(named, compilation.GetSemanticModel(named.SyntaxTree)) ? [named]
+                : (p as BasePropertyDeclarationSyntax)?.AccessorList?.Accessors.Where(a => a.IsKind(SyntaxKind.GetAccessorDeclaration)) ?? Enumerable.Empty<SyntaxNode>())
+            .SelectMany(getter => getter.DescendantNodes().OfType<RefExpressionSyntax>())
+            .Any(r => SymbolEqualityComparer.Default.Equals(
+                Root(r.Expression, compilation.GetSemanticModel(r.SyntaxTree)), field));
+    }
+
     /// <summary>[ExternC]: a static method emitted as a free extern "C" function
     /// named by the C# identifier verbatim (the linker-facing libc/EABI surface).</summary>
     public static bool IsExternC(MemberDeclarationSyntax member, SemanticModel model)

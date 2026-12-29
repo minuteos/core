@@ -21,6 +21,15 @@ public struct Box<T>
     public Box(T v) { this.v = v; }
     public T Get() { return v; }
 }
+public struct Tb
+{
+    public int a, b;
+    public Tb(int a, int b) { this.a = a; this.b = b; }
+    public int this[int i] => i == 0 ? a : b;
+    public int this[uint i] => i == 0 ? b : a;
+    public int Sum => a + b;
+    [Const] public int Dif() { return b - a; }
+}
 public static class Ext
 {
     public static int Twice(this int v) { return v * 2; }

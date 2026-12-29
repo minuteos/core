@@ -156,6 +156,7 @@ public class ViewTests
     [InlineData("static Span<byte> M() { Pair v = default; return v.second.All(); }")]
     [InlineData("static Span<byte> M() { Bytes v = default; return v[1]; }")]
     [InlineData("static Span<byte> M() { Bytes v = default; return Through(ref v); }")]
+    [InlineData("static Span<byte> M(bool f) { Bytes v = default; Bytes w = default; return (f ? ref v : ref w).All(); }")]
     [InlineData("static Span<byte> M() { Bytes v = default; Span<byte> s; v.Take(out s); return s; }")]
     [InlineData("static Span<byte> M() { Val v = Val.Fresh(); return v.All(); }")]
     [InlineData("static Span<byte> M(Val? kept) { Val v = kept!; return v.All(); }")]

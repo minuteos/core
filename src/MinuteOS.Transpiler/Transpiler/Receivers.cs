@@ -5,28 +5,37 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace MinuteOS.Transpiler;
 
-/// <summary>A struct's method that may change it is called on the struct in C++, and in C# on a copy wherever the struct is read-only there:
+/// <summary>A struct's member that may change it is called on the struct in C++, and in C# on a copy wherever the struct is read-only there:
 /// it is called only on what both take for the same thing (docs/dialect.md).</summary>
 static class Receivers
 {
     public static void Validate(SemanticModel model, SyntaxNode root)
     {
         foreach (var block in root.DescendantNodes().OfType<ExtensionBlockDeclarationSyntax>())
-            if (block.ParameterList?.Parameters.FirstOrDefault() is { } on && model.GetDeclaredSymbol(on) is { RefKind: RefKind.Ref })
+            if (block.ParameterList?.Parameters.FirstOrDefault() is { } given && model.GetDeclaredSymbol(given) is { RefKind: RefKind.Ref, ContainingType: var holder }
+                && !ObjectModel.Native(holder.ContainingType))
                 throw new TranspileException(
-                    $"`{on}` at {on.GetLocation().GetLineSpan()} has its members change what they are called on, and an extension block is given a copy: "
+                    $"`{given}` at {given.GetLocation().GetLineSpan()} has its members change what they are called on, and an extension block is given a copy: "
                     + "write them as `this ref` extension methods (docs/dialect.md)");
-        foreach (var call in ObjectModel.Emitted(model, root).OfType<IInvocationOperation>())
+        foreach (var op in ObjectModel.Emitted(model, root))
         {
-            // what a class declares (`object`, `Enum`) changes nothing, and an extension block is given a copy in both
-            if (call is not { Instance: { Type.IsReferenceType: false } on, TargetMethod: { IsReadOnly: false, ContainingType.TypeKind: not (TypeKind.Class or TypeKind.Extension) } called }
-                || Variable(on, model) || Fresh(on))
-                continue;
+            var (on, called, name) = op switch
+            {
+                IInvocationOperation { Instance: { } instance, TargetMethod: var method } => (instance, method, method.Name),
+                IPropertyReferenceOperation { Instance: { } instance, Property: { GetMethod: { } getter } property } => (instance, getter, property.Name),
+                _ => (null, null, null),
+            };
+            if (on?.Type is not { IsReferenceType: false } || !Changes(called!, model.Compilation) || Variable(on, model) || Fresh(on)) continue;
             throw new TranspileException(
-                $"`{call.Syntax}` at {call.Syntax.GetLocation().GetLineSpan()} calls `{called.Name}`, which may change what it is called on, and C# may call it on a copy of "
-                + $"`{(on is IInstanceReferenceOperation ? "this" : on.Syntax)}`: mark `{called.Name}` `readonly` if it changes nothing, or call it on a local copy (docs/dialect.md)");
+                $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} calls `{name}`, which may change what it is called on, and C# may call it on a copy of "
+                + $"`{(on is IInstanceReferenceOperation ? "this" : on.Syntax)}`: mark `{name}` `readonly` if it changes nothing, or call it on a local copy (docs/dialect.md)");
         }
     }
+
+    // What C# calls on a copy, and what its C++ function can change: a const one changes a `mutable` field alone, and an extension block is given a copy in both.
+    static bool Changes(IMethodSymbol called, Compilation program) => called is { IsReadOnly: false, ContainingType: { TypeKind: not TypeKind.Extension } type }
+        && (type.TypeKind == TypeKind.Interface || !(called.MethodKind == MethodKind.PropertyGet || called.GetAttributes().Any(a => a.AttributeClass?.Name == "ConstAttribute"))
+            || type.GetMembers().OfType<IFieldSymbol>().Any(f => MemberMarkers.HandedOutByRef(f, program)));
 
     // A variable C# lets a method change: what the method is called on in C++ too.
     static bool Variable(IOperation on, SemanticModel model) => on switch
@@ -34,7 +43,7 @@ static class Receivers
         ILocalReferenceOperation { Local.RefKind: var kind } => kind != RefKind.RefReadOnly,
         IParameterReferenceOperation { Parameter.RefKind: var kind } => kind is RefKind.None or RefKind.Ref or RefKind.Out,
         IInstanceReferenceOperation => model.GetEnclosingSymbol(on.Syntax.SpanStart) is not IMethodSymbol { IsReadOnly: true },
-        IFieldReferenceOperation { Field: { RefKind: not RefKind.RefReadOnly } field, Instance: var holder }
+        IFieldReferenceOperation { Field: var field, Instance: var holder }
             => (!field.IsReadOnly || holder is null or IInstanceReferenceOperation && Constructing(field, on, model))
                 && (holder == null || holder.Type is not { IsReferenceType: false } || Variable(holder, model)),
         IArrayElementReferenceOperation => true,
@@ -49,9 +58,9 @@ static class Receivers
     // A value that is nobody else's: a change to it is seen by no one, in either language.
     static bool Fresh(IOperation on) => on switch
     {
-        IConversionOperation c => Fresh(c.Operand),
+        IConversionOperation c => c.OperatorMethod != null || Fresh(c.Operand),
         IInvocationOperation { TargetMethod.RefKind: RefKind.None } or IPropertyReferenceOperation { Property.RefKind: RefKind.None } => true,
-        IObjectCreationOperation or ITypeParameterObjectCreationOperation or IDefaultValueOperation => true,
+        IObjectCreationOperation or ITypeParameterObjectCreationOperation or IDefaultValueOperation or IBinaryOperation or IUnaryOperation => true,
         _ => false,
     };
 
