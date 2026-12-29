@@ -35,7 +35,10 @@ static class Receivers
     // What C# calls on a copy, and what its C++ function can change: a const one changes a `mutable` field alone, and an extension block is given a copy in both.
     static bool Changes(IMethodSymbol called, Compilation program) => called is { IsReadOnly: false, ContainingType: { TypeKind: not TypeKind.Extension } type }
         && (type.TypeKind == TypeKind.Interface || !(called.MethodKind == MethodKind.PropertyGet || called.GetAttributes().Any(a => a.AttributeClass?.Name == "ConstAttribute"))
-            || type.GetMembers().OfType<IFieldSymbol>().Any(f => MemberMarkers.HandedOutByRef(f, program)));
+            || Mutable(type, program));
+
+    static bool Mutable(ITypeSymbol type, Compilation program) => type.GetMembers().OfType<IFieldSymbol>()
+        .Any(f => MemberMarkers.HandedOutByRef(f, program) || f is { IsStatic: false, Type: { TypeKind: TypeKind.Struct } held } && Mutable(held, program));
 
     // A variable C# lets a method change: what the method is called on in C++ too.
     static bool Variable(IOperation on, SemanticModel model) => on switch

@@ -92,6 +92,11 @@ public class ReceiverTests
         Assert.Throws<TranspileException>(() => Transpile($"static int M(in Rect r) {{ return {read}; }}", type: Rect.Replace("/*RECT*/", inRect))).Message);
 
     [Fact]
+    public void AConstFunction_ChangesWhatAStructItHoldsHandsOut() => Assert.Contains("C# may call it on a copy of `o`", Assert.Throws<TranspileException>(() => Transpile(
+        "static int M(in Outer o) { return o.Read; }",
+        type: Rect.Replace("/*RECT*/", "public int Step => (w > 0 ? ref w : ref h) += 1;") + " public struct Outer { public Rect inner; public int Read => inner.Step; }")).Message);
+
+    [Fact]
     public void AnExtensionBlock_IsNotGivenAReference() => Assert.Contains("an extension block is given a copy: write them as `this ref` extension methods",
         Assert.Throws<TranspileException>(() => Transpile("", type: "public static class More { extension(ref Pt p) { public int Ez() { return p.Bump(); } } }")).Message);
 

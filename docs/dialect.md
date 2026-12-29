@@ -29,10 +29,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   What counts is what the emitted function can change: a getter and a
   `[Const]` method are const member functions, which change nothing but a
   field that one of them hands out by `ref` (it is declared `mutable`), so
-  they are judged only in a struct that has such a field. An extension
-  block is given a copy of what its members are called on, in C# too, so
-  `extension(ref T)` is refused outside a native holder: a `this ref`
-  extension method is given the variable.
+  they are judged only in a struct that has such a field, its own or of a
+  struct it holds. An extension block is given a copy of what its members
+  are called on, in C# too, so `extension(ref T)` is refused outside a
+  native holder: a `this ref` extension method is given the variable.
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
