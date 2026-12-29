@@ -20,8 +20,8 @@ Run all of these before committing transpiler/emission changes:
 
 1. `dotnet test` — all suites. The shapes gate in it (`docs/shapes.md`)
    compiles what the transpiler emits and the run gate (`docs/runs.md`) runs
-   it beside the C#, so it needs a host GNU `g++` (`CXX` names another binary
-   of it).
+   it beside the C#, so it needs a host GNU `g++` with its sanitizer
+   runtimes (`CXX` names another binary of it).
 2. `eng/check-boot.sh` — QEMU boot `RESULT:PASS` on every installed toolchain
    (gcc `arm-none-eabi-` and/or clang/LLVM; both build the same `-nostdlib`
    image through mn).
