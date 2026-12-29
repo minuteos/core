@@ -14,6 +14,6 @@ public class ShapeTests
         foreach (var unit in new TranspilerDriver(RowGate.Options("os")).Transpile(kernel))
             RowGate.Write(Path.Combine(work, "kernel"), unit);
         var includes = RowGate.Natives.Append(Path.Combine(work, "kernel")).Append(own).ToList();
-        return (source, dir) => RowGate.Compiles(source, dir, includes, "-fsyntax-only");
+        return (source, dir) => RowGate.Compiles([new SourceFile("W.cs", source)], null, dir, includes, "-fsyntax-only");
     });
 }

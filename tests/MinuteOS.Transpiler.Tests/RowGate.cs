@@ -94,11 +94,11 @@ static class RowGate
     }
 
     /// <summary>`ok`, or the shapes gate's word for what stopped the source, a colon and the detail.</summary>
-    public static string Compiles(string source, string dir, IEnumerable<string> includes, params string[] flags)
+    public static string Compiles(IReadOnlyList<SourceFile> files, string? rootNamespace, string dir, IEnumerable<string> includes, params string[] flags)
     {
         try
         {
-            Write(dir, new TranspilerDriver(Options(null)).Transpile(source, "W.cs"));
+            foreach (var unit in new TranspilerDriver(Options(rootNamespace)).Transpile(files)) Write(dir, unit);
         }
         catch (TranspileException e)
         {
