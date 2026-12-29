@@ -215,6 +215,58 @@ public class ViewTests
     public void AViewLeavesNoOtherWay(string types, string members, string said)
         => Assert.Contains(said, Rejected(members, types + "\n"));
 
+    private const string Runner = "[ByVal] public class Bv { public int v; public async System.Threading.Tasks.Task<int> Go() { await System.Threading.Tasks.Task.Yield(); v += 1; return v; } "
+        + "public static System.Threading.Tasks.Task<int> By(ref Bv b) { return b.Go(); } public static System.Threading.Tasks.Task<int> Word(ref uint w) { return System.Threading.Tasks.Task.FromResult(1); } "
+        + "public static System.Threading.Tasks.Task<int> Over(Span<uint> s) { return Word(ref s[0]); } public static System.Threading.Tasks.Task<int> In(ref Span<byte> s) { return System.Threading.Tasks.Task.FromResult(1); } "
+        + "public static System.Threading.Tasks.Task<int> Mk(out Bv b) { b = new Bv(); return b.Go(); } public static System.Threading.Tasks.Task<int> Copy(in int q) { return System.Threading.Tasks.Task.FromResult(q); } } "
+        + "public class It { public int v; public async System.Threading.Tasks.Task<int> Grow(int by) { await System.Threading.Tasks.Task.Yield(); v += by; return v; } } "
+        + "public struct Qw { public uint v; } "
+        + "[ByVal] public class Pair2 { public Bv one = new Bv(); }";
+
+    [Theory]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var b = new Bv(); return b.Go(); }", "`b.Go()` at W.cs: (61,64)-(61,70) leads into `b`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M(Bv b) { return b.Go(); }", "leads into `b`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var p = new Pair2(); return p.one.Go(); }", "leads into `p`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var b = new Bv(); return Bv.By(ref b); }", "`Bv.By(ref b)` at W.cs: (61,64)-(61,76) leads into `b`, which dies with this body, and is returned")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { var p = new Pair2(); return p.one!.Go(); }", "leads into `p`, which dies with this body, and is returned")]
+    [InlineData("async System.Threading.Tasks.Task<int> M() { return await new Bv().Go(); }", "leads into `new Bv()`, which is a temporary: name that in a local first")]
+    [InlineData("async System.Threading.Tasks.Task<int> M() { return await new It().Grow(3); }", "leads into `new It()`, which is a temporary: name that in a local first")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { Bv b; return Bv.Mk(out b); }", "leads into `b`, which dies with this body, and is returned")]
+    [InlineData("async System.Threading.Tasks.Task<int> M() { Span<uint> t = stackalloc uint[2]; return await Bv.Word(ref t[1]); }",
+        "leads into `stackalloc uint[2]`, which dies with this body, and is in no local the frame can keep across the await (docs/byref.md, views)")]
+    [InlineData("async System.Threading.Tasks.Task<int> M() { Span<uint> s = stackalloc uint[2]; return await Bv.Over(s); }", "leads into `stackalloc uint[2]`, which dies with this body, and is in no local the frame")]
+    [InlineData("System.Threading.Tasks.Task<int> M() { Bytes v = default; Span<byte> s = v.All(); return Bv.In(ref s); }", "leads into `v`, which dies with this body, and is returned")]
+    public void AnActivation_DoesNotOutliveWhatItsCallWasGiven(string member, string said) => Assert.Contains(said, Rejected(member, Runner + "\n"));
+
+    [Fact]
+    public void AnActivation_KeepsWhatItsCallWasGivenInTheFrame()
+    {
+        var cpp = Cpp("async System.Threading.Tasks.Task<int> M() { var b = new Bv(); return await b.Go(); } "
+            + "async System.Threading.Tasks.Task<int> N() { var p = new Pair2(); return await (p.one!).Go(); } "
+            + "async System.Threading.Tasks.Task<int> O() { var c = new Bv(); ref Bv r = ref c; return await Bv.By(ref r); } "
+            + "async System.Threading.Tasks.Task<int> Q(bool f) { var x = new Bv(); var y = new Bv(); return await (f ? x : y).Go(); } "
+            + "async System.Threading.Tasks.Task<int> R() { Bytes v = default; Span<byte> s = v.All(); return await Bv.In(ref s); } "
+            + "async System.Threading.Tasks.Task<int> S() { Bv made; return await Bv.Mk(out made); }", Runner + "\n");
+        Assert.Contains("_DrLink __dr; W* __self; Bv b;", cpp);
+        Assert.Contains("f.b.Go(", cpp);
+        Assert.Contains("_DrLink __dr; W* __self; Pair2 p;", cpp);
+        Assert.Contains("_DrLink __dr; W* __self; Bv c;", cpp);
+        Assert.Contains("Bv x; Bv y;", cpp);
+        Assert.Contains("_DrLink __dr; W* __self; Bytes v;", cpp);
+        Assert.Contains("_DrLink __dr; W* __self; Bv made;", cpp);
+    }
+
+    [Theory]
+    [InlineData("static Bv kept = new Bv(); System.Threading.Tasks.Task<int> M() { return kept.Go(); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(ref Bv b) { return b.Go(); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(Bv? p) { return p.Go(); }")]
+    [InlineData("unsafe System.Threading.Tasks.Task<int> M(Qw* p) { return Bv.Word(ref p->v); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(Span<uint> s) { return Bv.Over(s); }")]
+    [InlineData("unsafe System.Threading.Tasks.Task<int> M(uint* p) { return Bv.Word(ref *p); }")]
+    [InlineData("unsafe System.Threading.Tasks.Task<int> M(Qw* q) { return Bv.Word(ref (*q).v); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(int k) { return Bv.Copy(k + 1); }")]
+    public void AnActivation_OfWhatOutlivesTheBody_IsForwarded(string member) => Cpp(member, Runner + "\n");
+
     [Fact]
     public void AView_IsOneMoreNameOfAnOwner()
     {

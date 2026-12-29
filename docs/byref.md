@@ -533,6 +533,19 @@ view of a buffer of its own makes that promise in unsafe code.
 A view of what an owned slot holds ends sooner, when a slot may empty
 (`handoff.md`, C).
 
+*A task borrows too.* A call that yields a task is an activation, and
+until it ends it holds what the call was given by reference - a `ref` or
+`out` argument, a receiver held by value or taken by `this ref` - and what
+a view it was given leads to; an `in` argument is a copy. So it is checked
+as a view of those: awaited in the body that holds them, never returned
+from it, and of no use on a temporary. Awaited, every local that lies in
+is a local of the frame (`async-lowering/README.md`). The frame takes
+those locals from this check (`Views.Kept`), so what the check lets
+through is what the frame holds; what lies in no local - a `stackalloc` -
+is refused there. A pointer the call is given is the owner rules' to
+follow, not this check's, but for a temporary the call is made on; one
+into a by-value local is neither's yet (`runs.md`, `inline-pointer`).
+
 **Not delivered:**
 
 - *A view variable that exists takes no view of what dies in the body*,
@@ -545,6 +558,11 @@ A view of what an owned slot holds ends sooner, when a slot may empty
   struct by value.
 - *A view a delegate or a function pointer returns* is not followed, and
   so refused.
+- *A task is judged by what its call was given, not by what the callee
+  keeps*: `return b.Nap();` on a local is refused even where `Nap` only
+  forwards a delay and holds nothing of `b`.
+- *A `ref readonly` parameter* is taken for storage of the body here,
+  though it is a reference: a view or a task of it is not returned.
 - *`Memory<T>`*, the view that may be stored and may cross an `await`, maps
   to the same C++ type and is not checked at all.
 - *A ref struct that keeps a class reference* is no scoped holder: its
