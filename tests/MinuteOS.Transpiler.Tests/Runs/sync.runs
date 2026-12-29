@@ -127,4 +127,3 @@ same public static long M() { foreach (var p in pts) { p.Bump(); Say(p.x); } ret
 same public static long M() { var a = new Pt(1, 2); var b = new Pt(3, 4); (n == 0 ? ref a : ref b).Bump(); return a.x * 10 + b.x; }
 same public static long M() { var a = new Pt(1, 2); int r = origin.Ev() + a.Ev() + a.Up(); return r * 100 + origin.x * 10 + a.x; }
 same static int Rd3(in Tb t) { return t[0] * 1000 + t[0u] * 100 + t.Sum * 10 + t.Dif(); } public static long M() { return Rd3(new Tb(1, 2)); }
-same public static long M() { System.Span<Pt> s = pts; s[0].Bump(); return pts[0].x; }

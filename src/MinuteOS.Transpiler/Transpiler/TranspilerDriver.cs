@@ -251,6 +251,16 @@ public partial class TranspilerDriver
             [AsyncOnce][CppName("WaitMask")] public static unsafe Task<bool> WaitMask(ref byte* reg, nuint mask, nuint expect) => default!;
             [AsyncOnce][CppName("WaitMaskNot")] public static unsafe Task<bool> WaitMaskNot(ref byte* reg, nuint mask, nuint expect) => default!;
         }
+
+        //! Spawning kernel tasks from ported code: Run(obj, Method) emits
+        //! _drTaskRun(obj, Method[, args]) - the method argument must be a
+        //! method group on obj's type; the spawn binds the call synchronously.
+        public static class KernelTask
+        {
+            public static void Run<T>(T? obj, System.Func<System.Threading.Tasks.Task> method) where T : class { }
+            public static void Run<T, A>(T? obj, System.Func<A, System.Threading.Tasks.Task> method, A arg) where T : class { }
+            public static void Run<T, A, B>(T? obj, System.Func<A, B, System.Threading.Tasks.Task> method, A a, B b) where T : class { }
+        }
         """;
 
     // The typed-pointer casts the T? = T* contract cannot express in C# syntax:
@@ -264,10 +274,10 @@ public partial class TranspilerDriver
             //! The raw address a T? holds (emits the pointer expression itself)
             public static void* Of<T>(T? r) where T : class => default;
             //! Placement construction: emits new (mem) T(args...)
-            public static T? Construct<T>(void* mem) where T : class => default;
-            public static T? Construct<T, A>(void* mem, A a) where T : class => default;
-            public static T? Construct<T, A, B>(void* mem, A a, B b) where T : class => default;
-            public static T? Construct<T, A, B, C>(void* mem, A a, B b, C c) where T : class => default;
+            public static T? Construct<T>(void* mem) where T : class => (T?)System.Activator.CreateInstance(typeof(T));
+            public static T? Construct<T, A>(void* mem, A a) where T : class => (T?)System.Activator.CreateInstance(typeof(T), a);
+            public static T? Construct<T, A, B>(void* mem, A a, B b) where T : class => (T?)System.Activator.CreateInstance(typeof(T), a, b);
+            public static T? Construct<T, A, B, C>(void* mem, A a, B b, C c) where T : class => (T?)System.Activator.CreateInstance(typeof(T), a, b, c);
         }
 
         public static class Own
@@ -275,16 +285,6 @@ public partial class TranspilerDriver
             //! What a slot holds, as an owner, leaving the slot empty (docs/handoff.md)
             [MinuteOS.Attributes.Owned][MinuteOS.Attributes.CppName("::_own_take")]
             public static T? Take<T>(ref T? slot) where T : class { T? held = slot; slot = null; return held; }
-        }
-
-        //! Spawning kernel tasks from ported code: Run(obj, Method) emits
-        //! _drTaskRun(obj, Method[, args]) - the method argument must be a
-        //! method group on obj's type; the spawn binds the call synchronously.
-        public static class KernelTask
-        {
-            public static void Run<T>(T? obj, System.Func<System.Threading.Tasks.Task> method) where T : class { }
-            public static void Run<T, A>(T? obj, System.Func<A, System.Threading.Tasks.Task> method, A arg) where T : class { }
-            public static void Run<T, A, B>(T? obj, System.Func<A, B, System.Threading.Tasks.Task> method, A a, B b) where T : class { }
         }
 
         //! The C varargs surface: a ported function can *consume* a va_list

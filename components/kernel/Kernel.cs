@@ -17,7 +17,7 @@ using MinuteOS.Attributes;
 
 //! The packed {value, type} async result (two registers).
 [CppName("async_res_t"), Include("minuteos/abi.h")]
-public struct AsyncRes { }
+public struct AsyncRes { internal nint value; internal AsyncResult type; }
 
 //! Result/wait type codes - values mirror minuteos/abi.h (ABI, change together).
 //! Every time value is a raw Timeout, encoded at the await site.
@@ -57,10 +57,10 @@ public enum AsyncResult : int
 public static unsafe class Kernel
 {
     // packed-result helpers (minuteos/abi.h)
-    [CppName("_ASYNC_RES_TYPE")] static AsyncResult ResType(AsyncRes r) => default;
-    [CppName("_ASYNC_RES_VALUE")] static nint ResValue(AsyncRes r) => 0;
-    [CppName("_ASYNC_RES")] static AsyncRes Res(nint value, AsyncResult type) => default;
-    [CppName("MemPoolGet<TCB>")] static MemPool? TaskPool() => null;
+    [CppName("_ASYNC_RES_TYPE")] static AsyncResult ResType(AsyncRes r) => r.type;
+    [CppName("_ASYNC_RES_VALUE")] static nint ResValue(AsyncRes r) => r.value;
+    [CppName("_ASYNC_RES")] static AsyncRes Res(nint value, AsyncResult type) => new AsyncRes { value = value, type = type };
+    [CppName("MemPoolGet<TCB>")] static MemPool? TaskPool() => new MemPool();
     // the collector's scheduler-scope collection + retry: a weak hook a program
     // with [Collected] types links strongly (minuteos/gc_hook.h, docs/gc.md)
     [CppName("_gcCollect"), Include("minuteos/gc_hook.h")] static AsyncRes GcCollect(TCB? active, TCB? parked, nint typeIdx) => default;

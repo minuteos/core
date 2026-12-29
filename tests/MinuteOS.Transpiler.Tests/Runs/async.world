@@ -1,0 +1,52 @@
+using System.Threading.Tasks;
+using MinuteOS;
+using MinuteOS.Attributes;
+[CppName("Out"), Include("run.h")] public static class Out
+{
+    public static long[] said = new long[4096];
+    public static int count;
+    [CppName("out_put")] public static void Put(long v) { said[count++] = v; }
+}
+public struct Qt
+{
+    public int v;
+    public int Bump() { v += 1; return v; }
+    public async Task<int> Go() { await Async.Yield(); return Bump(); }
+}
+public class Base
+{
+    public virtual async Task<int> Rate(uint ticks) { await Async.DelayTicks(ticks); return 1; }
+}
+public class Fast : Base
+{
+    public override async Task<int> Rate(uint ticks) { await Async.Yield(); return 2; }
+}
+public class Item
+{
+    public int v;
+    public Item(int v) { this.v = v; }
+    public async Task<int> Grow(int by) { await Async.Yield(); v += by; return v; }
+}
+public class W
+{
+    static readonly W w = new W();
+    static readonly Base slow = new Base();
+    static readonly Base fast = new Fast();
+    static readonly Item kept = new Item(3);
+    static int next;
+    int n;
+    static int[] cells = { 0, 0, 0, 0 };
+    [Owned] Item? held;
+    public static void Say(long v) { Out.Put(v); }
+    static int Next() { next += 1; return next; }
+    async Task<int> Twice(int v) { await Async.Yield(); return v * 2; }
+    async Task<int> After(uint ticks, int v) { await Async.DelayTicks(ticks); Say(v); return v; }
+    async Task<Item> Same(Item t) { await Async.Yield(); return t; }
+    async Task<bool> Odd(int v) { await Async.Yield(); return (v & 1) != 0; }
+    async Task Tick(uint every, int tag) { for (int i = 0; i < 3; i++) { await Async.DelayTicks(every); Say(tag + i); } }
+    Task Forward(uint ticks) { return Async.DelayTicks(ticks); }
+    static int Add(int a, int b) { return a * 10 + b; }
+    async Task Spin(int times, int tag) { for (int i = 0; i < times; i++) { Say(tag + i); await Async.Yield(); } }
+    static long Ran() { Kernel.Run(); return w.n; }
+    /*SHAPE*/
+}

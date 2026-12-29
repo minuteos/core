@@ -1,0 +1,31 @@
+same async Task A() { Say(1); await Async.DelayTicks(10); Say(2); n = 3; } public static long M() { KernelTask.Run(w, w.A); Say(0); return Ran(); }
+same async Task A() { n = await Twice(3) + await Twice(4); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same public static long M() { KernelTask.Run(w, w.Tick, 100u, 10); KernelTask.Run(w, w.Tick, 150u, 20); return Ran(); }
+same async Task A() { n = Next() * 100 + await Twice(Next()) * 10 + Next(); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { int sum = 0; for (int i = 0; i < 5; i++) { if (await Odd(i)) sum += i; else await Async.Yield(); } n = sum; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { int i = 0; while (await Odd(i + 1) && i < 6) { i += 2; Say(i); } n = i; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { n = await After(300, 1) + await After(100, 2); Say(n); } async Task B() { await Async.DelayTicks(350); Say(9); } public static long M() { KernelTask.Run(w, w.A); KernelTask.Run(w, w.B); return Ran(); }
+same async Task A() { uint t = Platform.Mono(); await Async.DelayTicks(100); await Async.DelayTicks(100); await Async.DelayUntil(t + 500); n = (int)(Platform.Mono() - t); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { uint t = Platform.Mono(); await Async.DelayMs(2); await Async.SleepTicks(50); await Forward(25); n = (int)(Platform.Mono() - t); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { n = await slow.Rate(10) * 10 + await fast.Rate(10); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A(int a, int b) { await Async.Yield(); n = a * 10 + b; } public static long M() { KernelTask.Run(w, w.A, 4, 2); return Ran(); }
+differs(async-struct) async Task A() { var q = new Qt(); q.v = 5; int r = await q.Go(); n = r * 10 + q.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { n = Add(await Twice(Next()), await Twice(Next())); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { n = 5; n += await Twice(n); n -= await Twice(1) * 2; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { cells[Next()] = await Twice(Next()); n = cells[1] * 100 + next; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A(bool c) { n = c ? await Twice(3) : await After(10, 4); n = n * 10 + (!c ? await Twice(3) : await After(10, 4)); } public static long M() { KernelTask.Run(w, w.A, true); return Ran(); }
+same async Task A() { bool a = await Odd(2) && await Odd(Next()); bool b = await Odd(3) || await Odd(Next()); n = (a ? 100 : 0) + (b ? 10 : 0) + next; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task<int> Sum(int k) { if (k == 0) return 0; return k + await Sum(k - 1); } async Task A() { n = await Sum(6); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { long big = 1L << 40; int small = 7; await Async.Yield(); byte b = 250; await Async.DelayTicks(5); b += 10; n = (int)(big >> 38) * 100 + small * 10 + b; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var p = new Qt(); p.v = 3; await Async.Yield(); p.Bump(); await Async.Yield(); n = p.Bump(); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var it = new Item(4); await it.Grow(3); n = await it.Grow(10) * 10 + it.v % 10; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { held = new Item(2); await Async.Yield(); held.v += 5; await Async.DelayTicks(3); n = held.v; held = null; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same public static long M() { KernelTask.Run(w, w.Spin, 3, 10); KernelTask.Run(w, w.Spin, 2, 20); KernelTask.Run(w, w.Spin, 3, 30); return Ran(); }
+same async Task A() { Say(1); KernelTask.Run(w, w.Spin, 2, 50); Say(2); await Async.Yield(); Say(3); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { uint t = Platform.Mono(); for (int i = 0; i < 3; i++) { await Async.DelayTicks(100); Say(Platform.Mono() - t); } } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { await Async.SleepTicks(300); Say(1); } async Task B() { await Async.DelayTicks(100); Say(2); await Async.DelayTicks(100); Say(3); await Async.DelayTicks(200); Say(4); } public static long M() { KernelTask.Run(w, w.A); KernelTask.Run(w, w.B); return Ran(); }
+same async Task A() { uint t = Platform.Mono(); await Async.DelayTimeout(Timeout.Ticks(40)); await Async.DelayTimeout(Timeout.Absolute(t + 100)); await Async.DelaySec(1); n = (int)(Platform.Mono() - t); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { int i = 0; do { i += await Twice(1); if (i == 4) continue; if (i > 6) break; Say(i); } while (true); n = i; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var b = await Same(kept); b.v += 4; var c = await Same(b); n = kept.v * 10 + c.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { await Tick(10, 100); await Spin(2, 200); n = 1; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task Out2() { Say(1); await Async.Yield(); Say(2); } public static long M() { KernelTask.Run(w, w.Out2); Say(3); Kernel.Run(); Say(4); KernelTask.Run(w, w.Out2); Kernel.Run(); return 5; }

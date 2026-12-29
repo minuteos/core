@@ -60,7 +60,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 | Item | Notes |
 |---|---|
 | A compiler backend that is not GNU | The switch exists (`--backend`). `gnu`, which covers gcc and clang, is the only choice. |
-| Running `async` code and owned objects beside the C# | The run gate (below) compares synchronous code only. An `async` body and an object in a pool need the kernel, which it does not link. It also runs on the host, not on the target. |
+| Running waits, collected objects and workers beside the C# | The run gate (below) runs `async` code and pool objects on the kernel, but no task that waits on a word, no `[Collected]` object, no `[Worker]` and no interrupt handler. It also runs on the host, not on the target. |
 | C# deciding overloads of native functions | A `[CppName]`, `[ExternC]` or `extern` overload set is still resolved by the C++ compiler. So is an operator that generic code reaches through a type parameter. |
 | The remaining checks on reference classes | For example, the emitted class does not yet delete its copy operations. The list is in [`../byref.md`](../byref.md), step 4; see also [`memory.md`](memory.md). |
 | Size parameters of templates (`template<size_t N>`) | C# has no way to write one. Such types take their storage from outside, or stay native. |
@@ -69,11 +69,11 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 
 - **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1829 tests: 573 single tests plus 1256 data rows, in 26 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
 - **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 1046 rows in 7 files: 781 `ok`, 156 `refused`, 109 `gap`.
-- **The run gate**, part of the same run. A row is one line of C#. It is run on .NET, and transpiled, compiled with the host `g++ -Os` and run; both must print and return the same. There are 130 rows: 121 `same`, 9 `differs`. A `differs` row is a known difference with a key; the 4 keys are in [`../runs.md`](../runs.md).
+- **The run gate**, part of the same run. A row is one line of C#. It is run on .NET, and transpiled, compiled with the host `g++ -Os` and run; both must print and return the same. Every row is a program on the kernel, so `async` code runs too, and the kernel's own C# runs beside its C++. There are 160 rows: 150 `same`, 10 `differs`. A `differs` row is a known difference with a key; the 5 keys are in [`../runs.md`](../runs.md).
 - **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 109 rows have 39 keys. The largest are `declaration-order` (29), `setter-value` (6) and `bcl` (5).
 - **The boot gate.** `eng/check-boot.sh` builds `samples/boot` (3 files, 950 lines) with the OS components, 13 C# files in all. It links the image with `-nostdlib` and boots it under QEMU. The image must print `RESULT:PASS`. CI requires both a gcc and a clang boot. A second boot under Renode is optional (`RENODE=<path>`).
 - **Four more gates** are run by hand before a transpiler change is committed; the repository's `CLAUDE.md` lists them. They are a host `g++` syntax pass over the whole transpiled tree, a self-check of the IR (`CHECK_REFS=1`), a size comparison of the kernel against minuteOS 1.x, and a build through the `mn` driver (see [`build.md`](build.md)).
-- **What the gates see little of:** `async` code that compiles and does the wrong thing. The run gate covers synchronous code; of the rest, only the boot sample runs anything.
+- **What the gates see little of:** tasks that wait on a word, collected objects, workers and interrupt handlers that compile and do the wrong thing. The run gate has no row for them; only the boot sample runs any.
 - **The record of gaps is not complete.** The rows are the gaps someone has met. The check of this page alone added 23.
 
 ## Read more

@@ -20,6 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="Runs\host\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\MinuteOS.Transpiler\MinuteOS.Transpiler.csproj" />
   </ItemGroup>
 
