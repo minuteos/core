@@ -17,7 +17,7 @@ public class RunTests
     {
         var host = Path.Combine(own, "host");
         // every row runs on the kernel: its own C#, on a platform whose clock the gate owns
-        var kernel = SourceRoots.Collect([Path.Combine(RowGate.Root, "components")]).Where(f => f.RelativePath.Split('/', '\\')[0] is "kernel" or "base")
+        var kernel = SourceRoots.Collect([Path.Combine(RowGate.Root, "components")]).Where(f => f.RelativePath.Split('/', '\\')[0] == "kernel")
             .Select(f => new SourceFile(f.RelativePath, File.ReadAllText(f.FullPath)))
             .Append(new SourceFile("Platform.cs", File.ReadAllText(Path.Combine(host, "Platform.cs")))).ToList();
         var surface = File.ReadAllText(Path.Combine(host, "Async.cs"));
@@ -26,8 +26,9 @@ public class RunTests
         {
             List<SourceFile> files = [.. kernel, new SourceFile("W.cs", source)];
             var program = Path.Combine(dir, "run");
-            // the host's `char` is signed, the target's is not
-            var built = RowGate.Compiles(files, "os", dir, includes, "-Os", "-funsigned-char", Path.Combine(host, "main.cpp"), "-o", program);
+            // the host's `char` is signed, the target's is not; the sanitizers end a run that only agrees by what memory happens to hold
+            var built = RowGate.Compiles(files, "os", dir, includes, "-Os", "-funsigned-char", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                Path.Combine(host, "main.cpp"), "-o", program);
             if (built != "ok") return built;
             // the image runs no static constructors (docs/dialect.md): what needs one does not link there
             if (Said("nm", program).Contains("_GLOBAL__sub_I")) return "gap: a static needs a constructor run";
@@ -70,7 +71,9 @@ public class RunTests
 
     private static string Said(string program, params string[] arguments)
     {
-        using var run = Process.Start(new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true })!;
+        var start = new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true };
+        start.Environment["ASAN_OPTIONS"] = "detect_stack_use_after_return=1:detect_leaks=0";
+        using var run = Process.Start(start)!;
         var said = run.StandardOutput.ReadToEndAsync();
         if (!run.WaitForExit(Limit))
         {

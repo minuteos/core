@@ -15,24 +15,26 @@ and one line of C# that declares `public static long M()`, placed at
 - **as C++**: transpiled, compiled by host GNU `g++` (`CXX` names another
   binary of it) with `-std=gnu++17 -Os -fwrapv -funsigned-char
   -fno-exceptions -fno-rtti -Wall -Werror` against the native headers, and
-  executed.
+  executed under the address and undefined-behaviour sanitizers, which end
+  a run that would only agree by what memory happens to hold.
 
-Every row is a program on the kernel: the `kernel` and `base` components
-are part of it on both sides, with the platform of `Runs/host/Platform.cs`,
-whose clock moves only where the kernel sleeps, so a run is the same every
-time. So the kernel's C# is run as well, beside what it transpiles to. Two
-things stand in for the native floor on .NET:
+Every row is a program on the kernel: the `kernel` component is part of it
+on both sides, with the platform of `Runs/host/Platform.cs`, whose clock
+moves only where the kernel sleeps, so a run is the same every time. So the
+kernel's C# is run as well, beside what it transpiles to. Two things stand
+in for the native floor on .NET:
 
-- a native stub a row reaches has a C# body that does what its C++ does
-  (`dialect.md`): the kernel's result packing and its task pool, and
-  `Ptr.Construct`;
+- a native stub a row reaches has a C# body that gives what its C++ gives
+  (`dialect.md`): the kernel's result packing, and `Ptr.Construct`, which
+  makes the object. Memory is .NET's there, so a pool's stubs do nothing;
 - the async surface (`Async`, `Timeout`, `KernelTask`), which the
   transpiler reads as declarations, is `Runs/host/Async.cs` there: it hands
   a suspension to the kernel and resumes .NET's own state machine, as
   `minuteos/async.h` does with an emitted frame.
 
-`Runs/host/main.cpp` is the C++ entry: the heap a linker script would lay
-out, the generated init call, and `W::M()`. A row of `async.runs` starts
+`Runs/host/main.cpp` is the C++ entry: the heap and the collector's arena a
+linker script would lay out, filled with a pattern as no target zeroes
+them, the generated init call, and `W::M()`. A row of `async.runs` starts
 tasks (`KernelTask.Run`), runs the kernel until none remain (`Kernel.Run`)
 and returns.
 
@@ -63,12 +65,15 @@ or one whose statics need a constructor run: the image runs none
 - **What C++ leaves undefined and this build happens to do as C#.** A field
   nothing initialized is zero in C# and whatever the stack held in C++
   (`dialect.md`): such a row would agree or not by luck, so there is none.
-  One compiler at one optimization level is run, without a sanitizer.
+  One compiler at one optimization level is run.
 - **Tasks that wait on a word.** The kernel keeps the word's address, and
   on .NET only a static has one that stays: `WaitMask` and its family have
-  no row yet. Nor has a `[Collected]` object, a `[Worker]` or an interrupt
-  handler: the collector, the worker stacks and the vector table are not
-  on the host.
+  no row yet. Nor has a `[Worker]` or an interrupt handler: the worker
+  stacks and the vector table are not on the host.
+- **A suspension that is .NET's own.** `Task.Yield` and `Task.Delay` are
+  the kernel's in C++ and the thread pool's on .NET: the C# side fails such
+  a row, as it does one whose continuation .NET puts off (a recursion
+  thousands of awaits deep).
 
 ## The differences
 
@@ -78,7 +83,7 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 
 | Key | What differs | Standing |
 |---|---|---|
-| `async-struct` | an `async` method of a struct works on the struct it was called on, where C# gives it a copy to keep | a debt: to be refused, or given the copy |
+| `spawn-receiver` | `KernelTask.Run(x, x.M)` reaches `x` once, where C# reaches it for the object and again for the method | a debt: an `x` that runs code is to be refused |
 | `byval-copy` | a `[ByVal]` class is a value: an assignment and an argument copy it, where C# has one object under two names | the model (`dialect.md`); a reference class is shared |
 | `char-byte` | `char` is a byte: a value past 255 is cut, and a string counts its UTF-8 bytes where C# counts UTF-16 units | left to C++ (`dialect.md`) |
 | `construction-order` | an object is built in C++'s order: the base's constructor runs ahead of the derived class's field initializers, and a virtual call from a constructor reaches the class being built, not the override | the model (`dialect.md`) |

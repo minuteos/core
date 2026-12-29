@@ -11,7 +11,6 @@ public struct Qt
 {
     public int v;
     public int Bump() { v += 1; return v; }
-    public async Task<int> Go() { await Async.Yield(); return Bump(); }
 }
 public class Base
 {
@@ -20,6 +19,12 @@ public class Base
 public class Fast : Base
 {
     public override async Task<int> Rate(uint ticks) { await Async.Yield(); return 2; }
+}
+[Collected] public class Nd
+{
+    public Nd? next;
+    public int v;
+    public Nd(int v) { this.v = v; }
 }
 public class Item
 {

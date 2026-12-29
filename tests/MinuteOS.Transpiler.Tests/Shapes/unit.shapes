@@ -61,3 +61,5 @@ gap(interface-async) public interface IW { System.Threading.Tasks.Task V(); } [B
 gap(interface-async) public interface IW { System.Threading.Tasks.Task<int> V(int a); } [ByVal] public class A0 : IW { public async System.Threading.Tasks.Task<int> V(int a) { await MinuteOS.Async.DelayTicks(5); return a; } } [ByVal] public class H { public int n; public async System.Threading.Tasks.Task M(IW? b) { n = await b.V(1); } }
 refused [ByVal] public class H { public static System.Threading.Tasks.Task operator +(H a, int b) => System.Threading.Tasks.Task.CompletedTask; public void M() { var t = this + 1; } }
 gap(mapped-include) [ByVal] public class StrLocal { public static int M() { string s = "hello"; return s.Length + s[1]; } }
+refused public struct Qs { public int v; public async System.Threading.Tasks.Task<int> Go() { await MinuteOS.Async.Yield(); return v; } }
+ok public struct Qs { public int v; public static async System.Threading.Tasks.Task<int> Go(Qs q) { await MinuteOS.Async.Yield(); return q.v; } }

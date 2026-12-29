@@ -17,7 +17,14 @@ using MinuteOS.Attributes;
 
 //! The packed {value, type} async result (two registers).
 [CppName("async_res_t"), Include("minuteos/abi.h")]
-public struct AsyncRes { internal nint value; internal AsyncResult type; }
+public struct AsyncRes
+{
+    nint value;
+    AsyncResult type;
+    [CppName("_ASYNC_RES_TYPE")] public static AsyncResult Type(AsyncRes r) => r.type;
+    [CppName("_ASYNC_RES_VALUE")] public static nint Value(AsyncRes r) => r.value;
+    [CppName("_ASYNC_RES")] public static AsyncRes Of(nint value, AsyncResult type) => new AsyncRes { value = value, type = type };
+}
 
 //! Result/wait type codes - values mirror minuteos/abi.h (ABI, change together).
 //! Every time value is a raw Timeout, encoded at the await site.
@@ -56,10 +63,6 @@ public enum AsyncResult : int
 
 public static unsafe class Kernel
 {
-    // packed-result helpers (minuteos/abi.h)
-    [CppName("_ASYNC_RES_TYPE")] static AsyncResult ResType(AsyncRes r) => r.type;
-    [CppName("_ASYNC_RES_VALUE")] static nint ResValue(AsyncRes r) => r.value;
-    [CppName("_ASYNC_RES")] static AsyncRes Res(nint value, AsyncResult type) => new AsyncRes { value = value, type = type };
     [CppName("MemPoolGet<TCB>")] static MemPool? TaskPool() => new MemPool();
     // the collector's scheduler-scope collection + retry: a weak hook a program
     // with [Collected] types links strongly (minuteos/gc_hook.h, docs/gc.md)
@@ -118,7 +121,7 @@ public static unsafe class Kernel
     public static TCB? _SpawnBegin()
     {
         var t = Ptr.Construct<TCB>(TaskPool().Alloc());
-        t.res = Res(0, AsyncResult.Complete);   // defined value for the first resume
+        t.res = AsyncRes.Of(0, AsyncResult.Complete);   // defined value for the first resume
         t.until = 0;                            // first relative deadline chains from now
         return t;
     }
@@ -131,7 +134,7 @@ public static unsafe class Kernel
     //! registered (_SuspendLeaf) and the wake path delivers the result into it.
     public static TCB? _SpawnFinish(TCB? t, AsyncRes res)
     {
-        var type = ResType(res);
+        var type = AsyncRes.Type(res);
         if (type <= AsyncResult.Complete)
             TaskPool().Free(Ptr.Of(t));    // completed (or threw) inline
         else
@@ -140,7 +143,7 @@ public static unsafe class Kernel
             // own registers may hold collected pointers, so the collection waits
             // for the scheduler loop (docs/gc.md); the task parks due-now
             if (type == AsyncResult.Collect) t.res = res;
-            ParkFor(t, type, ResValue(res), Platform.Mono());
+            ParkFor(t, type, AsyncRes.Value(res), Platform.Mono());
         }
         return t;
     }
@@ -210,15 +213,15 @@ public static unsafe class Kernel
             {
                 if (task.acquire) *task.ptr ^= task.mask;
                 task.until = 0;                            // satisfied: chain resets
-                task.res = Res(1, AsyncResult.Complete);   // wait result -> true
+                task.res = AsyncRes.Of(1, AsyncResult.Complete);   // wait result -> true
             }
             else if (task.until != 0 && (int)(task.until - t) <= 0)
             {
                 // due: delay elapsed, or wait timed out (the deadline stays,
                 // so a following relative timeout chains without drift); a
                 // pending collection request (a spawn's first run) is kept
-                if (ResType(task.res) != AsyncResult.Collect)
-                    task.res = Res(0, AsyncResult.Complete);   // wait result -> false
+                if (AsyncRes.Type(task.res) != AsyncResult.Collect)
+                    task.res = AsyncRes.Of(0, AsyncResult.Complete);   // wait result -> false
             }
             else
             {
@@ -264,22 +267,22 @@ public static unsafe class Kernel
                 // a pending collection request: dispatched here, at scheduler
                 // scope - every task parked in its frames - and the block it
                 // yields is what the task resumes with (docs/gc.md)
-                if (ResType(task.res) == AsyncResult.Collect)
+                if (AsyncRes.Type(task.res) == AsyncResult.Collect)
                 {
-                    nint typeIdx = ResValue(task.res);
+                    nint typeIdx = AsyncRes.Value(task.res);
                     task.res = GcCollect(active, parked, typeIdx);
                 }
                 AsyncRes res = task.fn(task.arg, task.res);
                 // direct-resume trampoline: Continue re-invokes the repointed fn,
                 // delivering the completion result _ResumeWith parked in res
-                while (ResType(res) == AsyncResult.Continue) res = task.fn(task.arg, task.res);
-                var type = ResType(res);
+                while (AsyncRes.Type(res) == AsyncResult.Continue) res = task.fn(task.arg, task.res);
+                var type = AsyncRes.Type(res);
 
                 if (type == AsyncResult.Sleep)
                 {
                     // stays active (re-runs every pass); the value only bounds
                     // the idle sleep - raw 0 (= Yield) forces an immediate pass
-                    uint raw = (uint)ResValue(res);
+                    uint raw = (uint)AsyncRes.Value(res);
                     int sleep = raw == 0 ? 0
                         : (raw & TimeoutAbsoluteBit) != 0 ? FromNow(raw, t)
                         : (int)raw;
@@ -314,7 +317,7 @@ public static unsafe class Kernel
                     TaskPool().Free(Ptr.Of(moved));
                 }
                 else
-                    ParkFor(moved, type, ResValue(res), t);
+                    ParkFor(moved, type, AsyncRes.Value(res), t);
             }
 
             // adjust for time spent running tasks

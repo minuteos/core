@@ -16,7 +16,7 @@ public readonly struct Timeout
 
 public static unsafe class Async
 {
-    sealed class Suspended { public TCB? task; public Suspended? next; public AsyncRes with; public TaskCompletionSource<bool>? wake; }
+    sealed class Suspended { public TCB? task; public Suspended? next; public Task? root; public AsyncRes with; public TaskCompletionSource? wake; }
     static Suspended? tasks;
 
     static Suspended Current()
@@ -26,11 +26,11 @@ public static unsafe class Async
         return s;
     }
 
-    static Task<bool> Suspend(Timeout time, AsyncResult type)
+    static Task Suspend(Timeout time, AsyncResult type)
     {
         var s = Current();
-        s.with = new AsyncRes { value = (nint)time.raw, type = type };
-        s.wake = new TaskCompletionSource<bool>();
+        s.with = AsyncRes.Of((nint)time.raw, type);
+        s.wake = new TaskCompletionSource();
         Kernel._SuspendLeaf(&Resume, null);
         return s.wake.Task;
     }
@@ -41,7 +41,16 @@ public static unsafe class Async
         var s = Current();
         var wake = s.wake!;
         s.with = default;
-        wake.SetResult(res.value != 0);
+        wake.SetResult();
+        return Held(s);
+    }
+
+    // a task that has not ended is suspended in the kernel: one .NET suspended by itself (`Task.Yield`, a continuation it put off) runs on outside it
+    static AsyncRes Held(Suspended s)
+    {
+        if (AsyncRes.Type(s.with) != AsyncResult.Complete) return s.with;
+        if (!s.root!.IsCompleted) throw new InvalidOperationException("a task is suspended, and not in the kernel");
+        s.root.GetAwaiter().GetResult();
         return s.with;
     }
 
@@ -50,9 +59,9 @@ public static unsafe class Async
         var task = Kernel._SpawnBegin()!;
         var spawner = Kernel._CurrentSwap(task);
         var s = tasks = new Suspended { task = task, next = tasks };
-        body();
+        s.root = body();
         Kernel._CurrentSwap(spawner);
-        Kernel._SpawnFinish(task, s.with);
+        Kernel._SpawnFinish(task, Held(s));
     }
 
     public static Task DelayMs(uint ms) => Suspend(Timeout.Ms(ms), AsyncResult.Delay);
