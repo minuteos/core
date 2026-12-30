@@ -4634,6 +4634,28 @@ public class TranspilerTests
         Assert.Contains("static int K() { return Before::G(); }", header);
     }
 
+    [Theory]
+    [InlineData("public const int M = Late.N + 1;", "static constexpr int M = 5;")]
+    [InlineData("public const long L = Late.N;", "static constexpr int64_t L = 4;")]
+    [InlineData("public const byte B = Late.B; public const char C = Late.C;", "static constexpr uint8_t B = (uint8_t)200; static constexpr char C = (char)120;")]
+    [InlineData("public const float F = Late.F; public const uint U = ~Late.U;", "static constexpr float F = 1.5f; static constexpr unsigned U = 4294967294u;")]
+    [InlineData("public unsafe fixed byte at[Late.N * 2];", "uint8_t at[8];")]
+    [InlineData("public int f = Late.N; public Early() { }", "int f = 4;")]
+    [InlineData("public static int F(int x = Late.N) { return x; }", "static int F(int x = 4);")]
+    [InlineData("[Constexpr] public static int K(int x) => Late.N * x;", "static constexpr int K(int x) { return 4 * x; }")]
+    [InlineData("[Constexpr] static readonly int[] t = { Late.N, 2 };", "static constexpr int t[] = { 4, 2 };")]
+    // one nested further down is as unfinished as one declared after the class
+    [InlineData("public const int M = In.K; public struct In { public const int K = 3; }", "static constexpr int M = 3;")]
+    // the widest constant around the name is the value
+    [InlineData("public const int M = Before.N + Late.N;", "static constexpr int M = 5;")]
+    // what is complete keeps its name
+    [InlineData("public const int M = Before.N; public static int G() => Before.N + Late.G();", "static constexpr int M = Before::N;")]
+    public void Transpile_ConstantOfALaterType_IsWrittenAsItsValue(string member, string emitted)
+        => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic class Before { public const int N = 1; }\npublic struct Early { " + member + " }\n"
+            + "public class Late { public static int G() { return 1; } public const int N = 4; public const byte B = 200; public const char C = 'x'; public const float F = 1.5f; public const uint U = 1; }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
+
     [Fact]
     public void Transpile_BodyPlacedBelow_StandsInTheNamespaceOfItsClass()
         => Assert.EndsWith("""

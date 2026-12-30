@@ -927,9 +927,44 @@ class CppCodeGenerator
                 } is { } other && MemberMarkers.RegisterFieldsPrefix(model.GetSymbolInfo(other).Symbol?.ContainingType) != null)
             ? en : null;
 
+    /// <summary>Whether a header cannot name what an expression names where it stands: a constant is then
+    /// printed as its value (docs/transpiler-architecture.md, "One path").</summary>
+    public Func<ExpressionSyntax, bool>? AsValue { get; set; }
+
+    // A C# constant as C++ writes its value, of the type the expression has.
+    private CppExpr? Constant(ExpressionSyntax expr)
+    {
+        if (_model.GetConstantValue(expr) is not { HasValue: true, Value: { } value } || _model.GetTypeInfo(expr).Type is not { } type) return null;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        static string Real(string digits) => digits.Contains('.') || digits.Contains('E') ? digits : digits + ".0";
+        return new CppText(value switch
+        {
+            bool b => b ? "true" : "false",
+            string s => "\"" + string.Concat(s.Select(c => c switch
+            {
+                '\\' => "\\\\", '"' => "\\\"", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
+                < ' ' => "\\" + Convert.ToString(c, 8).PadLeft(3, '0'),
+                _ => c.ToString(),
+            })) + "\"",
+            float f when float.IsFinite(f) => Real(f.ToString("R", inv)) + "f",
+            double d when double.IsFinite(d) => Real(d.ToString("R", inv)),
+            float or double => throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not a finite number, and its type is declared further down: write its value where it is used"),
+            int.MinValue when type.SpecialType == SpecialType.System_Int32 => "(-2147483647 - 1)",
+            int i when type.SpecialType == SpecialType.System_Int32 => i.ToString(inv),
+            uint u when type.SpecialType == SpecialType.System_UInt32 => u.ToString(inv) + "u",
+            long.MinValue when type.SpecialType == SpecialType.System_Int64 => "(-9223372036854775807LL - 1)",
+            long l when type.SpecialType == SpecialType.System_Int64 => l.ToString(inv) + "LL",
+            ulong u when type.SpecialType == SpecialType.System_UInt64 => u.ToString(inv) + "ULL",
+            // a narrower integer, a `char`, an enum: C++ has no literal of the type
+            _ => $"({_typeMapper.MapType(type)}){(value is char c ? (int)c : Convert.ToString(value, inv))}",
+        }, CppPrec.Unary);
+    }
+
     private CppExpr Node(ExpressionSyntax expr)
     {
         RequireOperator(expr);
+        if (AsValue?.Invoke(expr) == true && Constant(expr) is { } constant) return constant;
         switch (expr)
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.

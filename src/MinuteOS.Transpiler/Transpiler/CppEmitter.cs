@@ -62,10 +62,15 @@ sealed partial class CppEmitter
     // A header may inline a member merged from ANOTHER file's partial: the
     // render routes to the generator bound to that member's tree - its model
     // and its built bodies.
-    private string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver, IReadOnlySet<SyntaxNode>? skip)
+    private string RenderBuiltBody(SyntaxNode member, int indent, IParameterSymbol? receiver, IReadOnlySet<SyntaxNode>? skip, Func<ExpressionSyntax, bool> asValue)
     {
         var file = _fileOfTree[member.SyntaxTree];
-        return ImplGen(file, _models[file]!).RenderBuiltBody(member, indent, receiver, skip);
+        var generator = ImplGen(file, _models[file]!);
+        // the body is the header's text: what the header cannot name there, it cannot either
+        generator.AsValue = asValue;
+        var body = generator.RenderBuiltBody(member, indent, receiver, skip);
+        generator.AsValue = null;
+        return body;
     }
 
     /// <summary>Emits one source file's outputs (.h, and .cpp unless
@@ -77,12 +82,13 @@ sealed partial class CppEmitter
         var dir = Path.GetDirectoryName(relativePath) ?? "";
         var result = new TranspileResult();
 
-        var headerGen = new CppHeaderGenerator(_options, _typeMapper, model)
+        CppHeaderGenerator headerGen = null!;
+        headerGen = new CppHeaderGenerator(_options, _typeMapper, model)
         {
             SourceHeaders = _sourceHeaders,
             // header-inline bodies print from the same built IRs as the .cpp
             // ones - one path, two placements
-            BuiltBodyRenderer = RenderBuiltBody,
+            BuiltBodyRenderer = (member, indent, receiver, skip) => RenderBuiltBody(member, indent, receiver, skip, headerGen.NamesIncomplete),
             // frame friendship follows the callee's IR-derived realization
             ShapeOf = MiddleEnd.ShapeOf,
             OwnsReturnOracle = MiddleEnd.OwnsReturn,

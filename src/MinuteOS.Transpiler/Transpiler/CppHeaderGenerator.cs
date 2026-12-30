@@ -21,9 +21,9 @@ class CppHeaderGenerator
     // the header's text, in runs of one namespace: a body placed below every type goes back into the namespace of its class
     private readonly List<(string Namespace, StringBuilder Text)> _blocks = new();
     private string _namespace = "";
-    // the top-level types this header defines and has not finished, and the one it is writing
+    // the types this header defines and has not finished, and those it is writing, outermost first
     private readonly HashSet<ISymbol> _unfinished = new(SymbolEqualityComparer.Default);
-    private ISymbol? _top;
+    private readonly List<ISymbol> _writing = new();
     private string? _ifDefined;
     private readonly HashSet<string> _includes = new();
     private int _indent;
@@ -200,7 +200,7 @@ class CppHeaderGenerator
         _includes.Add("cstddef");
 
         _unfinished.Clear();
-        foreach (var type in root.DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<BaseTypeDeclarationSyntax>())
+        foreach (var type in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
             if (DefinedHere(type) && _model.GetDeclaredSymbol(type) is { } defined) _unfinished.Add(defined);
         // Global-namespace files (the hardware ports) skip GenerateNamespace, so
         // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
@@ -272,14 +272,6 @@ class CppHeaderGenerator
 
     private void GenerateMember(MemberDeclarationSyntax member)
     {
-        _top = member is BaseTypeDeclarationSyntax ? _model.GetDeclaredSymbol(member) : null;
-        GenerateTopLevel(member);
-        if (member is BaseTypeDeclarationSyntax type && DefinedHere(type)) _unfinished.Remove(_top!);
-        _top = null;
-    }
-
-    private void GenerateTopLevel(MemberDeclarationSyntax member)
-    {
         switch (member)
         {
             case NamespaceDeclarationSyntax ns:
@@ -290,6 +282,18 @@ class CppHeaderGenerator
                 GenerateNamespace(ns.Name, ns.Members);
                 break;
 
+            case BaseTypeDeclarationSyntax type:
+                GenerateType(type);
+                break;
+        }
+    }
+
+    private void GenerateType(BaseTypeDeclarationSyntax type)
+    {
+        var symbol = _model.GetDeclaredSymbol(type)!;
+        _writing.Add(symbol);
+        switch (type)
+        {
             case ClassDeclarationSyntax cls:
                 GenerateClass(cls);
                 break;
@@ -306,6 +310,8 @@ class CppHeaderGenerator
                 GenerateInterface(iface);
                 break;
         }
+        _writing.RemoveAt(_writing.Count - 1);
+        if (DefinedHere(type)) _unfinished.Remove(symbol);
     }
 
     // A real C++ namespace block (C++17 nested form for dotted and nested names). minuteOS
@@ -818,16 +824,8 @@ class CppHeaderGenerator
                 GenerateConstructorDeclaration(ctor, className);
                 break;
 
-            case ClassDeclarationSyntax nested:
-                GenerateClass(nested);
-                break;
-
-            case StructDeclarationSyntax nested:
-                GenerateStruct(nested);
-                break;
-
-            case EnumDeclarationSyntax nested:
-                GenerateEnum(nested);
+            case ClassDeclarationSyntax or StructDeclarationSyntax or EnumDeclarationSyntax:
+                GenerateType((BaseTypeDeclarationSyntax)member);
                 break;
 
             // A field-like event (`event Action Changed;`) is a delegate-typed field.
@@ -870,7 +868,9 @@ class CppHeaderGenerator
             var elemType = MapType(field.Declaration.Type);
             foreach (var v in field.Declaration.Variables)
             {
-                var size = string.Join(", ", v.ArgumentList!.Arguments.Select(a => TranslateExpression(a.Expression)));
+                // the model binds no size expression: the field's symbol has its value
+                var size = string.Join(", ", v.ArgumentList!.Arguments.Select(a => NamesIncomplete(a.Expression)
+                    && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
             }
             return;
@@ -1210,27 +1210,36 @@ class CppHeaderGenerator
 
     // Whether a member names a type this header defines further down: it is incomplete in the class (docs/shapes.md, `declaration-order`).
     private bool NamesLater(SyntaxNode member)
+        => _extensionReceiver?.Type is { } receiver && Names(receiver, Later) || member.DescendantNodes().OfType<ExpressionSyntax>().Any(e => Names(e, Later));
+
+    // A body sees every type around it complete, and what they nest.
+    private bool Later(INamedTypeSymbol type)
     {
-        bool Later(ITypeSymbol? type) => type switch
+        while (type.ContainingType != null) type = type.ContainingType;
+        return _unfinished.Contains(type.OriginalDefinition) && !SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, _writing[0]);
+    }
+
+    // What a class declares sees complete only what was finished before it.
+    private bool Incomplete(INamedTypeSymbol type)
+        => _unfinished.Contains(type.OriginalDefinition) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default)
+            || type.ContainingType is { } outer && Incomplete(outer);
+
+    internal bool NamesIncomplete(ExpressionSyntax written)
+        => _writing.Count > 0 && written.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Any(e => Names(e, Incomplete));
+
+    private bool Names(ExpressionSyntax node, Func<INamedTypeSymbol, bool> such)
+    {
+        bool Any(ITypeSymbol? type) => type switch
         {
-            IArrayTypeSymbol array => Later(array.ElementType),
-            IPointerTypeSymbol pointer => Later(pointer.PointedAtType),
-            INamedTypeSymbol named => named.TypeArguments.Any(Later) || Later(named.ContainingType)
-                || (named.ContainingType == null && _unfinished.Contains(named.OriginalDefinition)
-                    && !SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, _top)),
+            IArrayTypeSymbol array => Any(array.ElementType),
+            IPointerTypeSymbol pointer => Any(pointer.PointedAtType),
+            INamedTypeSymbol named => named.TypeArguments.Any(Any) || such(named),
             _ => false,
         };
-        var named = member.DescendantNodes().OfType<ExpressionSyntax>();
-        if (_extensionReceiver?.Type is { } receiver) named = named.Append(receiver);
-        foreach (var node in named)
-        {
-            var symbol = _model.GetSymbolInfo(node).Symbol;
-            var type = _model.GetTypeInfo(node);
-            if (Later(symbol as ITypeSymbol ?? symbol?.ContainingType) || Later(type.Type) || Later(type.ConvertedType)
-                || Later(_model.GetConversion(node).MethodSymbol?.ContainingType))
-                return true;
-        }
-        return false;
+        var symbol = _model.GetSymbolInfo(node).Symbol;
+        var type = _model.GetTypeInfo(node);
+        return Any(symbol as ITypeSymbol ?? symbol?.ContainingType) || Any(type.Type) || Any(type.ConvertedType)
+            || Any(_model.GetConversion(node).MethodSymbol?.ContainingType);
     }
 
     // What a member's definition outside its class starts with, and is qualified by: `template<typename T> `, `Outer<T>::In`.
@@ -1566,7 +1575,11 @@ class CppHeaderGenerator
     // assignments, property calls, [CppName]).
     private CppCodeGenerator? _expr;
     private CppCodeGenerator ExprGen
-        => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false) { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle };
+        => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
+        {
+            OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle,
+            AsValue = NamesIncomplete,
+        };
 
     private string TranslateExpression(ExpressionSyntax expr) => ExprGen.RenderExpression(expr);
 
