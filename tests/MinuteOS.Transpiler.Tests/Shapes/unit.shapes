@@ -191,6 +191,8 @@ gap(interface-async) public interface IW { System.Threading.Tasks.Task V(); } [B
 gap(interface-async) public interface IW { System.Threading.Tasks.Task<int> V(int a); } [ByVal] public class A0 : IW { public async System.Threading.Tasks.Task<int> V(int a) { await MinuteOS.Async.DelayTicks(5); return a; } } [ByVal] public class H { public int n; public async System.Threading.Tasks.Task M(IW? b) { n = await b.V(1); } }
 refused [ByVal] public class H { public static System.Threading.Tasks.Task operator +(H a, int b) => System.Threading.Tasks.Task.CompletedTask; public void M() { var t = this + 1; } }
 ok [ByVal] public class StrLocal { public static int M() { string s = "hello"; return s.Length + s[1]; } }
+ok public struct LinkedList { public int n; } [ByVal] public class H { public static int M() { LinkedList l = default; l.n = 1; return l.n; } }
+ok public enum Span { A, B } [ByVal] public class H { public static int M(int x) { return x == (int)Span.B ? 1 : 0; } }
 ok [ByVal] public class Timeout { public int v; } [ByVal] public class H { public Timeout t; public int M() { return t.v; } }
 ok [ByVal] public class C { [CppName("native_print"), Include("natives.h")] static void Print(string s) { } public static void M() { Print("hi"); } }
 ok [ByVal] public class C { public static unsafe int M(int* p) { System.Span<int> s = new System.Span<int>(p, 2); return s[0]; } }

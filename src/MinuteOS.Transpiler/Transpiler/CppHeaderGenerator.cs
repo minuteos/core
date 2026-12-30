@@ -141,25 +141,27 @@ class CppHeaderGenerator
     private void TrackCrossFileIncludes(CompilationUnitSyntax root)
     {
         var self = root.SyntaxTree.FilePath;
-        TrackIncludesIn(root.DescendantNodes().OfType<IdentifierNameSyntax>(), _model, self);
+        TrackIncludesIn(root, _model, self);
         // type arguments written into a call are named in the C++, as the types they map to
         foreach (var written in root.DescendantNodes().OfType<GenericNameSyntax>().Where(g => _model.GetSymbolInfo(g).Symbol is IMethodSymbol))
             foreach (var argument in written.TypeArgumentList.Arguments)
                 TrackInclude(MapType(argument));
-        // a type written in a body is named by the C++ of that body, as the type it maps to
-        foreach (var written in root.DescendantNodes().OfType<TypeSyntax>().Where(t => !t.IsVar && t.Ancestors().Any(a => a is BlockSyntax or ArrowExpressionClauseSyntax)))
-            if (_model.GetSymbolInfo(written).Symbol is ITypeSymbol type)
-                TrackInclude(_typeMapper.MapType(type));
         // Members merged in from other-file partials emit into this header, so a
         // cross-file type they reference (e.g. a merged CH() returning TimChannel)
         // needs its header included here, not just in the file it was written in.
         foreach (var (node, model) in _mergedForeign)
-            TrackIncludesIn(node.DescendantNodes().OfType<IdentifierNameSyntax>(), model, self);
+            TrackIncludesIn(node, model, self);
     }
 
-    private void TrackIncludesIn(IEnumerable<IdentifierNameSyntax> ids, SemanticModel model, string self)
+    private void TrackIncludesIn(SyntaxNode within, SemanticModel model, string self)
     {
-        foreach (var id in ids)
+        // a type written in an emitted body is named by its C++, as what the type map gives it: a type of the program is not the map's
+        foreach (var written in within.DescendantNodes().OfType<TypeSyntax>().Where(t => !t.IsVar && t.Ancestors().Any(a => a is BlockSyntax or ArrowExpressionClauseSyntax)
+                     && !t.Ancestors().OfType<MemberDeclarationSyntax>().Any(m => MemberMarkers.IsNativeStub(m, model))))
+            if (model.GetSymbolInfo(written).Symbol is ITypeSymbol type && (type.DeclaringSyntaxReferences.IsEmpty || MemberMarkers.CppName(type) != null))
+                TrackInclude(_typeMapper.MapType(type));
+
+        foreach (var id in within.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
             var symbol = model.GetSymbolInfo(id).Symbol;
 
