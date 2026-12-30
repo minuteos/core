@@ -63,3 +63,5 @@ refused [ByVal] public class H { public static System.Threading.Tasks.Task opera
 gap(mapped-include) [ByVal] public class StrLocal { public static int M() { string s = "hello"; return s.Length + s[1]; } }
 refused public struct Qs { public int v; public async System.Threading.Tasks.Task<int> Go() { await MinuteOS.Async.Yield(); return v; } }
 ok public struct Qs { public int v; public static async System.Threading.Tasks.Task<int> Go(Qs q) { await MinuteOS.Async.Yield(); return q.v; } }
+gap(default-struct) public struct S1 { public int v; [Constexpr] public S1(int v) { this.v = v; } public static S1 zero; }
+gap(partial-struct) public partial struct S3 { public int a; } public partial struct S3 { public int b; }

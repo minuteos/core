@@ -417,8 +417,8 @@ class CppImplementationGenerator : CppCodeGenerator
                                 CollectClass(nested, ns, className + "::", methods, ctors, properties, fields, exceptions);
                                 break;
 
-                            // A nested struct's statement-bodied members also need
-                            // out-of-line definitions; reuse the top-level struct path.
+                            // A nested struct's members need out-of-line definitions too;
+                            // reuse the top-level struct path.
                             case StructDeclarationSyntax nestedStruct:
                                 CollectStruct(nestedStruct, ns, className + "::", methods, ctors, properties, fields, exceptions);
                                 break;
@@ -440,7 +440,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     }
     }
 
-    // Receiver parameter for each collected extension-block method (see CollectClass).
+    // Receiver parameter for each collected extension-block method (see CollectMembers).
     private readonly Dictionary<MethodDeclarationSyntax, ParameterSyntax> _extReceiverOf = new();
 
     private void CollectStruct(
