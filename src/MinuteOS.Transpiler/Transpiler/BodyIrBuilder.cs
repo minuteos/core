@@ -418,6 +418,10 @@ sealed class BodyIrBuilder
                 bool write = id.Parent is AssignmentExpressionSyntax a && a.Left == id
                     && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
                 refs.Add(new FrameRef(Slot(sym), write, outerCond || UnderConditional(id, stmt)));
+                // an alias is one more name of the locals it leads into: its slot is no one else's while the alias is in use
+                if (sym is ILocalSymbol alias)
+                    foreach (var named in Views.Named(id, alias, _model, _middleEnd.OwnsReturn))
+                        refs.Add(new FrameRef(Slot(named), false, outerCond || UnderConditional(id, stmt)));
             }
             else if (node is VariableDeclaratorSyntax { Initializer: not null } d
                 && _model.GetDeclaredSymbol(d) is ILocalSymbol ds)

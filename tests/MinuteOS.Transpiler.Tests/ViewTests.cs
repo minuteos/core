@@ -246,7 +246,8 @@ public class ViewTests
             + "async System.Threading.Tasks.Task<int> O() { var c = new Bv(); ref Bv r = ref c; return await Bv.By(ref r); } "
             + "async System.Threading.Tasks.Task<int> Q(bool f) { var x = new Bv(); var y = new Bv(); return await (f ? x : y).Go(); } "
             + "async System.Threading.Tasks.Task<int> R() { Bytes v = default; Span<byte> s = v.All(); return await Bv.In(ref s); } "
-            + "async System.Threading.Tasks.Task<int> S() { Bv made; return await Bv.Mk(out made); }", Runner + "\n");
+            + "async System.Threading.Tasks.Task<int> S() { Bv made; return await Bv.Mk(out made); } "
+            + "async System.Threading.Tasks.Task<int> T() { Bytes first = default; Span<byte> s = first.All(); Bytes second = default; Span<byte> t = second.All(); return await Bv.In(ref s) + await Bv.In(ref t); }", Runner + "\n");
         Assert.Contains("_DrLink __dr; W* __self; Bv b;", cpp);
         Assert.Contains("f.b.Go(", cpp);
         Assert.Contains("_DrLink __dr; W* __self; Pair2 p;", cpp);
@@ -254,12 +255,14 @@ public class ViewTests
         Assert.Contains("Bv x; Bv y;", cpp);
         Assert.Contains("_DrLink __dr; W* __self; Bytes v;", cpp);
         Assert.Contains("_DrLink __dr; W* __self; Bv made;", cpp);
+        Assert.Contains("Bytes first; Bytes second;", cpp);
     }
 
     [Theory]
     [InlineData("static Bv kept = new Bv(); System.Threading.Tasks.Task<int> M() { return kept.Go(); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(ref Bv b) { return b.Go(); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(Bv? p) { return p.Go(); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(ref readonly Bv b) { return b.Go(); }")]
     [InlineData("unsafe System.Threading.Tasks.Task<int> M(Qw* p) { return Bv.Word(ref p->v); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(Span<uint> s) { return Bv.Over(s); }")]
     [InlineData("unsafe System.Threading.Tasks.Task<int> M(uint* p) { return Bv.Word(ref *p); }")]

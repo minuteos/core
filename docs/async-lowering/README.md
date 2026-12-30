@@ -241,7 +241,10 @@ Frames come from a `MemPool`, so every word counts. Two measures:
    the frame is then re-emitted with the assigned slot names. Interference is
    conservative — two variables conflict if simultaneously live at a state boundary
    *or* both referenced within one (multi-statement) state — so it never merges
-   variables that overlap, at the cost of missing a few merges. Example: in
+   variables that overlap, at the cost of missing a few merges. A use of an
+   alias - a `ref` local, a view, a pointer - is a use of the locals it
+   leads into (`Views.Named`): their slots are theirs while it is in use.
+   Example: in
    `x = await R(a); u = x+1; y = await R(u); return y+2`, `a` (used only for the
    first await) and `y` (born at the second) never overlap and share a slot
    (`_a_y`). Validated against the scheduler (Reference10).

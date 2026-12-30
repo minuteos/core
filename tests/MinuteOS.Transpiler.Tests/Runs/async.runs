@@ -53,5 +53,8 @@ same async Task A(bool c) { var a = new Bv(); var b = new Bv(); a.v = 1; b.v = 5
 same async Task A() { var h = new Hold(); h.one.v = 7; n = await h.one.Go(); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same Task<int> Mk(out Bv b) { b = new Bv(); b.v = 5; return b.Go(); } async Task A() { Bv b; n = await Mk(out b); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same static Task<int> Copy(in int q) { return w.Twice(q); } async Task A() { int k = 2; n = await Copy(k + 1); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
-differs(frame-alias) async Task A() { var b = new Bv(); b.v = 5; ref Bv r = ref b; var c = new Bv(); c.v = 1; n = await r.Go(); n = n * 10 + c.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
-differs(inline-pointer) async Task A() { var x = new Box(); n = await x.it.Grow(3); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var b = new Bv(); b.v = 5; ref Bv r = ref b; var c = new Bv(); c.v = 1; n = await r.Go(); n = n * 10 + c.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var x = new Box(); n = await x.it.Grow(3); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var b = new Bv(); b.v = 5; await Async.Yield(); ref Bv r = ref b; var c = new Bv(); c.v = 1; r.v += 1; await Async.Yield(); n = c.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var x = new Box(); var q = x.it; var y = new Box(); n = await q.Grow(3) * 10 + y.it.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task<int> Val(Item t) { await Async.Yield(); return t.v; } async Task A() { var x = new Box(); n = await Val(x.it); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }

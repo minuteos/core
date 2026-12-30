@@ -1982,6 +1982,10 @@ class CppImplementationGenerator : CppCodeGenerator
         if (_inAsync && _frameLocals.Count > 0)
         {
             var symbol = _model.GetSymbolInfo(id).Symbol;
+            // the walk counts a use of an alias as a use of the locals it leads into (BodyIrBuilder.WalkRefs): the check has to see the same
+            var named = _recording && symbol is ILocalSymbol alias
+                ? string.Concat(Views.Named(id, alias, _model, OwnsReturnOracle ?? (_ => false)).Where(_frameLocals.Contains).Select(n => Ref(Slot(n), write: false)))
+                : "";
             if (symbol != null && _frameLocals.Contains(symbol))
             {
                 var slot = Slot(symbol);
@@ -1990,10 +1994,11 @@ class CppImplementationGenerator : CppCodeGenerator
                 if (SymbolEqualityComparer.Default.Equals(symbol, _suppressRead))
                 {
                     _suppressRead = null;
-                    return Ref(slot, write: true);
+                    return Ref(slot, write: true) + named;
                 }
-                return Ref(slot, write: false);
+                return Ref(slot, write: false) + named;
             }
+            if (named.Length > 0) return base.TranslateIdentifier(id) + named;
         }
         return base.TranslateIdentifier(id);
     }
