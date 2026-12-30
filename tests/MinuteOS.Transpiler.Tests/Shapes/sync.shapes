@@ -476,12 +476,12 @@ gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { head = p.ne
 gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { Item? q = p ?? (head = p); head = q ?? (c ? p : (head = q)); }
 gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { c = c ? c : (c = true); n = c ? 1 : 0; }
 
-gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = p.P = n; }
-gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = (p.P = n) + 1; }
-gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = p.P += n; }
-gap(setter-value) static unsafe void M(Item? p, int x, bool c) { x = (p.P += n) * 2; }
-gap(setter-value) static unsafe int M2(Item? p, int x) => p.P = 5;
-gap(setter-value) static unsafe void M(Item? p, int x, bool c) { probe.A = x = 1; x = probe.A = 2; }
+ok static unsafe void M(Item? p, int x, bool c) { x = p.P = n; }
+ok static unsafe void M(Item? p, int x, bool c) { x = (p.P = n) + 1; }
+ok static unsafe void M(Item? p, int x, bool c) { x = p.P += n; }
+ok static unsafe void M(Item? p, int x, bool c) { x = (p.P += n) * 2; }
+refused static unsafe int M2(Item? p, int x) => p.P = 5;
+ok static unsafe void M(Item? p, int x, bool c) { probe.A = x = 1; x = probe.A = 2; }
 
 gap(array-null) static int M() { return cells == null ? 1 : 2; }
 gap(array-null) static int M() { return cells == default ? 1 : 2; }

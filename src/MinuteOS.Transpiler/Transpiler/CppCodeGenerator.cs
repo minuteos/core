@@ -213,12 +213,14 @@ class CppCodeGenerator
         // evaluated by a step of its own, into a value nothing later can change
         bool settled = true;
         // Statement-level splitting propagates only into an invocation (its arguments may
-        // split - SplitExpr is statement-level by contract); any other leaf renders with
+        // split - SplitExpr is statement-level by contract) and into an assignment through a
+        // setter, whose value is taken ahead of the call; any other leaf renders with
         // splitting off, so a lambda body can never have computation hoisted out to statement scope.
         TacVal Whole()
         {
             var save = _stmtSplit;
-            _stmtSplit = e is InvocationExpressionSyntax;
+            _stmtSplit = e is InvocationExpressionSyntax
+                || e is AssignmentExpressionSyntax set && Accessed(set.Left, _model) is { } through && CppHeaderGenerator.GetOnlyBacking(through) == null;
             var whole = Expr(e);
             _stmtSplit = save;
             settled = false;
@@ -1345,7 +1347,7 @@ class CppCodeGenerator
             IReadOnlyList<CppExpr> receiver = [];
             if (prop.ContainingType.TypeKind == TypeKind.Extension && target is CppCall getter) (target, receiver) = (getter.Callee, getter.Args);
             if (assign.OperatorToken.IsKind(SyntaxKind.EqualsToken))
-                return new CppCall(target, [.. receiver, value(ValueAs.Root)]);
+                return Set(assign, prop, target, receiver, value(ValueAs.Root), split);
             // e.g. Prop += x  ->  Prop(Prop() <op> x)
             if (!ReachedTwice(assign.Left, _model))
                 throw new TranspileException(
@@ -1354,7 +1356,7 @@ class CppCodeGenerator
                     + "be evaluated twice: bind the receiver to a local first");
             var was = old ?? new CppCall(target, receiver);
             if (old == null && ReadsFirst(assign, split)) was = Taken(was, place: false, assign.Left);
-            return new CppCall(target, [.. receiver, Operator(assign, [was, value(ValueAs.Operand)])]);
+            return Set(assign, prop, target, receiver, Operator(assign, [was, value(ValueAs.Operand)]), split);
         }
         // A slot takes its new owner once that exists, then lets go of the one it held (docs/handoff.md).
         if (OwnedContract.IsSlotStore(assign, _model))
@@ -1367,6 +1369,20 @@ class CppCodeGenerator
         // The LHS must render before the RHS: the async lowering's write-suppression
         // is consumed by the LHS identifier render (see TranslateIdentifier).
         return Stored(assign, Expr(assign.Left), split, old, value);
+    }
+
+    // The value of an assignment is what was assigned, and a setter's call has none: where the value is used, it is taken first, as the
+    // property's type, and stands after the call.
+    private CppExpr Set(AssignmentExpressionSyntax assign, IPropertySymbol prop, CppExpr setter, IReadOnlyList<CppExpr> receiver, CppExpr given, bool split)
+    {
+        if (_model.GetOperation(assign)?.Parent is Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation)
+            return new CppCall(setter, [.. receiver, given]);
+        if (!split)
+            throw new TranspileException(
+                $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - the value of an assignment to a property is used "
+                + "where no statement can take it first: assign in a statement of its own");
+        var kept = Taken(new CppCast(_typeMapper.MapType(prop.Type), given), place: false, assign.Right);
+        return new CppText($"({new CppCall(setter, [.. receiver, kept]).Print()}, {kept.Print()})", CppPrec.Postfix);
     }
 
     private bool ReadsFirst(AssignmentExpressionSyntax assign, bool split)

@@ -4761,6 +4761,19 @@ public class TranspilerTests
             "using MinuteOS.Attributes;\npublic struct Early { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
 
     [Fact]
+    public void Transpile_PropertyAssignmentUsedAsAValue_TakesTheValueAheadOfTheSetter()
+    {
+        const string world = "public class Dev { long v; public long P { get => v; set => v = value; } ";
+        string Body(string member) => System.Text.RegularExpressions.Regex.Replace(System.Text.RegularExpressions.Regex.Replace(
+            string.Concat(_transpiler.Transpile(world + member + " }", "W.cs").OutputFiles.Select(f => f.Content)), @"#line[^\n]*", ""), @"\s+", " ");
+        Assert.Contains("auto __t0 = (int64_t)0; a->P((b->P(__t0), __t0));", Body("public static void M(Dev a, Dev b) { a.P = b.P = 0; }"));
+        Assert.Contains("auto __t0 = (int64_t)n; auto&& __t1 = (a->P(__t0), __t0) + 1; int64_t x = __t1;", Body("public static long M(Dev a, int n) { long x = (a.P = n) + 1; return x; }"));
+        // a statement of its own needs no value
+        Assert.Contains("a->P(n);", Body("public static void M(Dev a, int n) { a.P = n; }"));
+        Assert.Contains("no statement can take it first", Assert.Throws<TranspileException>(() => Body("public static long M(Dev a) => a.P = 5;")).Message);
+    }
+
+    [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()
         => Assert.Contains("""
             namespace A

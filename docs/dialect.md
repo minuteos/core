@@ -320,6 +320,11 @@ drove every rule, and `ports/README.md` for validation workflow).
   nothing, like a span's. A write calls the setter, and a compound
   one the getter first (`P += x` -> `P(P() + x)`): its receiver prints
   twice, so one that runs code - a call, a getter, a step - fails loud.
+  The value of such an assignment is the value assigned, as the
+  property's type, and not a read of the getter: where it is used
+  (`a.P = b.P = 0`, `x = (p.P = n) + 1`) it is taken ahead of the call
+  and stands after it. A returned one (`return p.P = 5`) is refused: no
+  statement stands there to take it.
   `P++` fails loud, since
   there is no storage to step - write `P += 1`. A get-only auto-property
   written by its constructor is a store to its backing field, which `++`
