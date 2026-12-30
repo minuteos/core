@@ -220,7 +220,7 @@ public class ViewTests
         + "public static System.Threading.Tasks.Task<int> Over(Span<uint> s) { return Word(ref s[0]); } public static System.Threading.Tasks.Task<int> In(ref Span<byte> s) { return System.Threading.Tasks.Task.FromResult(1); } "
         + "public static System.Threading.Tasks.Task<int> Mk(out Bv b) { b = new Bv(); return b.Go(); } public static System.Threading.Tasks.Task<int> Copy(in int q) { return System.Threading.Tasks.Task.FromResult(q); } } "
         + "public class It { public int v; public async System.Threading.Tasks.Task<int> Grow(int by) { await System.Threading.Tasks.Task.Yield(); v += by; return v; } } "
-        + "public struct Qw { public uint v; } "
+        + "public struct Qw { public uint v; } [ByVal] public class Crate { public readonly It it = new It(); public It Get(int k) { return it; } } "
         + "[ByVal] public class Pair2 { public Bv one = new Bv(); }";
 
     [Theory]
@@ -246,7 +246,9 @@ public class ViewTests
             + "async System.Threading.Tasks.Task<int> O() { var c = new Bv(); ref Bv r = ref c; return await Bv.By(ref r); } "
             + "async System.Threading.Tasks.Task<int> Q(bool f) { var x = new Bv(); var y = new Bv(); return await (f ? x : y).Go(); } "
             + "async System.Threading.Tasks.Task<int> R() { Bytes v = default; Span<byte> s = v.All(); return await Bv.In(ref s); } "
-            + "async System.Threading.Tasks.Task<int> S() { Bv made; return await Bv.Mk(out made); }", Runner + "\n");
+            + "async System.Threading.Tasks.Task<int> S() { Bv made; return await Bv.Mk(out made); } "
+            + "async System.Threading.Tasks.Task<int> T() { Bytes first = default; Span<byte> s = first.All(); Bytes second = default; int k = await Bv.In(ref s); return k + second.All().Length; } "
+            + "async System.Threading.Tasks.Task<int> U() { var crate = new Crate(); var q = crate.it; await System.Threading.Tasks.Task.Yield(); return q.v; }", Runner + "\n");
         Assert.Contains("_DrLink __dr; W* __self; Bv b;", cpp);
         Assert.Contains("f.b.Go(", cpp);
         Assert.Contains("_DrLink __dr; W* __self; Pair2 p;", cpp);
@@ -254,12 +256,25 @@ public class ViewTests
         Assert.Contains("Bv x; Bv y;", cpp);
         Assert.Contains("_DrLink __dr; W* __self; Bytes v;", cpp);
         Assert.Contains("_DrLink __dr; W* __self; Bv made;", cpp);
+        Assert.Contains("Bytes first; Bytes second;", cpp);
+        Assert.Contains("Crate crate;", cpp);
     }
+
+    [Fact]
+    public void APointerIntoALocal_IsNotHeldAheadOfAnAwait() => Assert.Contains(
+        "`q` at W.cs: (61,141)-(61,142) leads into `x`, which this body holds by value, and is evaluated ahead of an await: await into a local first",
+        Rejected("static int Peek(It t, int k) { return t.v + k; } async System.Threading.Tasks.Task<int> M() { var x = new Crate(); var q = x.it; return Peek(q, await Bv.Copy(1)); }", Runner + "\n"));
+
+    [Fact]
+    public void AResultThatLeadsIntoALocal_IsNotHeldAheadOfAnAwait() => Assert.Contains("leads into `x`, which this body holds by value, and is evaluated ahead of an await",
+        Rejected("static int Peek(It t, int k) { return t.v + k; } "
+            + "async System.Threading.Tasks.Task<int> M() { var x = new Crate(); return Peek(x.Get(await Bv.Copy(1)), await Bv.Copy(2)); }", Runner + "\n"));
 
     [Theory]
     [InlineData("static Bv kept = new Bv(); System.Threading.Tasks.Task<int> M() { return kept.Go(); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(ref Bv b) { return b.Go(); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(Bv? p) { return p.Go(); }")]
+    [InlineData("System.Threading.Tasks.Task<int> M(ref readonly Bv b) { return b.Go(); }")]
     [InlineData("unsafe System.Threading.Tasks.Task<int> M(Qw* p) { return Bv.Word(ref p->v); }")]
     [InlineData("System.Threading.Tasks.Task<int> M(Span<uint> s) { return Bv.Over(s); }")]
     [InlineData("unsafe System.Threading.Tasks.Task<int> M(uint* p) { return Bv.Word(ref *p); }")]
