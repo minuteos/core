@@ -210,20 +210,35 @@ that brings a macro or a C name (`[CppMacro]`, `[Peripheral]`, `[ExternC]`),
 or nests one that does, keeps its place and is passed by none, and a type
 that names anything native keeps its place. A type that moved therefore
 still has everything it names where it was, relative to itself, and a header
-that compiled still compiles. A header body stands in its class when every
-type it names is complete there. One that names a type its header defines
-further down, in its signature or its body, is declared in the class and
-defined below every type of the header, in the namespace of its class. Three
-kinds of body never move: a `[Constexpr]` one, because a constant may need
-it before that; an operator's friend function, whose body names its class's
+that compiled still compiles. C++ reads a class in order too. A nested type
+is written ahead of the first member before it that declares with it, one
+whose own declaration writes the type, by the same rule: it goes ahead only
+if it names nothing it passes, and a nested type it names goes ahead first
+if the rule lets it. One
+thing it may name and pass: a member named in a function body, since C++
+reads a body with every class around it complete. A type named in a body
+still counts, for a body may create what the class holds. One written in
+parts keeps its place, as does one that names anything whose worth is not
+C#'s to say. To the members it passed, a type written ahead stays as
+unfinished as it was: they are written as they would have been, so a move
+reorders the text of a class and rewrites none of it. A header body stands
+in its class when every type it names is complete there. One that names a type its header defines further
+down, in its signature or its body, is declared in the class and defined
+below every type of the header, in the namespace of its class. Three kinds
+of body never move: a `[Constexpr]` one, because a constant may need it
+before that; an operator's friend function, whose body names its class's
 members unqualified; and a member of a `[Peripheral]` view. Nor can the rest
 of what a class declares: a constant's value, a fixed size, an initial
 value, a default argument, an enum member. In those, and in a body that
 stays in its class, a C# constant that names a later type is written as its
 value, typed as the expression is. So is one of a type nested further down
-in the class, where C++ reads the text in place: a constant's or a static's
-value, an enum member, a fixed size. One the native side names keeps its
-name, as does one behind `[IfDefined]`: its value is not C#'s to say.
+in the class, and one of the class itself that comes later in it, where C++
+reads the text in place: a constant's or a static's value, an enum member, a
+fixed size. One the native side names keeps its name: its value is not C#'s
+to say, nor is that of a constant made of one. One behind `[IfDefined]`
+keeps its name too, for it may not be there at all. Where C++ cannot name
+such a constant either, it is refused; only a fixed size, which is written
+whole, takes a gated constant's value.
 
 ## The per-body IR
 
