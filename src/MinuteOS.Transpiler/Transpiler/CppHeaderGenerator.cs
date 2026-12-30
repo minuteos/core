@@ -215,7 +215,6 @@ class CppHeaderGenerator
         var text = new StringBuilder();
         foreach (var (ns, block) in _blocks)
         {
-            if (block.Length == 0) continue;
             if (ns != "") text.AppendLine($"namespace {ns}").AppendLine("{");
             text.Append(block);
             if (ns != "") text.AppendLine("}");
@@ -252,6 +251,7 @@ class CppHeaderGenerator
     private void Open(string ns)
     {
         _namespace = ns;
+        if (_blocks.Count > 0 && _blocks[^1].Text.Length == 0) _blocks.RemoveAt(_blocks.Count - 1);
         if (_blocks.Count == 0 || _blocks[^1].Namespace != ns) _blocks.Add((ns, new StringBuilder()));
         _body = _blocks[^1].Text;
     }
@@ -787,9 +787,10 @@ class CppHeaderGenerator
         // column 0 (a preprocessor line is not part of the indented member).
         var ifDef = MemberMarkers.IfDefined(member, _model);
         if (ifDef != null) _body.AppendLine($"#if {ifDef}");
-        _ifDefined = ifDef;
+        var outer = _ifDefined;
+        if (ifDef != null) _ifDefined = outer == null ? ifDef : $"({outer}) && ({ifDef})";
         GenerateClassMemberInner(member, className);
-        _ifDefined = null;
+        _ifDefined = outer;
         if (ifDef != null) _body.AppendLine("#endif");
     }
 
@@ -1223,7 +1224,10 @@ class CppHeaderGenerator
         foreach (var node in member.DescendantNodes().OfType<ExpressionSyntax>())
         {
             var symbol = _model.GetSymbolInfo(node).Symbol;
-            if (Later(symbol as ITypeSymbol ?? symbol?.ContainingType) || Later(_model.GetTypeInfo(node).Type)) return true;
+            var type = _model.GetTypeInfo(node);
+            if (Later(symbol as ITypeSymbol ?? symbol?.ContainingType) || Later(type.Type) || Later(type.ConvertedType)
+                || Later(_model.GetConversion(node).MethodSymbol?.ContainingType))
+                return true;
         }
         return false;
     }
@@ -1241,7 +1245,9 @@ class CppHeaderGenerator
     private string Outside(SyntaxNode member, string mark, string ret, string name, string parms, string suffix = "")
     {
         var (templates, type) = Outside(_model.GetDeclaredSymbol(member.Ancestors().OfType<TypeDeclarationSyntax>().First(t => t is not ExtensionBlockDeclarationSyntax))!);
-        return $"{templates}{(mark == "" ? "inline " : mark)}{ret}{type}::{name}({parms}){suffix}";
+        mark = templates + (mark == "" ? "inline " : mark);
+        // a class template's own names, as its members write them, mean something only once the class is named
+        return templates != "" && ret != "" ? $"{mark}auto {type}::{name}({parms}){suffix} -> {ret.TrimEnd()}" : $"{mark}{ret}{type}::{name}({parms}){suffix}";
     }
 
     // A body of statements, as a definition below the types carries it.

@@ -67,6 +67,14 @@ ok public struct Early { [IfDefined("FOO")] public static int F() => Late.G(); }
 ok public struct Early { public static LateS F() { return default; } public static int G(LateS s) { return 1; } } public struct LateS { public int v; }
 ok public struct Early { public Early(LateS s) { } public void Take(LateS s) { } } public struct LateS { public int v; }
 ok public struct Early { public static int F() => Late<int>.G(); } [ByVal] public class Late<T> { public static int G() { return 1; } }
+ok public struct Early { public struct R { public int v; } public static R F() => Mk(Late.G()); static R Mk(int v) => default; } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public struct In { public int v; [Operator("+")] public static In Add(In a, int b) => Late.G() > b ? a : default; } } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public enum E { A, B } public E P => Late.G() > 0 ? E.A : E.B; public static E F(E e) => Late.G() > 0 ? e : E.B; } [ByVal] public class Late { public static int G() { return 1; } }
+ok namespace A { public struct R { public int v; } public struct Early { public static R F() => B.Late.G() > 0 ? default : default; public R this[int i] => F(); } } namespace B { [ByVal] public class Late { public static int G() { return 1; } } }
+ok public struct Early<T> { public struct R { public T v; } public R F() => Late.G() > 0 ? default : default; } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public static implicit operator int(Early e) => Late.G(); public static Early operator +(Early a, Early b) => Late.G() > 0 ? a : b; public static int Use(Early e) { int x = e; return x; } } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public static int F() { LateS s = default; return s.v; } [Inline] public static int H() { LateS s = default; return s.v; } } public struct LateS { public int v; }
+ok [ByVal] public class Early { public static int F(Late? l) => l == null ? 0 : 1; public static Late? Keep(Late? l) => l; } [ByVal] public class Late { public int v; }
 gap(declaration-order) public struct Early { public int this[LateE e] => (int)e; public static int F() => (int)LateE.B; } public enum LateE { A, B }
 
 ok [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }

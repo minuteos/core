@@ -4615,7 +4615,7 @@ public class TranspilerTests
     [InlineData("[Inline] public static int H(int a) { int b = Late.G(); return a + b; }", "static int H(int a);",
         "__attribute__((always_inline, artificial)) inline int Early::H(int a) { #line 3 \"W.cs\" int b = Late::G();")]
     [InlineData("public static int T<U>(U u) => Late.G();", "template<typename U> static int T(U u);", "template<typename U> int Early::T(U u) { return Late::G(); }")]
-    [InlineData("public struct In<T> { public int H() => Late.G(); }", "int H();", "template<typename T> inline int Early::In<T>::H() { return Late::G(); }")]
+    [InlineData("public struct In<T> { public int H() => Late.G(); }", "int H();", "template<typename T> inline auto Early::In<T>::H() -> int { return Late::G(); }")]
     [InlineData("[IfDefined(\"X\")] public static int F() => Late.G();", "#if X static int F(); #endif", "#if X inline int Early::F() { return Late::G(); } #endif")]
     [InlineData("[Operator(\"+\")] public static int Add(Early a, int b) => Late.G() + b;", "friend int operator+(Early a, int b);",
         "inline int operator+(Early a, int b) { return Late::G() + b; }")]
