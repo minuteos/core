@@ -30,8 +30,8 @@ in for the native floor on .NET:
   makes the object. Memory is .NET's there, so a pool's stubs do nothing;
 - the async surface (`Async`, `Timeout`, `KernelTask`), which the
   transpiler reads as declarations, is `Runs/host/Async.cs` there: it hands
-  a suspension to the kernel and resumes .NET's own state machine, as
-  `minuteos/async.h` does with an emitted frame.
+  a suspension or a wait to the kernel and resumes .NET's own state
+  machine, as `minuteos/async.h` does with an emitted frame.
 
 `Runs/host/main.cpp` is the C++ entry: the heap and the collector's arena a
 linker script would lay out, filled with a pattern as no target zeroes
@@ -69,10 +69,15 @@ or one whose statics need a constructor run: the image runs none
   One compiler at one optimization level is run. The sanitizers do not
   see into the pools: frames, tasks and pool objects are carved from one
   block, so a freed one that is read again ends no run.
-- **Tasks that wait on a word.** The kernel keeps the word's address, and
-  on .NET only a static has one that stays: `WaitMask` and its family have
-  no row yet. Nor has a `[Worker]` or an interrupt handler: the worker
-  stacks and the vector table are not on the host.
+- **A wait on a word that is no static of pointer size.** The kernel keeps
+  the word's address and reads a whole word there. On a 64-bit host a
+  narrower word is read past its end, so the .NET side refuses one, and a
+  byte signal (`WaitSignal`) has no row. On .NET only a static of an
+  assembly that is never unloaded has an address that stays, and nothing
+  checks that: a row that waits on a local or an instance field agrees by
+  luck or ends the test host.
+- **Workers and interrupt handlers.** The worker stacks and the vector
+  table are not on the host.
 - **A suspension that is .NET's own.** `Task.Yield` and `Task.Delay` are
   the kernel's in C++ and the thread pool's on .NET: the C# side fails such
   a row, as it does one whose continuation .NET puts off (a recursion
