@@ -4606,6 +4606,56 @@ public class TranspilerTests
         Assert.True(header.IndexOf("class Port") < header.IndexOf("__attribute__((always_inline, artificial)) inline void Pin::Set"));
     }
 
+    [Theory]
+    [InlineData("public static int F(int x = 3) => Late.G() + x;", "static int F(int x = 3);", "inline int Early::F(int x) { return Late::G() + x; }")]
+    [InlineData("public int P { get => Late.G(); set => v = value + Late.G(); }", "int P() const;", "inline int Early::P() const { return Late::G(); }")]
+    [InlineData("public int P { get => Late.G(); set => v = value + Late.G(); }", "void P(int value);", "inline void Early::P(int value) { v = value + Late::G(); }")]
+    [InlineData("public Early(int a) => v = Late.G() + a;", "explicit Early(int a);", "inline Early::Early(int a) { v = Late::G() + a; }")]
+    [InlineData("public int this[int i] => Late.G() + i;", "int operator[](int i) const;", "inline int Early::operator[](int i) const { return Late::G() + i; }")]
+    [InlineData("[Inline] public static int H(int a) { int b = Late.G(); return a + b; }", "static int H(int a);",
+        "__attribute__((always_inline, artificial)) inline int Early::H(int a) { #line 3 \"W.cs\" int b = Late::G();")]
+    [InlineData("public static int T<U>(U u) => Late.G();", "template<typename U> static int T(U u);", "template<typename U> int Early::T(U u) { return Late::G(); }")]
+    [InlineData("public struct In<T> { public int H() => Late.G(); }", "int H();", "template<typename T> inline int Early::In<T>::H() { return Late::G(); }")]
+    [InlineData("[IfDefined(\"X\")] public static int F() => Late.G();", "#if X static int F(); #endif", "#if X inline int Early::F() { return Late::G(); } #endif")]
+    [InlineData("[Operator(\"+\")] public static int Add(Early a, int b) => Late.G() + b;", "friend int operator+(Early a, int b);",
+        "inline int operator+(Early a, int b) { return Late::G() + b; }")]
+    // what a signature takes by value is as incomplete as what a body names
+    [InlineData("public static int F(Late l) { return 1; }", "static int F(Late l);", "inline int Early::F(Late l) { return 1; }")]
+    public void Transpile_BodyThatNamesALaterType_StandsBelowEveryType(string member, string declared, string defined)
+    {
+        var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile("using MinuteOS.Attributes;\n[ByVal] public class Before { public static int G() { return 1; } }\n"
+            + "public struct Early { public int v; public static int K() => Before.G(); " + member + " }\n"
+            + "[ByVal] public class Late { public static int G() { return 1; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains(declared, header);
+        Assert.Contains(defined, header);
+        Assert.True(header.IndexOf("class Late {") < header.IndexOf(defined));
+        // a body that names what is complete stays where it was
+        Assert.Contains("static int K() { return Before::G(); }", header);
+    }
+
+    [Fact]
+    public void Transpile_BodyPlacedBelow_StandsInTheNamespaceOfItsClass()
+        => Assert.EndsWith("""
+            namespace B
+            {
+            class Late
+            {
+            public:
+                static int G() { return 1; }
+            };
+
+            }
+            namespace A
+            {
+
+            inline int Early::F() { return ::B::Late::G(); }
+            }
+
+            """.ReplaceLineEndings("\n"), _transpiler.Transpile("using MinuteOS.Attributes;\n"
+                + "namespace A { public struct Early { public static int F() => B.Late.G(); } } namespace B { [ByVal] public class Late { public static int G() { return 1; } } }", "W.cs")
+                .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.ReplaceLineEndings("\n"));
+
     [Fact]
     public void Transpile_UnionWithBitfields_EmitsAnonymousUnionAndStruct()
     {

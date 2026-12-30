@@ -20,20 +20,20 @@ refused [ByVal] public class Bus { public int n = 0; public void Send(int v) { n
 
 gap(const-getter) [ByVal] public class Tally2 { int hits; public int Counted { get { hits++; return hits; } } }
 
-gap(declaration-order) public struct Early { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
 gap(declaration-order) public unsafe struct Early { public fixed byte at[Late.N]; } public class Late { public const int N = 4; }
 gap(declaration-order) public unsafe struct Early { public fixed byte n[In.K]; public struct In { public const int K = 3; } }
 gap(declaration-order) public struct Early { public const int M = Late.N + 1; } public class Late { public const int N = 4; }
 gap(declaration-order) [ByVal] public class Early { public int f = Late.N; } public class Late { public const int N = 4; }
 gap(declaration-order) public struct Early { public LateE e; } public enum LateE { A, B }
-gap(declaration-order) public struct Early { public static int D(int x = 3) => Late.G() + x; } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public static int D(int x = 3) => Late.G() + x; } [ByVal] public class Late { public static int G() { return 1; } }
 gap(declaration-order) public struct Early { [Constexpr] public static int K() => Late.N; } public class Late { public const int N = 4; [Constexpr] public static readonly int Z = Early.K(); }
-gap(declaration-order) namespace A { public struct Early { public static int F() => B.Late.G(); } } namespace B { [ByVal] public class Late { public static int G() { return 1; } } }
-gap(declaration-order) namespace A { namespace Sub { public struct Early { public static int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } } }
+ok namespace A { public struct Early { public static int F() => B.Late.G(); } } namespace B { [ByVal] public class Late { public static int G() { return 1; } } }
+ok namespace A { namespace Sub { public struct Early { public static int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } } }
 gap(declaration-order) namespace A { public class Early { public const int M = B.Late.N + 1; public static int K() => B.Late.N; } } namespace B { public class Late { public const int N = 4; } }
 ok public class Early { public static int x = N.Late.G(); static readonly int[] t = { N.Late.N, 2 }; } namespace N { [ByVal] public class Late { public const int N = 4; public static int G() { return 1; } } }
 gap(declaration-order) [ByVal] public class Early { public int x = N.Late.G(); } namespace N { [ByVal] public class Late { public static int G() { return 1; } } }
-gap(declaration-order) namespace N { public struct Early { public static int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
+ok namespace N { public struct Early { public static int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
 refused public unsafe struct Early { public fixed byte c[byte.MaxValue]; }
 gap(declaration-order) public struct Early { public const LateE K = LateE.B; public LateE e = LateE.B; public Early() { } public static int F(int x = Late.N) { return x; } public static int G(LateE e = LateE.B) { return (int)e; } } public class Late { public const int N = 4; } public enum LateE { A, B }
 gap(packed-default) [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o = 0) { Handle h = default; h.p = data + o; return h; } }
@@ -46,12 +46,28 @@ gap(declaration-order) public class Early { [Constexpr] static readonly int[] t 
 gap(declaration-order) [ByVal] public class Early { public int x = Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
 gap(declaration-order) public class Early { public N.LateE e; public static N.LateE K() => N.LateE.B; } namespace N { public enum LateE { A, B } }
 gap(declaration-order) public struct Early { [Constexpr] public static int K() => Late.G(); [Constexpr] public static readonly int Z = K(); } [ByVal] public class Late { [Constexpr] public static int G() { return 1; } }
-gap(declaration-order) public struct Early { public int P => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
-gap(declaration-order) public struct Early { public int this[int i] => Late.G() + i; } [ByVal] public class Late { public static int G() { return 1; } }
-gap(declaration-order) public struct Early { public int v; public Early(int a) => v = Late.G() + a; } [ByVal] public class Late { public static int G() { return 1; } }
-gap(declaration-order) public struct Early<T> { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public int P => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public int this[int i] => Late.G() + i; } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public int v; public Early(int a) => v = Late.G() + a; } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early<T> { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
 gap(declaration-order) [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; }
 gap(declaration-order) public interface IFace { LateE Get(); } public enum LateE { A, B }
+ok public struct Early { [Operator("+")] public static int Add(Early a, int b) => Late.G() + b; } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public int v; public int P { get => Late.G(); set => v = Late.G() + value; } } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public struct In { public int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early<T> { public static int F<U>(U u) => Late.G(); public struct In { public int H() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { [Inline] public static int F(int a) { int b = Late.G(); return a + b; } } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() => Early.F(); }
+ok public struct Early { public static int F(LateS s) => s.v; } public struct LateS { public int v; }
+ok [ByVal] public class Base { public virtual int F() => 1; } [ByVal] public class Early : Base { public override int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+ok [ByVal] public class Base { public int b; public Base(int x) { b = x; } } [ByVal] public class Early : Base { public Early(int a = 2) : base(Late.G() + a) { } } [ByVal] public class Late { public static int G() { return 1; } }
+ok public static class Ext { extension(Item i) { public int Sum(int x = 1) => Late.G() + i.v + x; public int Twice => Late.G() * 2; } } [ByVal] public class Late { public static int G() { return 1; } }
+ok namespace A { public struct Early { public static void F() => Late.G(); public static LateS Make() => default; } } public struct LateS { public int v; } [ByVal] public class Late { public static void G() { } }
+ok public struct Early { [IfDefined("FOO")] public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+ok public struct Early { public static LateS F() { return default; } public static int G(LateS s) { return 1; } } public struct LateS { public int v; }
+ok public struct Early { public Early(LateS s) { } public void Take(LateS s) { } } public struct LateS { public int v; }
+ok public struct Early { public static int F() => Late<int>.G(); } [ByVal] public class Late<T> { public static int G() { return 1; } }
+gap(declaration-order) public struct Early { public int this[LateE e] => (int)e; public static int F() => (int)LateE.B; } public enum LateE { A, B }
 
 ok [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 

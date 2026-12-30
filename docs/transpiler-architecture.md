@@ -172,7 +172,12 @@ code path. Header-inline bodies (`[Inline]`/`[Constexpr]`/class templates,
 the peripheral extension members, `[DeferInline]`) print from the same built
 IRs through `CppEmitter`'s render seam — a header may even inline a member
 merged from another file's partial, routed to that tree's generator — and
-`[ExternC]` bodies print from the IR like every sync body. The middle end is
+`[ExternC]` bodies print from the IR like every sync body. A header body
+stands in its class when every type it names is complete there. One that
+names a type its header defines further down, in its signature or its body,
+is declared in the class and defined below every type of the header, in the
+namespace of its class; a `[Constexpr]` body never moves, because a constant
+may need it before that. The middle end is
 scoped by front-end facts alone (`BodyIrBuilder.BuildAll`); the back end is
 no longer consulted before it runs. `unsafe` statements dissolve in the walk
 into the plain block they wrap (C# demands the wrapper only because await

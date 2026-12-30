@@ -288,19 +288,18 @@ public class EvaluationOrderTests
     // a void body's expression is a statement, not a value to return
     [InlineData("static void One() => Use(n, Next());", "static void One() { auto __t0 = n; auto&& __t1 = Next(); Use(__t0, __t1); return; }")]
     [InlineData("static void One() => n = Use(n, Next());", "static void One() { auto __t0 = n; auto&& __t1 = Next(); n = Use(__t0, __t1); return; }")]
-    // a body the header defers below its class
     [InlineData("static Item? One() => new Item(Use(n, Next()));",
-        "inline Item* W::One() { auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); return new (::MemPoolGet<Item>()->Alloc()) Item(__t2); }")]
+        "static Item* One() { auto __t0 = n; auto&& __t1 = Next(); auto&& __t2 = Use(__t0, __t1); return new (::MemPoolGet<Item>()->Alloc()) Item(__t2); }")]
     // an extension's, in a block or with a `this` parameter
-    [InlineData("", "static int Tick(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]
-    [InlineData("", "static int Tock(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]
+    [InlineData("", "inline int Ext::Tick(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]
+    [InlineData("", "inline int Ext::Tock(Item i) { auto __t0 = i.v; auto&& __t1 = W::Next(); return W::Mix(__t0, __t1); }")]
     public void OneLineBody_WhoseOperandsNeedAnOrder_PrintsAsStatements(string method, string emitted)
         => Assert.Contains(emitted, Regex.Replace(Emitted(method, ".h"), @"\s+", " "));
 
     [Theory]
-    [InlineData("static int Calm(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
-    [InlineData("static int Still(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
-    [InlineData("static int op_Implicit__Gauge_int(Gauge g) { return W::Mix(W::seen, W::Dbl(g.v)); }")]
+    [InlineData("inline int Ext::Calm(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
+    [InlineData("inline int Ext::Still(Item i) { return W::Mix(W::seen, W::Dbl(i.v)); }")]
+    [InlineData("inline int Gauge::op_Implicit__Gauge_int(Gauge g) { return W::Mix(W::seen, W::Dbl(g.v)); }")]
     public void OneLineBody_BesideAQuietCall_StaysFolded(string emitted)
         => Assert.Contains(emitted, Emitted("", ".h"));
 
