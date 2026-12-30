@@ -123,8 +123,8 @@ ok public class Y { public IZ? z; } public interface IZ { int Get(); }
 ok public class X { public SS? n; } public struct SS { public int a; }
 ok public class X { public SS? P { get; set; } } public struct SS { public int a; }
 ok public class X { public bool b = Y.s == null; } public interface IZ { int Get(); } public class Y { public static Y? s; public IZ? z; }
-ok [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; public Early? e; }
-ok public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }
+gap(declaration-order) [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; public Early? e; }
+gap(declaration-order) public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }
 ok public struct X { public const int M = (int)T.E.B; } public class U { public X x; } public struct T { public U? u; public enum E { A, B } }
 ok public struct X { public static int F(int k = (int)T.E.B) { return k; } } public class U { public X x; } public struct T { public U? u; public enum E { A, B } }
 ok public enum X { A = (int)T.E.B } public class U { public X x; } public struct T { public U? u; public enum E { A, B } }

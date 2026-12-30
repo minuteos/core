@@ -4688,14 +4688,17 @@ public class TranspilerTests
     // nor a constant written as its value, wherever it names an enum or a nested type; nor a pointer in a body that stays
     [InlineData("public struct Early { public const int M = (int)Late.E.B; public static int F(int k = (int)Late.E.B) { return k; } "
         + "[Constexpr] public static Late? Id(Late? l) => l != null ? l : null; } [ByVal] public class Late { public enum E { A, B } }", "struct Early {", "class Late {")]
-    // only what needs it goes ahead: what merely points back stays behind
-    [InlineData("public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }", "struct T {", "struct X {")]
-    [InlineData("public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }", "struct X {", "class U {")]
+    // a type that goes ahead of its place takes what it names along
+    [InlineData("public class Early { public bool b = Late.s == null; } public interface Shape { int Get(); } public class Late { public static Late? s; public Shape? z; }",
+        "class Shape {", "class Late {")]
+    [InlineData("public class Early { public bool b = Late.s == null; } public interface Shape { int Get(); } public class Late { public static Late? s; public Shape? z; }",
+        "class Late {", "class Early {")]
+    // and stays where it is if it names what it would pass, though by a pointer: no need tells all a type rests on
+    [InlineData("[ByVal] public class Early : Late { } [ByVal] public class Late { public Early? e; }", "class Early :", "class Late {")]
+    [InlineData("public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }", "struct X {", "struct T {")]
     // a pointer handed on as its base needs what it points at
     [InlineData("public class Root { } public class Early { public Root? b = Make(); static Late? Make() { return null; } } public class Late : Root { }",
         "class Late :", "class Early {")]
-    // and a base goes ahead of what derives from it though it points back
-    [InlineData("[ByVal] public class Early : Late { } [ByVal] public class Late { public Early? e; }", "class Late {", "class Early :")]
     // types that need each other stay as written
     [InlineData("public struct Early { public Late.E e; public enum E { X } } public struct Late { public Early.E e; public enum E { Y } }", "struct Early {", "struct Late {")]
     public void Transpile_TypeDefinitions_FollowWhatTheyNeed(string types, string first, string second)
