@@ -105,14 +105,27 @@ sealed class Views
     Source Borrowed(InvocationExpressionSyntax call)
         => Operands(call, _model.GetSymbolInfo(call).Symbol).Aggregate(Lasting, (held, o) => Shorter(held, Lent(o)));
 
-    // Not what a view the call returned could show: an `out` is held and an `in` is a copy. Of a pointer only a temporary
-    // the call is made on is this check's; the rest is the owner rules' to follow.
+    // Not what a view the call returned could show: an `out` is held and an `in` is a copy. Of a pointer, a temporary the call is made on
+    // and the by-value locals it points into are this check's; an object the body owns is the owner rules' to follow.
     Source Lent(Operand o)
         => o.Type == null || ObjectModel.IsView(o.Type) ? o.From
-            : Carries(o.Type) ? o.Receiver && o.From.Life == Life.Statement ? o.From : Lasting
-            : o.Kind is RefKind.None or RefKind.In ? Lasting : Place(o.At!);
+            : !Carries(o.Type) ? o.Kind is RefKind.None or RefKind.In ? Lasting : Place(o.At!)
+            : o.From.Life == Life.Statement ? o.Receiver ? o.From : Lasting
+            : o.From.Parts.Where(part => InFrame(part) != null && !Carries(Declared((ExpressionSyntax)part!))).ToArray() is [var first, .. var rest]
+                ? new(Life.Body, first, rest) : Lasting;
 
     ISymbol? InFrame(SyntaxNode? part) => part != null && _model.GetSymbolInfo(part).Symbol is { } named and (ILocalSymbol or IParameterSymbol) ? named : null;
+
+    /// <summary>The by-value locals what an expression yields leads into: a `ref` local, a view and a pointer are one more name of them,
+    /// so a use of one is a use of them.</summary>
+    internal static IEnumerable<ISymbol> Named(ExpressionSyntax alias, SemanticModel model, Func<IMethodSymbol, bool> owns)
+    {
+        bool bound = model.GetSymbolInfo(alias).Symbol is ILocalSymbol { IsRef: true };
+        if (!bound && !Carries(Held.Type(alias, model))) return [];
+        var views = new Views(model, owns);
+        return (bound ? views.Place(alias) : views.Value(alias)) is { Life: Life.Body } source
+            ? source.Parts.Where(part => part is ExpressionSyntax at && !Carries(views.Declared(at))).Select(views.InFrame).OfType<ISymbol>() : [];
+    }
 
     /// <summary>The locals an awaited call holds until it ends, for its frame to keep.</summary>
     internal static IEnumerable<ISymbol> Kept(InvocationExpressionSyntax call, SemanticModel model, Func<IMethodSymbol, bool> owns)
@@ -148,9 +161,9 @@ sealed class Views
         _ => Held.Type(e, _model),
     };
 
-    // The emitter passes by reference only what is written `ref` or `out`, and copies an extension block's receiver.
+    // The emitter passes by reference only what is written `ref`, `out` or `ref readonly`, and copies an extension block's receiver.
     static bool ByReference(IParameterSymbol p)
-        => p.RefKind is RefKind.Ref or RefKind.Out && !SymbolEqualityComparer.Default.Equals(p.ContainingType?.ExtensionParameter, p);
+        => p.RefKind is RefKind.Ref or RefKind.Out or RefKind.RefReadOnlyParameter && !SymbolEqualityComparer.Default.Equals(p.ContainingType?.ExtensionParameter, p);
 
     // of two that die with the body, each part does
     static Source Shorter(Source a, Source b)

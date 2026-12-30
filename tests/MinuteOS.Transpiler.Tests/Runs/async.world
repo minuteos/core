@@ -44,6 +44,7 @@ public class Item
     public int v;
     public Item(int v) { this.v = v; }
     public async Task<int> Grow(int by) { await Async.Yield(); v += by; return v; }
+    public int Plus(int k) { return v + k; }
 }
 [ByVal] public class Box
 {
