@@ -200,3 +200,5 @@ ok [ByVal] public class C { public int P { get; set; } public void S(int x) => _
 ok [ByVal] public class C { public int P { get; set; } static int n; static int Next() { return n++; } public static int M(C a) { int s = 0; do { s += 1; } while ((a.P = Next()) < 7); return s; } }
 ok [ByVal] public class C { static int n; static int Next() { return n++; } public static int M() { int s = 0; do { s += 1; } while (Next() + Next() < 7); return s; } }
 ok [ByVal] public class C { static int n; static int Next() { return n++; } public static int M() { int s = 0; do { s += 1; if (s == 2) continue; s += 3; } while (Next() + Next() < 7); return s; } }
+ok [ByVal] public class C { public int P { get; set; } public long L { get; set; } public static long M(C a, C b) { int d = a.P = default; long e = a.L = default; a.P = b.P = default; return d + e; } }
+ok public struct P2 { public int v; } [ByVal] public class C { public P2 Q { get; set; } public static int M(C a, C b) { P2 d = a.Q = default(P2); a.Q = b.Q = default; return d.v; } }

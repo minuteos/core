@@ -1394,9 +1394,7 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - the value of an assignment to a property is used "
                 + "where no statement can take it first: assign in a statement of its own");
-        // a compound assignment's result is cut to the property's type, and a plain one's value converted to it
-        bool typed = assign.IsKind(SyntaxKind.SimpleAssignmentExpression) && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(assign.Right).Type, prop.Type);
-        var kept = Taken(typed ? given : new CppCast(_typeMapper.MapType(prop.Type), given), place: false, assign.Right);
+        var kept = Taken(new CppCast(_typeMapper.MapType(prop.Type), given), place: false, assign.Right);
         return new CppText($"({new CppCall(setter, [.. receiver, kept]).Print()}, {kept.Print()})", CppPrec.Postfix);
     }
 
