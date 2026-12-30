@@ -1883,13 +1883,6 @@ class CppCodeGenerator
         && _model.GetDeclaredSymbol(ctor) is IMethodSymbol cm
         && SymbolEqualityComparer.Default.Equals(cm.ContainingType, fld.ContainingType);
 
-    /// <summary>Whether a body pool-allocates a Tier-1 owner (docs/memory.md):
-    /// it then names the pool and constructs a COMPLETE type, which a body
-    /// emitted inside a class that precedes that type's definition cannot.</summary>
-    public bool PoolAllocates(SyntaxNode body)
-        => body.DescendantNodes().OfType<BaseObjectCreationExpressionSyntax>().Any(c =>
-            Held.Target(c, _model) && IsOwnedSink(c));
-
     /// <summary>A birth site's placement construction, or null for any other
     /// `new`: only a built body knows its sites (docs/byref.md).</summary>
     protected virtual CppExpr? SiteNew(BaseObjectCreationExpressionSyntax creation) => null;

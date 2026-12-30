@@ -17,7 +17,14 @@ class CppHeaderGenerator
     private readonly SemanticModel _fileModel; // the model of the file being emitted
     private readonly Dictionary<SyntaxTree, SemanticModel> _modelCache = new();
     private readonly StringBuilder _header = new();
-    private readonly StringBuilder _body = new();
+    private StringBuilder _body = new();
+    // the header's text, in runs of one namespace: a body placed below every type goes back into the namespace of its class
+    private readonly List<(string Namespace, StringBuilder Text)> _blocks = new();
+    private string _namespace = "";
+    // the top-level types this header defines and has not finished, and the one it is writing
+    private readonly HashSet<ISymbol> _unfinished = new(SymbolEqualityComparer.Default);
+    private ISymbol? _top;
+    private string? _ifDefined;
     private readonly HashSet<string> _includes = new();
     private int _indent;
     private bool _inGenericType;   // emitting a class template: members are header-inline
@@ -185,12 +192,16 @@ class CppHeaderGenerator
     public string Generate(CompilationUnitSyntax root, string baseName)
     {
         _header.Clear();
-        _body.Clear();
+        _blocks.Clear();
+        Open("");
         _includes.Clear();
         _needsPackedHelpers = false;
         _includes.Add("cstdint");
         _includes.Add("cstddef");
 
+        _unfinished.Clear();
+        foreach (var type in root.DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<BaseTypeDeclarationSyntax>())
+            if (DefinedHere(type) && _model.GetDeclaredSymbol(type) is { } defined) _unfinished.Add(defined);
         // Global-namespace files (the hardware ports) skip GenerateNamespace, so
         // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
         // before GPIOPort is defined.
@@ -201,9 +212,16 @@ class CppHeaderGenerator
         }
         FlushDeferredInline();
         TrackCrossFileIncludes(root);
-        if (CppCodeGenerator.UsesAbiFloor(_body.ToString(), Slots))
+        var text = new StringBuilder();
+        foreach (var (ns, block) in _blocks)
+        {
+            if (ns != "") text.AppendLine($"namespace {ns}").AppendLine("{");
+            text.Append(block);
+            if (ns != "") text.AppendLine("}");
+        }
+        if (CppCodeGenerator.UsesAbiFloor(text.ToString(), Slots))
             _includes.Add(_options.AsyncAbiInclude);
-        if (CppCodeGenerator.UsesEither(_body.ToString()))
+        if (CppCodeGenerator.UsesEither(text.ToString()))
             _includes.Add(CppCodeGenerator.EitherInclude);
 
         // Write header
@@ -224,12 +242,43 @@ class CppHeaderGenerator
         _header.AppendLine();
         if (_needsPackedHelpers)
             EmitPackedHelpers(_header);
-        _header.Append(_body);
+        _header.Append(text);
 
         return _header.ToString();
     }
 
+    // Writing goes on in a namespace: in the block before, when that is the same one.
+    private void Open(string ns)
+    {
+        _namespace = ns;
+        if (_blocks.Count > 0 && _blocks[^1].Text.Length == 0) _blocks.RemoveAt(_blocks.Count - 1);
+        if (_blocks.Count == 0 || _blocks[^1].Namespace != ns) _blocks.Add((ns, new StringBuilder()));
+        _body = _blocks[^1].Text;
+    }
+
+    // A partial class is defined by the header of its primary declaration, the one with the base clause.
+    private ClassDeclarationSyntax Primary(ClassDeclarationSyntax cls)
+    {
+        var partials = Partials(cls);
+        return partials.FirstOrDefault(d => d.BaseList != null) ?? partials[0];
+    }
+
+    private List<ClassDeclarationSyntax> Partials(ClassDeclarationSyntax cls)
+        => _model.GetDeclaredSymbol(cls)?.DeclaringSyntaxReferences
+            .Select(r => r.GetSyntax()).OfType<ClassDeclarationSyntax>().ToList() ?? new() { cls };
+
+    private bool DefinedHere(BaseTypeDeclarationSyntax type)
+        => !MemberMarkers.IsNativeStub(type, _model) && (type is not ClassDeclarationSyntax cls || Primary(cls) == cls);
+
     private void GenerateMember(MemberDeclarationSyntax member)
+    {
+        _top = member is BaseTypeDeclarationSyntax ? _model.GetDeclaredSymbol(member) : null;
+        GenerateTopLevel(member);
+        if (member is BaseTypeDeclarationSyntax type && DefinedHere(type)) _unfinished.Remove(_top!);
+        _top = null;
+    }
+
+    private void GenerateTopLevel(MemberDeclarationSyntax member)
     {
         switch (member)
         {
@@ -259,17 +308,16 @@ class CppHeaderGenerator
         }
     }
 
-    // A real C++ namespace block (C++17 nested form for dotted names). minuteOS
+    // A real C++ namespace block (C++17 nested form for dotted and nested names). minuteOS
     // does not indent namespace bodies, so neither do we.
     private void GenerateNamespace(NameSyntax name, SyntaxList<MemberDeclarationSyntax> members)
     {
-        WriteLine($"namespace {name.ToString().Replace(".", "::")}");
-        WriteLine("{");
+        var outer = _namespace;
+        Open((outer == "" ? "" : outer + "::") + name.ToString().Replace(".", "::"));
         EmitForwardDeclarations(members);
         foreach (var m in members)
             GenerateMember(m);
-        FlushDeferredInline();
-        WriteLine("}");
+        Open(outer);
     }
 
     // Classes reference each other (return types, friends) regardless of the order
@@ -319,14 +367,8 @@ class CppHeaderGenerator
         // clause) and merge every partial's members in - a generated driver type
         // (accessors + generated methods) composes with a hand-written partial's
         // behaviour on one type. Members from another file render with that file's model.
-        var partials = _model.GetDeclaredSymbol(cls)?.DeclaringSyntaxReferences
-            .Select(r => r.GetSyntax()).OfType<ClassDeclarationSyntax>().ToList()
-            ?? new() { cls };
-        if (partials.Count > 1)
-        {
-            var primary = partials.FirstOrDefault(d => d.BaseList != null) ?? partials[0];
-            if (cls != primary) return;   // emitted at the primary; skip here
-        }
+        if (cls != Primary(cls)) return;   // emitted at the primary; skip here
+        var partials = Partials(cls);
         var memberSets = partials.Select(d => (decl: d, model: ModelFor(d.SyntaxTree))).ToList();
         foreach (var s in memberSets)
             if (s.decl.SyntaxTree != _fileModel.SyntaxTree)
@@ -745,7 +787,10 @@ class CppHeaderGenerator
         // column 0 (a preprocessor line is not part of the indented member).
         var ifDef = MemberMarkers.IfDefined(member, _model);
         if (ifDef != null) _body.AppendLine($"#if {ifDef}");
+        var outer = _ifDefined;
+        if (ifDef != null) _ifDefined = outer == null ? ifDef : $"({outer}) && ({ifDef})";
         GenerateClassMemberInner(member, className);
+        _ifDefined = outer;
         if (ifDef != null) _body.AppendLine("#endif");
     }
 
@@ -918,11 +963,18 @@ class CppHeaderGenerator
         var getParms = recvParm;
         var setParms = recvParm.Length > 0 ? $"{recvParm}, {type} value" : $"{type} value";
 
+        bool below = !IsAutoProperty(prop) && NamesLater(prop);
         if (prop.ExpressionBody != null)
         {
             // Expression-bodied property => inline getter
             var expr = TranslateExpression(prop.ExpressionBody.Expression);
-            WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} {{ return {expr}; }}");
+            if (below)
+            {
+                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw};");
+                Below($"{Outside(prop, "", type + " ", prop.Identifier.Text, getParms, constKw)} {{ return {expr}; }}");
+            }
+            else
+                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} {{ return {expr}; }}");
             return;
         }
 
@@ -949,11 +1001,20 @@ class CppHeaderGenerator
                     ? $"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw}"
                     : $"{staticKw}void {prop.Identifier.Text}({setParms})";
                 bool isGet = accessor.IsKind(SyntaxKind.GetAccessorDeclaration);
+                var outside = below
+                    ? isGet ? Outside(prop, "", type + " ", prop.Identifier.Text, getParms, constKw) : Outside(prop, "", "void ", prop.Identifier.Text, setParms)
+                    : null;
 
                 if (accessor.ExpressionBody != null)
                 {
                     var expr = TranslateExpression(accessor.ExpressionBody.Expression);
-                    WriteLine(isGet ? $"{head} {{ return {expr}; }}" : $"{head} {{ {expr}; }}");
+                    var one = isGet ? $"{{ return {expr}; }}" : $"{{ {expr}; }}";
+                    if (outside == null) WriteLine($"{head} {one}");
+                    else
+                    {
+                        WriteLine($"{head};");
+                        Below($"{outside} {one}");
+                    }
                 }
                 else if (accessor.Body is { } body)
                 {
@@ -961,8 +1022,13 @@ class CppHeaderGenerator
                     // except in a class template or an extension block, where it must be
                     // inline in the header (the definition can never be emitted out of
                     // line). The setter declaration also keeps `static` (H4).
-                    if (_inGenericType || recv != null) EmitInlineBody(head, accessor);
-                    else WriteLine($"{head};");
+                    if (!_inGenericType && recv == null) WriteLine($"{head};");
+                    else if (outside == null) EmitInlineBody(head, accessor);
+                    else
+                    {
+                        WriteLine($"{head};");
+                        Below(outside + Built(accessor));
+                    }
                 }
                 else
                 {
@@ -1056,23 +1122,20 @@ class CppHeaderGenerator
             bool statements = oneLine != null && ExprGen.OrderMatters(oneLine);
 
             // [DeferInline]: declare in-class, define below every type (a later sibling
-            // it dereferences is complete only there). Always always-inline.
-            // A one-line body that pool-allocates (a Tier-1 producer, a sink
-            // call) constructs a complete type, so it defers the same way: the
-            // class it allocates may be declared further down this header.
-            if (MemberMarkers.IsDeferInline(method, _model)
-                || (!isGeneric && !_inGenericType && !HasModifier(method, SyntaxKind.AbstractKeyword)
-                    && (method.ExpressionBody != null || MemberMarkers.IsInlinableBody(method, _model))
-                    && ExprGen.PoolAllocates(method)))
+            // it dereferences is complete only there), always-inline. A body that names a later type goes there by itself.
+            bool always = MemberMarkers.IsDeferInline(method, _model);
+            bool inHeader = !HasModifier(method, SyntaxKind.AbstractKeyword)
+                && (method.ExpressionBody != null || MemberMarkers.IsEmptyBody(method, _model) || isGeneric || _inGenericType
+                    || MemberMarkers.ForcesHeaderBody(method, _model)
+                    || (MemberMarkers.IsInlinableBody(method, _model) && PackedReturnWords(method) == null));
+            if (always || (inHeader && constexprKw == "" && NamesLater(method)))
             {
-                WriteLine($"{prefix}{ret} {CppNames.Of(method, _model)}({parms}){suffix};");
-                var body = method.ExpressionBody != null && !statements
-                    ? (ret == "void"
-                        ? $"{{ {TranslateExpression(method.ExpressionBody.Expression)}; }}"
-                        : $"{{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}")
-                    : "\n{\n" + BuiltBodyRenderer!(method, 0, null, null) + "}";
-                // `override` is the declaration's to say
-                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{CppNames.Of(method, _model)}({parms}){(MemberMarkers.IsConst(method, _model) ? " const" : "")} {body}");
+                WriteLine($"{tmpl}{prefix}{ret} {CppNames.Of(method, _model)}({parms}){suffix};");
+                var body = oneLine != null && !statements
+                    ? (ret == "void" ? $"{{ {TranslateExpression(oneLine)}; }}" : $"{{ return {TranslateExpression(oneLine)}; }}")
+                    : Built(method);
+                // `override` is the declaration's to say, and so is a default value
+                Below($"{Outside(method, tmpl + (always ? AlwaysInline : inlineKw), ret + " ", CppNames.Of(method, _model), GenerateParameterList(method.ParameterList, defaults: false), MemberMarkers.IsConst(method, _model) ? " const" : "")} {body}");
                 return;
             }
 
@@ -1097,8 +1160,8 @@ class CppHeaderGenerator
             {
                 // The packed split: a private out-of-line impl returns the two-word
                 // register scalar (no sret; works on the incomplete type), and the
-                // public wrapper unpacks inline. The wrapper body is deferred to the
-                // end of the namespace, where T is complete. Emission is
+                // public wrapper unpacks inline. The wrapper body is deferred below
+                // every type, where T is complete. Emission is
                 // self-contained - the register encoding is emitted (see
                 // EmitPackedHelpers), not pulled from a support header. Width is
                 // validated in PackedReturnWords, so `words` is 2 here.
@@ -1113,7 +1176,7 @@ class CppHeaderGenerator
                 var argNames = string.Join(", ", forwarded);
                 WriteLine($"{staticKw}{AlwaysInline}{ret} {n}({parms}){constPart};");
                 WriteLine($"{staticKw}__minute_packed2 _{n}_impl({parms}){constPart};   // transpiler-internal");
-                _deferredInline.Add($"{AlwaysInline}{ret} {className}::{n}({parms}){constPart} "
+                Below($"{AlwaysInline}{ret} {className}::{n}({parms}){constPart} "
                     + $"{{ auto __p = _{n}_impl({argNames}); {ret} __v; __builtin_memcpy(&__v, &__p, sizeof __v); return __v; }}");
             }
             else if (MemberMarkers.IsInlinableBody(method, _model))
@@ -1138,9 +1201,59 @@ class CppHeaderGenerator
     private int? PackedReturnWords(MethodDeclarationSyntax method)
         => MemberMarkers.ValidatedPackedWords(method, _model);
 
-    // Out-of-class inline definitions emitted once every class in the namespace is
+    // Out-of-class inline definitions emitted once every type of the header is
     // complete (packed unpack wrappers need sizeof of later-defined types).
-    private readonly List<string> _deferredInline = new();
+    private readonly List<(string Namespace, string Text)> _deferredInline = new();
+
+    private void Below(string definition)
+        => _deferredInline.Add((_namespace, _ifDefined == null ? definition : $"#if {_ifDefined}\n{definition}\n#endif"));
+
+    // Whether a member names a type this header defines further down: it is incomplete in the class (docs/shapes.md, `declaration-order`).
+    private bool NamesLater(SyntaxNode member)
+    {
+        bool Later(ITypeSymbol? type) => type switch
+        {
+            IArrayTypeSymbol array => Later(array.ElementType),
+            IPointerTypeSymbol pointer => Later(pointer.PointedAtType),
+            INamedTypeSymbol named => named.TypeArguments.Any(Later) || Later(named.ContainingType)
+                || (named.ContainingType == null && _unfinished.Contains(named.OriginalDefinition)
+                    && !SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, _top)),
+            _ => false,
+        };
+        var named = member.DescendantNodes().OfType<ExpressionSyntax>();
+        if (_extensionReceiver?.Type is { } receiver) named = named.Append(receiver);
+        foreach (var node in named)
+        {
+            var symbol = _model.GetSymbolInfo(node).Symbol;
+            var type = _model.GetTypeInfo(node);
+            if (Later(symbol as ITypeSymbol ?? symbol?.ContainingType) || Later(type.Type) || Later(type.ConvertedType)
+                || Later(_model.GetConversion(node).MethodSymbol?.ContainingType))
+                return true;
+        }
+        return false;
+    }
+
+    // What a member's definition outside its class starts with, and is qualified by: `template<typename T> `, `Outer<T>::In`.
+    private static (string Templates, string Name) Outside(INamedTypeSymbol type)
+    {
+        var (templates, name) = type.ContainingType is { } outer ? Outside(outer) : ("", "");
+        var own = type.TypeParameters.Select(p => p.Name).ToList();
+        if (own.Count > 0) templates += $"template<{string.Join(", ", own.Select(p => $"typename {p}"))}> ";
+        return (templates, (name == "" ? "" : name + "::") + type.Name + (own.Count > 0 ? $"<{string.Join(", ", own)}>" : ""));
+    }
+
+    // The head of a member's definition below the types: `inline int Outer::In::F(int x) const`.
+    private string Outside(SyntaxNode member, string mark, string ret, string name, string parms, string suffix = "")
+    {
+        var (templates, type) = Outside(_model.GetDeclaredSymbol(member.Ancestors().OfType<TypeDeclarationSyntax>().First(t => t is not ExtensionBlockDeclarationSyntax))!);
+        mark = templates + (mark == "" ? "inline " : mark);
+        // a class template's own names, as its members write them, mean something only once the class is named
+        return templates != "" && ret != "" ? $"{mark}auto {type}::{name}({parms}){suffix} -> {ret.TrimEnd()}" : $"{mark}{ret}{type}::{name}({parms}){suffix}";
+    }
+
+    // A body of statements, as a definition below the types carries it.
+    private string Built(SyntaxNode member, IReadOnlySet<SyntaxNode>? skip = null)
+        => "\n{\n" + BuiltBodyRenderer!(member, 0, null, skip) + "}";
 
     // The Tier-1 teardown of a type carrying [Owned] fields (docs/memory.md):
     // its members are its own to name - C# fields default to private, and a
@@ -1179,14 +1292,22 @@ class CppHeaderGenerator
         }
         if (MemberMarkers.NeedsDrop(type.BaseType))
             frees.Add($"{_typeMapper.MapObject(type.BaseType!)}::__drop(p);");
-        _deferredInline.Add($"inline void {qualifiedName}::__drop({name}* p) {{ {string.Join(" ", frees)} }}");
+        Below($"inline void {qualifiedName}::__drop({name}* p) {{ {string.Join(" ", frees)} }}");
     }
 
     private void FlushDeferredInline()
     {
-        if (_deferredInline.Count == 0) return;
-        _body.AppendLine();
-        foreach (var d in _deferredInline) WriteLine(d);
+        bool first = true;
+        foreach (var (ns, definition) in _deferredInline)
+        {
+            if (first || ns != _namespace)
+            {
+                Open(ns);
+                _body.AppendLine();
+            }
+            first = false;
+            WriteLine(definition);
+        }
         _deferredInline.Clear();
     }
 
@@ -1227,8 +1348,17 @@ class CppHeaderGenerator
         // C++ converts through a constructor by itself - a pointer, as `bool` - where C# converts nothing (docs/dialect.md)
         var explicitKw = ctor.ParameterList.Parameters.Count > 0 ? "explicit " : "";
         var sig = $"{inlineKw}{constexprKw}{explicitKw}{SimpleName(className)}({parms})";
+        bool one = ctor.ExpressionBody != null || MemberMarkers.IsEmptyBody(ctor, _model);
 
-        if (ctor.ExpressionBody != null || MemberMarkers.IsEmptyBody(ctor, _model))
+        if (constexprKw == "" && (one || _inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model)) && NamesLater(ctor))
+        {
+            WriteLine($"{explicitKw}{SimpleName(className)}({parms});");
+            var tagged = CppConstructors.Tag(_model.GetDeclaredSymbol(ctor)) is { } t ? $"{t}, " : "";
+            var outside = Outside(ctor, inlineKw, "", SimpleName(className), tagged + GenerateParameterList(ctor.ParameterList, defaults: false)) + init;
+            Below(!one ? outside + Built(ctor)
+                : $"{outside} {{ {(ctor.ExpressionBody != null ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "")} }}");
+        }
+        else if (one)
         {
             var bodyStr = ctor.ExpressionBody != null ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "";
             WriteLine($"{sig}{init} {{ {bodyStr} }}");
@@ -1332,7 +1462,13 @@ class CppHeaderGenerator
                 $"Indexer at {indexer.GetLocation().GetLineSpan()} must have an expression-bodied getter");
         if (getExpr is RefExpressionSyntax re) getExpr = re.Expression;
 
-        WriteLine($"{kw}{retType}{refSuffix} operator[]({parms}) const {{ return {TranslateExpression(getExpr)}; }}");
+        if (kw == "" && NamesLater(indexer))
+        {
+            WriteLine($"{retType}{refSuffix} operator[]({parms}) const;");
+            Below($"{Outside(indexer, "", retType + refSuffix + " ", "operator[]", parms, " const")} {{ return {TranslateExpression(getExpr)}; }}");
+        }
+        else
+            WriteLine($"{kw}{retType}{refSuffix} operator[]({parms}) const {{ return {TranslateExpression(getExpr)}; }}");
     }
 
     private void GenerateEvent(EventDeclarationSyntax evt)
@@ -1344,7 +1480,7 @@ class CppHeaderGenerator
             + " - use a field-like event (Delegate) instead");
     }
 
-    private string GenerateParameterList(ParameterListSyntax paramList)
+    private string GenerateParameterList(ParameterListSyntax paramList, bool defaults = true)
     {
         var parms = new List<string>();
         // A C# 14 extension member gains its block's receiver as the first parameter.
@@ -1368,7 +1504,7 @@ class CppHeaderGenerator
             bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
             var refSuffix = isRef ? "&" : "";
 
-            var defaultVal = p.Default != null
+            var defaultVal = p.Default != null && defaults
                 ? $" = {TranslateExpression(p.Default.Value)}"
                 : "";
 

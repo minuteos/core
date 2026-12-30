@@ -610,8 +610,8 @@ accepted.
    5 are fixed: the allocator's header is included wherever pool code
    lands; a class releases its own members (`__drop`/`__release`, which
    fixes access and turns a consumer's per-exit list of frees into one
-   call); a one-line body that pool-allocates is defined after every type
-   in the header. `KernelTest.TaskTiers` runs a Tier 0 backing, a producer,
+   call); a body that names a type its header defines further down is defined
+   after every type in the header. `KernelTest.TaskTiers` runs a Tier 0 backing, a producer,
    a container with private owned members and a parameter transfer, sync
    and framed, and the boot tree - which the host-syntax gate compiles -
    now holds that code. `RESULT:PASS` on gcc and clang.
