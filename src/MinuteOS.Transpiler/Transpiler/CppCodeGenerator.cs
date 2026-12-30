@@ -830,7 +830,11 @@ class CppCodeGenerator
         // a constant shift of a negative is no constant expression in C++17, whatever the build makes of it at run time
         if (token == "<<" && at is BinaryExpressionSyntax { Left: var left } && _model.GetConstantValue(at) is { HasValue: true, Value: int or long } folded
             && _model.GetConstantValue(left) is { HasValue: true, Value: < 0 or < 0L })
-            return Atom(folded.Value is long ? $"({folded.Value}LL)" : $"({folded.Value})");
+        {
+            if (IsValue(at)) return Atom(folded.Value is long ? $"({folded.Value}LL)" : $"({folded.Value})");
+            // where the value is not C#'s to write, the same bits are shifted with no sign, which is one
+            return new CppCast(folded.Value is long ? "int64_t" : "int", new CppBinary(new CppCast(folded.Value is long ? "uint64_t" : "unsigned", taken[0]), token, taken[1]));
+        }
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
         return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Bare(result)!), value) : value;
     }
@@ -931,10 +935,10 @@ class CppCodeGenerator
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
     public Func<ExpressionSyntax, bool>? AsValue { get; set; }
 
-    /// <summary>Whether an expression can be written as its value: a C# constant none of whose worth is the native side's to say.</summary>
+    /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
     internal bool IsValue(ExpressionSyntax expr)
         => _model.GetConstantValue(expr) is { HasValue: true, Value: not null } && _model.GetTypeInfo(expr).Type != null
-            && !expr.DescendantNodesAndSelf().Any(n => ObjectModel.Foreign(_model.GetSymbolInfo(n).Symbol, _model.Compilation));
+            && !expr.DescendantNodesAndSelf().Any(n => ObjectModel.Foreign(n, _model));
 
     // A C# constant as C++ writes its value, of the type the expression has.
     private CppExpr? Constant(ExpressionSyntax expr)
@@ -970,12 +974,16 @@ class CppCodeGenerator
     private CppExpr Node(ExpressionSyntax expr)
     {
         RequireOperator(expr);
+        if (ObjectModel.NoByte(expr, _model))
+            throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} is no single byte, and a `char` is one UTF-8 byte: "
+                + "write the character in a string, or the byte as a number (docs/dialect.md)");
         if (AsValue?.Invoke(expr) == true)
         {
             if (Constant(expr) is { } constant) return constant;
             if (_model.GetSymbolInfo(expr).Symbol is IFieldSymbol named && !ObjectModel.NativeMember(named) && ObjectModel.Foreign(named, _model.Compilation))
                 throw new TranspileException(
-                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is the native side's to say: nothing can stand for it there");
+                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is not C#'s to write: nothing can stand for it there");
         }
         switch (expr)
         {

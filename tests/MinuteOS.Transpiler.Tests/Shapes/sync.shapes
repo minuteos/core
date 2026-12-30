@@ -535,7 +535,10 @@ refused static int M(int? k, int x) { return k ?? x; }
 ok static long M(Item? p, int x, bool c) { long w = x; uint u = (uint)x; x <<= x; u >>= x + 33; w <<= x; return (x << x) + (int)(u >> 35) + (w >> x) + (w << 70) + ((byte)x << x); }
 ok const int K = 40; const int N = -1 << 3; static long M(Item? p, int x, bool c) { const int L = 33; return (x << K) + (x >> L) + N + (-1L << 40) + (-x << 3); }
 gap(stackalloc-span) static int M() { System.Span<int> s = stackalloc int[4]; s[0] = 1; return s[0] + s.Length; }
-gap(char-literal) static int M() { char c = 'é'; return c; }
+refused static int M() { char c = 'é'; return c; }
+ok static int M() { char c = '~'; char d = (char)233; char e = '\xE9'; return c + d + e; }
+refused static int M() { char c = (char)300; return c; }
+refused static int M(char c) { switch (c) { case 'é': return 1; default: return 0; } }
 gap(float-literal) static float M() { return 10000000f; }
 ok static int M(Pt a, ref Pt b) { return a.Bump() + b.Bump() + holder.At(0).Bump() + Holder.pts[1].Bump(); }
 ok static unsafe int M(Pt* p) { return p->Bump() + (*p).Bump() + p[1].Bump(); }
