@@ -1844,13 +1844,14 @@ sealed class BodyIrBuilder
         SwitchTo(after);
     }
     private ITypeSymbol? Awaited(InvocationExpressionSyntax inv) => Held.Type((ExpressionSyntax)inv.Parent!, _model);
-    // A frame slot is no local: nothing counts a use of it as a use of the locals what it holds leads into.
+    // A frame slot is no local: nothing counts a use of it as a use of what the pointer or view it holds leads into.
     private void RequireNoAlias(ExpressionSyntax held)
     {
-        if (Views.Named(held, _model, _middleEnd.OwnsReturn).FirstOrDefault() is { } into)
+        if ((Held.IsPointer(held, _model) || ObjectModel.IsView(Held.Type(held, _model)))
+            && Views.Named(held, _model, _middleEnd.OwnsReturn).FirstOrDefault() is { } into)
             throw new TranspileException(
-                $"`{held}` at {held.GetLocation().GetLineSpan()} leads into `{into.Name}`, a local of this body, and is evaluated ahead of an await: "
-                + "name it in a local first (docs/byref.md, views)");
+                $"`{held}` at {held.GetLocation().GetLineSpan()} leads into `{into.Name}`, which this body holds by value, and is evaluated ahead of an await: "
+                + "await into a local first (docs/async-lowering/README.md)");
     }
     private string NewExprTemp(ExpressionSyntax e)
     {
@@ -1936,6 +1937,7 @@ sealed class BodyIrBuilder
                                                                 or SyntaxKind.CoalesceExpression:
             {
                 bool isAnd = bin.IsKind(SyntaxKind.LogicalAndExpression);
+                if (awaitsFollow) RequireNoAlias(bin);
                 var tmp = NewExprTemp(bin);
                 int rightState = NewState(), done = NewState();
                 var l = Decompose(bin.Left, awaitsFollow: false);
@@ -1955,6 +1957,7 @@ sealed class BodyIrBuilder
 
             case ConditionalExpressionSyntax cond:
             {
+                if (awaitsFollow) RequireNoAlias(cond);
                 var tmp = NewExprTemp(cond);
                 int whenTrue = NewState(), whenFalse = NewState(), done = NewState();
                 var c = Decompose(cond.Condition, awaitsFollow: false);
@@ -2085,7 +2088,8 @@ sealed class BodyIrBuilder
         _ when e is ThisExpressionSyntax => true,
         INamedTypeSymbol => true,
         var s when MiddleEnd.IsOwnLocal(s) => true,
-        IFieldSymbol f when f.Type.IsValueType || !Held.IsPointer(e, _model) => e is not MemberAccessExpressionSyntax through || Own(through.Expression),
+        IFieldSymbol f when f.Type.IsValueType || !Held.IsPointer(e, _model) || InlineMembers.CreatedType(f) != null
+            => e is not MemberAccessExpressionSyntax through || Own(through.Expression),
         _ => false,
     };
 

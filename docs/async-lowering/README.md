@@ -245,8 +245,9 @@ Frames come from a `MemPool`, so every word counts. Two measures:
    alias - a `ref` local, a view, a pointer - is a use of the by-value
    locals it leads into (`Views.Named`), for framing and for coloring: they
    are in the frame where it is used, and their slots are theirs while it
-   is. Only a local is such an alias: a value that leads into a local is
-   not evaluated ahead of an await into a frame slot, but refused.
+   is. Only a local is such an alias: a pointer or a view that leads into
+   a by-value local or parameter is not evaluated ahead of an await into a
+   frame slot, but refused.
    Example: in
    `x = await R(a); u = x+1; y = await R(u); return y+2`, `a` (used only for the
    first await) and `y` (born at the second) never overlap and share a slot
