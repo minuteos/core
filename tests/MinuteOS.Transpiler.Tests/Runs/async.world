@@ -59,6 +59,8 @@ public class W
     static readonly Base fast = new Fast();
     static readonly Item kept = new Item(3);
     static int next;
+    static nuint gate;
+    static nuint held2;
     int n;
     static int[] cells = { 0, 0, 0, 0 };
     [Owned] Item? held;

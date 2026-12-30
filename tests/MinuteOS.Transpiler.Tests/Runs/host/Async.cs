@@ -16,7 +16,7 @@ public readonly struct Timeout
 
 public static unsafe class Async
 {
-    sealed class Suspended { public TCB? task; public Suspended? next; public Task? root; public AsyncRes with; public TaskCompletionSource? wake; }
+    sealed class Suspended { public TCB? task; public Suspended? next; public Task? root; public AsyncRes with; public TaskCompletionSource<bool>? wake; }
     static Suspended? tasks;
 
     static Suspended Current()
@@ -26,11 +26,11 @@ public static unsafe class Async
         return s;
     }
 
-    static Task Suspend(Timeout time, AsyncResult type)
+    static Task<bool> Suspend(Timeout time, AsyncResult type)
     {
         var s = Current();
         s.with = AsyncRes.Of((nint)time.raw, type);
-        s.wake = new TaskCompletionSource();
+        s.wake = new TaskCompletionSource<bool>();
         Kernel._SuspendLeaf(&Resume, null);
         return s.wake.Task;
     }
@@ -41,7 +41,7 @@ public static unsafe class Async
         var s = Current();
         var wake = s.wake!;
         s.with = default;
-        wake.SetResult();
+        wake.SetResult(AsyncRes.Value(res) != 0);
         return Held(s);
     }
 
@@ -75,6 +75,46 @@ public static unsafe class Async
     public static Task SleepUntil(uint instant) => Suspend(Timeout.Absolute(instant), AsyncResult.Sleep);
     public static Task SleepTimeout(Timeout timeout) => Suspend(timeout, AsyncResult.Sleep);
     public static Task Yield() => Suspend(default, AsyncResult.Sleep);
+
+    // _drPrepareWait: the kernel keeps the word's address and reads a whole word there, so the word is a static of pointer size (docs/runs.md)
+    static Task<bool> Wait<TReg>(ref TReg reg, nuint mask, nuint expect, Timeout timeout, bool invert, bool acquire) where TReg : unmanaged
+    {
+        if (sizeof(TReg) != sizeof(nuint)) throw new NotSupportedException("a word waited on is of pointer size in a run row");
+        var word = (nuint*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref reg);
+        expect &= mask;
+        if (((*word & mask) == expect) != invert)
+        {
+            if (acquire) *word ^= mask;
+            return Task.FromResult(true);
+        }
+        Kernel._StashWait(word, mask, expect, timeout.raw, invert, acquire);
+        return Suspend(default, AsyncResult.Wait);
+    }
+
+    // `uintptr_t(v)` of what a mask or a value is written as
+    static nuint Word<T>(T value) => value switch
+    {
+        nuint v => v, uint v => v, ushort v => v, byte v => v, ulong v => (nuint)v,
+        nint v => unchecked((nuint)v), int v => unchecked((nuint)v), long v => unchecked((nuint)v),
+        _ => throw new NotSupportedException($"a mask of type {typeof(T)} in a run row"),
+    };
+
+    public static Task<bool> WaitMask<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), Word(expect), default, false, false);
+    public static Task<bool> WaitMask<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect, Timeout timeout) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), Word(expect), timeout, false, false);
+    public static Task<bool> WaitMaskNot<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), Word(expect), default, true, false);
+    public static Task<bool> WaitMaskNot<TReg, TMask, TExpect>(ref TReg reg, TMask mask, TExpect expect, Timeout timeout) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), Word(expect), timeout, true, false);
+    public static Task<bool> AcquireMask<TReg, TMask>(ref TReg reg, TMask mask) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), 0, default, false, true);
+    public static Task<bool> AcquireMask<TReg, TMask>(ref TReg reg, TMask mask, Timeout timeout) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), 0, timeout, false, true);
+    public static Task<bool> AcquireMaskZero<TReg, TMask>(ref TReg reg, TMask mask) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), Word(mask), default, false, true);
+    public static Task<bool> AcquireMaskZero<TReg, TMask>(ref TReg reg, TMask mask, Timeout timeout) where TReg : unmanaged
+        => Wait(ref reg, Word(mask), Word(mask), timeout, false, true);
 }
 
 public static class KernelTask
