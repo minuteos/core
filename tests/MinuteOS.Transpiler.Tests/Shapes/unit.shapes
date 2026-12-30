@@ -84,6 +84,7 @@ gap(declaration-order) [CppName("TIM_TypeDef"), Include("natives.h")] public cla
 gap(declaration-order) public interface IAdd<T> where T : IAdd<T> { static abstract T operator +(T a, LateS b); } public struct Early : IAdd<Early> { public int v; public static Early operator +(Early a, LateS b) => a; } public struct LateS { public int v; }
 gap(declaration-order) namespace A { public class Early { public B.Late? l; } } namespace B { public class Late { public int v; } }
 gap(declaration-order) public class Early { public Late.In? l; } public class Late { public class In { public int v; } }
+gap(declaration-order) public struct Early { public LateS s; public LateS P { get; set; } } public struct LateS { public int v; }
 
 ok [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 
