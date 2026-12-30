@@ -92,6 +92,6 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 | Key | What differs | Standing |
 |---|---|---|
 | `byval-copy` | a `[ByVal]` class is a value: an assignment and an argument copy it, where C# has one object under two names | the model (`dialect.md`); a reference class is shared |
-| `char-byte` | `char` is a byte: a value past 255 is cut, and a string counts its UTF-8 bytes where C# counts UTF-16 units | left to C++ (`dialect.md`) |
+| `char-byte` | `char` is one UTF-8 byte: `sizeof(char)` is 1, and a string counts and indexes its UTF-8 bytes where C# counts UTF-16 units | the dialect (`dialect.md`) |
 | `construction-order` | an object is built in C++'s order: the base's constructor runs ahead of the derived class's field initializers, and a virtual call from a constructor reaches the class being built, not the override | the model (`dialect.md`) |
 | `divide` | a division C# throws on - by zero, the smallest `int` by -1 - is undefined in C++: the host traps, a Cortex-M does not | left to C++ (`dialect.md`) |

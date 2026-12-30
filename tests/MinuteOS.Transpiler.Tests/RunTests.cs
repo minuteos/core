@@ -26,8 +26,8 @@ public class RunTests
         {
             List<SourceFile> files = [.. kernel, new SourceFile("W.cs", source)];
             var program = Path.Combine(dir, "run");
-            // the host's `char` is signed, the target's is not; the sanitizers end a run that only agrees by what memory happens to hold
-            var built = RowGate.Compiles(files, "os", dir, includes, "-Os", "-funsigned-char", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+            // the sanitizers end a run that only agrees by what memory happens to hold
+            var built = RowGate.Compiles(files, "os", dir, includes, "-Os", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                 Path.Combine(host, "main.cpp"), "-o", program);
             if (built != "ok") return built;
             // the image runs no static constructors (docs/dialect.md): what needs one does not link there

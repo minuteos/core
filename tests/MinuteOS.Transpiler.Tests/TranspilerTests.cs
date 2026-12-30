@@ -4761,6 +4761,42 @@ public class TranspilerTests
             "using MinuteOS.Attributes;\npublic struct Early { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
 
     [Fact]
+    public void Transpile_SizeOfChar_IsNeverWrittenAsCSharpsValue()
+    {
+        string Header(string source) => System.Text.RegularExpressions.Regex.Replace(
+            _transpiler.Transpile(source, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains("static constexpr int Z = (int)sizeof(char) + 3;",
+            Header("public struct Early { public const int Z = sizeof(char) + Late.K; } public class Late { public const int K = 3; }"));
+        // a type that can go first does, and the constant is named
+        Assert.Contains("static constexpr int A = Late::W;", Header("public struct Early { public const int A = Late.W; } public class Late { public const int W = sizeof(char) * 2; }"));
+        var refused = Assert.Throws<TranspileException>(() => Header("public struct Early { public const int A = Late.W; } public struct Late { public Early e; public const int W = sizeof(char) * 2; }"));
+        Assert.Contains("its value is not C#'s to write", refused.Message);
+        // a negative constant is shifted with no sign where the count is not C#'s to write: C++17 takes no other form in a constant
+        Assert.Contains("static constexpr int Z = (int)((unsigned)-1 << (int)sizeof(char)); static constexpr int Y = (-16);",
+            Header("public struct S { public const int Z = -1 << sizeof(char); public const int Y = -2 << 3; }"));
+    }
+
+    [Theory]
+    [InlineData("char c = 'é';")]
+    [InlineData("char c = (char)300;")]
+    [InlineData("int x = 'é' + 1;")]
+    public void Transpile_CharThatIsNoByte_IsRefused(string statement)
+        => Assert.Contains("is no single byte, and a `char` is one UTF-8 byte", Assert.Throws<TranspileException>(
+            () => _transpiler.Transpile("public static class W { static void M() { " + statement + " } }", "W.cs")).Message);
+
+    [Fact]
+    public void Transpile_NativeCharConstant_IsWrittenByName()
+        => Assert.Contains("return NAT_X;", string.Concat(_transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class Nat { [CppName(\"NAT_X\")] public const char X = '€'; } public static class W { static int M() { return Nat.X; } }", "W.cs")
+            .OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_CharThatIsAByte_IsWrittenAsItStands()
+        => Assert.Contains("char c = '~'; char d = '\\xE9'; char e = (char)233;", System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
+            "public static class W { static int M() { char c = '~'; char d = '\\xE9'; char e = (char)233; return c + d + e; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content, @"\s+", " "));
+
+    [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()
         => Assert.Contains("""
             namespace A

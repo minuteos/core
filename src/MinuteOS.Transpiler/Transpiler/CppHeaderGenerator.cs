@@ -387,7 +387,7 @@ class CppHeaderGenerator
                 if (n is not ExpressionSyntax e) continue;
                 var of = Bound(e);
                 // where the native side has a say, C++ text stands that nothing here reads
-                if (of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Foreign(of, _model.Compilation) || ObjectModel.Native(of.ContainingType))) return false;
+                if (of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Foreign(of, _model.Compilation, chars: false) || ObjectModel.Native(of.ContainingType))) return false;
                 // C++ reads a function's body with every class around it complete: a member named there need not be declared yet
                 if (of is not ITypeSymbol && Passed(of) is >= 0 and var member && Nested(passed[member]) == null && !n.Ancestors().Any(Body)) return false;
                 // a type named anywhere may be one it holds: that one goes first
@@ -1193,12 +1193,12 @@ class CppHeaderGenerator
             var elemType = MapType(field.Declaration.Type);
             foreach (var v in field.Declaration.Variables)
             {
-                var named = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()).Select(Bound).ToList();
-                bool value = v.ArgumentList.Arguments.Any(a => Names(a.Expression, Incomplete)) || named.Any(Undeclared);
-                // the size is written whole, as its names or as its value: a gated constant has its value, the native side's is no one's to write
-                if (value && named.FirstOrDefault(n => ObjectModel.Foreign(n, _model.Compilation, gated: false)) is { } foreign)
+                var written = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()).ToList();
+                bool value = v.ArgumentList.Arguments.Any(a => Names(a.Expression, Incomplete)) || written.Any(n => Undeclared(Bound(n)));
+                // the size is written whole, as its names or as its value: a gated constant has its value, what is not C#'s to say has none to write
+                if (value && written.FirstOrDefault(n => ObjectModel.Foreign(n, _model, gated: false) || ObjectModel.Foreign(Bound(n), _model.Compilation, gated: false)) is { } foreign)
                     throw new TranspileException(
-                        $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} names what C++ has not declared yet beside `{foreign.Name}`, whose value is the native side's to say: nothing can stand for it there");
+                        $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} names what C++ has not declared yet beside `{foreign}`, whose value is not C#'s to write: nothing can stand for it there");
                 var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => value
                     && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
