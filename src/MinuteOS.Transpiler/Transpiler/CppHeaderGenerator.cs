@@ -24,8 +24,12 @@ class CppHeaderGenerator
     // the types this header defines and has not finished, and those it is writing, outermost first
     private readonly HashSet<ISymbol> _unfinished = new(SymbolEqualityComparer.Default);
     private readonly List<ISymbol> _writing = new();
+    private readonly HashSet<ISymbol> _held = new(SymbolEqualityComparer.Default);
     // which types the text being written cannot name: a constant of one is written as its value. None, for a body placed below.
     private Func<INamedTypeSymbol, bool>? _unnameable;
+    // the constants written so far: text C++ reads in place cannot name one of a class being written that comes later in it
+    private readonly HashSet<ISymbol> _declared = new(SymbolEqualityComparer.Default);
+    private bool _inPlace;
     private string? _ifDefined;
     private readonly HashSet<string> _includes = new();
     private int _indent;
@@ -202,6 +206,7 @@ class CppHeaderGenerator
         _includes.Add("cstddef");
 
         _unfinished.Clear();
+        _declared.Clear();
         foreach (var type in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
             if (DefinedHere(type) && _model.GetDeclaredSymbol(type) is { } defined) _unfinished.Add(defined);
         var units = Units(root.Members, "").ToList();
@@ -293,10 +298,6 @@ class CppHeaderGenerator
             if (DefinedHere(units[at].Type)) here.TryAdd(_model.GetDeclaredSymbol(units[at].Type)!, at);
         var needs = here.Keys.ToDictionary(t => t, t => Needs((INamedTypeSymbol)t), same);
         var mentions = here.Keys.ToDictionary(t => t, t => Mentions((INamedTypeSymbol)t, here.Keys), same);
-        // C++ reads a macro and a C name in order, whatever they name: a type that brings one, or nests one that does, keeps its place and no type passes it
-        static bool Brings(INamedTypeSymbol t) => t.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString()
-                is "MinuteOS.Attributes.CppMacroAttribute" or "MinuteOS.Attributes.PeripheralAttribute")
-            || t.GetMembers().Any(m => MemberMarkers.ExternCName(m) != null) || t.GetTypeMembers().Any(Brings);
         var fixedPlace = here.Keys.Where(t => Brings((INamedTypeSymbol)t)).ToHashSet(same);
         HashSet<ISymbol> Reached(ISymbol from)
         {
@@ -331,6 +332,96 @@ class CppHeaderGenerator
             return true;
         }
         for (int at = 0; at < units.Count; at++) Place(at);
+        return ordered;
+    }
+
+    // C++ reads a macro and a C name in order, whatever they name: a type that brings one, or nests one that does, keeps its place and nothing passes it.
+    private static bool Brings(INamedTypeSymbol type) => type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString()
+            is "MinuteOS.Attributes.CppMacroAttribute" or "MinuteOS.Attributes.PeripheralAttribute")
+        || type.GetMembers().Any(m => MemberMarkers.ExternCName(m) != null) || type.GetTypeMembers().Any(Brings);
+
+    // C++ reads a class in order: a nested type goes ahead of the first member that declares with it, if it names nothing it passes.
+    private List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> NestedAhead(
+        List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> members)
+    {
+        var writing = _model;
+        var ordered = members.ToList();
+        // a member declares with the types its declaration writes: not with its bodies, values, sizes and attributes, nor with what a task brings,
+        // and not at all where it is not written as declared
+        bool Declares(SyntaxNode n) => n is not (BlockSyntax or ArrowExpressionClauseSyntax or AccessorListSyntax or ConstructorInitializerSyntax
+            or EqualsValueClauseSyntax or AttributeListSyntax or BracketedArgumentListSyntax or TypeParameterConstraintClauseSyntax or InterfaceDeclarationSyntax)
+            && !(n.Parent is MethodDeclarationSyntax { ReturnType: var result } && n == result && AsyncClassifier.IsTask(_model.GetTypeInfo(result).Type))
+            && !(n is MemberDeclarationSyntax member && (MemberMarkers.IfDefined(member, _model) != null || MemberMarkers.IsNativeStub(member, _model)
+                || member is MethodDeclarationSyntax method && (MemberMarkers.IsExternC(method, _model) || AsyncClassifier.IsIntrinsicDefinition(method, _model, _options))
+                || member is BaseTypeDeclarationSyntax type && (MemberMarkers.IsException(type, _model) || _model.GetDeclaredSymbol(type)?.DeclaringSyntaxReferences.Length > 1)))
+            && !(n is ParameterSyntax given && MemberMarkers.CppTypeOf(given, _model) != null);
+        static bool Body(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or ConstructorInitializerSyntax
+            && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or AccessorDeclarationSyntax;
+        // a type written in parts is written where one of them stands: it keeps its place
+        static INamedTypeSymbol? Nested((MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv) x)
+            => x.m is BaseTypeDeclarationSyntax and not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)
+                && x.model.GetDeclaredSymbol(x.m) is INamedTypeSymbol { DeclaringSyntaxReferences.Length: 1 } type ? type : null;
+        HashSet<SyntaxNode> done = [];
+
+        bool Ahead((MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv) nested, int to, HashSet<SyntaxNode> begun)
+        {
+            int at = ordered.IndexOf(nested);
+            if (at <= to || done.Contains(nested.m)) return true;
+            if (Nested(nested) is not { } type || !begun.Add(nested.m) || Brings(type)) return false;
+            var passed = ordered.GetRange(to, at - to);
+            if (passed.Any(p => p.m is BaseTypeDeclarationSyntax && p.model.GetDeclaredSymbol(p.m) is INamedTypeSymbol between && Brings(between))) return false;
+            int Passed(ISymbol? named) => named == null ? -1
+                : passed.FindIndex(p => named.DeclaringSyntaxReferences.Any(r => p.m.SyntaxTree == r.SyntaxTree && p.m.Span.Contains(r.Span)));
+            var spelled = passed.SelectMany(p => p.m.DescendantNodesAndSelf().SelectMany(n => n switch
+            {
+                BaseTypeDeclarationSyntax t => [t.Identifier.Text], MethodDeclarationSyntax f => [f.Identifier.Text], PropertyDeclarationSyntax f => [f.Identifier.Text],
+                VariableDeclaratorSyntax f => [f.Identifier.Text], EnumMemberDeclarationSyntax f => [f.Identifier.Text], _ => Array.Empty<string>(),
+            })).ToHashSet();
+            var first = new HashSet<int>();
+            UseModel(nested.model);
+            foreach (var n in nested.m.DescendantNodes())
+            {
+                // what an attribute spells as text may name what is passed
+                if (n is AttributeArgumentSyntax { Expression: var text } && _model.GetConstantValue(text).Value is string words
+                    && System.Text.RegularExpressions.Regex.Matches(words, @"\w+").Any(word => spelled.Contains(word.Value))) return false;
+                if (n is not ExpressionSyntax e) continue;
+                var of = Bound(e);
+                // where the native side has a say, C++ text stands that nothing here reads
+                if (of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Foreign(of, _model.Compilation) || ObjectModel.Native(of.ContainingType))) return false;
+                // C++ reads a function's body with every class around it complete: a member named there need not be declared yet
+                if (of is not ITypeSymbol && Passed(of) is >= 0 and var member && Nested(passed[member]) == null && !n.Ancestors().Any(Body)) return false;
+                // a type named anywhere may be one it holds: that one goes first
+                foreach (var held in Named(e).Concat(Parts(of as ITypeSymbol ?? of?.ContainingType)))
+                {
+                    if (Passed(held) is not (>= 0 and var by)) continue;
+                    if (Nested(passed[by]) == null) return false;
+                    first.Add(by);
+                }
+            }
+            var needed = first.Select(by => passed[by]).ToList();
+            if (!needed.All(need => Ahead(need, to, begun))) return false;
+            ordered.Remove(nested);
+            ordered.Insert(needed.Select(need => ordered.IndexOf(need) + 1).Append(to).Max(), nested);
+            done.Add(nested.m);
+            return true;
+        }
+
+        foreach (var nested in members.Where(x => Nested(x) != null))
+        {
+            var type = Nested(nested)!;
+            int at = ordered.IndexOf(nested);
+            int first = ordered.FindIndex(0, at, other =>
+            {
+                UseModel(other.model);
+                return Declares(other.m) && other.m.DescendantNodes(Declares).OfType<TypeSyntax>()
+                    .Any(written => Declares(written) && Parts(_model.GetTypeInfo(written).Type).Any(part => SymbolEqualityComparer.Default.Equals(part.OriginalDefinition, type)));
+            });
+            if (first < 0) continue;
+            var asWritten = ordered.ToList();
+            done = [];
+            if (!Ahead(nested, first, [])) ordered = asWritten;
+        }
+        UseModel(writing);
         return ordered;
     }
 
@@ -683,7 +774,7 @@ class CppHeaderGenerator
         {
             WriteLine("public:");
             _indent++;
-            foreach (var (m, model, recv) in publicMembers) { UseModel(model); _extensionReceiver = recv; GenerateClassMember(m, qualifiedName); }
+            InOrder(publicMembers, x => { UseModel(x.model); _extensionReceiver = x.recv; GenerateClassMember(x.m, qualifiedName); });
             _extensionReceiver = null;
             UseModel(_fileModel);
             _indent--;
@@ -724,7 +815,7 @@ class CppHeaderGenerator
             _body.AppendLine();
             WriteLine("private:");
             _indent++;
-            foreach (var (m, model, recv) in privateMembers) { UseModel(model); _extensionReceiver = recv; GenerateClassMember(m, qualifiedName); }
+            InOrder(privateMembers, x => { UseModel(x.model); _extensionReceiver = x.recv; GenerateClassMember(x.m, qualifiedName); });
             _extensionReceiver = null;
             foreach (var (prop, model) in autoProps)
             {
@@ -928,8 +1019,7 @@ class CppHeaderGenerator
         WriteLine("{");
         _indent++;
 
-        foreach (var m in str.Members)
-            GenerateClassMember(m, qualifiedName);
+        InOrder(str.Members.Select(m => (m, _model, (ParameterSyntax?)null)).ToList(), x => GenerateClassMember(x.m, qualifiedName));
 
         // Auto-property accessors reference their backing field; classes declare
         // these in the private section, a struct declares them here.
@@ -974,6 +1064,7 @@ class CppHeaderGenerator
                 ? $" = {Declared(member.EqualsValue.Value, inPlace: true)}"
                 : "";
             WriteLine($"{member.Identifier.Text}{value},");
+            _declared.Add(_model.GetDeclaredSymbol(member)!);
         }
 
         _indent--;
@@ -1102,8 +1193,13 @@ class CppHeaderGenerator
             var elemType = MapType(field.Declaration.Type);
             foreach (var v in field.Declaration.Variables)
             {
-                // the model binds no size expression: the field's symbol has its value
-                var size = string.Join(", ", v.ArgumentList!.Arguments.Select(a => Names(a.Expression, Incomplete)
+                var named = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()).Select(Bound).ToList();
+                bool value = v.ArgumentList.Arguments.Any(a => Names(a.Expression, Incomplete)) || named.Any(Undeclared);
+                // the size is written whole, as its names or as its value: a gated constant has its value, the native side's is no one's to write
+                if (value && named.FirstOrDefault(n => ObjectModel.Foreign(n, _model.Compilation, gated: false)) is { } foreign)
+                    throw new TranspileException(
+                        $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} names what C++ has not declared yet beside `{foreign.Name}`, whose value is the native side's to say: nothing can stand for it there");
+                var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => value
                     && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
             }
@@ -1145,6 +1241,7 @@ class CppHeaderGenerator
                 : "";
 
             var symbol = _model.GetDeclaredSymbol(variable) as IFieldSymbol;
+            if (symbol != null) _declared.Add(symbol);
             // a slot is empty before any constructor runs: a member it calls may fill it (docs/handoff.md)
             if (MemberMarkers.IsSlot(symbol)) init = " = NULL";
             if (InlineMembers.CreatedType(symbol) is { } created)
@@ -1457,7 +1554,31 @@ class CppHeaderGenerator
 
     // What a class declares sees complete only what was finished before it.
     private bool Incomplete(INamedTypeSymbol type)
-        => _unfinished.Contains(type.OriginalDefinition) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
+        => (_unfinished.Contains(type.OriginalDefinition) || Kept(type.OriginalDefinition)) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
+
+    private bool Kept(INamedTypeSymbol? type) => type != null && (_held.Contains(type) || Kept(type.ContainingType));
+
+    // A nested type written ahead of its place stays unfinished to the members it passed: they are written as they were, so that
+    // a move reorders a class's text and rewrites none of it.
+    private void InOrder(List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> members,
+        Action<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> write)
+    {
+        var ordered = NestedAhead(members);
+        var place = ordered.Select(x => members.IndexOf(x)).ToList();
+        for (int at = 0; at < ordered.Count; at++)
+        {
+            var ahead = Enumerable.Range(0, at).Where(early => place[early] > place[at])
+                .Select(early => ordered[early].model.GetDeclaredSymbol(ordered[early].m)).OfType<ISymbol>().ToList();
+            _held.UnionWith(ahead);
+            write(ordered[at]);
+            _held.ExceptWith(ahead);
+        }
+    }
+
+    // The model binds no constant in a fixed buffer's size: a name there is bound as if written in its place, and the field's symbol has the value.
+    private ISymbol? Bound(ExpressionSyntax named)
+        => _model.GetSymbolInfo(named).Symbol ?? (named.Ancestors().Any(a => a is BracketedArgumentListSyntax { Parent: VariableDeclaratorSyntax })
+            ? _model.GetSpeculativeSymbolInfo(named.SpanStart, named, SpeculativeBindingOption.BindAsExpression).Symbol : null);
 
     private bool Names(SyntaxNode written, Func<INamedTypeSymbol, bool> such)
         => written.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Any(e => Named(e).Any(such));
@@ -1479,16 +1600,21 @@ class CppHeaderGenerator
         _ => [],
     };
 
-    internal bool Unnameable(ExpressionSyntax written) => _unnameable is { } such && Names(written, such);
+    internal bool Unnameable(ExpressionSyntax written)
+        => _unnameable is { } such && Names(written, such) || _inPlace && written.DescendantNodesAndSelf().Any(n => Undeclared(_model.GetSymbolInfo(n).Symbol));
+
+    private bool Undeclared(ISymbol? constant)
+        => constant is IFieldSymbol { IsConst: true } && !ObjectModel.NativeMember(constant) && _writing.Contains(constant.ContainingType.OriginalDefinition, SymbolEqualityComparer.Default)
+            && !_declared.Contains(constant.OriginalDefinition);
 
     // What a class declares cannot move below the types it names. C++ reads an instance field's initial value and a default
     // argument with the class complete, as it reads a body; a constant's value, a static's, an enum member's it reads in place.
     private string Declared(ExpressionSyntax value, bool inPlace)
     {
-        var outer = _unnameable;
-        _unnameable = inPlace ? Incomplete : Later;
+        var outer = (_unnameable, _inPlace);
+        (_unnameable, _inPlace) = (inPlace ? Incomplete : Later, inPlace);
         var text = TranslateExpression(value);
-        _unnameable = outer;
+        (_unnameable, _inPlace) = outer;
         return text;
     }
 

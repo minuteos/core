@@ -931,13 +931,10 @@ class CppCodeGenerator
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
     public Func<ExpressionSyntax, bool>? AsValue { get; set; }
 
-    /// <summary>Whether an expression can be written as its value: a C# constant, but not one the native side
-    /// says the worth of, nor a gated one, which may not be there at all.</summary>
+    /// <summary>Whether an expression can be written as its value: a C# constant none of whose worth is the native side's to say.</summary>
     internal bool IsValue(ExpressionSyntax expr)
         => _model.GetConstantValue(expr) is { HasValue: true, Value: not null } && _model.GetTypeInfo(expr).Type != null
-            && !expr.DescendantNodesAndSelf().Select(n => _model.GetSymbolInfo(n).Symbol).Any(s => s is INamedTypeSymbol named && ObjectModel.Native(named)
-                || s is IFieldSymbol field && (ObjectModel.NativeMember(field)
-                    || field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")));
+            && !expr.DescendantNodesAndSelf().Any(n => ObjectModel.Foreign(_model.GetSymbolInfo(n).Symbol, _model.Compilation));
 
     // A C# constant as C++ writes its value, of the type the expression has.
     private CppExpr? Constant(ExpressionSyntax expr)
@@ -958,7 +955,7 @@ class CppCodeGenerator
             float f when float.IsFinite(f) => Real(f.ToString("R", inv)) + "f",
             double d when double.IsFinite(d) => Real(d.ToString("R", inv)),
             float or double => throw new TranspileException(
-                $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not a finite number, and its type is declared further down: write its value where it is used"),
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not a finite number, and C++ cannot name it where it is read: write its value where it is used"),
             int.MinValue when type.SpecialType == SpecialType.System_Int32 => "(-2147483647 - 1)",
             int i when type.SpecialType == SpecialType.System_Int32 => i.ToString(inv),
             uint u when type.SpecialType == SpecialType.System_UInt32 => u.ToString(inv) + "u",
@@ -973,7 +970,13 @@ class CppCodeGenerator
     private CppExpr Node(ExpressionSyntax expr)
     {
         RequireOperator(expr);
-        if (AsValue?.Invoke(expr) == true && Constant(expr) is { } constant) return constant;
+        if (AsValue?.Invoke(expr) == true)
+        {
+            if (Constant(expr) is { } constant) return constant;
+            if (_model.GetSymbolInfo(expr).Symbol is IFieldSymbol named && !ObjectModel.NativeMember(named) && ObjectModel.Foreign(named, _model.Compilation))
+                throw new TranspileException(
+                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is the native side's to say: nothing can stand for it there");
+        }
         switch (expr)
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
