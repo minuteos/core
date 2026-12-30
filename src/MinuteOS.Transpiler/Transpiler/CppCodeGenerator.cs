@@ -951,6 +951,10 @@ class CppCodeGenerator
                 return new CppCond(Expr(cond.Condition), ArmType(cond) is { } wide ? new CppCast(wide, Expr(cond.WhenTrue)) : Expr(cond.WhenTrue), Expr(cond.WhenFalse));
             // `ref x` (ref returns/locals) - C++ references need no marker
             case RefExpressionSyntax re:
+                if (re.Parent is AssignmentExpressionSyntax rebound)
+                    throw new TranspileException(
+                        $"`{rebound}` at {rebound.GetLocation().GetLineSpan()} makes a `ref` name something else, and a C++ reference names one thing for good: "
+                        + "declare another `ref` local, or bind a `ref` field in a [Constexpr] constructor (docs/dialect.md)");
                 return Expr(re.Expression);
             case DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }:
                 return Empty(expr);

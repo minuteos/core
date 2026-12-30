@@ -54,7 +54,10 @@ kernel's only view of an activation is the TCB.
   awaited nor forwarded. `KernelTask.Run` takes the method, not a call, and
   that method is one of the object it is given - an instance method named
   through that object, or a static one of its type: the emitted spawn calls
-  it on that object.
+  it on that object. It reaches the object once, where C# reaches it for
+  itself and again for an instance method of it, so the object of one is
+  a name - `this`, a local, a parameter, a field - and anything else is
+  refused.
 - **Whoever returns a suspension has registered the task's resume.** A method
   with no frame registers its call linkage, `_drSuspend(__ret, __retf, wait)`:
   a tail suspend, a forwarded intrinsic, a forwarded wait. The last registers
