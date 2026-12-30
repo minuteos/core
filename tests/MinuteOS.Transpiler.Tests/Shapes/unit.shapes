@@ -200,3 +200,11 @@ ok public struct Early { public const int A = Late.W; } public class Late { publ
 refused public struct Early { public const int A = Late.W; } public struct Late { public Early e; public const int W = sizeof(char) * 2; }
 refused public unsafe struct Early { public fixed byte b[sizeof(char) + Late.K]; } public class Late { public const int K = 3; }
 ok public unsafe struct Early { public fixed byte b[sizeof(char) + 3]; public const int W = sizeof(char) * 2; public fixed byte c[W]; }
+ok public struct Outer { public Inner i; public struct Inner { public int v; public int Size() { return sizeof(char); } } }
+ok public struct Outer { public const int W = sizeof(char) * 2; public Inner i; public struct Inner { public int v; public int Size() { return W; } } }
+ok public struct Outer { public E e; public enum E { A = sizeof(char) } }
+ok public unsafe struct Outer { public Inner i; public struct Inner { public fixed char name[8]; public int Bytes() { return 8 * sizeof(char); } } }
+ok public struct S { public const int Z = -1 << sizeof(char); public static int M(int x) { return -1 << sizeof(char); } }
+refused public struct Early { public const int Z = '€' + Late.K; } public struct Late { public Early e; public const int K = 3; }
+refused public struct Early { public const char C = Late.H; public const int D = Late.Y; } public struct Late { public Early e; public const char H = (char)300; public const int Y = H + 1; }
+refused public struct Outer { public Inner i; public const int A = Inner.W; public struct Inner { public int v; public const int W = sizeof(char) * 2; } }

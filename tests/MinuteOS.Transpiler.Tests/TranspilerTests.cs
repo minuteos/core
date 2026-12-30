@@ -4773,13 +4773,19 @@ public class TranspilerTests
         Assert.Contains("its value is not C#'s to write", refused.Message);
     }
 
+    [Theory]
+    [InlineData("char c = 'é';")]
+    [InlineData("char c = (char)300;")]
+    [InlineData("int x = 'é' + 1;")]
+    public void Transpile_CharThatIsNoByte_IsRefused(string statement)
+        => Assert.Contains("is no single byte, and a `char` is one UTF-8 byte", Assert.Throws<TranspileException>(
+            () => _transpiler.Transpile("public static class W { static void M() { " + statement + " } }", "W.cs")).Message);
+
     [Fact]
-    public void Transpile_CharLiteralPastAscii_IsRefused()
-    {
-        var refused = Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { static int M() { char c = 'é'; return c; } }", "W.cs"));
-        Assert.Contains("is past ASCII, and a `char` is one UTF-8 byte", refused.Message);
-        Assert.Contains("char c = '~';", _transpiler.Transpile("public static class W { static int M() { char c = '~'; return c; } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
-    }
+    public void Transpile_CharThatIsAByte_IsWrittenAsItStands()
+        => Assert.Contains("char c = '~'; char d = '\\xE9'; char e = (char)233;", System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
+            "public static class W { static int M() { char c = '~'; char d = '\\xE9'; char e = (char)233; return c + d + e; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content, @"\s+", " "));
 
     [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()

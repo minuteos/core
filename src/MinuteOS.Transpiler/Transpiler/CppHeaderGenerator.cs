@@ -387,7 +387,7 @@ class CppHeaderGenerator
                 if (n is not ExpressionSyntax e) continue;
                 var of = Bound(e);
                 // where the native side has a say, C++ text stands that nothing here reads
-                if (ObjectModel.Foreign(e, _model) || of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Foreign(of, _model.Compilation) || ObjectModel.Native(of.ContainingType))) return false;
+                if (of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Foreign(of, _model.Compilation, chars: false) || ObjectModel.Native(of.ContainingType))) return false;
                 // C++ reads a function's body with every class around it complete: a member named there need not be declared yet
                 if (of is not ITypeSymbol && Passed(of) is >= 0 and var member && Nested(passed[member]) == null && !n.Ancestors().Any(Body)) return false;
                 // a type named anywhere may be one it holds: that one goes first

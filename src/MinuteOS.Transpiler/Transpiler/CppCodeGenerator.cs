@@ -828,7 +828,7 @@ class CppCodeGenerator
             taken[0] = new CppCast(wide, taken[0]);
         if (token is "<<" or ">>") taken[1] = Count(at, taken[1]);
         // a constant shift of a negative is no constant expression in C++17, whatever the build makes of it at run time
-        if (token == "<<" && at is BinaryExpressionSyntax { Left: var left } && _model.GetConstantValue(at) is { HasValue: true, Value: int or long } folded
+        if (token == "<<" && at is BinaryExpressionSyntax { Left: var left } && IsValue(at) && _model.GetConstantValue(at) is { Value: int or long } folded
             && _model.GetConstantValue(left) is { HasValue: true, Value: < 0 or < 0L })
             return Atom(folded.Value is long ? $"({folded.Value}LL)" : $"({folded.Value})");
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
@@ -970,6 +970,10 @@ class CppCodeGenerator
     private CppExpr Node(ExpressionSyntax expr)
     {
         RequireOperator(expr);
+        if (ObjectModel.NoByte(expr, _model))
+            throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} is no single byte, and a `char` is one UTF-8 byte: "
+                + "write the character in a string, or the byte as a number (docs/dialect.md)");
         if (AsValue?.Invoke(expr) == true)
         {
             if (Constant(expr) is { } constant) return constant;
@@ -1133,9 +1137,6 @@ class CppCodeGenerator
             SyntaxKind.NumericLiteralExpression => TranslateNumericLiteral(lit.Token) is var number
                 && _model.GetTypeInfo(lit).Type?.SpecialType == SpecialType.System_UInt32 && char.IsDigit(number[^1]) && !(number.Length > 1 && number[1] is 'x' or 'X' or 'b' or 'B')
                     ? number + "u" : number,
-            SyntaxKind.CharacterLiteralExpression when lit.Token.Value is char c && c > 0x7F => throw new TranspileException(
-                $"`{lit}` at {lit.GetLocation().GetLineSpan()} is past ASCII, and a `char` is one UTF-8 byte: that character takes more. "
-                + "Write it in a string, or the byte as a number (docs/dialect.md)"),
             _ => lit.Token.Text,
         };
     }

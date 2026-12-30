@@ -26,8 +26,9 @@ static class ObjectModel
     }
 
     /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant whose value is made of what is
-    /// foreign, and, if they count, a gated one, which has its value but may not be there at all.</summary>
-    internal static bool Foreign(ISymbol? named, Compilation compilation, bool gated = true, HashSet<ISymbol>? seen = null)
+    /// foreign, and, if they count, a gated one, which has its value but may not be there at all. <paramref name="chars"/> says
+    /// whether what C# and a one-byte `char` count differently is foreign too.</summary>
+    internal static bool Foreign(ISymbol? named, Compilation compilation, bool gated = true, bool chars = true, HashSet<ISymbol>? seen = null)
     {
         if (named is INamedTypeSymbol type) return Native(type);
         if (named is not IFieldSymbol field) return false;
@@ -41,22 +42,29 @@ static class ObjectModel
             EnumMemberDeclarationSyntax { EqualsValue.Value: var value } => Made(value),
             // an enum member with no value written is one more than the member before it
             EnumMemberDeclarationSyntax => field.ContainingType.GetMembers().OfType<IFieldSymbol>()
-                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, field)).LastOrDefault() is { } before && Foreign(before, compilation, gated, seen),
+                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, field)).LastOrDefault() is { } before && Foreign(before, compilation, gated, chars, seen),
             _ => false,
         });
 
         bool Made(ExpressionSyntax value)
         {
             var model = compilation.GetSemanticModel(value.SyntaxTree);
-            return value.DescendantNodesAndSelf().Any(n => Foreign(n, model, gated, seen));
+            return value.DescendantNodesAndSelf().Any(n => Foreign(n, model, gated, chars, seen));
         }
     }
 
-    /// <summary>A piece of an expression whose worth is not C#'s to say: a foreign name, or `sizeof(char)`, which C# counts
-    /// in UTF-16 units and a `char` here is one byte (docs/dialect.md).</summary>
-    internal static bool Foreign(SyntaxNode written, SemanticModel model, bool gated = true, HashSet<ISymbol>? seen = null)
-        => written is SizeOfExpressionSyntax size && model.GetTypeInfo(size.Type).Type?.SpecialType == SpecialType.System_Char
-            || Foreign(model.GetSymbolInfo(written).Symbol, model.Compilation, gated, seen);
+    /// <summary>A piece of an expression whose worth is not C#'s to say: a foreign name, `sizeof(char)`, which C# counts in
+    /// UTF-16 units, or a `char` that is no byte (docs/dialect.md).</summary>
+    internal static bool Foreign(SyntaxNode written, SemanticModel model, bool gated = true, bool chars = true, HashSet<ISymbol>? seen = null)
+        => chars && (written is SizeOfExpressionSyntax size && model.GetTypeInfo(size.Type).Type?.SpecialType == SpecialType.System_Char
+                || written is ExpressionSyntax value && NoByte(value, model))
+            || Foreign(model.GetSymbolInfo(written).Symbol, model.Compilation, gated, chars, seen);
+
+    /// <summary>A constant `char` that one UTF-8 byte cannot be: a value past 255, or a character past ASCII written as itself
+    /// and not as the byte `\x` names.</summary>
+    internal static bool NoByte(ExpressionSyntax written, SemanticModel model)
+        => model.GetTypeInfo(written).Type?.SpecialType == SpecialType.System_Char && model.GetConstantValue(written) is { HasValue: true, Value: char c }
+            && (c > 0xFF || c > 0x7F && written is LiteralExpressionSyntax literal && !literal.Token.Text.StartsWith("'\\x"));
 
     /// <summary>The operations of what is emitted: an attribute's arguments and a native stub's body are not.</summary>
     internal static IEnumerable<IOperation> Emitted(SemanticModel model, SyntaxNode root)

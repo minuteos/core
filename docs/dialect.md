@@ -166,9 +166,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   (`x << (n & 31)`, `& 63` for a `long`; a constant count is folded).
   A `char` is one UTF-8 byte with no sign (the build passes
   `-funsigned-char`), not a UTF-16 unit: `sizeof(char)` is 1, a string
-  counts its bytes, and a `char` literal past ASCII is refused, since
-  that character takes more than one. A constant made of `sizeof(char)`
-  is never written as C#'s value of it.
+  counts and indexes its bytes, and a constant `char` that is no byte
+  is refused: a value past 255, or a character past ASCII written as
+  itself (`'é'` takes two bytes; `'\xE9'` and `(char)233` name one). A
+  constant made of `sizeof(char)` is never written as C#'s value of it.
   Left to C++, and different there: a
   division C# would throw on (by zero, `int.MinValue / -1`), and a shift
   through generic math (`IShiftOperators`), whose count nothing masks.
