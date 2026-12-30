@@ -101,6 +101,17 @@ public class TypeMap
                 ["LinkedList"] = "collections/LinkedList.h",
                 ["async_res_t"] = "kernel/async.h",
                 ["mono_t"] = "kernel/async.h",
+                ["Timeout"] = "kernel/async.h",
+                ["std::min"] = "algorithm",
+                ["std::max"] = "algorithm",
+                ["std::clamp"] = "algorithm",
+                ["std::abs"] = "cstdlib",
+                ["sqrtf"] = "math.h",
+                ["sinf"] = "math.h",
+                ["cosf"] = "math.h",
+                ["tanf"] = "math.h",
+                ["fabsf"] = "math.h",
+                ["atan2f"] = "math.h",
             },
             // The kernel.Async surface mirrors the async_delay_*/async_sleep_* macros;
             // the awaited argument becomes the AsyncResult value. Yield is a zero-tick sleep.

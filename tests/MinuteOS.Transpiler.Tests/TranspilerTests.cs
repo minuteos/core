@@ -4760,6 +4760,16 @@ public class TranspilerTests
         => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
             "using MinuteOS.Attributes;\npublic struct Early { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
 
+    [Theory]
+    [InlineData("static int M(int a, int b) => System.Math.Min(a, b);", "#include <algorithm>")]
+    [InlineData("static int M(int a) => System.Math.Abs(a);", "#include <cstdlib>")]
+    [InlineData("static float M(float x) => System.MathF.Sqrt(x);", "#include <math.h>")]
+    [InlineData("static MinuteOS.Timeout M() => MinuteOS.Timeout.Infinite;", "#include <kernel/async.h>")]
+    [InlineData("static int M() { string s = \"hello\"; return s.Length; }", "#include <base/Span.h>")]
+    [InlineData("static int M() { var s = \"hello\"; return s.Length; }", "#include <base/Span.h>")]
+    public void Transpile_MappedName_BringsTheHeaderTheMapNames(string member, string include)
+        => Assert.Contains(include, _transpiler.Transpile("public static class W { " + member + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+
     [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()
         => Assert.Contains("""
