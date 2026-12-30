@@ -399,7 +399,9 @@ the operator is built in), not rediscovered from the syntax per site.
   the value, and the target's old value where it read that ahead (a
   compound store over an await, `StoreVal`). A birth and a whole-register
   `with` are built from the source as written; no route brings them a
-  value, and the decomposition refuses an await inside them. A setter is
+  value, and the decomposition refuses an await inside them. A setter's
+  call has no value, so where the assignment's is used the splitter takes
+  the value first and the call is given the temporary (`Set`). A setter is
   named exactly as its getter's read is, less the call - qualified, through
   `base`, or as the static of an extension's holder with the receiver
   first. The one store that skips the rule is an awaited result landing in
