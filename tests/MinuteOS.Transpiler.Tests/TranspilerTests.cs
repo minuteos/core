@@ -4665,6 +4665,57 @@ public class TranspilerTests
             + "[CppName(\"NAT\")] public const int Nat = 7; [IfDefined(\"X\")] public const int Gated = 6; }", "W.cs")
             .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
 
+    [Theory]
+    // what a class holds by value, derives from or declares with: defined first
+    [InlineData("public struct Early { public Late s; } public struct Late { public int v; }", "struct Late {", "struct Early {")]
+    [InlineData("[ByVal] public class Early : Late { } [ByVal] public class Late { public int v; }", "class Late {", "class Early :")]
+    [InlineData("public interface Early { Late Get(); } public enum Late { A, B }", "enum class Late {", "class Early {")]
+    [InlineData("public class Early { public Late.In? p; } public class Late { public class In { } }", "class Late {", "class Early {")]
+    // text that cannot move: a call in an initial value, a `[Constexpr]` body
+    [InlineData("[ByVal] public class Early { public int x = Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }", "class Late {", "class Early {")]
+    [InlineData("public struct Early { [Constexpr] public static int K() => Late.G(); } public struct Late { [Constexpr] public static int G() => 1; }", "struct Late {", "struct Early {")]
+    // a chain, and the namespaces it runs through
+    [InlineData("namespace X { public struct Early { public Y.Mid m; } } namespace Y { public struct Mid { public Late l; } } public struct Late { public int v; }",
+        "struct Late {", "namespace Y { struct Mid {")]
+    [InlineData("namespace X { public struct Early { public Y.Mid m; } } namespace Y { public struct Mid { public Late l; } } public struct Late { public int v; }",
+        "namespace Y { struct Mid {", "namespace X { struct Early {")]
+    // nothing else moves a type: a pointer, a signature, a body that can be placed below, a constant written as its value
+    [InlineData("[ByVal] public class Early { public Late? p; public static Late? Get(Late? l) { return l; } public static int F() => Late.G(); public const int M = Late.N; } "
+        + "[ByVal] public class Late { public const int N = 4; public static int G() { return 1; } }", "class Early {", "class Late {")]
+    // types that need each other stay as written
+    [InlineData("public struct Early { public Late.E e; public enum E { X } } public struct Late { public Early.E e; public enum E { Y } }", "struct Early {", "struct Late {")]
+    public void Transpile_TypeDefinitions_FollowWhatTheyNeed(string types, string first, string second)
+    {
+        var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile("using MinuteOS.Attributes;\n" + types, "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains(first, header);
+        Assert.True(header.IndexOf(first) < header.IndexOf(second), header);
+    }
+
+    [Fact]
+    public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()
+        => Assert.Contains("""
+            namespace A
+            {
+            class Early;
+
+            }
+            namespace B
+            {
+            class Late;
+
+            }
+            namespace A
+            {
+            class Early
+            {
+            public:
+                ::B::Late* l;
+            };
+
+            """.ReplaceLineEndings("\n"), _transpiler.Transpile("namespace A { public class Early { public B.Late? l; } } namespace B { public class Late { public int v; } }", "W.cs")
+                .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.ReplaceLineEndings("\n"));
+
     [Fact]
     public void Transpile_BodyPlacedBelow_StandsInTheNamespaceOfItsClass()
         => Assert.EndsWith("""

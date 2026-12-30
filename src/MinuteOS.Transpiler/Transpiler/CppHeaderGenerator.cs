@@ -204,19 +204,19 @@ class CppHeaderGenerator
         _unfinished.Clear();
         foreach (var type in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
             if (DefinedHere(type) && _model.GetDeclaredSymbol(type) is { } defined) _unfinished.Add(defined);
-        // Global-namespace files (the hardware ports) skip GenerateNamespace, so
-        // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
-        // before GPIOPort is defined.
-        EmitForwardDeclarations(root.Members);
-        foreach (var member in root.Members)
+        var units = Units(root.Members, "").ToList();
+        EmitForwardDeclarations(units);
+        foreach (var (ns, type) in Ordered(units))
         {
-            GenerateMember(member);
+            Open(ns);
+            GenerateType(type);
         }
         FlushDeferredInline();
         TrackCrossFileIncludes(root);
         var text = new StringBuilder();
         foreach (var (ns, block) in _blocks)
         {
+            if (block.Length == 0) continue;
             if (ns != "") text.AppendLine($"namespace {ns}").AppendLine("{");
             text.Append(block);
             if (ns != "") text.AppendLine("}");
@@ -272,22 +272,100 @@ class CppHeaderGenerator
     private bool DefinedHere(BaseTypeDeclarationSyntax type)
         => !MemberMarkers.IsNativeStub(type, _model) && (type is not ClassDeclarationSyntax cls || Primary(cls) == cls);
 
-    private void GenerateMember(MemberDeclarationSyntax member)
+    // The header's top-level types, each with its namespace (C++17 nested form for dotted and nested names).
+    private static IEnumerable<(string Namespace, BaseTypeDeclarationSyntax Type)> Units(SyntaxList<MemberDeclarationSyntax> members, string ns)
     {
-        switch (member)
+        foreach (var member in members)
+            if (member is BaseNamespaceDeclarationSyntax inner)
+                foreach (var unit in Units(inner.Members, (ns == "" ? "" : ns + "::") + inner.Name.ToString().Replace(".", "::")))
+                    yield return unit;
+            else if (member is BaseTypeDeclarationSyntax type)
+                yield return (ns, type);
+    }
+
+    // Definitions as written, but each after what its class's own text needs defined first (docs/transpiler-architecture.md, "Where a header's text stands").
+    // Types that need each other stay as written: that order is the one that compiled, if any did.
+    private List<(string Namespace, BaseTypeDeclarationSyntax Type)> Ordered(List<(string Namespace, BaseTypeDeclarationSyntax Type)> units)
+    {
+        var same = SymbolEqualityComparer.Default;
+        // one unit a type: each part of a partial struct is still written as a struct of its own (docs/shapes.md, `partial-struct`)
+        var here = new Dictionary<ISymbol, (string Namespace, BaseTypeDeclarationSyntax Type)>(same);
+        foreach (var unit in units)
+            if (DefinedHere(unit.Type)) here.TryAdd(_model.GetDeclaredSymbol(unit.Type)!, unit);
+        var needs = here.Keys.ToDictionary(t => t, t => Needs((INamedTypeSymbol)t).Where(n => here.ContainsKey(n) && !same.Equals(n, t)).ToHashSet(same), same);
+        HashSet<ISymbol> Reached(ISymbol from)
         {
-            case NamespaceDeclarationSyntax ns:
-                GenerateNamespace(ns.Name, ns.Members);
-                break;
-
-            case FileScopedNamespaceDeclarationSyntax ns:
-                GenerateNamespace(ns.Name, ns.Members);
-                break;
-
-            case BaseTypeDeclarationSyntax type:
-                GenerateType(type);
-                break;
+            var seen = new HashSet<ISymbol>(same);
+            void Follow(ISymbol t) { foreach (var n in needs[t]) if (seen.Add(n)) Follow(n); }
+            Follow(from);
+            return seen;
         }
+        var reached = here.Keys.ToDictionary(t => t, Reached, same);
+
+        var ordered = new List<(string, BaseTypeDeclarationSyntax)>();
+        var placed = new HashSet<ISymbol>(same);
+        void Place((string Namespace, BaseTypeDeclarationSyntax Type) unit)
+        {
+            if (_model.GetDeclaredSymbol(unit.Type) is { } type && here.TryGetValue(type, out var first) && first == unit)
+            {
+                if (!placed.Add(type)) return;
+                foreach (var other in units)
+                    if (_model.GetDeclaredSymbol(other.Type) is { } needed && reached[type].Contains(needed) && !reached[needed].Contains(type))
+                        Place(other);
+            }
+            ordered.Add(unit);
+        }
+        foreach (var unit in units) Place(unit);
+        return ordered;
+    }
+
+    // What a type's own text needs defined ahead of it: its bases, what its fields hold by value, every enum and every type nested in
+    // another that it declares with, and what the text that cannot move names. A body that can be placed below asks nothing, nor does
+    // a constant that is written as its value.
+    private IEnumerable<ISymbol> Needs(INamedTypeSymbol type)
+    {
+        static ISymbol Outermost(INamedTypeSymbol t) { while (t.ContainingType != null) t = t.ContainingType; return t.OriginalDefinition; }
+        var needs = new List<ISymbol>();
+        void Fields(INamedTypeSymbol of)
+        {
+            foreach (var field in of.GetMembers().OfType<IFieldSymbol>())
+            {
+                if (ObjectModel.IsByValueObject(field.Type)) needs.AddRange(Parts(field.Type).Select(Outermost));
+                // a static's raw storage is sized in the .cpp
+                if (InlineMembers.CreatedType(field) is { } created && !(InlineMembers.IsRaw(field) && field.IsStatic)) needs.Add(Outermost(created));
+            }
+            foreach (var nested in of.GetTypeMembers()) Fields(nested);
+        }
+        Fields(type);
+
+        foreach (var reference in type.DeclaringSyntaxReferences)
+        {
+            var declared = reference.GetSyntax();
+            UseModel(ModelFor(declared.SyntaxTree));
+            bool holder = declared is ClassDeclarationSyntax cls && HasModifier(cls, SyntaxKind.StaticKeyword) && MemberMarkers.Peripherals(cls, _model).Any();
+            bool Stays(SyntaxNode member) => member is OperatorDeclarationSyntax
+                || member is MethodDeclarationSyntax method && (holder || MemberMarkers.OperatorToken(method, _model) != null)
+                || member is MethodDeclarationSyntax or ConstructorDeclarationSyntax or IndexerDeclarationSyntax
+                    && MemberMarkers.IsConstexpr((MemberDeclarationSyntax)member, _model);
+            // not the header's: a body it can place below or leaves to the .cpp, as it leaves a static's initial value; the result an `async` method names
+            bool Elsewhere(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or ConstructorInitializerSyntax or AccessorListSyntax
+                    && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax && !Stays(n.Parent)
+                || n is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax field } }
+                    && HasModifier(field, SyntaxKind.StaticKeyword) && !MemberMarkers.IsConstexpr(field, _model)
+                    && !field.Ancestors().OfType<TypeDeclarationSyntax>().Any(t => t.TypeParameterList != null)
+                || n.Parent is MethodDeclarationSyntax method && method.ReturnType == n && AsyncClassifier.IsAsync(method, _model);
+            foreach (var node in declared.DescendantNodes(n => !Elsewhere(n)))
+            {
+                if (Elsewhere(node)) continue;
+                if (node is TypeSyntax written)
+                    needs.AddRange(Parts(_model.GetTypeInfo(written).Type).Where(t => t.TypeKind == TypeKind.Enum || t.ContainingType != null).Select(Outermost));
+                if (node is EqualsValueClauseSyntax or BaseListSyntax || node is MemberDeclarationSyntax member && Stays(member))
+                    foreach (var named in node.DescendantNodes(n => n is not ExpressionSyntax e || !ExprGen.IsValue(e)).OfType<ExpressionSyntax>())
+                        if (!ExprGen.IsValue(named)) needs.AddRange(Named(named).Select(Outermost));
+            }
+        }
+        UseModel(_fileModel);
+        return needs;
     }
 
     private void GenerateType(BaseTypeDeclarationSyntax type)
@@ -317,34 +395,22 @@ class CppHeaderGenerator
         if (DefinedHere(type)) _unfinished.Remove(symbol);
     }
 
-    // A real C++ namespace block (C++17 nested form for dotted and nested names). minuteOS
-    // does not indent namespace bodies, so neither do we.
-    private void GenerateNamespace(NameSyntax name, SyntaxList<MemberDeclarationSyntax> members)
-    {
-        var outer = _namespace;
-        Open((outer == "" ? "" : outer + "::") + name.ToString().Replace(".", "::"));
-        EmitForwardDeclarations(members);
-        foreach (var m in members)
-            GenerateMember(m);
-        Open(outer);
-    }
-
     // Classes reference each other (return types, friends) regardless of the order
-    // they are defined in, so every class in the container is forward-declared first.
-    private void EmitForwardDeclarations(SyntaxList<MemberDeclarationSyntax> members)
+    // they are defined in, so every class of the header is forward-declared first.
+    private void EmitForwardDeclarations(List<(string Namespace, BaseTypeDeclarationSyntax Type)> units)
     {
-        var decls = new List<string>();
-        foreach (var m in members)
+        var declared = units.Where(u => u.Type is ClassDeclarationSyntax or StructDeclarationSyntax
+            && !MemberMarkers.IsNativeStub(u.Type, _model) && !MemberMarkers.IsException(u.Type, _model)).ToList();
+        if (declared.Count < 2) return;   // nothing can be out of order
+        foreach (var (ns, type) in declared)
         {
-            if (m is ClassDeclarationSyntax c && !MemberMarkers.IsNativeStub(c, _model)
-                && !MemberMarkers.IsException(c, _model))
-                decls.Add($"{TemplatePrefix(c.TypeParameterList)}class {c.Identifier.Text};");
-            else if (m is StructDeclarationSyntax st && !MemberMarkers.IsNativeStub(st, _model)
-                && !MemberMarkers.IsException(st, _model))
-                decls.Add($"{TemplatePrefix(st.TypeParameterList)}struct {st.Identifier.Text};");
+            if (ns != _namespace)
+            {
+                if (_body.Length > 0) _body.AppendLine();
+                Open(ns);
+            }
+            WriteLine($"{TemplatePrefix(((TypeDeclarationSyntax)type).TypeParameterList)}{(type is ClassDeclarationSyntax ? "class" : "struct")} {type.Identifier.Text};");
         }
-        if (decls.Count < 2) return;   // nothing can be out of order
-        foreach (var d in decls) WriteLine(d);
         _body.AppendLine();
     }
 
@@ -1230,24 +1296,24 @@ class CppHeaderGenerator
         => _unfinished.Contains(type.OriginalDefinition) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
 
     private bool Names(SyntaxNode written, Func<INamedTypeSymbol, bool> such)
+        => written.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Any(e => Named(e).Any(such));
+
+    // The types an expression names: those of what it is, of what it calls or reads, and the ones around and inside them.
+    private IEnumerable<INamedTypeSymbol> Named(ExpressionSyntax node)
     {
-        bool Any(ITypeSymbol? type) => type switch
-        {
-            IArrayTypeSymbol array => Any(array.ElementType),
-            IPointerTypeSymbol pointer => Any(pointer.PointedAtType),
-            INamedTypeSymbol named => named.TypeArguments.Any(Any) || Any(named.ContainingType) || such(named),
-            _ => false,
-        };
-        foreach (var node in written.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
-        {
-            var symbol = _model.GetSymbolInfo(node).Symbol;
-            var type = _model.GetTypeInfo(node);
-            if (Any(symbol as ITypeSymbol ?? symbol?.ContainingType) || Any(type.Type) || Any(type.ConvertedType)
-                || Any(_model.GetConversion(node).MethodSymbol?.ContainingType))
-                return true;
-        }
-        return false;
+        var symbol = _model.GetSymbolInfo(node).Symbol;
+        var type = _model.GetTypeInfo(node);
+        return Parts(symbol as ITypeSymbol ?? symbol?.ContainingType).Concat(Parts(type.Type)).Concat(Parts(type.ConvertedType))
+            .Concat(Parts(_model.GetConversion(node).MethodSymbol?.ContainingType));
     }
+
+    private static IEnumerable<INamedTypeSymbol> Parts(ITypeSymbol? type) => type switch
+    {
+        IArrayTypeSymbol array => Parts(array.ElementType),
+        IPointerTypeSymbol pointer => Parts(pointer.PointedAtType),
+        INamedTypeSymbol named => named.TypeArguments.SelectMany(Parts).Concat(Parts(named.ContainingType)).Append(named),
+        _ => [],
+    };
 
     internal bool Unnameable(ExpressionSyntax written) => _unnameable is { } such && Names(written, such);
 
