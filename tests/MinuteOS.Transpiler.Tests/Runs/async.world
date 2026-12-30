@@ -11,6 +11,8 @@ public struct Qt
 {
     public int v;
     public int Bump() { v += 1; return v; }
+    public Task Nap() { return Async.DelayTicks((uint)v); }
+    public static Task Wait(uint ticks) { return Async.DelayTicks(ticks); }
 }
 [ByVal] public class Bv
 {
