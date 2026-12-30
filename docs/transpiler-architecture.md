@@ -211,10 +211,10 @@ or nests one that does, keeps its place and is passed by none, and a type
 that names anything native keeps its place. A type that moved therefore
 still has everything it names where it was, relative to itself, and a header
 that compiled still compiles. C++ reads a class in order too. A nested type
-is written ahead of the first member before it that declares with it - one
-whose own declaration writes the type, so that C++ could not read the class
-as it stood - by the same rule: it goes ahead only if it names nothing it
-passes, and a nested type it names goes ahead first if the rule lets it. One
+is written ahead of the first member before it that declares with it, one
+whose own declaration writes the type, by the same rule: it goes ahead only
+if it names nothing it passes, and a nested type it names goes ahead first
+if the rule lets it. One
 thing it may name and pass: a member named in a function body, since C++
 reads a body with every class around it complete. A type named in a body
 still counts, for a body may create what the class holds. One written in
@@ -222,8 +222,7 @@ parts keeps its place, as does one that names anything whose worth is not
 C#'s to say. To the members it passed, a type written ahead stays as
 unfinished as it was: they are written as they would have been, so a move
 reorders the text of a class and rewrites none of it. A header body stands
-in its class when every type it
-names is complete there. One that names a type its header defines further
+in its class when every type it names is complete there. One that names a type its header defines further
 down, in its signature or its body, is declared in the class and defined
 below every type of the header, in the namespace of its class. Three kinds
 of body never move: a `[Constexpr]` one, because a constant may need it

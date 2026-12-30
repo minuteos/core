@@ -1564,11 +1564,11 @@ class CppHeaderGenerator
         Action<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> write)
     {
         var ordered = NestedAhead(members);
+        var place = ordered.Select(members.IndexOf).ToList();
         for (int at = 0; at < ordered.Count; at++)
         {
-            int place = members.IndexOf(ordered[at]);
-            var ahead = ordered.Take(at).Where(early => members.IndexOf(early) > place)
-                .Select(early => early.model.GetDeclaredSymbol(early.m)).OfType<ISymbol>().ToList();
+            var ahead = Enumerable.Range(0, at).Where(early => place[early] > place[at])
+                .Select(early => ordered[early].model.GetDeclaredSymbol(ordered[early].m)).OfType<ISymbol>().ToList();
             _held.UnionWith(ahead);
             write(ordered[at]);
             _held.ExceptWith(ahead);
