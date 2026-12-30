@@ -350,7 +350,9 @@ class CppHeaderGenerator
         bool Declares(SyntaxNode n) => n is not (BlockSyntax or ArrowExpressionClauseSyntax or AccessorListSyntax or ConstructorInitializerSyntax
             or EqualsValueClauseSyntax or AttributeListSyntax or BracketedArgumentListSyntax or TypeParameterConstraintClauseSyntax or InterfaceDeclarationSyntax)
             && !(n.Parent is MethodDeclarationSyntax { ReturnType: var result } && n == result && AsyncClassifier.IsTask(_model.GetTypeInfo(result).Type))
-            && !(n is MemberDeclarationSyntax member && (MemberMarkers.IfDefined(member, _model) != null || MemberMarkers.IsNativeStub(member, _model)))
+            && !(n is MemberDeclarationSyntax member && (MemberMarkers.IfDefined(member, _model) != null || MemberMarkers.IsNativeStub(member, _model)
+                || member is MethodDeclarationSyntax method && (MemberMarkers.IsExternC(method, _model) || AsyncClassifier.IsIntrinsicDefinition(method, _model, _options))
+                || member is BaseTypeDeclarationSyntax type && (MemberMarkers.IsException(type, _model) || _model.GetDeclaredSymbol(type)?.DeclaringSyntaxReferences.Length > 1)))
             && !(n is ParameterSyntax given && MemberMarkers.CppTypeOf(given, _model) != null);
         static bool Body(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or ConstructorInitializerSyntax
             && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or AccessorDeclarationSyntax;
@@ -1191,14 +1193,10 @@ class CppHeaderGenerator
             var elemType = MapType(field.Declaration.Type);
             foreach (var v in field.Declaration.Variables)
             {
-                var named = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()).Select(Bound).ToList();
-                bool value = v.ArgumentList.Arguments.Any(a => Names(a.Expression, Incomplete))
-                    || named.Any(n => Undeclared(n) || n is IFieldSymbol { IsConst: true } constant && Incomplete(constant.ContainingType));
-                // the size is written whole, as its names or as its value: a gated constant has its value, the native side's is no one's to write
-                if (value && named.FirstOrDefault(n => ObjectModel.Foreign(n, _model.Compilation, gated: false)) is { } foreign)
-                    throw new TranspileException(
-                        $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} names what C++ has not declared yet beside `{foreign.Name}`, whose value is the native side's to say: nothing can stand for it there");
-                var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => value
+                // the model binds no name in a size, so it is written as its value, wherever it stands: only the native side's is no one's to write
+                bool native = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
+                    .Any(n => ObjectModel.Foreign(Bound(n), _model.Compilation, gated: false));
+                var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => !native
                     && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
             }

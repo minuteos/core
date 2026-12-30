@@ -4752,7 +4752,9 @@ public class TranspilerTests
     [InlineData("public int n = (int)Mode.B; public static int F() => (int)Mode.A; public Early() { } public enum Mode { A, B }", "Early() { } enum class Mode")]
     // a constant of the class that comes later in it is written as its value, where C++ reads in place
     [InlineData("public const int M = K + 1; public const int K = 3; public const int Z = K + M;", "static constexpr int M = 4; static constexpr int K = 3; static constexpr int Z = K + M;")]
+    // a fixed size is its value wherever it stands: the model binds no name in it
     [InlineData("public unsafe fixed byte b[K * 2]; public const int K = 3;", "uint8_t b[6];")]
+    [InlineData("public const int K = 3; public unsafe fixed byte b[K + byte.MaxValue];", "uint8_t b[258];")]
     [InlineData("public enum E { A = 1, B = A + K, C = B | A } public const int K = 2;", "A = 1, B = 3, C = B | A,")]
     public void Transpile_MembersOfAClass_FollowWhatCppReadsInOrder(string members, string emitted)
         => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(

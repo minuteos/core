@@ -93,7 +93,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |
 | `char-literal` | a character past ASCII is written as it stands: more than the one byte a `char` is | |
 | `float-literal` | a `float` literal with no decimal point keeps its `f`, which C++ reads as a suffix of an integer | |
-| `fixed-size` | a fixed buffer's size is printed as written, for the model binds no name in it: a native constant there keeps its C# name | |
+| `fixed-size` | a fixed buffer's size that names the native side is printed as written, and the model binds no name in it: a native constant there keeps its C# name | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`

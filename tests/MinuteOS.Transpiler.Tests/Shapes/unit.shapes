@@ -34,7 +34,7 @@ ok namespace A { public class Early { public const int M = B.Late.N + 1; public 
 ok public class Early { public static int x = N.Late.G(); static readonly int[] t = { N.Late.N, 2 }; } namespace N { [ByVal] public class Late { public const int N = 4; public static int G() { return 1; } } }
 ok [ByVal] public class Early { public int x = N.Late.G(); } namespace N { [ByVal] public class Late { public static int G() { return 1; } } }
 ok namespace N { public struct Early { public static int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
-refused public unsafe struct Early { public fixed byte c[byte.MaxValue]; }
+ok public unsafe struct Early { public fixed byte c[byte.MaxValue]; }
 ok public struct Early { public const LateE K = LateE.B; public LateE e = LateE.B; public Early() { } public static int F(int x = Late.N) { return x; } public static int G(LateE e = LateE.B) { return (int)e; } } public class Late { public const int N = 4; } public enum LateE { A, B }
 gap(packed-default) [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o = 0) { Handle h = default; h.p = data + o; return h; } }
 ok public struct Early { public Late.E e; } public class Late { public enum E { A, B } }
@@ -146,6 +146,9 @@ gap(declaration-order) [ByVal] public class Early { public In i; struct Hid { pu
 gap(declaration-order) public unsafe struct Early { [Constexpr] public static readonly int Z = sizeof(In); public struct In { public int a; } }
 gap(declaration-order) public struct Early { [Constexpr] public static readonly int A = B + 1; [Constexpr] public static readonly int B = 2; }
 gap(declaration-order) public enum E { A = B, B = 1 }
+ok public unsafe struct Early { [ExternC] public static int hook(In x) { return 1; } public fixed byte b[In.K + byte.MaxValue]; public struct In { public const int K = 3; } }
+ok public unsafe struct Early { [IfDefined("NOPE")] public const int G = 2; [ExternC] public static int hook(In x) { return 1; } public fixed byte b[In.K + G]; public struct In { public const int K = 3; } }
+ok public unsafe struct Early { [ByVal] public partial class X { public In? p; } public fixed byte b[In.K + byte.MaxValue]; public struct In { public const int K = 3; } public partial class X : Item { public X() : base(1) { } } }
 gap(fixed-size) public unsafe struct Early { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; public fixed byte b[N]; }
 ok public struct Early { public In i; public static int F() => 1; public struct In { public int v; public int G() => F(); } }
 gap(declaration-order) [ByVal] public class Early { public In? p; [CppMacro("PA", "7")] public enum Mid { A } [ByVal] public class In { public int v; } }
