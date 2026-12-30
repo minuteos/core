@@ -4761,6 +4761,27 @@ public class TranspilerTests
             "using MinuteOS.Attributes;\npublic struct Early { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
 
     [Fact]
+    public void Transpile_SizeOfChar_IsNeverWrittenAsCSharpsValue()
+    {
+        string Header(string source) => System.Text.RegularExpressions.Regex.Replace(
+            _transpiler.Transpile(source, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains("static constexpr int Z = (int)sizeof(char) + 3;",
+            Header("public struct Early { public const int Z = sizeof(char) + Late.K; } public class Late { public const int K = 3; }"));
+        // a type that can go first does, and the constant is named
+        Assert.Contains("static constexpr int A = Late::W;", Header("public struct Early { public const int A = Late.W; } public class Late { public const int W = sizeof(char) * 2; }"));
+        var refused = Assert.Throws<TranspileException>(() => Header("public struct Early { public const int A = Late.W; } public struct Late { public Early e; public const int W = sizeof(char) * 2; }"));
+        Assert.Contains("its value is not C#'s to write", refused.Message);
+    }
+
+    [Fact]
+    public void Transpile_CharLiteralPastAscii_IsRefused()
+    {
+        var refused = Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { static int M() { char c = 'é'; return c; } }", "W.cs"));
+        Assert.Contains("is past ASCII, and a `char` is one UTF-8 byte", refused.Message);
+        Assert.Contains("char c = '~';", _transpiler.Transpile("public static class W { static int M() { char c = '~'; return c; } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
+    }
+
+    [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()
         => Assert.Contains("""
             namespace A

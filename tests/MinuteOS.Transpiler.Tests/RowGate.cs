@@ -106,7 +106,7 @@ static class RowGate
             return notCSharp ? "invalid: " + e.Message.Split('\n').Last().Trim() : "refused: " + e.Message.Split('\n')[0];
         }
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("CXX") ?? "g++") { RedirectStandardError = true };
-        foreach (var arg in (string[])["-std=gnu++17", "-Wall", "-Werror", "-fno-exceptions", "-fno-rtti", "-fwrapv", .. flags, "-I", dir])
+        foreach (var arg in (string[])["-std=gnu++17", "-Wall", "-Werror", "-fno-exceptions", "-fno-rtti", "-fwrapv", "-funsigned-char", .. flags, "-I", dir])
             start.ArgumentList.Add(arg);
         foreach (var include in includes) { start.ArgumentList.Add("-I"); start.ArgumentList.Add(include); }
         foreach (var unit in Directory.GetFiles(dir, "*.cpp", SearchOption.AllDirectories)) start.ArgumentList.Add(unit);

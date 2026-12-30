@@ -164,7 +164,12 @@ drove every rule, and `ports/README.md` for validation workflow).
   overflow is the wrapped value and not the optimizer's to assume away,
   and a shift takes its count modulo the width of what it shifts
   (`x << (n & 31)`, `& 63` for a `long`; a constant count is folded).
-  Left to C++, and different there: `char`, which is a byte here, a
+  A `char` is one UTF-8 byte with no sign (the build passes
+  `-funsigned-char`), not a UTF-16 unit: `sizeof(char)` is 1, a string
+  counts its bytes, and a `char` literal past ASCII is refused, since
+  that character takes more than one. A constant made of `sizeof(char)`
+  is never written as C#'s value of it.
+  Left to C++, and different there: a
   division C# would throw on (by zero, `int.MinValue / -1`), and a shift
   through generic math (`IShiftOperators`), whose count nothing masks.
 - **C# chooses the callee, once** (`CppNames`, `BoundNames`,

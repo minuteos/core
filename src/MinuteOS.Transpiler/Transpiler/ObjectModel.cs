@@ -25,8 +25,8 @@ static class ObjectModel
             || of.ContainingType?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute") == true);
     }
 
-    /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant whose value is made of such, and,
-    /// if they count, a gated one, which has its value but may not be there at all.</summary>
+    /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant whose value is made of what is
+    /// foreign, and, if they count, a gated one, which has its value but may not be there at all.</summary>
     internal static bool Foreign(ISymbol? named, Compilation compilation, bool gated = true, HashSet<ISymbol>? seen = null)
     {
         if (named is INamedTypeSymbol type) return Native(type);
@@ -48,9 +48,15 @@ static class ObjectModel
         bool Made(ExpressionSyntax value)
         {
             var model = compilation.GetSemanticModel(value.SyntaxTree);
-            return value.DescendantNodesAndSelf().Any(n => Foreign(model.GetSymbolInfo(n).Symbol, compilation, gated, seen));
+            return value.DescendantNodesAndSelf().Any(n => Foreign(n, model, gated, seen));
         }
     }
+
+    /// <summary>A piece of an expression whose worth is not C#'s to say: a foreign name, or `sizeof(char)`, which C# counts
+    /// in UTF-16 units and a `char` here is one byte (docs/dialect.md).</summary>
+    internal static bool Foreign(SyntaxNode written, SemanticModel model, bool gated = true, HashSet<ISymbol>? seen = null)
+        => written is SizeOfExpressionSyntax size && model.GetTypeInfo(size.Type).Type?.SpecialType == SpecialType.System_Char
+            || Foreign(model.GetSymbolInfo(written).Symbol, model.Compilation, gated, seen);
 
     /// <summary>The operations of what is emitted: an attribute's arguments and a native stub's body are not.</summary>
     internal static IEnumerable<IOperation> Emitted(SemanticModel model, SyntaxNode root)

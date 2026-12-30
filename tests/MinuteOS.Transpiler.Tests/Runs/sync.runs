@@ -53,6 +53,8 @@ same public static long M() { var d = new VD(); return d.Call(); }
 same static int Twice(int a) { return a * 2; } public static unsafe long M() { delegate*<int, int> f = &Twice; return f(21); }
 differs(char-byte) public static long M() { string s = "é"; return s.Length; }
 differs(char-byte) public static long M() { char c = (char)300; return c; }
+differs(char-byte) public static long M() { return sizeof(char); }
+same const char Hi8 = (char)233; const int Up8 = Hi8 + 1; public static long M() { char c = Hi8; return Up8 * 1000 + c; }
 same static long Wide(long a) { return a; } public static long M() { int i = -1; uint u = 4000000000; return Wide(i) + Wide(u); }
 same public static long M() { short s = 10; s *= 1000; s *= 10; return s; }
 same public static long M() { uint u = 4000000000; int i = (int)u; return i; }

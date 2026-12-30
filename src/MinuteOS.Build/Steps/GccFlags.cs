@@ -64,8 +64,8 @@ internal static class GccFlags
         }
         else if (language == SourceLanguage.Cpp)
         {
-            // C# integers wrap; without -fwrapv the optimizer may assume a signed one never does
-            args.AddRange(["-std=gnu++17", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fwrapv"]);
+            // C# integers wrap, and a `char` is a byte with no sign: neither is left to what the target's compiler assumes
+            args.AddRange(["-std=gnu++17", "-fno-rtti", "-fno-threadsafe-statics", "-fno-use-cxa-atexit", "-fwrapv", "-funsigned-char"]);
             args.AddRange(s.List($"{d}.cxx-flags"));
         }
         // Assembly (.S): no -std / language flags.

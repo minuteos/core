@@ -931,10 +931,10 @@ class CppCodeGenerator
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
     public Func<ExpressionSyntax, bool>? AsValue { get; set; }
 
-    /// <summary>Whether an expression can be written as its value: a C# constant none of whose worth is the native side's to say.</summary>
+    /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
     internal bool IsValue(ExpressionSyntax expr)
         => _model.GetConstantValue(expr) is { HasValue: true, Value: not null } && _model.GetTypeInfo(expr).Type != null
-            && !expr.DescendantNodesAndSelf().Any(n => ObjectModel.Foreign(_model.GetSymbolInfo(n).Symbol, _model.Compilation));
+            && !expr.DescendantNodesAndSelf().Any(n => ObjectModel.Foreign(n, _model));
 
     // A C# constant as C++ writes its value, of the type the expression has.
     private CppExpr? Constant(ExpressionSyntax expr)
@@ -975,7 +975,7 @@ class CppCodeGenerator
             if (Constant(expr) is { } constant) return constant;
             if (_model.GetSymbolInfo(expr).Symbol is IFieldSymbol named && !ObjectModel.NativeMember(named) && ObjectModel.Foreign(named, _model.Compilation))
                 throw new TranspileException(
-                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is the native side's to say: nothing can stand for it there");
+                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is not C#'s to write: nothing can stand for it there");
         }
         switch (expr)
         {
@@ -1133,6 +1133,9 @@ class CppCodeGenerator
             SyntaxKind.NumericLiteralExpression => TranslateNumericLiteral(lit.Token) is var number
                 && _model.GetTypeInfo(lit).Type?.SpecialType == SpecialType.System_UInt32 && char.IsDigit(number[^1]) && !(number.Length > 1 && number[1] is 'x' or 'X' or 'b' or 'B')
                     ? number + "u" : number,
+            SyntaxKind.CharacterLiteralExpression when lit.Token.Value is char c && c > 0x7F => throw new TranspileException(
+                $"`{lit}` at {lit.GetLocation().GetLineSpan()} is past ASCII, and a `char` is one UTF-8 byte: that character takes more. "
+                + "Write it in a string, or the byte as a number (docs/dialect.md)"),
             _ => lit.Token.Text,
         };
     }

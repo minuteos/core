@@ -91,7 +91,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |
-| `char-literal` | a character past ASCII is written as it stands: more than the one byte a `char` is | |
 | `float-literal` | a `float` literal with no decimal point keeps its `f`, which C++ reads as a suffix of an integer | |
 | `fixed-size` | a fixed buffer's size is printed as written, for the model binds no name in it: a native constant there keeps its C# name | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |

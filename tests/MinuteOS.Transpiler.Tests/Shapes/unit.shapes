@@ -195,3 +195,8 @@ refused public struct Qs { public int v; public async System.Threading.Tasks.Tas
 ok public struct Qs { public int v; public static async System.Threading.Tasks.Task<int> Go(Qs q) { await MinuteOS.Async.Yield(); return q.v; } }
 gap(default-struct) public struct S1 { public int v; [Constexpr] public S1(int v) { this.v = v; } public static S1 zero; }
 gap(partial-struct) public partial struct S3 { public int a; } public partial struct S3 { public int b; }
+ok public struct Early { public const int Z = sizeof(char) + Late.K; public static int M() => Z; } public class Late { public const int K = 3; }
+ok public struct Early { public const int A = Late.W; } public class Late { public const int W = sizeof(char) * 2; }
+refused public struct Early { public const int A = Late.W; } public struct Late { public Early e; public const int W = sizeof(char) * 2; }
+refused public unsafe struct Early { public fixed byte b[sizeof(char) + Late.K]; } public class Late { public const int K = 3; }
+ok public unsafe struct Early { public fixed byte b[sizeof(char) + 3]; public const int W = sizeof(char) * 2; public fixed byte c[W]; }
