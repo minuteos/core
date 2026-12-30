@@ -116,12 +116,15 @@ sealed class Views
 
     ISymbol? InFrame(SyntaxNode? part) => part != null && _model.GetSymbolInfo(part).Symbol is { } named and (ILocalSymbol or IParameterSymbol) ? named : null;
 
-    /// <summary>The locals a `ref` local, a view or a pointer leads into: it is one more name of them, so a use of it is a use of them.</summary>
-    internal static IEnumerable<ISymbol> Named(IdentifierNameSyntax alias, ILocalSymbol local, SemanticModel model, Func<IMethodSymbol, bool> owns)
+    /// <summary>The by-value locals what an expression yields leads into: a `ref` local, a view and a pointer are one more name of them,
+    /// so a use of one is a use of them.</summary>
+    internal static IEnumerable<ISymbol> Named(ExpressionSyntax alias, SemanticModel model, Func<IMethodSymbol, bool> owns)
     {
-        if (!local.IsRef && !Carries(Held.Type(local, model))) return [];
+        bool bound = model.GetSymbolInfo(alias).Symbol is ILocalSymbol { IsRef: true };
+        if (!bound && !Carries(Held.Type(alias, model))) return [];
         var views = new Views(model, owns);
-        return (local.IsRef ? views.Place(alias) : views.Value(alias)) is { Life: Life.Body } source ? source.Parts.Select(views.InFrame).OfType<ISymbol>() : [];
+        return (bound ? views.Place(alias) : views.Value(alias)) is { Life: Life.Body } source
+            ? source.Parts.Where(part => part is ExpressionSyntax at && !Carries(views.Declared(at))).Select(views.InFrame).OfType<ISymbol>() : [];
     }
 
     /// <summary>The locals an awaited call holds until it ends, for its frame to keep.</summary>
@@ -158,7 +161,7 @@ sealed class Views
         _ => Held.Type(e, _model),
     };
 
-    // The emitter passes by reference only what is written `ref` or `out`, and copies an extension block's receiver.
+    // The emitter passes by reference only what is written `ref`, `out` or `ref readonly`, and copies an extension block's receiver.
     static bool ByReference(IParameterSymbol p)
         => p.RefKind is RefKind.Ref or RefKind.Out or RefKind.RefReadOnlyParameter && !SymbolEqualityComparer.Default.Equals(p.ContainingType?.ExtensionParameter, p);
 

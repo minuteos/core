@@ -1983,8 +1983,8 @@ class CppImplementationGenerator : CppCodeGenerator
         {
             var symbol = _model.GetSymbolInfo(id).Symbol;
             // the walk counts a use of an alias as a use of the locals it leads into (BodyIrBuilder.WalkRefs): the check has to see the same
-            var named = _recording && symbol is ILocalSymbol alias
-                ? string.Concat(Views.Named(id, alias, _model, OwnsReturnOracle ?? (_ => false)).Where(_frameLocals.Contains).Select(n => Ref(Slot(n), write: false)))
+            var named = _recording && symbol is ILocalSymbol
+                ? string.Concat(Views.Named(id, _model, MiddleEnd.OwnsReturn).Where(_frameLocals.Contains).Select(n => Ref(Slot(n), write: false)))
                 : "";
             if (symbol != null && _frameLocals.Contains(symbol))
             {

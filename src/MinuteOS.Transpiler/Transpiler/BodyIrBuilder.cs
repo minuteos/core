@@ -419,8 +419,8 @@ sealed class BodyIrBuilder
                     && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
                 refs.Add(new FrameRef(Slot(sym), write, outerCond || UnderConditional(id, stmt)));
                 // an alias is one more name of the locals it leads into: its slot is no one else's while the alias is in use
-                if (sym is ILocalSymbol alias)
-                    foreach (var named in Views.Named(id, alias, _model, _middleEnd.OwnsReturn))
+                if (sym is ILocalSymbol)
+                    foreach (var named in Views.Named(id, _model, _middleEnd.OwnsReturn))
                         refs.Add(new FrameRef(Slot(named), false, outerCond || UnderConditional(id, stmt)));
             }
             else if (node is VariableDeclaratorSyntax { Initializer: not null } d
@@ -1844,6 +1844,14 @@ sealed class BodyIrBuilder
         SwitchTo(after);
     }
     private ITypeSymbol? Awaited(InvocationExpressionSyntax inv) => Held.Type((ExpressionSyntax)inv.Parent!, _model);
+    // A frame slot is no local: nothing counts a use of it as a use of the locals what it holds leads into.
+    private void RequireNoAlias(ExpressionSyntax held)
+    {
+        if (Views.Named(held, _model, _middleEnd.OwnsReturn).FirstOrDefault() is { } into)
+            throw new TranspileException(
+                $"`{held}` at {held.GetLocation().GetLineSpan()} leads into `{into.Name}`, a local of this body, and is evaluated ahead of an await: "
+                + "name it in a local first (docs/byref.md, views)");
+    }
     private string NewExprTemp(ExpressionSyntax e)
     {
         var name = $"__x{_exprTempN++}";
@@ -1893,6 +1901,7 @@ sealed class BodyIrBuilder
                 throw new TranspileException(
                     $"`{e}` at {e.GetLocation().GetLineSpan()} is evaluated ahead of an await, and a list of values has no storage to wait in: "
                     + "await into a local first (docs/tac-ir.md)");
+            RequireNoAlias(e);
             var t0 = NewExprTemp(e);
             AssignLive(t0, P(new ExprPart(e, PartMode.Root)));
             return new SlotPart(t0, false);
@@ -2024,6 +2033,7 @@ sealed class BodyIrBuilder
                 foreach (var named in args.Where(a => !a.RefKindKeyword.IsKind(SyntaxKind.None))) RecordRefs(named.Expression, _curState);
                 if (!awaitsFollow) return new CallVal(call, parts, reached);
                 // C# makes the call before the await that follows it
+                RequireNoAlias(call);
                 var held = NewExprTemp(call);
                 AssignLive(held, P(new CallVal(call, parts, reached)));
                 return new SlotPart(held, false);
@@ -2261,6 +2271,9 @@ sealed class BodyIrBuilder
             var sym = _model.GetSymbolInfo(id).Symbol;
             if (sym is ILocalSymbol or IParameterSymbol)
                 Add(sym, state);
+            // where an alias is used, the locals it leads into are
+            if (sym is ILocalSymbol)
+                foreach (var named in Views.Named(id, _model, _middleEnd.OwnsReturn)) Add(named, state);
         }
         foreach (var d in node.DescendantNodesAndSelf().OfType<VariableDeclaratorSyntax>())
             if (_model.GetDeclaredSymbol(d) is ILocalSymbol ds)

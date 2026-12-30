@@ -58,3 +58,6 @@ same async Task A() { var x = new Box(); n = await x.it.Grow(3); } public static
 same async Task A() { var b = new Bv(); b.v = 5; await Async.Yield(); ref Bv r = ref b; var c = new Bv(); c.v = 1; r.v += 1; await Async.Yield(); n = c.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task A() { var x = new Box(); var q = x.it; var y = new Box(); n = await q.Grow(3) * 10 + y.it.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task<int> Val(Item t) { await Async.Yield(); return t.v; } async Task A() { var x = new Box(); n = await Val(x.it); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { var x = new Box(); var q = x.it; await Async.Yield(); n = q.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { Nd? x = null; await Async.Yield(); x = new Nd(4); await Async.Yield(); n = x.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same async Task A() { Nd? head = null; for (int i = 1; i <= 3; i++) { head = new Nd(i); await Async.Yield(); n += head.v; } } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
