@@ -1830,6 +1830,37 @@ public class TranspilerTests
     }
 
     [Theory]
+    [InlineData("static W Pick() { return null!; } static void F() { KernelTask.Run(Pick(), Pick().Root); }", "Pick()")]
+    [InlineData("static W Made => null!; static void F() { KernelTask.Run(Made, Made.Root); }", "Made")]
+    [InlineData("W? peer; static W Pick() { return null!; } static void F() { KernelTask.Run(Pick().peer, Pick().peer!.Root); }", "Pick().peer")]
+    [InlineData("static void F(T t) { KernelTask.Run((W)t, ((W)t).Root); } } public struct T { public static explicit operator W(T t) { return null!; }", "(W)t")]
+    public void Transpile_StartOnAnObjectThatRunsCode_FailsLoud(string members, string obj)
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using System.Threading.Tasks; using MinuteOS; public class W { async Task Root() { await Task.Yield(); } " + members + " }", "G.cs"));
+        Assert.Contains($"`{obj}` at G.cs: (0,", ex.Message);
+        Assert.Contains("is reached for the object and again for its method in C#, and once by the spawn: it has to be a name", ex.Message);
+    }
+
+    [Fact]
+    public void Transpile_StartOnAField_IsANameOfTheObject() => _transpiler.Transpile(
+        "using System.Threading.Tasks; using MinuteOS; public class W { static readonly W kept = new W(); async Task Root() { await Task.Yield(); } "
+        + "W? peer; static W Pick() { return kept; } static async Task Any() { await Task.Yield(); } "
+        + "static void F(W a) { KernelTask.Run(kept, kept.Root); KernelTask.Run(W.kept, W.kept.Root); KernelTask.Run(a.peer, a.peer!.Root); KernelTask.Run(Pick(), Any); } }", "G.cs");
+
+    [Fact]
+    public void Transpile_RefField_IsBoundInAConstexprConstructor() => Assert.Contains("constexpr explicit RS(int& x) : f(x)", string.Concat(_transpiler.Transpile(
+        "using MinuteOS.Attributes; public ref struct RS { public ref int f; [Constexpr] public RS(ref int x) { f = ref x; } }", "G.cs").OutputFiles.Select(o => o.Content)));
+
+    [Fact]
+    public void Transpile_RefRebind_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "[ByVal] public class W { static int F(int a, int b) { ref int r = ref a; r = ref b; return r; } }", "G.cs"));
+        Assert.Contains("`r = ref b` at G.cs: (0,73)-(0,82) makes a `ref` name something else, and a C++ reference names one thing for good: declare another `ref` local", ex.Message);
+    }
+
+    [Theory]
     [InlineData("static void F(W? a) { KernelTask.Run(a, a!.Root); }")]
     [InlineData("static void F(W a) { KernelTask.Run((a), a.Root); }")]
     [InlineData("static void F(object o) { KernelTask.Run((W)o, ((W)o).Root); }")]

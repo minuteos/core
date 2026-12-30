@@ -86,8 +86,6 @@ is (`shapes.md`): the transpiler emits what C# means, or refuses the shape.
 
 | Key | What differs | Standing |
 |---|---|---|
-| `ref-rebind` | `r = ref other` on a `ref` local copies `other` into what `r` names, where C# makes `r` name `other` | a debt: to be refused |
-| `spawn-receiver` | `KernelTask.Run(x, x.M)` reaches `x` once, where C# reaches it for the object and again for the method | a debt: an `x` that runs code is to be refused |
 | `byval-copy` | a `[ByVal]` class is a value: an assignment and an argument copy it, where C# has one object under two names | the model (`dialect.md`); a reference class is shared |
 | `char-byte` | `char` is a byte: a value past 255 is cut, and a string counts its UTF-8 bytes where C# counts UTF-16 units | left to C++ (`dialect.md`) |
 | `construction-order` | an object is built in C++'s order: the base's constructor runs ahead of the derived class's field initializers, and a virtual call from a constructor reaches the class being built, not the override | the model (`dialect.md`) |

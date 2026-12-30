@@ -1272,8 +1272,9 @@ class CppHeaderGenerator
                     is not { } name)
                 break;
             var member = _model.GetSymbolInfo(name).Symbol;
+            // the one place a `ref` field can be bound: a reference member is initialized, never assigned
             if (member is IFieldSymbol { IsStatic: false } && last == null)
-                inits.Add($"{member.Name}({TranslateExpression(asg.Right)})");
+                inits.Add($"{member.Name}({TranslateExpression(asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right)})");
             else if (member is IPropertySymbol property && GetOnlyBacking(property) is { } backing
                 && (last == null || DeclaredAfter(property, last)))
             {
