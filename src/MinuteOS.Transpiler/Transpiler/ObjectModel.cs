@@ -25,28 +25,30 @@ static class ObjectModel
             || of.ContainingType?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute") == true);
     }
 
-    /// <summary>A name whose worth the native side has a say in: one it declares, a gated one that may not be there at all,
-    /// or a constant whose value is made of such. C#'s value of it is a mirror, not what C++ reads.</summary>
-    internal static bool Foreign(ISymbol? named, Compilation compilation, HashSet<ISymbol>? seen = null)
+    /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant whose value is made of such, and,
+    /// if they count, a gated one, which has its value but may not be there at all.</summary>
+    internal static bool Foreign(ISymbol? named, Compilation compilation, bool gated = true, HashSet<ISymbol>? seen = null)
     {
         if (named is INamedTypeSymbol type) return Native(type);
         if (named is not IFieldSymbol field) return false;
-        if (NativeMember(field) || field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")) return true;
+        // a constant a reference brings is the framework's: C#'s value of it is the value
+        if (NativeMember(field) && !field.DeclaringSyntaxReferences.IsEmpty) return true;
+        if (gated && field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")) return true;
         if (!field.HasConstantValue || !(seen ??= new(SymbolEqualityComparer.Default)).Add(field)) return false;
         return field.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(declared => declared switch
         {
             VariableDeclaratorSyntax { Initializer.Value: var value } => Made(value),
             EnumMemberDeclarationSyntax { EqualsValue.Value: var value } => Made(value),
             // an enum member with no value written is one more than the member before it
-            EnumMemberDeclarationSyntax member => field.ContainingType.GetMembers().OfType<IFieldSymbol>()
-                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, field)).LastOrDefault() is { } before && Foreign(before, compilation, seen),
+            EnumMemberDeclarationSyntax => field.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, field)).LastOrDefault() is { } before && Foreign(before, compilation, gated, seen),
             _ => false,
         });
 
         bool Made(ExpressionSyntax value)
         {
             var model = compilation.GetSemanticModel(value.SyntaxTree);
-            return value.DescendantNodesAndSelf().Any(n => Foreign(model.GetSymbolInfo(n).Symbol, compilation, seen));
+            return value.DescendantNodesAndSelf().Any(n => Foreign(model.GetSymbolInfo(n).Symbol, compilation, gated, seen));
         }
     }
 

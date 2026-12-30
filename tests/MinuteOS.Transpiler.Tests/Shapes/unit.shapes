@@ -128,7 +128,15 @@ ok public unsafe struct Early { public fixed byte b[sizeof(LateE)]; public fixed
 ok public class Base0 { public const int K = 3; } public unsafe struct Early { public fixed byte b[Late.K]; } public class Late : Base0 { }
 refused public struct Early { public const int M = K + 1; public const int K = N + 0; [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; }
 refused public enum E2 { A = Early.N + 1, B } public struct Early { public const int M = L + 1; public const int L = (int)E2.B; [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; }
-refused public unsafe struct Early { [IfDefined("GATE")] public const int G = 2; public fixed byte b[G + K]; public const int K = 3; }
+ok public unsafe struct Early { [IfDefined("__GNUC__")] public const int G = 2; public fixed byte b[G + K]; public const int K = 3; }
+refused [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public struct Early { public const int M = Late.K + 1; public static NE Q(NE a) => a; } public class Late { public const int K = N + 0; [CppName("NPri_Low")] public const int N = 7; }
+ok public unsafe struct Early { public fixed byte b[In.K]; [ByVal] public partial class Other { public int a; } public partial class Other : Item { public Other(int v) : base(v) { } } public struct In { public const int K = 3; public Other? o; } }
+ok public unsafe struct Early { [IfDefined("__GNUC__")] public const int G = 2; public fixed byte t[In.Z]; public const int K = 3; public struct In { public const int Z = 1; public fixed byte b[G + K]; } }
+ok public unsafe struct Early { public fixed byte b[Late.N + byte.MaxValue]; } public class Late { public const int N = 4; }
+ok public struct Early { public In i; public struct C { public int a; } public struct A { public C c; } public struct B { public A a; } public struct In { public A a; public B b; } }
+gap(declaration-order) [ByVal] public class Early { public In? p; public partial class In { public int v; } public partial class In { public int w; } }
+gap(declaration-order) public static class Ext { extension(In x) { public int V() => x.v; } public struct In { public int v; } }
+gap(declaration-order) [Union] public class Early { public In a; public int raw; public struct In { public int v; } }
 gap(declaration-order) public struct Early { public In i; public struct Other { public unsafe In* p; } public struct In { public Other o; } }
 ok public struct Early { public In i; public const int K = 2; public struct In { public int a; public int G(int q = K) => q; } }
 gap(declaration-order) public struct Early { public In i; public static readonly int S = 2; public struct In { public int a; public int b = S; public In() { } } }

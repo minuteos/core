@@ -975,7 +975,7 @@ class CppCodeGenerator
             if (Constant(expr) is { } constant) return constant;
             if (_model.GetSymbolInfo(expr).Symbol is IFieldSymbol named && !ObjectModel.NativeMember(named) && ObjectModel.Foreign(named, _model.Compilation))
                 throw new TranspileException(
-                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is the native side's to say: declare it ahead of what reads it");
+                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is the native side's to say: nothing can stand for it there");
         }
         switch (expr)
         {

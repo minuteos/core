@@ -4738,6 +4738,9 @@ public class TranspilerTests
     [InlineData("public In i; public struct Other { public int a; } public struct In { public Other o; }", "struct Other { int a; }; struct In { Early::Other o; }; Early::In i;")]
     [InlineData("public In i; public struct Other { public static int G() => 2; } public struct In { public int F() => Other.G(); }",
         "struct Other { static int G() { return 2; } }; struct In { int F() { return Early::Other::G(); } }; Early::In i;")]
+    // what names it without writing it moves nothing, and a type written in parts keeps its place
+    [InlineData("public unsafe fixed byte b[In.K]; public int q; public struct In { public const int K = 3; }", "uint8_t b[3]; int q; struct In")]
+    [InlineData("public In? p; public partial class In { public int v; } public partial class In { public int w; }", "Early::In* p; class In")]
     // a constant it passes it has as a value
     [InlineData("public In i; public const int K = 2; public unsafe struct In { public const int Z = K + 1; public fixed byte b[K]; }",
         "struct In { static constexpr int Z = 3; uint8_t b[2]; }; Early::In i; static constexpr int K = 2;")]
