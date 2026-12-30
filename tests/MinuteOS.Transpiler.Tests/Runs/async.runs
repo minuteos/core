@@ -64,3 +64,4 @@ same async Task A() { var x = new Box(); x.it.v = await Twice(2); n = x.it.Plus(
 same async Task A() { int k = 3; ref int r = ref k; n = Add(r, await Twice(1)); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same static W Pick() { Say(7); return w; } async Task A() { await Async.Yield(); n = 1; } public static long M() { var o = Pick(); KernelTask.Run(o, o.A); return Ran(); }
 same static W Pick() { Say(7); return w; } static async Task B() { await Async.Yield(); Say(1); } public static long M() { KernelTask.Run(Pick(), B); return Ran(); }
+same async Task A() { var q = new Qt(); q.v = 30; uint t = Platform.Mono(); await q.Nap(); await Qt.Wait(12); n = (int)(Platform.Mono() - t); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }

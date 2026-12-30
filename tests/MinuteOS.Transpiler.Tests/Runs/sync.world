@@ -6,6 +6,14 @@ using MinuteOS.Attributes;
     [CppName("out_put")] public static void Put(long v) { said[count++] = v; }
 }
 public enum Hue : byte { Red = 1, Green = 2, Blue = 4 }
+public struct Sv
+{
+    public int v;
+    public static int count = 3;
+    public int Twice { get { int t = v * 2; return t; } }
+    public int Wide { get { return v; } set { v = value * 10; } }
+    public readonly int Half() { int h = v / 2; return h; }
+}
 public struct Pt
 {
     public int x, y;

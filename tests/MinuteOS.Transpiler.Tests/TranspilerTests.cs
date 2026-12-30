@@ -1853,6 +1853,16 @@ public class TranspilerTests
         "using MinuteOS.Attributes; public ref struct RS { public ref int f; [Constexpr] public RS(ref int x) { f = ref x; } }", "G.cs").OutputFiles.Select(o => o.Content)));
 
     [Fact]
+    public void Transpile_AStructsMembers_AreDefinedAsAClasss()
+    {
+        var cpp = string.Concat(_transpiler.Transpile("using System.Threading.Tasks; using MinuteOS; public struct Sv { public int v; public static int count = 3; "
+            + "public int Twice { get { int t = v * 2; return t; } } public Task Nap() { return Async.DelayTicks((uint)v); } }", "G.cs").OutputFiles.Select(o => o.Content));
+        Assert.Contains("int Sv::count = 3;", cpp);
+        Assert.Contains("int Sv::Twice() const\n{", cpp);
+        Assert.Contains("async_res_t Sv::Nap(_drState __ret, void* __retf)\n{", cpp);
+    }
+
+    [Fact]
     public void Transpile_RefRebind_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile(

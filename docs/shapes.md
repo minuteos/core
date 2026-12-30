@@ -66,7 +66,8 @@ whoever filed the row; the gate checks only that this table names it:
 | `declaration-order` | code in a class names a type its file declares further down, in its own namespace block or another: a one-line body, a getter, an indexer, a constructor, a member of a generic type, a base class, an enum as a member's or a signature's type, a fixed size, an initial value, a default argument, a `[Constexpr]` body used before its definition | owed one fix: type definitions ordered by what they need, every body defined below them |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `string` | a `string` chosen by a conditional, compared with `==`, joined with `+` or written verbatim (`@"..."`) is emitted as text C++ does not take | |
-| `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to | |
+| `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to; a static field of such a struct is constructed the same way | |
+| `partial-struct` | each part of a `partial struct` is emitted as a struct of its own | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |

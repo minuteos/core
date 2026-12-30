@@ -359,8 +359,19 @@ class CppImplementationGenerator : CppCodeGenerator
             if (primary != cls && SourceHeaders.TryGetValue(primary.SyntaxTree.FilePath, out var ph))
                 _extraIncludes.Add(ph);
         }
-        var className = prefix + cls.Identifier.Text;
-        foreach (var m in cls.Members)
+        CollectMembers(cls.Members, ns, prefix + cls.Identifier.Text, methods, ctors, properties, fields, exceptions);
+    }
+
+    // What of a type's members is defined out of line; a struct's as a class's.
+    private void CollectMembers(
+        SyntaxList<MemberDeclarationSyntax> members, string ns, string className,
+        List<(string, string, MethodDeclarationSyntax)> methods,
+        List<(string, string, ConstructorDeclarationSyntax)> ctors,
+        List<(string, string, PropertyDeclarationSyntax)> properties,
+        List<(string, string, FieldDeclarationSyntax)> fields,
+        List<(string, string)> exceptions)
+    {
+        foreach (var m in members)
                     {
                         switch (m)
                         {
@@ -406,8 +417,8 @@ class CppImplementationGenerator : CppCodeGenerator
                                 CollectClass(nested, ns, className + "::", methods, ctors, properties, fields, exceptions);
                                 break;
 
-                            // A nested struct's statement-bodied members also need
-                            // out-of-line definitions; reuse the top-level struct path.
+                            // A nested struct's members need out-of-line definitions too;
+                            // reuse the top-level struct path.
                             case StructDeclarationSyntax nestedStruct:
                                 CollectStruct(nestedStruct, ns, className + "::", methods, ctors, properties, fields, exceptions);
                                 break;
@@ -429,7 +440,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     }
     }
 
-    // Receiver parameter for each collected extension-block method (see CollectClass).
+    // Receiver parameter for each collected extension-block method (see CollectMembers).
     private readonly Dictionary<MethodDeclarationSyntax, ParameterSyntax> _extReceiverOf = new();
 
     private void CollectStruct(
@@ -442,19 +453,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         // an [Exception] struct is a macro's to define
         if (MemberMarkers.IsNativeStub(str, _model) || MemberMarkers.IsException(str, _model) || str.TypeParameterList != null) return;
-        var structName = prefix + str.Identifier.Text;
-        foreach (var m in str.Members)
-        {
-            if (m is MethodDeclarationSyntax method && method.Body != null && !MemberMarkers.IsEmptyBody(method, _model) && !MemberMarkers.IsNativeStub(method, _model)
-                    && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model))
-                methods.Add((ns, structName, method));
-            else if (m is ConstructorDeclarationSyntax ctor && ctor.Body != null && !MemberMarkers.IsEmptyBody(ctor, _model) && !MemberMarkers.ForcesHeaderBody(ctor, _model))
-                ctors.Add((ns, structName, ctor));
-            else if (m is StructDeclarationSyntax nested)
-                CollectStruct(nested, ns, structName + "::", methods, ctors, properties, fields, exceptions);
-            else if (m is ClassDeclarationSyntax nestedClass)
-                CollectClass(nestedClass, ns, structName + "::", methods, ctors, properties, fields, exceptions);
-        }
+        CollectMembers(str.Members, ns, prefix + str.Identifier.Text, methods, ctors, properties, fields, exceptions);
     }
 
     // Accumulates a C++ namespace path, mapping C# dotted names to ::.
