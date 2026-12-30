@@ -131,6 +131,7 @@ ok public enum X { A = (int)T.E.B } public class U { public X x; } public struct
 ok [ByVal] public class X { T? q; [Constexpr] public X(T? p) { q = p!; } } public class U { public X x; } [ByVal] public class T { public U? u; }
 ok [ByVal] public class X { [Constexpr] public static T? Id(T? l) => l != null ? l : null; } public class U { public X x; } [ByVal] public class T { public U? u; }
 ok public class Base0 { } public class Early { public Base0? b = Make(); static Late? Make() { return null; } } public class Late : Base0 { }
+ok public struct S { public int v; [ExternC] public static int hookfn3() { return 1; } }
 ok public struct Early { [Constexpr] static readonly int Y = Late.Z; } public class Late { [Constexpr] public static readonly int Z = 4; }
 ok [ByVal] public class Base { public int b; public Base(int x) { b = x; } public static int Rank<U>(U u) => 1; } [ByVal] public class Early : Base { public Early() : base(Rank(Box<int>.Kind.B)) { } } public struct Box<T> { public enum Kind { A, B } public T v; }
 ok public struct Early { public int f = Rank(In<int>.Kind.B); public Early() { } static int Rank<U>(U u) => 1; public struct In<T> { public enum Kind { A, B } public T v; } }

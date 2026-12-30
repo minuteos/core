@@ -4716,6 +4716,12 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_ExternCOfAStruct_IsDeclaredAfterItsOwnType()
+        => Assert.Contains("struct S\n{\n    int v;\n};\n\nextern \"C\" int hook();\n\nclass C\n", _transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic struct S { public int v; [ExternC] public static int hook() { return 1; } } public class C { public int v; }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.ReplaceLineEndings("\n"));
+
+    [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()
         => Assert.Contains("""
             namespace A

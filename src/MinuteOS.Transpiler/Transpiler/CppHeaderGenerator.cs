@@ -437,7 +437,9 @@ class CppHeaderGenerator
                     // `object` is no base in C++: a pointer compared with `null` stays what it is
                     if (conversion is { IsImplicit: true, IsReference: true, IsIdentity: false } && handed?.SpecialType == SpecialType.None) Need(value as INamedTypeSymbol);
                     // the pointer model says what an expression is, where its type does not; what is reached through a `ref` is not held
-                    if (of is not (IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { RefKind: not RefKind.None }) && !Held.IsPointer(used, _model)) Holds(value);
+                    if (of is not (IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { RefKind: not RefKind.None })
+                        && used.Parent is not ArgumentSyntax { RefKindKeyword.RawKind: not 0 } && !Held.IsPointer(used, _model))
+                        Holds(value);
                 }
             }
             void Members(SyntaxList<MemberDeclarationSyntax> members, bool template)
@@ -743,24 +745,27 @@ class CppHeaderGenerator
         }
 
         WriteLine("};");
-
-        if (_externC.Count > 0)
-        {
-            _body.AppendLine();
-            foreach (var (m, model) in _externC)
-            {
-                UseModel(model);
-                WriteLine($"extern \"C\" {MapType(m.ReturnType)} {m.Identifier.Text}({GenerateParameterList(m.ParameterList)});");
-            }
-            UseModel(_fileModel);
-            _externC.Clear();
-        }
+        DeclareExternC();
 
         foreach (var (decl, model) in memberSets) { UseModel(model); EmitTypeMacros(decl); }
         UseModel(_fileModel);
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
+    }
+
+    // An [ExternC] method is declared right after its own type: C++ reads the declaration in order.
+    private void DeclareExternC()
+    {
+        if (_externC.Count == 0) return;
+        _body.AppendLine();
+        foreach (var (m, model) in _externC)
+        {
+            UseModel(model);
+            WriteLine($"extern \"C\" {MapType(m.ReturnType)} {m.Identifier.Text}({GenerateParameterList(m.ParameterList)});");
+        }
+        UseModel(_fileModel);
+        _externC.Clear();
     }
 
     // Lowers a static [Peripheral] extension holder into the `_NAME : REG_TypeDef`
@@ -933,6 +938,7 @@ class CppHeaderGenerator
 
         _indent--;
         WriteLine("};");
+        DeclareExternC();
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
