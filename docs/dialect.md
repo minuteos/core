@@ -34,7 +34,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   are called on, in C# too, so `extension(ref T)` is refused outside a
   native holder: a `this ref` extension method is given the variable.
 - **A `ref` local is a C++ reference**: it names one thing for good, so
-  `r = ref other` is refused.
+  `r = ref other` is refused. A `ref` field is bound once, by
+  `f = ref x` in a `[Constexpr]` constructor, which initializes it.
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable

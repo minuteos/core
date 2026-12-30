@@ -954,7 +954,7 @@ class CppCodeGenerator
                 if (re.Parent is AssignmentExpressionSyntax rebound)
                     throw new TranspileException(
                         $"`{rebound}` at {rebound.GetLocation().GetLineSpan()} makes a `ref` name something else, and a C++ reference names one thing for good: "
-                        + "declare another `ref` local (docs/dialect.md)");
+                        + "declare another `ref` local, or bind a `ref` field in a [Constexpr] constructor (docs/dialect.md)");
                 return Expr(re.Expression);
             case DefaultExpressionSyntax or LiteralExpressionSyntax { RawKind: (int)SyntaxKind.DefaultLiteralExpression }:
                 return Empty(expr);
