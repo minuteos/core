@@ -438,7 +438,8 @@ class CppHeaderGenerator
                     if (conversion is { IsImplicit: true, IsReference: true, IsIdentity: false } && handed?.SpecialType == SpecialType.None) Need(value as INamedTypeSymbol);
                     // the pointer model says what an expression is, where its type does not; what is reached through a `ref` is not held
                     if (of is not (IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { RefKind: not RefKind.None })
-                        && used.Parent is not ArgumentSyntax { RefKindKeyword.RawKind: not 0 } && !Held.IsPointer(used, _model))
+                        && !used.AncestorsAndSelf().TakeWhile(a => a is ExpressionSyntax).Any(a => a.Parent is ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.RefKeyword or (int)SyntaxKind.OutKeyword })
+                        && !Held.IsPointer(used, _model))
                         Holds(value);
                 }
             }
@@ -754,7 +755,7 @@ class CppHeaderGenerator
         _outerClasses = outerSaved;
     }
 
-    // An [ExternC] method is declared right after its own type: C++ reads the declaration in order.
+    // An [ExternC] method is declared after the type it is of: C++ reads the declaration in order.
     private void DeclareExternC()
     {
         if (_externC.Count == 0) return;
@@ -938,10 +939,18 @@ class CppHeaderGenerator
 
         _indent--;
         WriteLine("};");
-        DeclareExternC();
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
+        // a class declares what is pending when it closes; a struct that no class is around declares its own, where every caller sees the C name
+        if (_outerClasses == "" && _externC.Count > 0)
+        {
+            var ns = _namespace;
+            Open("");
+            DeclareExternC();
+            _body.AppendLine();
+            Open(ns);
+        }
     }
 
     private void GenerateEnum(EnumDeclarationSyntax en)

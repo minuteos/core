@@ -4715,10 +4715,17 @@ public class TranspilerTests
         Assert.True(header.IndexOf(first) < header.IndexOf(second), header);
     }
 
-    [Fact]
-    public void Transpile_ExternCOfAStruct_IsDeclaredAfterItsOwnType()
-        => Assert.Contains("struct S\n{\n    int v;\n};\n\nextern \"C\" int hook();\n\nclass C\n", _transpiler.Transpile(
-            "using MinuteOS.Attributes;\npublic struct S { public int v; [ExternC] public static int hook() { return 1; } } public class C { public int v; }", "W.cs")
+    [Theory]
+    [InlineData("public struct S { public int v; [ExternC] public static int hook() { return 1; } } public class C { public int v; }",
+        "struct S\n{\n    int v;\n};\n\n\nextern \"C\" int hook();\n\nclass C\n")]
+    // outside its namespace, where every caller sees the C name
+    [InlineData("namespace N { public struct S { public int v; [ExternC] public static int hook() { return 1; } } }",
+        "namespace N\n{\nstruct S\n{\n    int v;\n};\n\n}\n\nextern \"C\" int hook();\n")]
+    // one nested in a class waits for the class to close, as it did
+    [InlineData("public class Outer { public int a; public struct In { [ExternC] public static int hook() { return 1; } } }",
+        "    };\n\n};\n\nextern \"C\" int hook();\n")]
+    public void Transpile_ExternCOfAStruct_IsDeclaredAfterItsOwnType(string types, string emitted)
+        => Assert.Contains(emitted, _transpiler.Transpile("using MinuteOS.Attributes;\n" + types, "W.cs")
             .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.ReplaceLineEndings("\n"));
 
     [Fact]
