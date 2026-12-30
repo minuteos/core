@@ -339,20 +339,68 @@ class CppHeaderGenerator
             is "MinuteOS.Attributes.CppMacroAttribute" or "MinuteOS.Attributes.PeripheralAttribute")
         || type.GetMembers().Any(m => MemberMarkers.ExternCName(m) != null) || type.GetTypeMembers().Any(Brings);
 
-    // The members of a class as written, but a nested type ahead of the first member before it that declares with it: C++ reads a class in
-    // order. As a type among types, it goes ahead only if it names nothing it passes (docs/transpiler-architecture.md, "Where a header's text stands").
+    // C++ reads a class in order: a nested type goes ahead of the first member that declares with it, if it names nothing it passes.
     private List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> NestedAhead(
         List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> members)
     {
         var writing = _model;
         var ordered = members.ToList();
-        // text a class's own bodies and initial values hold is read with the class complete
+        // a member declares with the types its own declaration writes: its bodies, values and attributes are not that
         static bool Complete(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or AccessorListSyntax or ConstructorInitializerSyntax
             or EqualsValueClauseSyntax or AttributeListSyntax;
-        foreach (var nested in members.Where(x => x.m is BaseTypeDeclarationSyntax and not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)))
+        static bool Body(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or ConstructorInitializerSyntax
+            && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or AccessorDeclarationSyntax;
+        static INamedTypeSymbol? Nested((MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv) x)
+            => x.m is BaseTypeDeclarationSyntax and not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax) ? x.model.GetDeclaredSymbol(x.m) as INamedTypeSymbol : null;
+
+        bool Ahead((MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv) nested, int to, HashSet<SyntaxNode> begun)
         {
-            UseModel(nested.model);
-            if (_model.GetDeclaredSymbol(nested.m) is not INamedTypeSymbol type) continue;
+            int at = ordered.IndexOf(nested);
+            if (at <= to) return true;
+            if (Nested(nested) is not { } type || !begun.Add(nested.m) || Brings(type)) return false;
+            var passed = ordered.GetRange(to, at - to);
+            if (passed.Any(p => p.m is BaseTypeDeclarationSyntax && p.model.GetDeclaredSymbol(p.m) is INamedTypeSymbol between && Brings(between))) return false;
+            int Passed(ISymbol? named) => named == null ? -1
+                : passed.FindIndex(p => named.DeclaringSyntaxReferences.Any(r => p.m.SyntaxTree == r.SyntaxTree && p.m.Span.Contains(r.Span)));
+            var spelled = passed.SelectMany(p => p.m.DescendantNodesAndSelf().SelectMany(n => n switch
+            {
+                BaseTypeDeclarationSyntax t => [t.Identifier.Text], MethodDeclarationSyntax f => [f.Identifier.Text], PropertyDeclarationSyntax f => [f.Identifier.Text],
+                VariableDeclaratorSyntax f => [f.Identifier.Text], EnumMemberDeclarationSyntax f => [f.Identifier.Text], _ => Array.Empty<string>(),
+            })).ToHashSet();
+            var first = new HashSet<int>();
+            foreach (var part in type.DeclaringSyntaxReferences)
+            {
+                UseModel(ModelFor(part.SyntaxTree));
+                foreach (var n in part.GetSyntax().DescendantNodes())
+                {
+                    // what an attribute spells as text may name what is passed
+                    if (n is AttributeArgumentSyntax { Expression: var text } && _model.GetConstantValue(text).Value is string words
+                        && System.Text.RegularExpressions.Regex.Matches(words, @"\w+").Any(word => spelled.Contains(word.Value))) return false;
+                    if (n is not ExpressionSyntax e) continue;
+                    var of = Bound(e);
+                    if (of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Native(of as INamedTypeSymbol ?? of.ContainingType))) return false;
+                    // C++ reads a function's body with every class around it complete, and a constant not yet declared is written as its value
+                    if (of is not ITypeSymbol && Passed(of) is >= 0 and var member && Nested(passed[member]) == null && !n.Ancestors().Any(Body)
+                        && (of is not IFieldSymbol { IsConst: true } || ObjectModel.Foreign(of, _model.Compilation))) return false;
+                    // a type named anywhere may be one it holds: that one goes first
+                    foreach (var held in Named(e).Concat(Parts(of as ITypeSymbol ?? of?.ContainingType)))
+                    {
+                        if (Passed(held) is not (>= 0 and var by)) continue;
+                        if (Nested(passed[by]) == null) return false;
+                        first.Add(by);
+                    }
+                }
+            }
+            var needed = first.Select(by => passed[by]).ToList();
+            if (!needed.All(need => Ahead(need, to, begun))) return false;
+            ordered.Remove(nested);
+            ordered.Insert(needed.Select(need => ordered.IndexOf(need) + 1).Append(to).Max(), nested);
+            return true;
+        }
+
+        foreach (var nested in members.Where(x => Nested(x) != null))
+        {
+            var type = Nested(nested)!;
             int at = ordered.IndexOf(nested);
             int first = ordered.FindIndex(0, at, other =>
             {
@@ -361,30 +409,8 @@ class CppHeaderGenerator
                     .Any(written => Parts(_model.GetTypeInfo(written).Type).Any(part => SymbolEqualityComparer.Default.Equals(part.OriginalDefinition, type)));
             });
             if (first < 0) continue;
-            var passed = ordered.GetRange(first, at - first);
-            UseModel(nested.model);
-            bool Passed(ISymbol? named) => named != null && named.DeclaringSyntaxReferences.Any(r => passed.Any(p => p.m.SyntaxTree == r.SyntaxTree && p.m.Span.Contains(r.Span)));
-            // C++ reads a function's body with every class around it complete, whatever the order of their members
-            static bool Body(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or ConstructorInitializerSyntax
-                && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or AccessorDeclarationSyntax;
-            var spelled = passed.SelectMany(p => p.m.DescendantNodesAndSelf().SelectMany(n => n switch
-            {
-                BaseTypeDeclarationSyntax t => [t.Identifier.Text], MethodDeclarationSyntax f => [f.Identifier.Text], PropertyDeclarationSyntax f => [f.Identifier.Text],
-                VariableDeclaratorSyntax f => [f.Identifier.Text], EnumMemberDeclarationSyntax f => [f.Identifier.Text], _ => Array.Empty<string>(),
-            })).ToHashSet();
-            bool rests = Brings(type) || passed.Any(p => p.m is BaseTypeDeclarationSyntax && p.model.GetDeclaredSymbol(p.m) is INamedTypeSymbol between && Brings(between))
-                || nested.m.DescendantNodes(n => !Body(n)).Any(n => n switch
-                {
-                    // what an attribute spells as text may name what is passed
-                    AttributeArgumentSyntax { Expression: var text } => _model.GetConstantValue(text).Value is string words
-                        && System.Text.RegularExpressions.Regex.Matches(words, @"\w+").Any(word => spelled.Contains(word.Value)),
-                    ExpressionSyntax e => _model.GetSymbolInfo(e).Symbol is var of && (Passed(of) || Named(e).Any(Passed)
-                        || of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Native(of as INamedTypeSymbol ?? of.ContainingType))),
-                    _ => false,
-                });
-            if (rests) continue;
-            ordered.RemoveAt(at);
-            ordered.Insert(first, nested);
+            var asWritten = ordered.ToList();
+            if (!Ahead(nested, first, [])) ordered = asWritten;
         }
         UseModel(writing);
         return ordered;
@@ -1159,12 +1185,13 @@ class CppHeaderGenerator
             var elemType = MapType(field.Declaration.Type);
             foreach (var v in field.Declaration.Variables)
             {
-                // the model binds no size expression: its names are bound as if written there, and the field's symbol has its value
-                var named = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
-                    .Select(n => _model.GetSymbolInfo(n).Symbol ?? _model.GetSpeculativeSymbolInfo(n.SpanStart, n, SpeculativeBindingOption.BindAsExpression).Symbol).ToList();
-                bool value = named.Any(n => Undeclared(n) || n is IFieldSymbol { IsConst: true } constant && Incomplete(constant.ContainingType))
-                    && !named.Any(n => n is IFieldSymbol stub && ObjectModel.NativeMember(stub));
-                var size = string.Join(", ", v.ArgumentList!.Arguments.Select(a => value
+                var named = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()).Select(Bound).ToList();
+                bool value = v.ArgumentList.Arguments.Any(a => Names(a.Expression, Incomplete))
+                    || named.Any(n => Undeclared(n) || n is IFieldSymbol { IsConst: true } constant && Incomplete(constant.ContainingType));
+                if (value && named.FirstOrDefault(n => ObjectModel.Foreign(n, _model.Compilation)) is { } foreign)
+                    throw new TranspileException(
+                        $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} names what C++ has not declared yet beside `{foreign.Name}`, whose value is the native side's to say: declare what it names ahead of it");
+                var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => value
                     && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
             }
@@ -1521,6 +1548,10 @@ class CppHeaderGenerator
     private bool Incomplete(INamedTypeSymbol type)
         => _unfinished.Contains(type.OriginalDefinition) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
 
+    // The model binds no constant in a fixed buffer's size: a name there is bound as if written in its place, and the field's symbol has the value.
+    private ISymbol? Bound(ExpressionSyntax named)
+        => _model.GetSymbolInfo(named).Symbol ?? _model.GetSpeculativeSymbolInfo(named.SpanStart, named, SpeculativeBindingOption.BindAsExpression).Symbol;
+
     private bool Names(SyntaxNode written, Func<INamedTypeSymbol, bool> such)
         => written.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Any(e => Named(e).Any(such));
 
@@ -1545,7 +1576,7 @@ class CppHeaderGenerator
         => _unnameable is { } such && Names(written, such) || _inPlace && written.DescendantNodesAndSelf().Any(n => Undeclared(_model.GetSymbolInfo(n).Symbol));
 
     private bool Undeclared(ISymbol? constant)
-        => constant is IFieldSymbol { IsConst: true } && _writing.Contains(constant.ContainingType.OriginalDefinition, SymbolEqualityComparer.Default)
+        => constant is IFieldSymbol { IsConst: true } && !ObjectModel.NativeMember(constant) && _writing.Contains(constant.ContainingType.OriginalDefinition, SymbolEqualityComparer.Default)
             && !_declared.Contains(constant.OriginalDefinition);
 
     // What a class declares cannot move below the types it names. C++ reads an instance field's initial value and a default

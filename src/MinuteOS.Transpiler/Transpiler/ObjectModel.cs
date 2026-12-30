@@ -25,6 +25,31 @@ static class ObjectModel
             || of.ContainingType?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute") == true);
     }
 
+    /// <summary>A name whose worth the native side has a say in: one it declares, a gated one that may not be there at all,
+    /// or a constant whose value is made of such. C#'s value of it is a mirror, not what C++ reads.</summary>
+    internal static bool Foreign(ISymbol? named, Compilation compilation, HashSet<ISymbol>? seen = null)
+    {
+        if (named is INamedTypeSymbol type) return Native(type);
+        if (named is not IFieldSymbol field) return false;
+        if (NativeMember(field) || field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")) return true;
+        if (!field.HasConstantValue || !(seen ??= new(SymbolEqualityComparer.Default)).Add(field)) return false;
+        return field.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(declared => declared switch
+        {
+            VariableDeclaratorSyntax { Initializer.Value: var value } => Made(value),
+            EnumMemberDeclarationSyntax { EqualsValue.Value: var value } => Made(value),
+            // an enum member with no value written is one more than the member before it
+            EnumMemberDeclarationSyntax member => field.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, field)).LastOrDefault() is { } before && Foreign(before, compilation, seen),
+            _ => false,
+        });
+
+        bool Made(ExpressionSyntax value)
+        {
+            var model = compilation.GetSemanticModel(value.SyntaxTree);
+            return value.DescendantNodesAndSelf().Any(n => Foreign(model.GetSymbolInfo(n).Symbol, compilation, seen));
+        }
+    }
+
     /// <summary>The operations of what is emitted: an attribute's arguments and a native stub's body are not.</summary>
     internal static IEnumerable<IOperation> Emitted(SemanticModel model, SyntaxNode root)
         => root.DescendantNodes().Select(n => model.GetOperation(n)).OfType<IOperation>().Where(op => op is { Parent: null } and not IAttributeOperation)

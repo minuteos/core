@@ -4734,8 +4734,18 @@ public class TranspilerTests
     [InlineData("public int a; public In? p; public static In? Make() { return null; } public class In { public int v; }", "int a; class In { public: int v; }; Early::In* p;")]
     // what its bodies name does not hold it back: C++ reads a body with the class complete
     [InlineData("public In i; public static int F() => 1; public struct In { public int G() => F(); }", "struct In { int G() { return F(); } }; Early::In i;")]
-    // what the rest of it names does: it stays behind what it would pass
-    [InlineData("public In i; public struct Other { public int a; } public struct In { public Other o; }", "Early::In i; struct Other { int a; }; struct In {")]
+    // a nested type it names anywhere goes first, for it may hold one
+    [InlineData("public In i; public struct Other { public int a; } public struct In { public Other o; }", "struct Other { int a; }; struct In { Early::Other o; }; Early::In i;")]
+    [InlineData("public In i; public struct Other { public static int G() => 2; } public struct In { public int F() => Other.G(); }",
+        "struct Other { static int G() { return 2; } }; struct In { int F() { return Early::Other::G(); } }; Early::In i;")]
+    // a constant it passes it has as a value
+    [InlineData("public In i; public const int K = 2; public unsafe struct In { public const int Z = K + 1; public fixed byte b[K]; }",
+        "struct In { static constexpr int Z = 3; uint8_t b[2]; }; Early::In i; static constexpr int K = 2;")]
+    // it stays behind anything else it names outside a body, behind what an attribute of it spells, and where it names the native side
+    [InlineData("public In i; [Constexpr] public static readonly int S = 2; public struct In { [Constexpr] public static readonly int Z = S + 1; }", "Early::In i; static constexpr int S = 2; struct In")]
+    [InlineData("public In i; [IfDefined(\"GATE\")] public const int G = 2; public struct In { public const int Z = G + 1; }", "Early::In i; #if GATE static constexpr int G = 2; #endif struct In")]
+    [InlineData("public In i; public const int K = 2; public struct In { [IfDefined(\"K\")] public int g; }", "Early::In i; static constexpr int K = 2; struct In")]
+    [InlineData("public In i; public int q; public struct In { public Nat n; } } [CppName(\"nat_t\")] public struct Nat { public int a;", "Early::In i; int q; struct In")]
     // and no member that only names it in a body or an initial value moves it
     [InlineData("public int n = (int)Mode.B; public static int F() => (int)Mode.A; public Early() { } public enum Mode { A, B }", "Early() { } enum class Mode")]
     // a constant of the class that comes later in it is written as its value, where C++ reads in place

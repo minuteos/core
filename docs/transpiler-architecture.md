@@ -212,9 +212,12 @@ that names anything native keeps its place. A type that moved therefore
 still has everything it names where it was, relative to itself, and a header
 that compiled still compiles. C++ reads a class in order too. A nested type
 is written ahead of the first member before it that declares with it, by the
-same rule: it goes ahead only if it names nothing it passes, where what its
-function bodies name does not count, since C++ reads a body with every class
-around it complete. A header body stands in its class when every type it
+same rule: it goes ahead only if it names nothing it passes, in any of its
+parts, and a nested type it names goes ahead first if the rule lets it. Two
+things it may name and pass: a member named in a function body, since C++
+reads a body with every class around it complete, and a constant, which is
+written as its value. A type named in a body still counts, for a body may
+create what the class holds. A header body stands in its class when every type it
 names is complete there. One that names a type its header defines further
 down, in its signature or its body, is declared in the class and defined
 below every type of the header, in the namespace of its class. Three kinds
@@ -227,8 +230,9 @@ stays in its class, a C# constant that names a later type is written as its
 value, typed as the expression is. So is one of a type nested further down
 in the class, and one of the class itself that comes later in it, where C++
 reads the text in place: a constant's or a static's value, an enum member, a
-fixed size. One the native side names keeps its name, as does one behind
-`[IfDefined]`: its value is not C#'s to say.
+fixed size. One the native side names keeps its name: its value is not C#'s
+to say. Nor is the value of one behind `[IfDefined]`, or of one whose own
+value is made of such: where C++ cannot name it either, it is refused.
 
 ## The per-body IR
 
