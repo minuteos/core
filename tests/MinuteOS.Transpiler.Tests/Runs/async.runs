@@ -41,7 +41,6 @@ same async Task A(int v) { if (v > 0) await Async.Yield(); n += v + 1; } public 
 same public static long M() { uint t = Platform.Mono(); KernelTask.Run(w, w.Forward, 25u); return Kernel.Run() - t; }
 same async Task A() { await Async.DelayTicks(0x1000); Say(Platform.Mono()); await Async.DelayTicks(0x10); Say(Platform.Mono()); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task A() { Nd? head = null; for (int i = 1; i <= 6000; i++) { Nd? x = new Nd(i); if ((i & 1023) == 0) { x.next = head; head = x; } if ((i & 63) == 0) await Async.Yield(); } int s = 0; for (Nd? c = head; c != null; c = c.next) s += c.v; n = s; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
-differs(spawn-receiver) static W Pick() { Say(7); return w; } async Task A() { await Async.Yield(); n = 1; } public static long M() { KernelTask.Run(Pick(), Pick().A); return Ran(); }
 same async Task A() { var b = new Bv(); b.v = 5; n = await b.Go() * 10 + b.v; } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task A() { var b = new Bv(); b.v = 5; n = await b.Go(); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task B(Bv b) { n = await b.Go(); } async Task A() { var b = new Bv(); b.v = 5; await B(b); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
@@ -63,3 +62,4 @@ same async Task A() { Nd? x = null; await Async.Yield(); x = new Nd(4); await As
 same async Task A() { Nd? head = null; for (int i = 1; i <= 3; i++) { head = new Nd(i); await Async.Yield(); n += head.v; } } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task A() { var x = new Box(); x.it.v = await Twice(2); n = x.it.Plus(await Twice(1)); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
 same async Task A() { int k = 3; ref int r = ref k; n = Add(r, await Twice(1)); } public static long M() { KernelTask.Run(w, w.A); return Ran(); }
+same static W Pick() { Say(7); return w; } async Task A() { await Async.Yield(); n = 1; } public static long M() { var o = Pick(); KernelTask.Run(o, o.A); return Ran(); }

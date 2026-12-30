@@ -141,6 +141,17 @@ static class AsyncClassifier
             throw new TranspileException(
                 $"`{named}` at {named.GetLocation().GetLineSpan()} is not a method of `{obj}`: `KernelTask.Run` starts a method of the object "
                 + "it is given as a task - name that method (`KernelTask.Run(x, x.Method)`)");
+        // C# reaches the object once for itself and once for its method, _drTaskRun once
+        bool Plain(ExpressionSyntax e) => Bare(e) switch
+        {
+            ThisExpressionSyntax => true,
+            MemberAccessExpressionSyntax of => model.GetSymbolInfo(of).Symbol is IFieldSymbol && (model.GetSymbolInfo(of.Expression).Symbol is ITypeSymbol || Plain(of.Expression)),
+            var name => model.GetSymbolInfo(name).Symbol is ILocalSymbol or IParameterSymbol or IFieldSymbol,
+        };
+        if (!Plain(obj))
+            throw new TranspileException(
+                $"`{obj}` at {obj.GetLocation().GetLineSpan()} is reached once for the object and again for its method, and runs code each time: "
+                + "name the object in a local first (docs/async-lowering/README.md)");
     }
 
     /// <summary>Zero is how a Timeout says "none" (docs/abi-review.md), so a factory given a constant zero has written Infinite by another name.</summary>
