@@ -146,9 +146,10 @@ class CppHeaderGenerator
         foreach (var written in root.DescendantNodes().OfType<GenericNameSyntax>().Where(g => _model.GetSymbolInfo(g).Symbol is IMethodSymbol))
             foreach (var argument in written.TypeArgumentList.Arguments)
                 TrackInclude(MapType(argument));
-        // a `string` is a span wherever it is written, a local in a body included
-        if (root.DescendantNodes().OfType<TypeSyntax>().Select(t => _model.GetTypeInfo(t).Type).FirstOrDefault(t => t?.SpecialType == SpecialType.System_String) is { } text)
-            TrackInclude(_typeMapper.MapType(text));
+        // a type written in a body is named by the C++ of that body, as the type it maps to
+        foreach (var written in root.DescendantNodes().OfType<TypeSyntax>().Where(t => !t.IsVar && t.Ancestors().Any(a => a is BlockSyntax or ArrowExpressionClauseSyntax)))
+            if (_model.GetSymbolInfo(written).Symbol is ITypeSymbol type)
+                TrackInclude(_typeMapper.MapType(type));
         // Members merged in from other-file partials emit into this header, so a
         // cross-file type they reference (e.g. a merged CH() returning TimChannel)
         // needs its header included here, not just in the file it was written in.
@@ -168,8 +169,6 @@ class CppHeaderGenerator
             // what the type map maps is declared by the header the map names for it
             if (symbol is IMethodSymbol called && _typeMapper.Map.Functions.TryGetValue($"{called.ContainingType.ToDisplayString()}.{called.Name}", out var function))
                 TrackInclude(function);
-            if (symbol is INamedTypeSymbol stub && MemberMarkers.CppName(stub) is { } mapped)
-                TrackInclude(mapped.TrimStart(':'));
 
             if (SourceHeaders == null) continue;
             // A plain type reference needs the header declaring that type; an

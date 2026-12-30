@@ -4766,9 +4766,17 @@ public class TranspilerTests
     [InlineData("static float M(float x) => System.MathF.Sqrt(x);", "#include <math.h>")]
     [InlineData("static MinuteOS.Timeout M() => MinuteOS.Timeout.Infinite;", "#include <kernel/async.h>")]
     [InlineData("static int M() { string s = \"hello\"; return s.Length; }", "#include <base/Span.h>")]
-    [InlineData("static int M() { var s = \"hello\"; return s.Length; }", "#include <base/Span.h>")]
+    [InlineData("static unsafe int M(int* p) { var s = new System.Span<int>(p, 2); return s[0]; }", "#include <base/Span.h>")]
+    [InlineData("static long M() { System.TimeSpan t = default; return 0; }", "#include <kernel/async.h>")]
     public void Transpile_MappedName_BringsTheHeaderTheMapNames(string member, string include)
         => Assert.Contains(include, _transpiler.Transpile("public static class W { " + member + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+
+    [Theory]
+    // a native stub's `string` is the native side's to declare, and a user type may carry a mapped name
+    [InlineData("[CppName(\"native_print\")] static void Print(string s) { } public static void M() { Print(\"hi\"); }", "base/Span.h")]
+    [InlineData("public static int M(Timeout t) => t.v; } public struct Timeout { public int v;", "async.h")]
+    public void Transpile_HeaderNothingNames_IsNotIncluded(string member, string include)
+        => Assert.DoesNotContain(include, _transpiler.Transpile("using MinuteOS.Attributes;\npublic static class W { " + member + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
 
     [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()

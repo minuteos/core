@@ -101,7 +101,6 @@ public class TypeMap
                 ["LinkedList"] = "collections/LinkedList.h",
                 ["async_res_t"] = "kernel/async.h",
                 ["mono_t"] = "kernel/async.h",
-                ["Timeout"] = "kernel/async.h",
                 ["std::min"] = "algorithm",
                 ["std::max"] = "algorithm",
                 ["std::clamp"] = "algorithm",
