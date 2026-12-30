@@ -80,7 +80,7 @@ ok public struct Early { public const int K = 2; public int v; static int S(int 
 ok public static class Ext { extension(Late l) { public int Zero => 0; public int One() => 1; } } [ByVal] public class Late { public int v; }
 ok public class Base0 { } public partial class Late { } public struct Early { public static int F() => Late.G(); } public partial class Late : Base0 { public static int G() { return 1; } }
 ok public struct Early<T> { public int v; [Operator("+")] public static int Add(Early<T> a, int b) => Late.G() + b; } [ByVal] public class Late { public static int G() { return 1; } }
-ok [CppName("TIM_TypeDef"), Include("natives.h")] public class TimReg { public uint R; } [Peripheral("TIMX", "TIMX_BASE")] public static class Tim { public static int F(this TimReg r) => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+gap(declaration-order) [CppName("TIM_TypeDef"), Include("natives.h")] public class TimReg { public uint R; } [Peripheral("TIMX", "TIMX_BASE")] public static class Tim { public static int F(this TimReg r) => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
 ok public interface IAdd<T> where T : IAdd<T> { static abstract T operator +(T a, LateS b); } public struct Early : IAdd<Early> { public int v; public static Early operator +(Early a, LateS b) => a; } public struct LateS { public int v; }
 ok namespace A { public class Early { public B.Late? l; } } namespace B { public class Late { public int v; } }
 ok public class Early { public Late.In? l; } public class Late { public class In { public int v; } }

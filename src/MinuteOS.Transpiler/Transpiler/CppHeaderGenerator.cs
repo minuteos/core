@@ -293,6 +293,9 @@ class CppHeaderGenerator
             if (DefinedHere(units[at].Type)) here.TryAdd(_model.GetDeclaredSymbol(units[at].Type)!, at);
         var needs = here.Keys.ToDictionary(t => t, t => Needs((INamedTypeSymbol)t), same);
         var mentions = here.Keys.ToDictionary(t => t, t => Mentions((INamedTypeSymbol)t, here.Keys), same);
+        // a macro is text C++ reads in order, whatever it names: a type that defines one keeps its place, and no type passes it
+        var macros = here.Keys.Where(t => t.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString()
+            is "MinuteOS.Attributes.CppMacroAttribute" or "MinuteOS.Attributes.PeripheralAttribute")).ToHashSet(same);
         HashSet<ISymbol> Reached(ISymbol from)
         {
             var seen = new HashSet<ISymbol>(same);
@@ -319,8 +322,9 @@ class CppHeaderGenerator
         bool Ahead(ISymbol type, int at)
         {
             if (begun.Contains(at)) return done.Contains(at);
+            if (macros.Contains(type)) return false;
             foreach (var (passed, before) in here.OrderBy(h => h.Value))
-                if (before < at && !done.Contains(before) && mentions[type].Contains(passed) && !Ahead(passed, before)) return false;
+                if (before < at && !done.Contains(before) && (macros.Contains(passed) || mentions[type].Contains(passed) && !Ahead(passed, before))) return false;
             Place(at);
             return true;
         }
@@ -336,15 +340,17 @@ class CppHeaderGenerator
         {
             UseModel(ModelFor(reference.SyntaxTree));
             foreach (var node in reference.GetSyntax().DescendantNodes())
-                if (node is AttributeArgumentSyntax { Expression: LiteralExpressionSyntax { Token.Value: string text } })
+            {
+                if (node is AttributeArgumentSyntax { Expression: var spelled } && _model.GetConstantValue(spelled).Value is string text)
                     mentions.UnionWith(here.Where(t => System.Text.RegularExpressions.Regex.IsMatch(text, $@"\b{t.Name}\b")));
-                else if (node is ExpressionSyntax named)
+                if (node is ExpressionSyntax named)
                     foreach (var mentioned in Named(named))
                     {
                         var outer = mentioned;
                         while (outer.ContainingType != null) outer = outer.ContainingType;
                         mentions.Add(outer.OriginalDefinition);
                     }
+            }
         }
         UseModel(_fileModel);
         mentions.Remove(type);
@@ -441,7 +447,7 @@ class CppHeaderGenerator
                         // it is defined in the class, so what it takes and gives by value is laid out there
                         var signature = _model.GetDeclaredSymbol(member) as IMethodSymbol;
                         foreach (var parameter in signature?.Parameters ?? [])
-                            if (parameter.RefKind == RefKind.None) Holds(parameter.Type);
+                            if (parameter.RefKind is RefKind.None or RefKind.In) Holds(parameter.Type);
                         if (signature is { RefKind: RefKind.None }) Holds(signature.ReturnType);
                     }
                     switch (member)

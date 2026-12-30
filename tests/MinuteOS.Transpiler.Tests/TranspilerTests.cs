@@ -4696,6 +4696,10 @@ public class TranspilerTests
     // and stays where it is if it names what it would pass, though by a pointer: no need tells all a type rests on
     [InlineData("[ByVal] public class Early : Late { } [ByVal] public class Late { public Early? e; }", "class Early :", "class Late {")]
     [InlineData("public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }", "struct X {", "struct T {")]
+    // text in an attribute names a type too, and a type that defines a macro neither moves nor is passed
+    [InlineData("public struct Early { public Late l; } public struct Late { public int v; public static int F([CppType(\"Early*\")] int p) => 0; }", "struct Early {", "struct Late {")]
+    [InlineData("public struct Early { public Late l; } [CppMacro(\"PA\", \"7\")] public struct Late { public int v; }", "struct Early {", "struct Late {")]
+    [InlineData("public struct Early { public Late l; } [CppMacro(\"PA\", \"7\")] public struct Mid { public int v; } public struct Late { public int v; }", "struct Early {", "struct Late {")]
     // a pointer handed on as its base needs what it points at
     [InlineData("public class Root { } public class Early { public Root? b = Make(); static Late? Make() { return null; } } public class Late : Root { }",
         "class Late :", "class Early {")]
