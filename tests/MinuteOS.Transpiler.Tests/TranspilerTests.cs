@@ -4728,6 +4728,24 @@ public class TranspilerTests
         => Assert.Contains(emitted, _transpiler.Transpile("using MinuteOS.Attributes;\n" + types, "W.cs")
             .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.ReplaceLineEndings("\n"));
 
+    [Theory]
+    // a nested type goes ahead of the first member that declares with it, and no further
+    [InlineData("public int a; public Mode m; public enum Mode { A, B }", "int a; enum class Mode { A, B, }; Early::Mode m;")]
+    [InlineData("public int a; public In? p; public static In? Make() { return null; } public class In { public int v; }", "int a; class In { public: int v; }; Early::In* p;")]
+    // what its bodies name does not hold it back: C++ reads a body with the class complete
+    [InlineData("public In i; public static int F() => 1; public struct In { public int G() => F(); }", "struct In { int G() { return F(); } }; Early::In i;")]
+    // what the rest of it names does: it stays behind what it would pass
+    [InlineData("public In i; public struct Other { public int a; } public struct In { public Other o; }", "Early::In i; struct Other { int a; }; struct In {")]
+    // and no member that only names it in a body or an initial value moves it
+    [InlineData("public int n = (int)Mode.B; public static int F() => (int)Mode.A; public Early() { } public enum Mode { A, B }", "Early() { } enum class Mode")]
+    // a constant of the class that comes later in it is written as its value, where C++ reads in place
+    [InlineData("public const int M = K + 1; public const int K = 3; public const int Z = K + M;", "static constexpr int M = 4; static constexpr int K = 3; static constexpr int Z = K + M;")]
+    [InlineData("public unsafe fixed byte b[K * 2]; public const int K = 3;", "uint8_t b[6];")]
+    [InlineData("public enum E { A = 1, B = A + K, C = B | A } public const int K = 2;", "A = 1, B = 3, C = B | A,")]
+    public void Transpile_MembersOfAClass_FollowWhatCppReadsInOrder(string members, string emitted)
+        => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic struct Early { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
+
     [Fact]
     public void Transpile_EveryClassOfAHeader_IsDeclaredAheadOfTheFirst()
         => Assert.Contains("""
