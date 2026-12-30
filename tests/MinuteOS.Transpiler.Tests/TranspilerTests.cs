@@ -4682,6 +4682,14 @@ public class TranspilerTests
     // nothing else moves a type: a pointer, a signature, a body that can be placed below, a constant written as its value
     [InlineData("[ByVal] public class Early { public Late? p; public static Late? Get(Late? l) { return l; } public static int F() => Late.G(); public const int M = Late.N; } "
         + "[ByVal] public class Late { public const int N = 4; public static int G() { return 1; } }", "class Early {", "class Late {")]
+    // nor a pointer where text stays in the class, a static that is only declared there, a type argument of a base
+    [InlineData("[ByVal] public class Early : Box<Late?> { public Late? p = null; public Late? P { get; set; } = null; public static Late s; Late? q; "
+        + "[Constexpr] public Early(Late? l = null) { q = l; } } [ByVal] public class Box<T> { } [ByVal] public class Late { public int v; }", "class Early :", "class Late {")]
+    // a type moved ahead of its place takes along what it names from before that place
+    [InlineData("public class Early { public Late.E e; } public interface Shape { int Get(); } public class Late { public enum E { A } public Shape? s; }",
+        "class Shape {", "class Late {")]
+    // and a base goes ahead of what derives from it though it points back
+    [InlineData("[ByVal] public class Early : Late { } [ByVal] public class Late { public Early? e; }", "class Late {", "class Early :")]
     // types that need each other stay as written
     [InlineData("public struct Early { public Late.E e; public enum E { X } } public struct Late { public Early.E e; public enum E { Y } }", "struct Early {", "struct Late {")]
     public void Transpile_TypeDefinitions_FollowWhatTheyNeed(string types, string first, string second)
@@ -4703,6 +4711,7 @@ public class TranspilerTests
             namespace B
             {
             class Late;
+            class Shape;
 
             }
             namespace A
@@ -4713,7 +4722,7 @@ public class TranspilerTests
                 ::B::Late* l;
             };
 
-            """.ReplaceLineEndings("\n"), _transpiler.Transpile("namespace A { public class Early { public B.Late? l; } } namespace B { public class Late { public int v; } }", "W.cs")
+            """.ReplaceLineEndings("\n"), _transpiler.Transpile("namespace A { public class Early { public B.Late? l; } } namespace B { public class Late { public int v; } public interface Shape { } }", "W.cs")
                 .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.ReplaceLineEndings("\n"));
 
     [Fact]

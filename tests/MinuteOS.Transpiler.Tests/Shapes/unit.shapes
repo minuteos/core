@@ -115,6 +115,15 @@ gap(declaration-order) public unsafe struct Early { public fixed byte b[K]; publ
 ok [ByVal] public class A { public B? b; public static int F() => B.G(); } [ByVal] public class B : A { public static int G() => 1; }
 ok namespace X { public struct P { public Y.Q q; } } namespace Y { public struct Q { public Z.R r; } } namespace Z { public struct R { public int v; } }
 ok public struct A { public B b; } public struct B { public C c; } public struct C { public int v; } public struct D { public A a; public static int F() => 1; }
+ok public class X { public Y? p = null; } public interface IZ { int Get(); } public class Y { public IZ? z; }
+ok [ByVal] public class Pin { Port? port; [Constexpr] public Pin(Port? p) { port = p; } } public interface IZ { int Get(); } [ByVal] public class Port { public IZ? z; public static Pin A() => new Pin(null); }
+ok public class X { public Y? p = null; } public struct Z { public int a; } public class Y { public Z? n; }
+ok public class X { public static YS s; } public struct Z { public int a; } public struct YS { public Z? n; }
+ok public class Y { public IZ? z; } public interface IZ { int Get(); }
+ok public class X { public SS? n; } public struct SS { public int a; }
+ok public class X { public SS? P { get; set; } } public struct SS { public int a; }
+ok public class X { public bool b = Y.s == null; } public interface IZ { int Get(); } public class Y { public static Y? s; public IZ? z; }
+ok [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; public Early? e; }
 ok public struct Early { [Constexpr] static readonly int Y = Late.Z; } public class Late { [Constexpr] public static readonly int Z = 4; }
 ok [ByVal] public class Base { public int b; public Base(int x) { b = x; } public static int Rank<U>(U u) => 1; } [ByVal] public class Early : Base { public Early() : base(Rank(Box<int>.Kind.B)) { } } public struct Box<T> { public enum Kind { A, B } public T v; }
 ok public struct Early { public int f = Rank(In<int>.Kind.B); public Early() { } static int Rank<U>(U u) => 1; public struct In<T> { public enum Kind { A, B } public T v; } }
