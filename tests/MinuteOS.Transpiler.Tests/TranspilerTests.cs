@@ -4700,6 +4700,8 @@ public class TranspilerTests
     [InlineData("public struct Early { public Late l; } public struct Late { public int v; public static int F([CppType(\"Early*\")] int p) => 0; }", "struct Early {", "struct Late {")]
     [InlineData("public struct Early { public Late l; } [CppMacro(\"PA\", \"7\")] public struct Late { public int v; }", "struct Early {", "struct Late {")]
     [InlineData("public struct Early { public Late l; } [CppMacro(\"PA\", \"7\")] public struct Mid { public int v; } public struct Late { public int v; }", "struct Early {", "struct Late {")]
+    // nor does a type that names anything native: what stands for that in C++ may rest on anything
+    [InlineData("[CppName(\"NBox\"), Include(\"natives.h\")] public struct Nat { public int mode; } public struct Early { public Late l; } public struct Late { public Nat n; }", "struct Early {", "struct Late {")]
     // a pointer handed on as its base needs what it points at
     [InlineData("public class Root { } public class Early { public Root? b = Make(); static Late? Make() { return null; } } public class Late : Root { }",
         "class Late :", "class Early {")]

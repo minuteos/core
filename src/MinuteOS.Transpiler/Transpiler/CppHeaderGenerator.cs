@@ -293,9 +293,11 @@ class CppHeaderGenerator
             if (DefinedHere(units[at].Type)) here.TryAdd(_model.GetDeclaredSymbol(units[at].Type)!, at);
         var needs = here.Keys.ToDictionary(t => t, t => Needs((INamedTypeSymbol)t), same);
         var mentions = here.Keys.ToDictionary(t => t, t => Mentions((INamedTypeSymbol)t, here.Keys), same);
-        // a macro is text C++ reads in order, whatever it names: a type that defines one keeps its place, and no type passes it
-        var macros = here.Keys.Where(t => t.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString()
-            is "MinuteOS.Attributes.CppMacroAttribute" or "MinuteOS.Attributes.PeripheralAttribute")).ToHashSet(same);
+        // C++ reads a macro and a C name in order, whatever they name: a type that brings one, or nests one that does, keeps its place and no type passes it
+        static bool Brings(INamedTypeSymbol t) => t.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString()
+                is "MinuteOS.Attributes.CppMacroAttribute" or "MinuteOS.Attributes.PeripheralAttribute")
+            || t.GetMembers().Any(m => MemberMarkers.ExternCName(m) != null) || t.GetTypeMembers().Any(Brings);
+        var fixedPlace = here.Keys.Where(t => Brings((INamedTypeSymbol)t)).ToHashSet(same);
         HashSet<ISymbol> Reached(ISymbol from)
         {
             var seen = new HashSet<ISymbol>(same);
@@ -322,9 +324,9 @@ class CppHeaderGenerator
         bool Ahead(ISymbol type, int at)
         {
             if (begun.Contains(at)) return done.Contains(at);
-            if (macros.Contains(type)) return false;
+            if (fixedPlace.Contains(type) || mentions[type].Native) return false;
             foreach (var (passed, before) in here.OrderBy(h => h.Value))
-                if (before < at && !done.Contains(before) && (macros.Contains(passed) || mentions[type].Contains(passed) && !Ahead(passed, before))) return false;
+                if (before < at && !done.Contains(before) && (fixedPlace.Contains(passed) || mentions[type].Types.Contains(passed) && !Ahead(passed, before))) return false;
             Place(at);
             return true;
         }
@@ -332,10 +334,12 @@ class CppHeaderGenerator
         return ordered;
     }
 
-    // Every type of the header that a type's text names in any way, a type spelled as text in an attribute included.
-    private HashSet<ISymbol> Mentions(INamedTypeSymbol type, IEnumerable<ISymbol> here)
+    // Every type of the header that a type's text names in any way, a type spelled as text in an attribute included; and whether it names
+    // anything native: what stands for that in C++ is text nothing here reads, so the type may rest on anything.
+    private (HashSet<ISymbol> Types, bool Native) Mentions(INamedTypeSymbol type, IEnumerable<ISymbol> here)
     {
         var mentions = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        bool native = false;
         foreach (var reference in type.DeclaringSyntaxReferences)
         {
             UseModel(ModelFor(reference.SyntaxTree));
@@ -343,18 +347,19 @@ class CppHeaderGenerator
             {
                 if (node is AttributeArgumentSyntax { Expression: var spelled } && _model.GetConstantValue(spelled).Value is string text)
                     mentions.UnionWith(here.Where(t => System.Text.RegularExpressions.Regex.IsMatch(text, $@"\b{t.Name}\b")));
-                if (node is ExpressionSyntax named)
-                    foreach (var mentioned in Named(named))
-                    {
-                        var outer = mentioned;
-                        while (outer.ContainingType != null) outer = outer.ContainingType;
-                        mentions.Add(outer.OriginalDefinition);
-                    }
+                if (node is not ExpressionSyntax named) continue;
+                foreach (var mentioned in Named(named))
+                {
+                    var outer = mentioned;
+                    while (outer.ContainingType != null) outer = outer.ContainingType;
+                    mentions.Add(outer.OriginalDefinition);
+                }
+                native |= _model.GetSymbolInfo(named).Symbol is { } of && (MemberMarkers.CppName(of) != null || ObjectModel.Native(of as INamedTypeSymbol ?? of.ContainingType));
             }
         }
         UseModel(_fileModel);
         mentions.Remove(type);
-        return mentions;
+        return (mentions, native);
     }
 
     // What a type's text cannot be compiled without a definition of, as far as that is plain (docs/transpiler-architecture.md, "Where a header's text stands").
@@ -380,7 +385,9 @@ class CppHeaderGenerator
             Need(of);
             if (of is { IsGenericType: true } && laid.Add(of))
                 foreach (var field in of.GetMembers().OfType<IFieldSymbol>())
-                    if (!field.IsStatic) Holds(field.Type);
+                    if (!field.IsStatic && field.RefKind == RefKind.None
+                        && !field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute"))
+                        Holds(field.Type);
         }
         void Holds(ITypeSymbol? value)
         {
@@ -416,10 +423,11 @@ class CppHeaderGenerator
                     // `var` is whatever initializes it
                     if (ExprGen.IsValue(used) || used is IdentifierNameSyntax { IsVar: true }) continue;
                     var of = _model.GetSymbolInfo(used).Symbol;
-                    // a type's name alone is no use by value: a qualifier, a type argument, the `T` of a `T?`
+                    // a type's name alone is no use by value: a qualifier, a type argument, the `T` of a `T?`; before a native member it is not written at all
                     if (of is ITypeSymbol named)
                     {
-                        Declared(named);
+                        if (!(used.Parent is MemberAccessExpressionSyntax access && access.Expression == used && ObjectModel.NativeMember(_model.GetSymbolInfo(access).Symbol)))
+                            Declared(named);
                         continue;
                     }
                     if (of is IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol && !ObjectModel.NativeMember(of)) Need(of.ContainingType);
@@ -428,8 +436,8 @@ class CppHeaderGenerator
                     var (value, handed) = (_model.GetTypeInfo(used).Type, _model.GetTypeInfo(used).ConvertedType);
                     // `object` is no base in C++: a pointer compared with `null` stays what it is
                     if (conversion is { IsImplicit: true, IsReference: true, IsIdentity: false } && handed?.SpecialType == SpecialType.None) Need(value as INamedTypeSymbol);
-                    // the pointer model says what an expression is, where its type does not
-                    if (!Held.IsPointer(used, _model)) Holds(value);
+                    // the pointer model says what an expression is, where its type does not; what is reached through a `ref` is not held
+                    if (of is not (IParameterSymbol { RefKind: not RefKind.None } or ILocalSymbol { RefKind: not RefKind.None }) && !Held.IsPointer(used, _model)) Holds(value);
                 }
             }
             void Members(SyntaxList<MemberDeclarationSyntax> members, bool template)
@@ -457,7 +465,8 @@ class CppHeaderGenerator
                             break;
                         case TypeDeclarationSyntax nested:
                             // an extension block's receiver is a parameter of each of its members
-                            if (nested is ExtensionBlockDeclarationSyntax { ParameterList.Parameters: [{ Type: { } receiver } self], Members.Count: > 0 } && MemberMarkers.CppTypeOf(self, _model) == null)
+                            if (nested is ExtensionBlockDeclarationSyntax { ParameterList.Parameters: [{ Type: { } receiver } self] } && MemberMarkers.CppTypeOf(self, _model) == null
+                                && nested.Members.Any(m => MemberMarkers.IfDefined(m, _model) == null))
                                 Declared(_model.GetTypeInfo(receiver).Type);
                             Members(nested.Members, template || nested.TypeParameterList != null);
                             break;
