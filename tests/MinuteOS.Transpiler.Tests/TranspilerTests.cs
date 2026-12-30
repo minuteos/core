@@ -4768,8 +4768,10 @@ public class TranspilerTests
             string.Concat(_transpiler.Transpile(world + member + " }", "W.cs").OutputFiles.Select(f => f.Content)), @"#line[^\n]*", ""), @"\s+", " ");
         Assert.Contains("auto __t0 = (int64_t)0; a->P((b->P(__t0), __t0));", Body("public static void M(Dev a, Dev b) { a.P = b.P = 0; }"));
         Assert.Contains("auto __t0 = (int64_t)n; auto&& __t1 = (a->P(__t0), __t0) + 1; int64_t x = __t1;", Body("public static long M(Dev a, int n) { long x = (a.P = n) + 1; return x; }"));
-        // a statement of its own needs no value
+        // a statement of its own needs no value, nor does one given to a discard; a value of the property's own type needs no cast
         Assert.Contains("a->P(n);", Body("public static void M(Dev a, int n) { a.P = n; }"));
+        Assert.Contains("(void)a->P(n);", Body("public static void M(Dev a, long n) { _ = a.P = n; }"));
+        Assert.Contains("auto __t0 = n; int64_t x = (a->P(__t0), __t0);", Body("public static long M(Dev a, long n) { long x = a.P = n; return x; }"));
         Assert.Contains("no statement can take it first", Assert.Throws<TranspileException>(() => Body("public static long M(Dev a) => a.P = 5;")).Message);
     }
 

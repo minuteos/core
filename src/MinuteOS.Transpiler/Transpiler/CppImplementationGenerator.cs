@@ -1653,7 +1653,7 @@ class CppImplementationGenerator : CppCodeGenerator
             _indent--;
             WriteLine("}");
             _continueRewrite.Pop();
-            WriteLine($"{label}:;");
+            if (_continued.Remove(label)) WriteLine($"{label}:;");
             if (fInstr.Src != null) EmitLineDirective(fInstr.Src);
             int n0 = _tempN;
             var cond = ComposeParts(fb.Cond.ToArray());

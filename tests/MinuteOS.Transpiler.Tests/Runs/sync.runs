@@ -142,3 +142,5 @@ same public static long M() { var a = new Sv(); var b = new Sv(); int x = a.Wide
 same public static long M() { var a = new Sv(); int x = (a.Wide = 4) + 1; int y = a.Wide += 2; return x * 100000 + y * 1000 + a.Wide; }
 same public static long M() { var a = new Sv(); long r = Mark.Tag(1) + (a.Wide = Mark.Tag(2)) + Mark.Tag(3); return r * 100 + a.Wide; }
 same long big; long Big { get { return big; } set { big = value + 1; } } public static long M() { var w = new W(); int i = 5; long r = w.Big = i; SQ = 2; int s = SQ = 9; return r * 1000 + w.Big * 100 + s * 10 + SQ; }
+same public static long M() { var a = new Sv(); int k = 0; for (int i = 0; i < 3; _ = a.Wide = i++) { k += a.Wide; } _ = a.Wide = 5; return k * 100 + a.Wide; }
+same public static long M() { var a = new Sv(); int s = 0; do { s += 1; if (s == 2) continue; s += 3; } while ((a.Wide = Mark.Tag(s)) < 90); return s * 1000 + a.Wide; }

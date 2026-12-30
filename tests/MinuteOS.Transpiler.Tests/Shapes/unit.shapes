@@ -195,3 +195,8 @@ refused public struct Qs { public int v; public async System.Threading.Tasks.Tas
 ok public struct Qs { public int v; public static async System.Threading.Tasks.Task<int> Go(Qs q) { await MinuteOS.Async.Yield(); return q.v; } }
 gap(default-struct) public struct S1 { public int v; [Constexpr] public S1(int v) { this.v = v; } public static S1 zero; }
 gap(partial-struct) public partial struct S3 { public int a; } public partial struct S3 { public int b; }
+ok [ByVal] public class C { public int P { get; set; } public static int M(C a) { for (int i = 0; i < 2; _ = a.P = i++) { } return a.P; } }
+ok [ByVal] public class C { public int P { get; set; } public void S(int x) => _ = P = x; public int Q { get => P; set => _ = P = value; } }
+ok [ByVal] public class C { public int P { get; set; } static int n; static int Next() { return n++; } public static int M(C a) { int s = 0; do { s += 1; } while ((a.P = Next()) < 7); return s; } }
+ok [ByVal] public class C { static int n; static int Next() { return n++; } public static int M() { int s = 0; do { s += 1; } while (Next() + Next() < 7); return s; } }
+ok [ByVal] public class C { static int n; static int Next() { return n++; } public static int M() { int s = 0; do { s += 1; if (s == 2) continue; s += 3; } while (Next() + Next() < 7); return s; } }

@@ -175,12 +175,21 @@ class CppCodeGenerator
     // condition - it rewrites to a jump onto its synthesized label. Every other
     // enclosing loop pushed null, so plain `continue` stays plain.
     protected virtual void GenerateContinue(ContinueStatementSyntax stmt)
-        => WriteLine(_continueRewrite.Count > 0 && _continueRewrite.Peek() is string l ? $"goto {l};" : "continue;");
+    {
+        if (_continueRewrite.Count > 0 && _continueRewrite.Peek() is string label)
+        {
+            _continued.Add(label);
+            WriteLine($"goto {label};");
+        }
+        else WriteLine("continue;");
+    }
 
     // The continue target of each enclosing loop: a rewritten do-while's tail
     // label, null where plain `continue` is correct. The async block printer
     // pushes around its folded loop chains for the same binding.
     protected readonly Stack<string?> _continueRewrite = new();
+    // the labels a `continue` went to: one nothing goes to is not written, for `-Wall` questions it
+    protected readonly HashSet<string> _continued = new();
     protected int _condLabelN;   // synthesized-label counter, reset per body
 
     // ===== expressions =====
@@ -1375,13 +1384,19 @@ class CppCodeGenerator
     // property's type, and stands after the call.
     private CppExpr Set(AssignmentExpressionSyntax assign, IPropertySymbol prop, CppExpr setter, IReadOnlyList<CppExpr> receiver, CppExpr given, bool split)
     {
-        if (_model.GetOperation(assign)?.Parent is Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation)
+        // a statement's value goes nowhere, nor does one given to a discard that goes nowhere
+        static bool Unused(IOperation? stored) => stored?.Parent is Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation
+            || stored?.Parent is Microsoft.CodeAnalysis.Operations.ISimpleAssignmentOperation { Target: Microsoft.CodeAnalysis.Operations.IDiscardOperation } dropped
+                && dropped.Value == stored && Unused(dropped);
+        if (Unused(_model.GetOperation(assign)))
             return new CppCall(setter, [.. receiver, given]);
         if (!split)
             throw new TranspileException(
                 $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - the value of an assignment to a property is used "
                 + "where no statement can take it first: assign in a statement of its own");
-        var kept = Taken(new CppCast(_typeMapper.MapType(prop.Type), given), place: false, assign.Right);
+        // a compound assignment's result is cut to the property's type, and a plain one's value converted to it
+        bool typed = assign.IsKind(SyntaxKind.SimpleAssignmentExpression) && SymbolEqualityComparer.Default.Equals(_model.GetTypeInfo(assign.Right).Type, prop.Type);
+        var kept = Taken(typed ? given : new CppCast(_typeMapper.MapType(prop.Type), given), place: false, assign.Right);
         return new CppText($"({new CppCall(setter, [.. receiver, kept]).Print()}, {kept.Print()})", CppPrec.Postfix);
     }
 
