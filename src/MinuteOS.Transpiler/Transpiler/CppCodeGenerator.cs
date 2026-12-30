@@ -935,6 +935,11 @@ class CppCodeGenerator
     private CppExpr? Constant(ExpressionSyntax expr)
     {
         if (_model.GetConstantValue(expr) is not { HasValue: true, Value: { } value } || _model.GetTypeInfo(expr).Type is not { } type) return null;
+        // the native side says what its constant is worth, and a gated one may not be there at all
+        if (expr.DescendantNodesAndSelf().Select(n => _model.GetSymbolInfo(n).Symbol).Any(s => s is INamedTypeSymbol named && ObjectModel.Native(named)
+                || s is IFieldSymbol field && (ObjectModel.NativeMember(field)
+                    || field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute"))))
+            return null;
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         static string Real(string digits) => digits.Contains('.') || digits.Contains('E') ? digits : digits + ".0";
         return new CppText(value switch
@@ -942,7 +947,7 @@ class CppCodeGenerator
             bool b => b ? "true" : "false",
             string s => "\"" + string.Concat(s.Select(c => c switch
             {
-                '\\' => "\\\\", '"' => "\\\"", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
+                '\\' => "\\\\", '"' => "\\\"", '?' => "\\?", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
                 < ' ' => "\\" + Convert.ToString(c, 8).PadLeft(3, '0'),
                 _ => c.ToString(),
             })) + "\"",
@@ -953,10 +958,10 @@ class CppCodeGenerator
             int.MinValue when type.SpecialType == SpecialType.System_Int32 => "(-2147483647 - 1)",
             int i when type.SpecialType == SpecialType.System_Int32 => i.ToString(inv),
             uint u when type.SpecialType == SpecialType.System_UInt32 => u.ToString(inv) + "u",
-            long.MinValue when type.SpecialType == SpecialType.System_Int64 => "(-9223372036854775807LL - 1)",
-            long l when type.SpecialType == SpecialType.System_Int64 => l.ToString(inv) + "LL",
-            ulong u when type.SpecialType == SpecialType.System_UInt64 => u.ToString(inv) + "ULL",
-            // a narrower integer, a `char`, an enum: C++ has no literal of the type
+            // C++ has no literal of the type: `long long` is not what C#'s `long` maps to everywhere, and a narrower integer, a `char` and an enum have none
+            long.MinValue => $"({_typeMapper.MapType(type)})(-9223372036854775807LL - 1)",
+            long l => $"({_typeMapper.MapType(type)}){l.ToString(inv)}LL",
+            ulong u => $"({_typeMapper.MapType(type)}){u.ToString(inv)}ULL",
             _ => $"({_typeMapper.MapType(type)}){(value is char c ? (int)c : Convert.ToString(value, inv))}",
         }, CppPrec.Unary);
     }

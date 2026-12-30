@@ -179,11 +179,12 @@ is declared in the class and defined below every type of the header, in the
 namespace of its class. Three kinds of body never move: a `[Constexpr]`
 one, because a constant may need it before that; an operator's friend
 function, whose body names its class's members unqualified; and a member of
-a `[Peripheral]` view. What cannot move is the rest of what a class declares:
-a constant's value, a fixed size, an initial value, a default argument, an
-enum member. There, and in every header body, a C# constant that names a
-type the header has not finished is written as its value, typed as the
-expression is. The middle end is
+a `[Peripheral]` view. Nor can the rest of what a class declares: a
+constant's value, a fixed size, an initial value, a default argument, an
+enum member. In those, and in a body that stays in its class, a C# constant
+that names a type the header has not finished is written as its value,
+typed as the expression is. One the native side names keeps its name, as
+does one behind `[IfDefined]`: its value is not C#'s to say. The middle end is
 scoped by front-end facts alone (`BodyIrBuilder.BuildAll`); the back end is
 no longer consulted before it runs. `unsafe` statements dissolve in the walk
 into the plain block they wrap (C# demands the wrapper only because await

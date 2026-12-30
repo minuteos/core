@@ -4650,10 +4650,16 @@ public class TranspilerTests
     [InlineData("public const int M = Before.N + Late.N;", "static constexpr int M = 5;")]
     // what is complete keeps its name
     [InlineData("public const int M = Before.N; public static int G() => Before.N + Late.G();", "static constexpr int M = Before::N;")]
+    // and so does what a body placed below names
+    [InlineData("public static long P() => Late.N + Late.G();", "inline int64_t Early::P() { return Late::N + Late::G(); }")]
+    // the native side says what its constant is worth, and a gated one may not be there
+    [InlineData("public const int M = Late.Nat + 1;", "static constexpr int M = NAT + 1;")]
+    [InlineData("public const int M = Late.Gated;", "static constexpr int M = Late::Gated;")]
     public void Transpile_ConstantOfALaterType_IsWrittenAsItsValue(string member, string emitted)
         => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
             "using MinuteOS.Attributes;\npublic class Before { public const int N = 1; }\npublic struct Early { " + member + " }\n"
-            + "public class Late { public static int G() { return 1; } public const int N = 4; public const byte B = 200; public const char C = 'x'; public const float F = 1.5f; public const uint U = 1; }", "W.cs")
+            + "public class Late { public static int G() { return 1; } public const int N = 4; public const byte B = 200; public const char C = 'x'; public const float F = 1.5f; public const uint U = 1; "
+            + "[CppName(\"NAT\")] public const int Nat = 7; [IfDefined(\"X\")] public const int Gated = 6; }", "W.cs")
             .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
 
     [Fact]

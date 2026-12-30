@@ -88,7 +88,7 @@ sealed partial class CppEmitter
             SourceHeaders = _sourceHeaders,
             // header-inline bodies print from the same built IRs as the .cpp
             // ones - one path, two placements
-            BuiltBodyRenderer = (member, indent, receiver, skip) => RenderBuiltBody(member, indent, receiver, skip, headerGen.NamesIncomplete),
+            BuiltBodyRenderer = (member, indent, receiver, skip) => RenderBuiltBody(member, indent, receiver, skip, headerGen.Unnameable),
             // frame friendship follows the callee's IR-derived realization
             ShapeOf = MiddleEnd.ShapeOf,
             OwnsReturnOracle = MiddleEnd.OwnsReturn,

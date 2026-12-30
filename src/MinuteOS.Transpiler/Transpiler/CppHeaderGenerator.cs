@@ -24,6 +24,8 @@ class CppHeaderGenerator
     // the types this header defines and has not finished, and those it is writing, outermost first
     private readonly HashSet<ISymbol> _unfinished = new(SymbolEqualityComparer.Default);
     private readonly List<ISymbol> _writing = new();
+    // which types the text being written cannot name: a constant of one is written as its value. None, for a body placed below.
+    private Func<INamedTypeSymbol, bool>? _unnameable;
     private string? _ifDefined;
     private readonly HashSet<string> _includes = new();
     private int _indent;
@@ -292,6 +294,7 @@ class CppHeaderGenerator
     {
         var symbol = _model.GetDeclaredSymbol(type)!;
         _writing.Add(symbol);
+        _unnameable = Later;
         switch (type)
         {
             case ClassDeclarationSyntax cls:
@@ -604,7 +607,7 @@ class CppHeaderGenerator
         if (method.ExpressionBody != null && !ExprGen.OrderMatters(method.ExpressionBody.Expression))
         {
             var g = new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
-                { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle };
+                { OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle, AsValue = Unnameable };
             var expr = g.RenderExpression(method.ExpressionBody.Expression, receiver: receiver);
             WriteLine(ret == "void" ? $"{head} {{ {expr}; }}" : $"{head} {{ return {expr}; }}");
         }
@@ -738,7 +741,7 @@ class CppHeaderGenerator
         foreach (var member in en.Members)
         {
             var value = member.EqualsValue != null
-                ? $" = {TranslateExpression(member.EqualsValue.Value)}"
+                ? $" = {Declared(member.EqualsValue.Value)}"
                 : "";
             WriteLine($"{member.Identifier.Text}{value},");
         }
@@ -795,6 +798,7 @@ class CppHeaderGenerator
         if (ifDef != null) _body.AppendLine($"#if {ifDef}");
         var outer = _ifDefined;
         if (ifDef != null) _ifDefined = outer == null ? ifDef : $"({outer}) && ({ifDef})";
+        _unnameable = Later;
         GenerateClassMemberInner(member, className);
         _ifDefined = outer;
         if (ifDef != null) _body.AppendLine("#endif");
@@ -869,7 +873,7 @@ class CppHeaderGenerator
             foreach (var v in field.Declaration.Variables)
             {
                 // the model binds no size expression: the field's symbol has its value
-                var size = string.Join(", ", v.ArgumentList!.Arguments.Select(a => NamesIncomplete(a.Expression)
+                var size = string.Join(", ", v.ArgumentList!.Arguments.Select(a => Names(a.Expression, Incomplete)
                     && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
             }
@@ -907,7 +911,7 @@ class CppHeaderGenerator
         foreach (var variable in field.Declaration.Variables)
         {
             var init = variable.Initializer != null
-                ? $" = {TranslateExpression(variable.Initializer.Value)}"
+                ? $" = {Declared(variable.Initializer.Value)}"
                 : "";
 
             var symbol = _model.GetDeclaredSymbol(variable) as IFieldSymbol;
@@ -964,6 +968,7 @@ class CppHeaderGenerator
         var setParms = recvParm.Length > 0 ? $"{recvParm}, {type} value" : $"{type} value";
 
         bool below = !IsAutoProperty(prop) && NamesLater(prop);
+        if (below) _unnameable = null;
         if (prop.ExpressionBody != null)
         {
             // Expression-bodied property => inline getter
@@ -1130,6 +1135,7 @@ class CppHeaderGenerator
                     || (MemberMarkers.IsInlinableBody(method, _model) && PackedReturnWords(method) == null));
             if (always || (inHeader && constexprKw == "" && NamesLater(method)))
             {
+                _unnameable = null;
                 WriteLine($"{tmpl}{prefix}{ret} {CppNames.Of(method, _model)}({parms}){suffix};");
                 var body = oneLine != null && !statements
                     ? (ret == "void" ? $"{{ {TranslateExpression(oneLine)}; }}" : $"{{ return {TranslateExpression(oneLine)}; }}")
@@ -1210,9 +1216,9 @@ class CppHeaderGenerator
 
     // Whether a member names a type this header defines further down: it is incomplete in the class (docs/shapes.md, `declaration-order`).
     private bool NamesLater(SyntaxNode member)
-        => _extensionReceiver?.Type is { } receiver && Names(receiver, Later) || member.DescendantNodes().OfType<ExpressionSyntax>().Any(e => Names(e, Later));
+        => _extensionReceiver?.Type is { } receiver && Names(receiver, Later) || Names(member, Later);
 
-    // A body sees every type around it complete, and what they nest.
+    // A body in its class sees every type around it complete, and what they nest.
     private bool Later(INamedTypeSymbol type)
     {
         while (type.ContainingType != null) type = type.ContainingType;
@@ -1221,25 +1227,38 @@ class CppHeaderGenerator
 
     // What a class declares sees complete only what was finished before it.
     private bool Incomplete(INamedTypeSymbol type)
-        => _unfinished.Contains(type.OriginalDefinition) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default)
-            || type.ContainingType is { } outer && Incomplete(outer);
+        => _unfinished.Contains(type.OriginalDefinition) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
 
-    internal bool NamesIncomplete(ExpressionSyntax written)
-        => _writing.Count > 0 && written.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Any(e => Names(e, Incomplete));
-
-    private bool Names(ExpressionSyntax node, Func<INamedTypeSymbol, bool> such)
+    private bool Names(SyntaxNode written, Func<INamedTypeSymbol, bool> such)
     {
         bool Any(ITypeSymbol? type) => type switch
         {
             IArrayTypeSymbol array => Any(array.ElementType),
             IPointerTypeSymbol pointer => Any(pointer.PointedAtType),
-            INamedTypeSymbol named => named.TypeArguments.Any(Any) || such(named),
+            INamedTypeSymbol named => named.TypeArguments.Any(Any) || Any(named.ContainingType) || such(named),
             _ => false,
         };
-        var symbol = _model.GetSymbolInfo(node).Symbol;
-        var type = _model.GetTypeInfo(node);
-        return Any(symbol as ITypeSymbol ?? symbol?.ContainingType) || Any(type.Type) || Any(type.ConvertedType)
-            || Any(_model.GetConversion(node).MethodSymbol?.ContainingType);
+        foreach (var node in written.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
+        {
+            var symbol = _model.GetSymbolInfo(node).Symbol;
+            var type = _model.GetTypeInfo(node);
+            if (Any(symbol as ITypeSymbol ?? symbol?.ContainingType) || Any(type.Type) || Any(type.ConvertedType)
+                || Any(_model.GetConversion(node).MethodSymbol?.ContainingType))
+                return true;
+        }
+        return false;
+    }
+
+    internal bool Unnameable(ExpressionSyntax written) => _unnameable is { } such && Names(written, such);
+
+    // What a class declares cannot move below the types it names.
+    private string Declared(ExpressionSyntax value)
+    {
+        var outer = _unnameable;
+        _unnameable = Incomplete;
+        var text = TranslateExpression(value);
+        _unnameable = outer;
+        return text;
     }
 
     // What a member's definition outside its class starts with, and is qualified by: `template<typename T> `, `Outer<T>::In`.
@@ -1361,6 +1380,7 @@ class CppHeaderGenerator
 
         if (constexprKw == "" && (one || _inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model)) && NamesLater(ctor))
         {
+            _unnameable = null;
             WriteLine($"{explicitKw}{SimpleName(className)}({parms});");
             var tagged = CppConstructors.Tag(_model.GetDeclaredSymbol(ctor)) is { } t ? $"{t}, " : "";
             var outside = Outside(ctor, inlineKw, "", SimpleName(className), tagged + GenerateParameterList(ctor.ParameterList, defaults: false)) + init;
@@ -1473,6 +1493,7 @@ class CppHeaderGenerator
 
         if (kw == "" && NamesLater(indexer))
         {
+            _unnameable = null;
             WriteLine($"{retType}{refSuffix} operator[]({parms}) const;");
             Below($"{Outside(indexer, "", retType + refSuffix + " ", "operator[]", parms, " const")} {{ return {TranslateExpression(getExpr)}; }}");
         }
@@ -1514,7 +1535,7 @@ class CppHeaderGenerator
             var refSuffix = isRef ? "&" : "";
 
             var defaultVal = p.Default != null && defaults
-                ? $" = {TranslateExpression(p.Default.Value)}"
+                ? $" = {Declared(p.Default.Value)}"
                 : "";
 
             parms.Add($"{CppCodeGenerator.Declare(type + refSuffix, p.Identifier.Text)}{defaultVal}");
@@ -1554,7 +1575,7 @@ class CppHeaderGenerator
     private void EmitAutoPropBackingField(PropertyDeclarationSyntax prop)
     {
         var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static inline " : "";
-        var init = prop.Initializer != null ? $" = {TranslateExpression(prop.Initializer.Value)}" : "";
+        var init = prop.Initializer != null ? $" = {Declared(prop.Initializer.Value)}" : "";
         WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop.Identifier.Text)}{init};");
     }
 
@@ -1578,7 +1599,7 @@ class CppHeaderGenerator
         => _expr ??= new CppCodeGenerator(_typeMapper, _model, lineDirectives: false)
         {
             OwnsReturnOracle = OwnsReturnOracle, EscapesOracle = EscapesOracle, QuietOracle = QuietOracle,
-            AsValue = NamesIncomplete,
+            AsValue = Unnameable,
         };
 
     private string TranslateExpression(ExpressionSyntax expr) => ExprGen.RenderExpression(expr);

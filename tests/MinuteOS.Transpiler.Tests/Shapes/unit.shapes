@@ -97,9 +97,16 @@ ok public struct Early { public const int K = In.K + 1; public int v = In.K; pub
 ok namespace A { public struct Early { public const int M = B.Late.N; public int e = B.Late.N; public Early() { } } } namespace B { public class Late { public const int N = 4; } }
 gap(string) public struct Early { public const string S = Late.S; public static int F(string s = Late.S + "y") { return 1; } } public class Late { public const string S = "x"; }
 ok public struct Early { public const nint P = Late.P; public const nuint Q = Late.Q; } public class Late { public const nint P = -1; public const nuint Q = 5; }
-refused public struct Early { public const float F = Late.F; public const double D = Late.D; } public class Late { public const float F = float.NaN; public const double D = double.PositiveInfinity; }
+refused public struct Early { public const float F = Late.F; } public class Late { public const float F = 1.0f / 0.0f; }
 ok public struct Early { public static int F() => Late.N + 1; public int P => Late.N; } public class Late { public const int N = 4; }
 gap(string) public class Late { public const string S = "x"; }
+ok [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public struct Early { public const int M = Late.N; public static int F() => Late.N + 1; public static NE Q(NE a) => a; } public class Late { [CppName("NPri_Low")] public const int N = 7; }
+ok public struct Early { public static int F(int x) => (int)(x > 0 ? Box<int>.Kind.B : Box<int>.Kind.A); } public struct Box<T> { public enum Kind { A, B } public T v; }
+ok public struct Early { static T Pick<T>(T a, T b) => a; public static long F(long x) => Pick(x, In.L); public const long M = In.L; public struct In { public const long L = 4; } }
+ok [CppName("TIM_TypeDef"), Include("natives.h")] public class TimReg { public uint R; } [Peripheral("TIMX", "TIMX_BASE")] public static class Tim { public static int F(this TimReg r) => Late.N; } public class Late { public const int N = 4; }
+gap(declaration-order) public struct Early { public const int M = K + 1; public const int K = 3; }
+gap(declaration-order) public struct Early { public struct In { public const int M = Early.K + 1; } public const int K = 3; }
+gap(declaration-order) public struct Early { [Constexpr] static readonly int Y = Late.Z; } public class Late { [Constexpr] public static readonly int Z = 4; }
 
 ok [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 
