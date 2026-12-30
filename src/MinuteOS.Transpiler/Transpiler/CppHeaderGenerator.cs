@@ -1564,7 +1564,7 @@ class CppHeaderGenerator
         Action<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> write)
     {
         var ordered = NestedAhead(members);
-        var place = ordered.Select(members.IndexOf).ToList();
+        var place = ordered.Select(x => members.IndexOf(x)).ToList();
         for (int at = 0; at < ordered.Count; at++)
         {
             var ahead = Enumerable.Range(0, at).Where(early => place[early] > place[at])
