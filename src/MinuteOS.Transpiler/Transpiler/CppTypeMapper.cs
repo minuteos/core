@@ -42,12 +42,14 @@ class CppTypeMapper
         [SpecialType.System_UIntPtr] = "nuint",
     };
 
-    public string MapType(ITypeSymbol symbol)
+    /// <summary>The C++ type of a C# one. Where the type map gives it, the header the map names for that is added to
+    /// <paramref name="headers"/>: the map is applied here and nowhere else, so nothing that only shares a spelling brings one.</summary>
+    public string MapType(ITypeSymbol symbol, ISet<string>? headers = null)
     {
         switch (symbol)
         {
             case IArrayTypeSymbol array:
-                return MapArray(MapType(array.ElementType));
+                return MapArray(MapType(array.ElementType, headers), headers);
 
             // The T? = T* contract applies to class-constrained type parameters too.
             case ITypeParameterSymbol tp:
@@ -56,13 +58,13 @@ class CppTypeMapper
                     : tp.Name;
 
             case IPointerTypeSymbol ptr:
-                return MapType(ptr.PointedAtType) + "*";
+                return MapType(ptr.PointedAtType, headers) + "*";
 
             // delegate*<A, B, R> -> R (*)(A, B); declarators splice the name into (*).
             case IFunctionPointerTypeSymbol fp:
                 var sig = fp.Signature;
-                var fpParams = string.Join(", ", sig.Parameters.Select(p => MapType(p.Type)));
-                return $"{MapType(sig.ReturnType)} (*)({fpParams})";
+                var fpParams = string.Join(", ", sig.Parameters.Select(p => MapType(p.Type, headers)));
+                return $"{MapType(sig.ReturnType, headers)} (*)({fpParams})";
 
             case INamedTypeSymbol named:
                 // A reference class is a pointer however spelled; a [ByVal] one only as `T?`
@@ -71,8 +73,8 @@ class CppTypeMapper
                 return (named.NullableAnnotation == NullableAnnotation.Annotated
                     && named.IsReferenceType
                     && !s_specialKeywords.ContainsKey(named.SpecialType)) || ObjectModel.IsReferenceClass(named)
-                    ? MapNamed(named) + "*"
-                    : MapNamed(named);
+                    ? MapNamed(named, headers) + "*"
+                    : MapNamed(named, headers);
 
             default:
                 return symbol.Name;
@@ -80,32 +82,43 @@ class CppTypeMapper
     }
 
     /// <summary>The C++ class itself - what `new`, a base clause or a pool is spelled with - where MapType gives a variable's type.</summary>
-    public string MapObject(ITypeSymbol symbol) => symbol is INamedTypeSymbol named ? MapNamed(named) : MapType(symbol);
+    public string MapObject(ITypeSymbol symbol, ISet<string>? headers = null) => symbol is INamedTypeSymbol named ? MapNamed(named, headers) : MapType(symbol, headers);
 
-    private string MapNamed(INamedTypeSymbol named)
+    private string Mapped(string cpp, ISet<string>? headers)
+    {
+        if (headers != null && _map.GetInclude(cpp.Split('<')[0].Trim()) is { } header) headers.Add(header);
+        return cpp;
+    }
+
+    private string MapNamed(INamedTypeSymbol named, ISet<string>? headers)
     {
         // [CppName] pins an exact native type name (e.g. a mono_t typedef stand-in).
         // A generic native type keeps its arguments (ReadOnlySpan -> ReadOnlySpan<T>).
         if (MemberMarkers.CppName(named) is string cpp)
+        {
+            // a stub lives where it says it does, or else where the map says its C++ name does
+            if (MemberMarkers.IncludeOf(named.OriginalDefinition) is { } own) headers?.Add(own);
+            else Mapped(cpp, headers);
             return named.TypeArguments.Length > 0
-                ? $"{cpp}<{string.Join(", ", named.TypeArguments.Select(MapType))}>"
+                ? $"{cpp}<{string.Join(", ", named.TypeArguments.Select(t => MapType(t, headers)))}>"
                 : cpp;
+        }
 
         // A type authored in the compilation is emitted under its own name - the
         // TypeMap only redirects BCL/native types (from metadata), so an authored
         // type is never rewritten to the mapping target that shares its spelling.
         if (named.OriginalDefinition.DeclaringSyntaxReferences.Length > 0)
             return named.TypeArguments.Length > 0
-                ? $"{Qualify(named, named.Name)}<{string.Join(", ", named.TypeArguments.Select(MapType))}>"
+                ? $"{Qualify(named, named.Name)}<{string.Join(", ", named.TypeArguments.Select(t => MapType(t, headers)))}>"
                 : Qualify(named, named.Name);
 
         // Nullable<T> -> T (C++ has no nullable value types in this model)
         if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-            return MapType(named.TypeArguments[0]);
+            return MapType(named.TypeArguments[0], headers);
 
         // Primitives via SpecialType (covers int, string, object, void, etc.)
         if (s_specialKeywords.TryGetValue(named.SpecialType, out var keyword))
-            return _map.MapPrimitiveToCpp(keyword) ?? keyword;
+            return Mapped(_map.MapPrimitiveToCpp(keyword) ?? keyword, headers);
 
         // TypeArguments, not IsGenericType: a type nested in a generic container
         // reports IsGenericType with zero arguments of its own, and inside the
@@ -113,18 +126,18 @@ class CppTypeMapper
         if (named.TypeArguments.Length > 0)
         {
             var name = named.Name;
-            var args = named.TypeArguments.Select(MapType).ToArray();
+            var args = named.TypeArguments.Select(t => MapType(t, headers)).ToArray();
 
             var mapping = _map.FindGenericCsToCpp(name);
             if (mapping != null)
-                return ApplyGenericMapping(mapping.Cpp, args);
+                return Mapped(ApplyGenericMapping(mapping.Cpp, args), headers);
 
             return name switch
             {
                 "Dictionary" => throw new TranspileException(
                     $"Dictionary<{string.Join(", ", args)}> has no minuteOS mapping - a comment in type position would compile to broken C++"),
-                "Action" => $"Delegate<void, {string.Join(", ", args)}>",
-                "Func" => $"Delegate<{args.Last()}{(args.Length > 1 ? ", " + string.Join(", ", args.Take(args.Length - 1)) : "")}>",
+                "Action" => Mapped($"Delegate<void, {string.Join(", ", args)}>", headers),
+                "Func" => Mapped($"Delegate<{args.Last()}{(args.Length > 1 ? ", " + string.Join(", ", args.Take(args.Length - 1)) : "")}>", headers),
                 // qualify a nested generic with its containers, like the non-generic path
                 _ => $"{Qualify(named, name)}<{string.Join(", ", args)}>",
             };
@@ -133,7 +146,7 @@ class CppTypeMapper
         // Non-generic named type
         var nmap = _map.FindNamedCsToCpp(named.Name);
         if (nmap != null)
-            return nmap.Cpp;
+            return Mapped(nmap.Cpp, headers);
 
         // A nested type is qualified with its containers so references from
         // outside (frame structs at namespace scope) resolve.
@@ -186,12 +199,10 @@ class CppTypeMapper
 
     // A C# array is a contiguous, writable view, so it maps to the writable span
     // (Span<T>) - the BCL Span<T> entry.
-    private string MapArray(string elementCpp)
+    private string MapArray(string elementCpp, ISet<string>? headers)
     {
         var mapping = _map.FindGenericCsToCpp("Span");
-        if (mapping != null)
-            return ApplyGenericMapping(mapping.Cpp, elementCpp);
-        return $"Span<{elementCpp}>";
+        return Mapped(mapping != null ? ApplyGenericMapping(mapping.Cpp, elementCpp) : $"Span<{elementCpp}>", headers);
     }
 
     public string GetIncludeForType(string cppType)

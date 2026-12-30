@@ -208,7 +208,7 @@ public partial class TranspilerDriver
 
         // The native ::Timeout value type (kernel/Timeout.h); construction goes
         // through its constexpr factories.
-        [CppName("::Timeout")]
+        [CppName("::Timeout"), Include("kernel/async.h")]
         public readonly struct Timeout
         {
             [CppName("::Timeout::Milliseconds")] public static Timeout Ms(uint ms) => default;
@@ -324,7 +324,8 @@ public partial class TranspilerDriver
 
         var references = ReferenceResolver.Resolve(_options.ReferencePaths);
         var attributesTree = CSharpSyntaxTree.ParseText(AttributesSource, parseOptions, path: "__minuteos_attributes.cs");
-        var asyncTree = CSharpSyntaxTree.ParseText(AsyncSurfaceSource, parseOptions, path: "__minuteos_async.cs");
+        // the surface's [Include] follows the chosen ABI header, as the map's entries do
+        var asyncTree = CSharpSyntaxTree.ParseText(AsyncSurfaceSource.Replace("kernel/async.h", _options.AsyncAbiInclude), parseOptions, path: "__minuteos_async.cs");
         var ptrTree = CSharpSyntaxTree.ParseText(PtrSurfaceSource, parseOptions, path: "__minuteos_ptr.cs");
         var compilation = CSharpCompilation.Create(
             "transpiler-input",
