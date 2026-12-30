@@ -378,7 +378,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `[Friend(typeof(X))]` | friend declaration |
 | `[Operator("||")]` | static method emits as an operator C# cannot overload (incl. `+=`) |
 | `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches gives there what its C++ gives |
-| `[Include("h")]` | header a native stub lives in |
+| `[Include("h")]` | header a native stub lives in. A stub without one, and a function or type the type map maps, bring the header the map's `includes` names for their C++ name; a type of the program brings none, whatever it is called |
 | `[ExternC]` | static method emitted as a free `extern "C"` function under its C# name: the linker-facing surface (libc entry points, `__aeabi_` helpers). Declared after the class it is written in, in that class's namespace; one of a struct, after the struct, outside any namespace |
 | `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back, a `ref` or `out` argument as a reference to it) |
 | `[ConstPointer]` | parameter is `const T*` |

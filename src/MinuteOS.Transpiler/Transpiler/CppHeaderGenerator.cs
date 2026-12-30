@@ -141,27 +141,36 @@ class CppHeaderGenerator
     private void TrackCrossFileIncludes(CompilationUnitSyntax root)
     {
         var self = root.SyntaxTree.FilePath;
-        TrackIncludesIn(root.DescendantNodes().OfType<IdentifierNameSyntax>(), _model, self);
+        TrackIncludesIn(root, _model, self);
         // type arguments written into a call are named in the C++, as the types they map to
         foreach (var written in root.DescendantNodes().OfType<GenericNameSyntax>().Where(g => _model.GetSymbolInfo(g).Symbol is IMethodSymbol))
             foreach (var argument in written.TypeArgumentList.Arguments)
-                TrackInclude(MapType(argument));
+                MapType(argument);
         // Members merged in from other-file partials emit into this header, so a
         // cross-file type they reference (e.g. a merged CH() returning TimChannel)
         // needs its header included here, not just in the file it was written in.
         foreach (var (node, model) in _mergedForeign)
-            TrackIncludesIn(node.DescendantNodes().OfType<IdentifierNameSyntax>(), model, self);
+            TrackIncludesIn(node, model, self);
     }
 
-    private void TrackIncludesIn(IEnumerable<IdentifierNameSyntax> ids, SemanticModel model, string self)
+    private void TrackIncludesIn(SyntaxNode within, SemanticModel model, string self)
     {
-        foreach (var id in ids)
+        // a type written in an emitted body is named by its C++, as the type the map gives it
+        foreach (var written in within.DescendantNodes().OfType<TypeSyntax>().Where(t => !t.IsVar && t.Ancestors().Any(a => a is BlockSyntax or ArrowExpressionClauseSyntax)
+                     && !t.Ancestors().OfType<MemberDeclarationSyntax>().Any(m => MemberMarkers.IsNativeStub(m, model))))
+            if (model.GetSymbolInfo(written).Symbol is ITypeSymbol type)
+                _typeMapper.MapType(type, _includes);
+
+        foreach (var id in within.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
             var symbol = model.GetSymbolInfo(id).Symbol;
 
             // [Include] on a referenced native stub names the header it lives in.
             if (MemberMarkers.IncludeOf(symbol) is string native)
                 _includes.Add(native);
+            // what the type map maps is declared by the header the map names for it
+            if (symbol is IMethodSymbol called && _typeMapper.Map.Functions.TryGetValue($"{called.ContainingType.ToDisplayString()}.{called.Name}", out var function))
+                TrackInclude(function);
 
             if (SourceHeaders == null) continue;
             // A plain type reference needs the header declaring that type; an
@@ -192,7 +201,7 @@ class CppHeaderGenerator
         if (symbol == null || symbol is IErrorTypeSymbol)
             throw new TranspileException(
                 $"Could not resolve type '{syntax}' at {syntax.GetLocation().GetLineSpan()}");
-        return _typeMapper.MapType(symbol);
+        return _typeMapper.MapType(symbol, _includes);
     }
 
     public string Generate(CompilationUnitSyntax root, string baseName)
@@ -874,7 +883,6 @@ class CppHeaderGenerator
         if (methods.Count == 0) return;
 
         var receiverType = MapType(methods[0].ParameterList.Parameters[0].Type!);
-        TrackInclude(receiverType);
         // one synthesized subclass, named after the register block (RTC_TypeDef ->
         // _RTC, I2C_TypeDef -> _I2C); an indexed peripheral points many accessors at it.
         var sub = "_" + (receiverType.EndsWith("_TypeDef") ? receiverType[..^"_TypeDef".Length] : receiverType);
@@ -907,7 +915,6 @@ class CppHeaderGenerator
     private void EmitExtensionMethod(MethodDeclarationSyntax method)
     {
         var ret = MapType(method.ReturnType);
-        TrackInclude(ret);
         var parms = GenerateParameterList(method.ParameterList);
         var inlineKw = MemberMarkers.IsInline(method, _model) ? AlwaysInline : "";
         var constexprKw = MemberMarkers.IsConstexpr(method, _model) ? "constexpr " : "";
@@ -980,7 +987,6 @@ class CppHeaderGenerator
             else
             {
                 var t = MapType(fields[i].Declaration.Type);
-                TrackInclude(t);
                 WriteLine($"{t} {string.Join(", ", fields[i].Declaration.Variables.Select(v => v.Identifier.Text))};");
                 i++;
             }
@@ -1216,7 +1222,6 @@ class CppHeaderGenerator
             suffix = "[]";
         }
         var type = MapType(fieldType);
-        TrackInclude(type);
         // C# volatile passes straight through - MMIO registers in C#-defined
         // blocks and ISR-shared state need the C++ access semantics.
         if (HasModifier(field, SyntaxKind.VolatileKeyword)) type = "volatile " + type;
@@ -1246,8 +1251,7 @@ class CppHeaderGenerator
             if (MemberMarkers.IsSlot(symbol)) init = " = NULL";
             if (InlineMembers.CreatedType(symbol) is { } created)
             {
-                var obj = _typeMapper.MapObject(created);
-                TrackInclude(obj);
+                var obj = _typeMapper.MapObject(created, _includes);
                 var name = variable.Identifier.Text;
                 if (InlineMembers.IsRaw(symbol)) _includes.Add("new");   // placement new
                 // Raw storage is bytes: nothing constructs it implicitly, and a static's (sized in
@@ -1280,7 +1284,6 @@ class CppHeaderGenerator
         if (MemberMarkers.IsNativeStub(prop, _model)) return;
 
         var type = MapType(prop.Type);
-        TrackInclude(type);
         // A C# 14 extension property is a static holder getter/setter that takes the
         // block's receiver; like any static member function it cannot be const.
         var recv = _extensionReceiver;
@@ -1395,7 +1398,6 @@ class CppHeaderGenerator
         }
 
         var ret = MapType(method.ReturnType);
-        TrackInclude(ret);
         var parms = GenerateParameterList(method.ParameterList);
         // An extension-block member is a static holder method (receiver = first param).
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword) || _extensionReceiver != null;
@@ -1814,7 +1816,6 @@ class CppHeaderGenerator
     private void EmitFriendOperator(MethodDeclarationSyntax method, string opToken)
     {
         var ret = MapType(method.ReturnType);
-        TrackInclude(ret);
         var p = GenerateParameterList(method.ParameterList);
         var name = $"operator{opToken}";
         var kw = MemberMarkers.IsConstexpr(method, _model) ? "friend constexpr" : "friend";
@@ -1837,7 +1838,6 @@ class CppHeaderGenerator
         var (retType, refSuffix) = indexer.Type is RefTypeSyntax r
             ? (MapType(r.Type), "&")
             : (MapType(indexer.Type), "");
-        TrackInclude(retType);
         var parms = string.Join(", ", indexer.ParameterList.Parameters
             .Select(p => $"{MapType(p.Type!)} {p.Identifier.Text}"));
         var kw = MemberMarkers.IsConstexpr(indexer, _model) ? "constexpr " : "";
@@ -1875,8 +1875,7 @@ class CppHeaderGenerator
         // A C# 14 extension member gains its block's receiver as the first parameter.
         if (_extensionReceiver is { Type: not null } recv)
         {
-            var rtype = MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type);
-            TrackInclude(rtype);
+            var rtype = Given(recv) ?? MapType(recv.Type);
             parms.Add(CppCodeGenerator.Declare(rtype, recv.Identifier.Text));
         }
         foreach (var p in paramList.Parameters)
@@ -1886,9 +1885,8 @@ class CppHeaderGenerator
             // `this` and is dropped; a general extension keeps it as a real first
             // parameter (call sites pass the receiver - see Call).
             if (_peripheralView && p.Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))) continue;
-            var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
+            var type = Given(p) ?? MapType(p.Type);
             if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
-            TrackInclude(type);
 
             bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
             var refSuffix = isRef ? "&" : "";
@@ -1983,13 +1981,19 @@ class CppHeaderGenerator
         }
     }
 
-    private void TrackInclude(string cppType)
+    // A C++ name the source writes out itself, a `[CppType]` or a mapped function, is the map's by that name.
+    private void TrackInclude(string cppName)
     {
-        // Extract base type name from templates
-        var baseName = cppType.Split('<')[0].Trim();
-        var include = _typeMapper.GetIncludeForType(baseName);
+        var include = _typeMapper.GetIncludeForType(cppName);
         if (!string.IsNullOrEmpty(include))
             _includes.Add(include);
+    }
+
+    private string? Given(ParameterSyntax parameter)
+    {
+        var given = MemberMarkers.CppTypeOf(parameter, _model);
+        if (given != null) TrackInclude(given);
+        return given;
     }
 
     private static bool HasModifier(MemberDeclarationSyntax member, SyntaxKind kind)
