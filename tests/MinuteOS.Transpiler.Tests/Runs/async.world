@@ -61,6 +61,11 @@ public class W
     static int next;
     static nuint gate;
     static nuint held2;
+    static long lw;
+    static ulong uw;
+    static nint iw;
+    static unsafe byte* at;
+    enum Bits : uint { A = 1, B = 2 }
     int n;
     static int[] cells = { 0, 0, 0, 0 };
     [Owned] Item? held;

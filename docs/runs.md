@@ -70,10 +70,12 @@ or one whose statics need a constructor run: the image runs none
   see into the pools: frames, tasks and pool objects are carved from one
   block, so a freed one that is read again ends no run.
 - **A wait on a word that is no static of pointer size.** The kernel keeps
-  the word's address and reads a whole word there. On .NET only a static
-  has an address that stays, and on a 64-bit host a narrower word is read
-  past its end, so the rows wait on `static nuint` words; a byte signal
-  (`WaitSignal`) has no row.
+  the word's address and reads a whole word there. On a 64-bit host a
+  narrower word is read past its end, so the .NET side refuses one, and a
+  byte signal (`WaitSignal`) has no row. On .NET only a static of an
+  assembly that is never unloaded has an address that stays, and nothing
+  checks that: a row that waits on a local or an instance field agrees by
+  luck or ends the test host.
 - **Workers and interrupt handlers.** The worker stacks and the vector
   table are not on the host.
 - **A suspension that is .NET's own.** `Task.Yield` and `Task.Delay` are
