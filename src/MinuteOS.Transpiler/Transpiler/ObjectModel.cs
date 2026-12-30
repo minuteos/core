@@ -60,11 +60,12 @@ static class ObjectModel
                 || written is ExpressionSyntax value && NoByte(value, model))
             || Foreign(model.GetSymbolInfo(written).Symbol, model.Compilation, gated, chars, seen);
 
-    /// <summary>A constant `char` that one UTF-8 byte cannot be: a value past 255, or a character past ASCII written as itself
-    /// and not as the byte `\x` names.</summary>
+    /// <summary>A constant `char` of the program that one UTF-8 byte cannot be: a value past 255, or a character past ASCII
+    /// written as itself and not as the byte `\x` names. What the native side declares is written by name, whatever its stub says.</summary>
     internal static bool NoByte(ExpressionSyntax written, SemanticModel model)
         => model.GetTypeInfo(written).Type?.SpecialType == SpecialType.System_Char && model.GetConstantValue(written) is { HasValue: true, Value: char c }
-            && (c > 0xFF || c > 0x7F && written is LiteralExpressionSyntax literal && !literal.Token.Text.StartsWith("'\\x"));
+            && (c > 0xFF || c > 0x7F && written is LiteralExpressionSyntax literal && !literal.Token.Text.StartsWith("'\\x"))
+            && !NativeMember(model.GetSymbolInfo(written).Symbol);
 
     /// <summary>The operations of what is emitted: an attribute's arguments and a native stub's body are not.</summary>
     internal static IEnumerable<IOperation> Emitted(SemanticModel model, SyntaxNode root)

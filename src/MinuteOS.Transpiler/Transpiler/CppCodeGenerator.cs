@@ -828,9 +828,13 @@ class CppCodeGenerator
             taken[0] = new CppCast(wide, taken[0]);
         if (token is "<<" or ">>") taken[1] = Count(at, taken[1]);
         // a constant shift of a negative is no constant expression in C++17, whatever the build makes of it at run time
-        if (token == "<<" && at is BinaryExpressionSyntax { Left: var left } && IsValue(at) && _model.GetConstantValue(at) is { Value: int or long } folded
+        if (token == "<<" && at is BinaryExpressionSyntax { Left: var left } && _model.GetConstantValue(at) is { HasValue: true, Value: int or long } folded
             && _model.GetConstantValue(left) is { HasValue: true, Value: < 0 or < 0L })
-            return Atom(folded.Value is long ? $"({folded.Value}LL)" : $"({folded.Value})");
+        {
+            if (IsValue(at)) return Atom(folded.Value is long ? $"({folded.Value}LL)" : $"({folded.Value})");
+            // where the value is not C#'s to write, the same bits are shifted with no sign, which is one
+            return new CppCast(folded.Value is long ? "int64_t" : "int", new CppBinary(new CppCast(folded.Value is long ? "uint64_t" : "unsigned", taken[0]), token, taken[1]));
+        }
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
         return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Bare(result)!), value) : value;
     }

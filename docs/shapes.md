@@ -92,7 +92,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |
 | `float-literal` | a `float` literal with no decimal point keeps its `f`, which C++ reads as a suffix of an integer | |
-| `fixed-size` | a fixed buffer's size is printed as written, for the model binds no name in it: a native constant there keeps its C# name | |
+| `fixed-size` | a fixed buffer's size is printed as written, for the model binds no name in it: a native constant there keeps its C# name, and a `char` that is no byte is not refused (`'é'` does not compile; `(char)300` is cut) | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
 `grep -ho '^gap([a-z-]*)' tests/MinuteOS.Transpiler.Tests/Shapes/*.shapes | sort | uniq -c`

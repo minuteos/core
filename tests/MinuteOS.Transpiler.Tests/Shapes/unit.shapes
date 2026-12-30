@@ -208,3 +208,5 @@ ok public struct S { public const int Z = -1 << sizeof(char); public static int 
 refused public struct Early { public const int Z = '€' + Late.K; } public struct Late { public Early e; public const int K = 3; }
 refused public struct Early { public const char C = Late.H; public const int D = Late.Y; } public struct Late { public Early e; public const char H = (char)300; public const int Y = H + 1; }
 refused public struct Outer { public Inner i; public const int A = Inner.W; public struct Inner { public int v; public const int W = sizeof(char) * 2; } }
+ok public struct S { public const int Z = -1 << sizeof(char); public const long Y = -3L << sizeof(char); public static int M(int x) { return (-1 << sizeof(char)) + (-1 << x) + (-2 << 3); } }
+gap(fixed-size) public unsafe struct S { public fixed byte b['é']; }
