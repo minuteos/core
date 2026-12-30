@@ -4617,8 +4617,8 @@ public class TranspilerTests
     [InlineData("public static int T<U>(U u) => Late.G();", "template<typename U> static int T(U u);", "template<typename U> int Early::T(U u) { return Late::G(); }")]
     [InlineData("public struct In<T> { public int H() => Late.G(); }", "int H();", "template<typename T> inline auto Early::In<T>::H() -> int { return Late::G(); }")]
     [InlineData("[IfDefined(\"X\")] public static int F() => Late.G();", "#if X static int F(); #endif", "#if X inline int Early::F() { return Late::G(); } #endif")]
-    [InlineData("[Operator(\"+\")] public static int Add(Early a, int b) => Late.G() + b;", "friend int operator+(Early a, int b);",
-        "inline int operator+(Early a, int b) { return Late::G() + b; }")]
+    // the receiver of an extension block is a parameter
+    [InlineData("} public static class Ext { extension(Late l) { public int One() => 1; }", "static int One(Late l);", "inline int Ext::One(Late l) { return 1; }")]
     // what a signature takes by value is as incomplete as what a body names
     [InlineData("public static int F(Late l) { return 1; }", "static int F(Late l);", "inline int Early::F(Late l) { return 1; }")]
     public void Transpile_BodyThatNamesALaterType_StandsBelowEveryType(string member, string declared, string defined)

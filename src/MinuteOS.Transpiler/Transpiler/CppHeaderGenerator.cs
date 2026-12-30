@@ -199,12 +199,12 @@ class CppHeaderGenerator
         _includes.Add("cstdint");
         _includes.Add("cstddef");
 
-        // Global-namespace files (the hardware ports) skip GenerateNamespace, so
-        // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
-        // before GPIOPort is defined.
         _unfinished.Clear();
         foreach (var type in root.DescendantNodes(n => n is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<BaseTypeDeclarationSyntax>())
             if (DefinedHere(type) && _model.GetDeclaredSymbol(type) is { } defined) _unfinished.Add(defined);
+        // Global-namespace files (the hardware ports) skip GenerateNamespace, so
+        // forward-declare their top-level types here too - GPIOPin holds a GPIOPort*
+        // before GPIOPort is defined.
         EmitForwardDeclarations(root.Members);
         foreach (var member in root.Members)
         {
@@ -274,7 +274,7 @@ class CppHeaderGenerator
     {
         _top = member is BaseTypeDeclarationSyntax ? _model.GetDeclaredSymbol(member) : null;
         GenerateTopLevel(member);
-        if (_top != null) _unfinished.Remove(_top);
+        if (member is BaseTypeDeclarationSyntax type && DefinedHere(type)) _unfinished.Remove(_top!);
         _top = null;
     }
 
@@ -1122,7 +1122,7 @@ class CppHeaderGenerator
             bool statements = oneLine != null && ExprGen.OrderMatters(oneLine);
 
             // [DeferInline]: declare in-class, define below every type (a later sibling
-            // it dereferences is complete only there). Always always-inline.
+            // it dereferences is complete only there), always-inline. A body that names a later type goes there by itself.
             bool always = MemberMarkers.IsDeferInline(method, _model);
             bool inHeader = !HasModifier(method, SyntaxKind.AbstractKeyword)
                 && (method.ExpressionBody != null || MemberMarkers.IsEmptyBody(method, _model) || isGeneric || _inGenericType
@@ -1160,8 +1160,8 @@ class CppHeaderGenerator
             {
                 // The packed split: a private out-of-line impl returns the two-word
                 // register scalar (no sret; works on the incomplete type), and the
-                // public wrapper unpacks inline. The wrapper body is deferred to the
-                // end of the namespace, where T is complete. Emission is
+                // public wrapper unpacks inline. The wrapper body is deferred below
+                // every type, where T is complete. Emission is
                 // self-contained - the register encoding is emitted (see
                 // EmitPackedHelpers), not pulled from a support header. Width is
                 // validated in PackedReturnWords, so `words` is 2 here.
@@ -1208,8 +1208,7 @@ class CppHeaderGenerator
     private void Below(string definition)
         => _deferredInline.Add((_namespace, _ifDefined == null ? definition : $"#if {_ifDefined}\n{definition}\n#endif"));
 
-    // Whether a member names a type this header defines further down. There the type is incomplete, and the
-    // member's body can only stand below every type (docs/shapes.md, `declaration-order`).
+    // Whether a member names a type this header defines further down: it is incomplete in the class (docs/shapes.md, `declaration-order`).
     private bool NamesLater(SyntaxNode member)
     {
         bool Later(ITypeSymbol? type) => type switch
@@ -1221,7 +1220,9 @@ class CppHeaderGenerator
                     && !SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, _top)),
             _ => false,
         };
-        foreach (var node in member.DescendantNodes().OfType<ExpressionSyntax>())
+        var named = member.DescendantNodes().OfType<ExpressionSyntax>();
+        if (_extensionReceiver?.Type is { } receiver) named = named.Append(receiver);
+        foreach (var node in named)
         {
             var symbol = _model.GetSymbolInfo(node).Symbol;
             var type = _model.GetTypeInfo(node);
@@ -1429,12 +1430,7 @@ class CppHeaderGenerator
         var p = GenerateParameterList(method.ParameterList);
         var name = $"operator{opToken}";
         var kw = MemberMarkers.IsConstexpr(method, _model) ? "friend constexpr" : "friend";
-        if (method.ExpressionBody != null && kw == "friend" && !_inGenericType && NamesLater(method))
-        {
-            WriteLine($"friend {ret} {name}({p});");
-            Below($"inline {ret} {name}({p}) {{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}");
-        }
-        else if (method.ExpressionBody != null)
+        if (method.ExpressionBody != null)
             WriteLine($"{kw} {ret} {name}({p}) {{ return {TranslateExpression(method.ExpressionBody.Expression)}; }}");
         else if (method.Body is { Statements.Count: 0 })
             WriteLine($"{kw} {ret} {name}({p}) {{ }}");

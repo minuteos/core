@@ -52,7 +52,7 @@ ok public struct Early { public int v; public Early(int a) => v = Late.G() + a; 
 ok public struct Early<T> { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
 gap(declaration-order) [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; }
 gap(declaration-order) public interface IFace { LateE Get(); } public enum LateE { A, B }
-ok public struct Early { [Operator("+")] public static int Add(Early a, int b) => Late.G() + b; } [ByVal] public class Late { public static int G() { return 1; } }
+gap(declaration-order) public struct Early { [Operator("+")] public static int Add(Early a, int b) => Late.G() + b; } [ByVal] public class Late { public static int G() { return 1; } }
 ok public struct Early { public int v; public int P { get => Late.G(); set => v = Late.G() + value; } } [ByVal] public class Late { public static int G() { return 1; } }
 ok public struct Early { public struct In { public int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
 ok public struct Early<T> { public static int F<U>(U u) => Late.G(); public struct In { public int H() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
@@ -68,7 +68,7 @@ ok public struct Early { public static LateS F() { return default; } public stat
 ok public struct Early { public Early(LateS s) { } public void Take(LateS s) { } } public struct LateS { public int v; }
 ok public struct Early { public static int F() => Late<int>.G(); } [ByVal] public class Late<T> { public static int G() { return 1; } }
 ok public struct Early { public struct R { public int v; } public static R F() => Mk(Late.G()); static R Mk(int v) => default; } [ByVal] public class Late { public static int G() { return 1; } }
-ok public struct Early { public struct In { public int v; [Operator("+")] public static In Add(In a, int b) => Late.G() > b ? a : default; } } [ByVal] public class Late { public static int G() { return 1; } }
+gap(declaration-order) public struct Early { public struct In { public int v; [Operator("+")] public static In Add(In a, int b) => Late.G() > b ? a : default; } } [ByVal] public class Late { public static int G() { return 1; } }
 ok public struct Early { public enum E { A, B } public E P => Late.G() > 0 ? E.A : E.B; public static E F(E e) => Late.G() > 0 ? e : E.B; } [ByVal] public class Late { public static int G() { return 1; } }
 ok namespace A { public struct R { public int v; } public struct Early { public static R F() => B.Late.G() > 0 ? default : default; public R this[int i] => F(); } } namespace B { [ByVal] public class Late { public static int G() { return 1; } } }
 ok public struct Early<T> { public struct R { public T v; } public R F() => Late.G() > 0 ? default : default; } [ByVal] public class Late { public static int G() { return 1; } }
@@ -76,6 +76,14 @@ ok public struct Early { public static implicit operator int(Early e) => Late.G(
 ok public struct Early { public static int F() { LateS s = default; return s.v; } [Inline] public static int H() { LateS s = default; return s.v; } } public struct LateS { public int v; }
 ok [ByVal] public class Early { public static int F(Late? l) => l == null ? 0 : 1; public static Late? Keep(Late? l) => l; } [ByVal] public class Late { public int v; }
 gap(declaration-order) public struct Early { public int this[LateE e] => (int)e; public static int F() => (int)LateE.B; } public enum LateE { A, B }
+ok public struct Early { public const int K = 2; public int v; static int S(int x) => x; [Operator("+")] public static int Add(Early a, Late? b) => a.v + K + S(1); } public class Late { public int v; }
+ok public static class Ext { extension(Late l) { public int Zero => 0; public int One() => 1; } } [ByVal] public class Late { public int v; }
+ok public class Base0 { } public partial class Late { } public struct Early { public static int F() => Late.G(); } public partial class Late : Base0 { public static int G() { return 1; } }
+gap(declaration-order) public struct Early<T> { public int v; [Operator("+")] public static int Add(Early<T> a, int b) => Late.G() + b; } [ByVal] public class Late { public static int G() { return 1; } }
+gap(declaration-order) [CppName("TIM_TypeDef"), Include("natives.h")] public class TimReg { public uint R; } [Peripheral("TIMX", "TIMX_BASE")] public static class Tim { public static int F(this TimReg r) => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
+gap(declaration-order) public interface IAdd<T> where T : IAdd<T> { static abstract T operator +(T a, LateS b); } public struct Early : IAdd<Early> { public int v; public static Early operator +(Early a, LateS b) => a; } public struct LateS { public int v; }
+gap(declaration-order) namespace A { public class Early { public B.Late? l; } } namespace B { public class Late { public int v; } }
+gap(declaration-order) public class Early { public Late.In? l; } public class Late { public class In { public int v; } }
 
 ok [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 

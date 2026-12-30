@@ -176,8 +176,10 @@ merged from another file's partial, routed to that tree's generator — and
 stands in its class when every type it names is complete there. One that
 names a type its header defines further down, in its signature or its body,
 is declared in the class and defined below every type of the header, in the
-namespace of its class; a `[Constexpr]` body never moves, because a constant
-may need it before that. The middle end is
+namespace of its class. Three kinds of body never move: a `[Constexpr]`
+one, because a constant may need it before that; an operator's friend
+function, whose body names its class's members unqualified; and a member of
+a `[Peripheral]` view. The middle end is
 scoped by front-end facts alone (`BodyIrBuilder.BuildAll`); the back end is
 no longer consulted before it runs. `unsafe` statements dissolve in the walk
 into the plain block they wrap (C# demands the wrapper only because await
