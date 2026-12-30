@@ -4646,6 +4646,9 @@ public class TranspilerTests
     [InlineData("[Constexpr] static readonly int[] t = { Late.N, 2 };", "static constexpr int t[] = { 4, 2 };")]
     // one nested further down is as unfinished as one declared after the class
     [InlineData("public const int M = In.K; public struct In { public const int K = 3; }", "static constexpr int M = 3;")]
+    // but not to what C++ reads with the class complete: a body, an instance field's initial value, a default argument
+    [InlineData("public int f = In.K; public Early() { } public static int G(int x = In.K) => x + In.K; public struct In { public const int K = 3; }",
+        "int f = Early::In::K; Early() { } static int G(int x = Early::In::K) { return x + Early::In::K; }")]
     // the widest constant around the name is the value
     [InlineData("public const int M = Before.N + Late.N;", "static constexpr int M = 5;")]
     // what is complete keeps its name

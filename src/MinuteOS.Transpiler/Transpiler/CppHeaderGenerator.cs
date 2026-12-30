@@ -741,7 +741,7 @@ class CppHeaderGenerator
         foreach (var member in en.Members)
         {
             var value = member.EqualsValue != null
-                ? $" = {Declared(member.EqualsValue.Value)}"
+                ? $" = {Declared(member.EqualsValue.Value, inPlace: true)}"
                 : "";
             WriteLine($"{member.Identifier.Text}{value},");
         }
@@ -911,7 +911,7 @@ class CppHeaderGenerator
         foreach (var variable in field.Declaration.Variables)
         {
             var init = variable.Initializer != null
-                ? $" = {Declared(variable.Initializer.Value)}"
+                ? $" = {Declared(variable.Initializer.Value, inPlace: isStatic || isConstexpr)}"
                 : "";
 
             var symbol = _model.GetDeclaredSymbol(variable) as IFieldSymbol;
@@ -1251,11 +1251,12 @@ class CppHeaderGenerator
 
     internal bool Unnameable(ExpressionSyntax written) => _unnameable is { } such && Names(written, such);
 
-    // What a class declares cannot move below the types it names.
-    private string Declared(ExpressionSyntax value)
+    // What a class declares cannot move below the types it names. C++ reads an instance field's initial value and a default
+    // argument with the class complete, as it reads a body; a constant's value, a static's, an enum member's it reads in place.
+    private string Declared(ExpressionSyntax value, bool inPlace)
     {
         var outer = _unnameable;
-        _unnameable = Incomplete;
+        _unnameable = inPlace ? Incomplete : Later;
         var text = TranslateExpression(value);
         _unnameable = outer;
         return text;
@@ -1372,15 +1373,17 @@ class CppHeaderGenerator
             if (CppConstructors.StandsForNone(_model.GetDeclaredSymbol(ctor)!))
                 WriteLine($"{constexprKw}{SimpleName(className)}() : {SimpleName(className)}({tag}()) {{ }}");
         }
+        bool one = ctor.ExpressionBody != null || MemberMarkers.IsEmptyBody(ctor, _model);
+        bool below = constexprKw == "" && (one || _inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model)) && NamesLater(ctor);
+        // ahead of the initializer, which goes where the body goes
+        if (below) _unnameable = null;
         var init = ctor.Initializer != null ? GenerateConstructorInitializer(ctor.Initializer, className) : "";
         // C++ converts through a constructor by itself - a pointer, as `bool` - where C# converts nothing (docs/dialect.md)
         var explicitKw = ctor.ParameterList.Parameters.Count > 0 ? "explicit " : "";
         var sig = $"{inlineKw}{constexprKw}{explicitKw}{SimpleName(className)}({parms})";
-        bool one = ctor.ExpressionBody != null || MemberMarkers.IsEmptyBody(ctor, _model);
 
-        if (constexprKw == "" && (one || _inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model)) && NamesLater(ctor))
+        if (below)
         {
-            _unnameable = null;
             WriteLine($"{explicitKw}{SimpleName(className)}({parms});");
             var tagged = CppConstructors.Tag(_model.GetDeclaredSymbol(ctor)) is { } t ? $"{t}, " : "";
             var outside = Outside(ctor, inlineKw, "", SimpleName(className), tagged + GenerateParameterList(ctor.ParameterList, defaults: false)) + init;
@@ -1535,7 +1538,7 @@ class CppHeaderGenerator
             var refSuffix = isRef ? "&" : "";
 
             var defaultVal = p.Default != null && defaults
-                ? $" = {Declared(p.Default.Value)}"
+                ? $" = {Declared(p.Default.Value, inPlace: false)}"
                 : "";
 
             parms.Add($"{CppCodeGenerator.Declare(type + refSuffix, p.Identifier.Text)}{defaultVal}");
@@ -1575,7 +1578,7 @@ class CppHeaderGenerator
     private void EmitAutoPropBackingField(PropertyDeclarationSyntax prop)
     {
         var staticKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "static inline " : "";
-        var init = prop.Initializer != null ? $" = {Declared(prop.Initializer.Value)}" : "";
+        var init = prop.Initializer != null ? $" = {Declared(prop.Initializer.Value, inPlace: HasModifier(prop, SyntaxKind.StaticKeyword))}" : "";
         WriteLine($"{staticKw}{MapType(prop.Type)} {AutoPropBackingName(prop.Identifier.Text)}{init};");
     }
 

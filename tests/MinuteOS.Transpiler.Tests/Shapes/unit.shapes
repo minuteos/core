@@ -107,6 +107,9 @@ ok [CppName("TIM_TypeDef"), Include("natives.h")] public class TimReg { public u
 gap(declaration-order) public struct Early { public const int M = K + 1; public const int K = 3; }
 gap(declaration-order) public struct Early { public struct In { public const int M = Early.K + 1; } public const int K = 3; }
 gap(declaration-order) public struct Early { [Constexpr] static readonly int Y = Late.Z; } public class Late { [Constexpr] public static readonly int Z = 4; }
+ok [ByVal] public class Base { public int b; public Base(int x) { b = x; } public static int Rank<U>(U u) => 1; } [ByVal] public class Early : Base { public Early() : base(Rank(Box<int>.Kind.B)) { } } public struct Box<T> { public enum Kind { A, B } public T v; }
+ok public struct Early { public int f = Rank(In<int>.Kind.B); public Early() { } static int Rank<U>(U u) => 1; public struct In<T> { public enum Kind { A, B } public T v; } }
+ok public struct Early { public static int F(string s = nameof(Late) + "??=") { return 1; } } public class Late { public const int N = 4; }
 
 ok [ByVal] public class H { public Item? a; public Item? b; public Item? M3() => (a ?? b)!.next ?? (b); }
 
