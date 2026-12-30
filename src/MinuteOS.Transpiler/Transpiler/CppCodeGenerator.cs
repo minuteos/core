@@ -928,18 +928,22 @@ class CppCodeGenerator
             ? en : null;
 
     /// <summary>Whether a header cannot name what an expression names where it stands: a constant is then
-    /// printed as its value (docs/transpiler-architecture.md, "One path").</summary>
+    /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
     public Func<ExpressionSyntax, bool>? AsValue { get; set; }
+
+    /// <summary>Whether an expression can be written as its value: a C# constant, but not one the native side
+    /// says the worth of, nor a gated one, which may not be there at all.</summary>
+    internal bool IsValue(ExpressionSyntax expr)
+        => _model.GetConstantValue(expr) is { HasValue: true, Value: not null } && _model.GetTypeInfo(expr).Type != null
+            && !expr.DescendantNodesAndSelf().Select(n => _model.GetSymbolInfo(n).Symbol).Any(s => s is INamedTypeSymbol named && ObjectModel.Native(named)
+                || s is IFieldSymbol field && (ObjectModel.NativeMember(field)
+                    || field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")));
 
     // A C# constant as C++ writes its value, of the type the expression has.
     private CppExpr? Constant(ExpressionSyntax expr)
     {
-        if (_model.GetConstantValue(expr) is not { HasValue: true, Value: { } value } || _model.GetTypeInfo(expr).Type is not { } type) return null;
-        // the native side says what its constant is worth, and a gated one may not be there at all
-        if (expr.DescendantNodesAndSelf().Select(n => _model.GetSymbolInfo(n).Symbol).Any(s => s is INamedTypeSymbol named && ObjectModel.Native(named)
-                || s is IFieldSymbol field && (ObjectModel.NativeMember(field)
-                    || field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute"))))
-            return null;
+        if (!IsValue(expr)) return null;
+        var (value, type) = (_model.GetConstantValue(expr).Value!, _model.GetTypeInfo(expr).Type!);
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         static string Real(string digits) => digits.Contains('.') || digits.Contains('E') ? digits : digits + ".0";
         return new CppText(value switch
