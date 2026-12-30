@@ -291,11 +291,11 @@ class CppHeaderGenerator
         var here = new Dictionary<ISymbol, int>(same);
         for (int at = 0; at < units.Count; at++)
             if (DefinedHere(units[at].Type)) here.TryAdd(_model.GetDeclaredSymbol(units[at].Type)!, at);
-        var asked = here.Keys.ToDictionary(t => t, t => Asked((INamedTypeSymbol)t), same);
+        var needs = here.Keys.ToDictionary(t => t, t => Needs((INamedTypeSymbol)t), same);
         HashSet<ISymbol> Reached(ISymbol from)
         {
             var seen = new HashSet<ISymbol>(same);
-            void Follow(ISymbol t) { foreach (var n in asked[t].Needs) if (here.ContainsKey(n) && seen.Add(n)) Follow(n); }
+            void Follow(ISymbol t) { foreach (var n in needs[t]) if (here.ContainsKey(n) && seen.Add(n)) Follow(n); }
             Follow(from);
             return seen;
         }
@@ -308,84 +308,147 @@ class CppHeaderGenerator
             if (!placed.Add(at)) return;
             if (_model.GetDeclaredSymbol(units[at].Type) is { } type && here.TryGetValue(type, out int first) && first == at)
                 foreach (var (needed, other) in here.OrderBy(h => h.Value))
-                    // types that need each other stay as written; one moved ahead of its place takes along what it names from before that place,
-                    // which it may rest on in a way no need tells
-                    if (reached[type].Contains(needed) && !reached[needed].Contains(type) || other < at && asked[type].Names.Contains(needed))
-                        Place(other);
+                    // types that need each other stay as written
+                    if (reached[type].Contains(needed) && !reached[needed].Contains(type)) Place(other);
             ordered.Add(units[at]);
         }
         for (int at = 0; at < units.Count; at++) Place(at);
         return ordered;
     }
 
-    // What a type's text needs defined ahead of it, and every type that text names (docs/transpiler-architecture.md, "Where a header's text stands").
-    private (HashSet<ISymbol> Needs, HashSet<ISymbol> Names) Asked(INamedTypeSymbol type)
+    // What a type's text cannot be compiled without a definition of. Only what is certain counts: where nothing is needed that the
+    // written order lacks, that order stays, so a header that compiled keeps it (docs/transpiler-architecture.md, "Where a header's text stands").
+    private HashSet<ISymbol> Needs(INamedTypeSymbol type)
     {
-        static ISymbol Outermost(INamedTypeSymbol t) { while (t.ContainingType != null) t = t.ContainingType; return t.OriginalDefinition; }
-        static IEnumerable<INamedTypeSymbol> ByValue(ITypeSymbol? t)
-            => t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } optional ? ByValue(optional.TypeArguments[0])
-                : t is INamedTypeSymbol named && ObjectModel.IsByValueObject(named) ? named.TypeArguments.SelectMany(ByValue).Append(named) : [];
-        var same = SymbolEqualityComparer.Default;
-        var (needs, names) = (new HashSet<ISymbol>(same), new HashSet<ISymbol>(same));
-        void Need(IEnumerable<INamedTypeSymbol?> types) => needs.UnionWith(types.OfType<INamedTypeSymbol>().Select(Outermost));
-
-        void Fields(INamedTypeSymbol of, bool template)
+        var needs = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        void Need(INamedTypeSymbol? needed)
         {
-            template |= of.IsGenericType;
-            foreach (var field in of.GetMembers().OfType<IFieldSymbol>())
-            {
-                names.UnionWith(Parts(field.Type).Select(Outermost));
-                // a static's raw storage is sized in the .cpp
-                if (!(InlineMembers.IsRaw(field) && field.IsStatic)) Need([InlineMembers.CreatedType(field)]);
-                // a static is only declared in its class, unless it is defined there: a constant, an auto-property's, one of a class template
-                if (!field.IsStatic || template || field.IsConst || field.AssociatedSymbol != null || MemberMarkers.IsConstexpr(field)) Need(ByValue(field.Type));
-            }
-            foreach (var nested in of.GetTypeMembers()) Fields(nested, template);
+            if (needed == null || ObjectModel.Native(needed)) return;
+            while (needed.ContainingType != null) needed = needed.ContainingType;
+            needs.Add(needed.OriginalDefinition);
         }
-        Fields(type, false);
+        // a written type names an enum, which must be declared, or a type nested in another, which that one's definition declares
+        void Declared(ITypeSymbol? written)
+        {
+            foreach (var part in Parts(written))
+                if (part.TypeKind == TypeKind.Enum || part.ContainingType != null) Need(part);
+        }
+        // what is held by value, and what a class template holds of its arguments
+        var held = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        void Holds(ITypeSymbol? value)
+        {
+            if (value is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } optional) value = optional.TypeArguments[0];
+            if (value is not INamedTypeSymbol of || !ObjectModel.IsByValueObject(of)) return;
+            Need(of);
+            if (of.IsGenericType && held.Add(of))
+                foreach (var field in of.GetMembers().OfType<IFieldSymbol>())
+                    if (!field.IsStatic) Holds(field.Type);
+        }
 
         foreach (var reference in type.DeclaringSyntaxReferences)
         {
-            var declared = reference.GetSyntax();
+            var declared = (BaseTypeDeclarationSyntax)reference.GetSyntax();
             UseModel(ModelFor(declared.SyntaxTree));
+            // an exception is declared by a macro, and a class derives from what its primary part lists
+            if (MemberMarkers.IsException(declared, _model)) continue;
+            if (declared is ClassDeclarationSyntax { BaseList.Types: var bases } derived && Primary(derived) == derived)
+                foreach (var @base in bases) Need(_model.GetTypeInfo(@base.Type).Type as INamedTypeSymbol);
             bool holder = declared is ClassDeclarationSyntax cls && HasModifier(cls, SyntaxKind.StaticKeyword) && MemberMarkers.Peripherals(cls, _model).Any();
-            bool Stays(SyntaxNode member) => member is OperatorDeclarationSyntax
-                || member is MethodDeclarationSyntax method && (holder || MemberMarkers.OperatorToken(method, _model) != null)
-                || member is MethodDeclarationSyntax or ConstructorDeclarationSyntax or IndexerDeclarationSyntax
-                    && MemberMarkers.IsConstexpr((MemberDeclarationSyntax)member, _model);
-            // not the header's: a body it can place below or leaves to the .cpp, as it leaves a static's initial value; the result an `async` method names
-            bool Elsewhere(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or ConstructorInitializerSyntax or AccessorListSyntax
-                    && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax && !Stays(n.Parent)
-                || n is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax field } }
-                    && HasModifier(field, SyntaxKind.StaticKeyword) && !MemberMarkers.IsConstexpr(field, _model)
-                    && !field.Ancestors().OfType<TypeDeclarationSyntax>().Any(t => t.TypeParameterList != null)
-                || n.Parent is MethodDeclarationSyntax method && method.ReturnType == n && AsyncClassifier.IsAsync(method, _model);
-            foreach (var node in declared.DescendantNodes(n => !Elsewhere(n)).Where(n => !Elsewhere(n)))
+            // a body that is written in the class and cannot be placed below
+            bool Stays(MemberDeclarationSyntax member) => member switch
             {
-                if (node is ExpressionSyntax named) names.UnionWith(Named(named).Select(Outermost));
-                if (node is TypeSyntax written && _model.GetTypeInfo(written).Type is { } declares)
+                OperatorDeclarationSyntax kept => kept.ExpressionBody != null,
+                MethodDeclarationSyntax method => holder || MemberMarkers.IsConstexpr(method, _model)
+                    || MemberMarkers.OperatorToken(method, _model) != null && (method.ExpressionBody != null || method.Ancestors().OfType<TypeDeclarationSyntax>().Any(t => t.TypeParameterList != null)),
+                ConstructorDeclarationSyntax or IndexerDeclarationSyntax => MemberMarkers.IsConstexpr(member, _model),
+                _ => false,
+            };
+            // a class written `T?`, or a reference class: a struct written `T?` is still a value
+            bool Pointer(TypeSyntax written) => _model.GetTypeInfo(written).Type is { IsReferenceType: true } && ObjectModel.IsPointer(written, _model);
+            // what the text uses: a member of a type, a type by value, a pointer as its base
+            void Uses(SyntaxNode text)
+            {
+                foreach (var used in text.DescendantNodes(n => n is not AttributeListSyntax && (n is not ExpressionSyntax e || !ExprGen.IsValue(e))).OfType<ExpressionSyntax>())
                 {
-                    Need(Parts(declares).Where(t => t.TypeKind == TypeKind.Enum || t.ContainingType != null));
-                    if (written.Parent is BaseTypeSyntax && declares is INamedTypeSymbol @base) Need(@base.TypeArguments.SelectMany(ByValue).Append(@base));
-                }
-                if (node is EqualsValueClauseSyntax || node is MemberDeclarationSyntax member && Stays(member))
-                    foreach (var used in node.DescendantNodes(n => n is not ExpressionSyntax e || !ExprGen.IsValue(e)).OfType<ExpressionSyntax>())
+                    // `var` is whatever initializes it
+                    if (ExprGen.IsValue(used) || used is IdentifierNameSyntax { IsVar: true }) continue;
+                    var of = _model.GetSymbolInfo(used).Symbol;
+                    if (of is ITypeSymbol named)
                     {
-                        if (ExprGen.IsValue(used)) continue;
-                        var of = _model.GetSymbolInfo(used).Symbol;
-                        if (of is IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol) Need([of.ContainingType]);
-                        Need([_model.GetConversion(used).MethodSymbol?.ContainingType]);
-                        // the `T` of a `T?` is no use by value, and the pointer model says what an expression is, where its type does not
-                        if (used.Parent is NullableTypeSyntax or PointerTypeSyntax) continue;
-                        if (!(used is TypeSyntax place ? ObjectModel.IsPointer(place, _model) : Held.IsPointer(used, _model)))
-                            Need(ByValue(_model.GetTypeInfo(used).Type));
+                        Declared(named);
+                        // the `T` of a `T?` is no use by value
+                        if (used.Parent is not (NullableTypeSyntax or PointerTypeSyntax) && !(used is TypeSyntax written && Pointer(written))) Holds(named);
+                        continue;
                     }
+                    if (of is IMethodSymbol or IFieldSymbol or IPropertySymbol or IEventSymbol && !ObjectModel.NativeMember(of)) Need(of.ContainingType);
+                    var conversion = _model.GetConversion(used);
+                    Need(conversion.MethodSymbol?.ContainingType);
+                    var (value, handed) = (_model.GetTypeInfo(used).Type, _model.GetTypeInfo(used).ConvertedType);
+                    // `object` is no base in C++: a pointer compared with `null` stays what it is
+                    if (conversion is { IsImplicit: true, IsReference: true, IsIdentity: false } && handed?.SpecialType == SpecialType.None) Need(value as INamedTypeSymbol);
+                    // the pointer model says what an expression is, where its type does not
+                    if (!Held.IsPointer(used, _model)) Holds(value);
+                }
             }
+            void Members(SyntaxList<MemberDeclarationSyntax> members, bool template)
+            {
+                foreach (var member in members)
+                {
+                    // not written at all: a native stub, a suspend intrinsic's definition, an interface's indexer under the name BoundNames gave it
+                    if (MemberMarkers.IsNativeStub(member, _model) || member is MethodDeclarationSyntax unwritten
+                        && (AsyncClassifier.IsIntrinsicDefinition(unwritten, _model, _options) || unwritten.Parent is InterfaceDeclarationSyntax && BoundNames.Made(unwritten)))
+                        continue;
+                    if (Stays(member)) Uses(member);
+                    switch (member)
+                    {
+                        case TypeDeclarationSyntax nested:
+                            // an extension block's receiver is a parameter of each of its members
+                            if (nested is ExtensionBlockDeclarationSyntax { ParameterList.Parameters: [{ Type: { } receiver } self] } && MemberMarkers.CppTypeOf(self, _model) == null)
+                                Declared(_model.GetTypeInfo(receiver).Type);
+                            Members(nested.Members, template || nested.TypeParameterList != null);
+                            break;
+                        case EnumDeclarationSyntax values:
+                            foreach (var value in values.Members.Select(v => v.EqualsValue).OfType<EqualsValueClauseSyntax>()) Uses(value);
+                            break;
+                        case BaseFieldDeclarationSyntax field:
+                            Declared(_model.GetTypeInfo(field.Declaration.Type).Type);
+                            foreach (var variable in field.Declaration.Variables)
+                            {
+                                if (_model.GetDeclaredSymbol(variable) is not IFieldSymbol symbol) continue;
+                                // a static's raw storage is sized in the .cpp
+                                if (!(InlineMembers.IsRaw(symbol) && symbol.IsStatic)) Need(InlineMembers.CreatedType(symbol));
+                                // a static is only declared in its class, unless it is defined there: a constant, one of a class template
+                                bool defined = !symbol.IsStatic || template || symbol.IsConst || MemberMarkers.IsConstexpr(symbol);
+                                if (defined) Holds(symbol.Type);
+                                if (defined && variable.Initializer != null) Uses(variable.Initializer);
+                            }
+                            break;
+                        case PropertyDeclarationSyntax property:
+                            Declared(_model.GetTypeInfo(property.Type).Type);
+                            if (IsAutoProperty(property) && !Pointer(property.Type)) Holds(_model.GetTypeInfo(property.Type).Type);
+                            if (property.Initializer != null) Uses(property.Initializer);
+                            break;
+                        case BaseMethodDeclarationSyntax or IndexerDeclarationSyntax:
+                            if (member is MethodDeclarationSyntax method && !AsyncClassifier.IsAsync(method, _model)) Declared(_model.GetTypeInfo(method.ReturnType).Type);
+                            if (member is IndexerDeclarationSyntax indexer) Declared(_model.GetTypeInfo(indexer.Type).Type);
+                            var parameters = member is IndexerDeclarationSyntax indexed ? indexed.ParameterList.Parameters : ((BaseMethodDeclarationSyntax)member).ParameterList.Parameters;
+                            foreach (var parameter in parameters)
+                            {
+                                if (parameter.Type != null && MemberMarkers.CppTypeOf(parameter, _model) == null) Declared(_model.GetTypeInfo(parameter.Type).Type);
+                                if (parameter.Default != null) Uses(parameter.Default);
+                            }
+                            break;
+                    }
+                }
+            }
+            if (declared is EnumDeclarationSyntax own)
+                foreach (var value in own.Members.Select(v => v.EqualsValue).OfType<EqualsValueClauseSyntax>()) Uses(value);
+            else
+                Members(((TypeDeclarationSyntax)declared).Members, ((TypeDeclarationSyntax)declared).TypeParameterList != null);
         }
         UseModel(_fileModel);
         needs.Remove(type);
-        names.Remove(type);
-        return (needs, names);
+        return needs;
     }
 
     private void GenerateType(BaseTypeDeclarationSyntax type)

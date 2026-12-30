@@ -4685,9 +4685,15 @@ public class TranspilerTests
     // nor a pointer where text stays in the class, a static that is only declared there, a type argument of a base
     [InlineData("[ByVal] public class Early : Box<Late?> { public Late? p = null; public Late? P { get; set; } = null; public static Late s; Late? q; "
         + "[Constexpr] public Early(Late? l = null) { q = l; } } [ByVal] public class Box<T> { } [ByVal] public class Late { public int v; }", "class Early :", "class Late {")]
-    // a type moved ahead of its place takes along what it names from before that place
-    [InlineData("public class Early { public Late.E e; } public interface Shape { int Get(); } public class Late { public enum E { A } public Shape? s; }",
-        "class Shape {", "class Late {")]
+    // nor a constant written as its value, wherever it names an enum or a nested type; nor a pointer in a body that stays
+    [InlineData("public struct Early { public const int M = (int)Late.E.B; public static int F(int k = (int)Late.E.B) { return k; } "
+        + "[Constexpr] public static Late? Id(Late? l) => l != null ? l : null; } [ByVal] public class Late { public enum E { A, B } }", "struct Early {", "class Late {")]
+    // only what needs it goes ahead: what merely points back stays behind
+    [InlineData("public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }", "struct T {", "struct X {")]
+    [InlineData("public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }", "struct X {", "class U {")]
+    // a pointer handed on as its base needs what it points at
+    [InlineData("public class Root { } public class Early { public Root? b = Make(); static Late? Make() { return null; } } public class Late : Root { }",
+        "class Late :", "class Early {")]
     // and a base goes ahead of what derives from it though it points back
     [InlineData("[ByVal] public class Early : Late { } [ByVal] public class Late { public Early? e; }", "class Late {", "class Early :")]
     // types that need each other stay as written

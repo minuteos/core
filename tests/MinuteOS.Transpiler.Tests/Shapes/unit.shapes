@@ -124,6 +124,13 @@ ok public class X { public SS? n; } public struct SS { public int a; }
 ok public class X { public SS? P { get; set; } } public struct SS { public int a; }
 ok public class X { public bool b = Y.s == null; } public interface IZ { int Get(); } public class Y { public static Y? s; public IZ? z; }
 ok [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; public Early? e; }
+ok public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }
+ok public struct X { public const int M = (int)T.E.B; } public class U { public X x; } public struct T { public U? u; public enum E { A, B } }
+ok public struct X { public static int F(int k = (int)T.E.B) { return k; } } public class U { public X x; } public struct T { public U? u; public enum E { A, B } }
+ok public enum X { A = (int)T.E.B } public class U { public X x; } public struct T { public U? u; public enum E { A, B } }
+ok [ByVal] public class X { T? q; [Constexpr] public X(T? p) { q = p!; } } public class U { public X x; } [ByVal] public class T { public U? u; }
+ok [ByVal] public class X { [Constexpr] public static T? Id(T? l) => l != null ? l : null; } public class U { public X x; } [ByVal] public class T { public U? u; }
+ok public class Base0 { } public class Early { public Base0? b = Make(); static Late? Make() { return null; } } public class Late : Base0 { }
 ok public struct Early { [Constexpr] static readonly int Y = Late.Z; } public class Late { [Constexpr] public static readonly int Z = 4; }
 ok [ByVal] public class Base { public int b; public Base(int x) { b = x; } public static int Rank<U>(U u) => 1; } [ByVal] public class Early : Base { public Early() : base(Rank(Box<int>.Kind.B)) { } } public struct Box<T> { public enum Kind { A, B } public T v; }
 ok public struct Early { public int f = Rank(In<int>.Kind.B); public Early() { } static int Rank<U>(U u) => 1; public struct In<T> { public enum Kind { A, B } public T v; } }

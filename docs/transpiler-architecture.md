@@ -194,28 +194,29 @@ agree is its job.
 one, so the header gives its text the order C++ needs. When it defines more
 than one, every class, struct and interface of the header is declared ahead
 of the first definition. The definitions follow as written, but each after
-the types it needs defined first: a base, what a field holds by value, an
-enum or a type nested in another wherever it is named, and in the text that
-cannot move, a type whose member is used or which is used by value. A
-pointer needs nothing, nor does a body that can be placed below, a constant
-written as its value or a static that is only declared in its class, so a
-header whose order C++ already took keeps it. Types that need each other
-stay as written. A type moved ahead of its place takes along the types it
-names from before that place: it may rest on one in a way no need tells. A
-header body stands in its class when every type it names is complete there.
-One that names a type its header defines further down, in its signature or
-its body, is declared in the class and defined below every type of the
-header, in the namespace of its class. Three kinds of body never move: a
-`[Constexpr]` one, because a constant may need it before that; an operator's
-friend function, whose body names its class's members unqualified; and a
-member of a `[Peripheral]` view. Nor can the rest of what a class declares:
-a constant's value, a fixed size, an initial value, a default argument, an
-enum member. In those, and in a body that stays in its class, a C# constant
-that names a later type is written as its value, typed as the expression is.
-So is one of a type nested further down in the class, where C++ reads the
-text in place: a constant's or a static's value, an enum member, a fixed
-size. One the native side names keeps its name, as does one behind
-`[IfDefined]`: its value is not C#'s to say.
+the types it cannot be compiled without a definition of: a base, what a
+field holds by value, an enum or a type nested in another that a member is
+declared with, and in the text that cannot move, a type whose member is
+used, which is used by value, or a pointer to which is handed on as its
+base. Only what is certain counts. A pointer needs nothing, nor does a body
+that can be placed below, a constant written as its value or a static that
+is only declared in its class. So where the written order lacks nothing, it
+stays, and a header that compiled keeps its definitions where they were.
+Types that need each other stay as written. A header body stands in its
+class when every type it names is complete there. One that names a type its
+header defines further down, in its signature or its body, is declared in
+the class and defined below every type of the header, in the namespace of
+its class. Three kinds of body never move: a `[Constexpr]` one, because a
+constant may need it before that; an operator's friend function, whose body
+names its class's members unqualified; and a member of a `[Peripheral]`
+view. Nor can the rest of what a class declares: a constant's value, a fixed
+size, an initial value, a default argument, an enum member. In those, and in
+a body that stays in its class, a C# constant that names a later type is
+written as its value, typed as the expression is. So is one of a type nested
+further down in the class, where C++ reads the text in place: a constant's
+or a static's value, an enum member, a fixed size. One the native side names
+keeps its name, as does one behind `[IfDefined]`: its value is not C#'s to
+say.
 
 ## The per-body IR
 
