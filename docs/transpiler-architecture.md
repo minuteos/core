@@ -214,13 +214,12 @@ that compiled still compiles. C++ reads a class in order too. A nested type
 is written ahead of the first member before it that declares with it - one
 whose own declaration writes the type, so that C++ could not read the class
 as it stood - by the same rule: it goes ahead only if it names nothing it
-passes, and a nested type it names goes ahead first if the rule lets it. Two
-things it may name and pass: a member named in a function body, since C++
-reads a body with every class around it complete, and a constant, which is
-written as its value. A type named in a body still counts, for a body may
-create what the class holds. One written in parts keeps its place, as does
-one that names anything whose worth is not C#'s to say. A header body stands
-in its class when every type it
+passes, and a nested type it names goes ahead first if the rule lets it. One
+thing it may name and pass: a member named in a function body, since C++
+reads a body with every class around it complete. A type named in a body
+still counts, for a body may create what the class holds. One written in
+parts keeps its place, as does one that names anything whose worth is not
+C#'s to say. A header body stands in its class when every type it
 names is complete there. One that names a type its header defines further
 down, in its signature or its body, is declared in the class and defined
 below every type of the header, in the namespace of its class. Three kinds

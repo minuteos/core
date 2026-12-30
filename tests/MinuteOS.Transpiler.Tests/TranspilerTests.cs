@@ -4739,12 +4739,11 @@ public class TranspilerTests
     [InlineData("public In i; public struct Other { public static int G() => 2; } public struct In { public int F() => Other.G(); }",
         "struct Other { static int G() { return 2; } }; struct In { int F() { return Early::Other::G(); } }; Early::In i;")]
     // what names it without writing it moves nothing, and a type written in parts keeps its place
+    [InlineData("public static int Take([CppType(\"void*\")] In? a) { return 1; } public int q; public class In { public int v; }", "static int Take(void* a) { return 1; } int q; class In")]
     [InlineData("public unsafe fixed byte b[In.K]; public int q; public struct In { public const int K = 3; }", "uint8_t b[3]; int q; struct In")]
     [InlineData("public In? p; public partial class In { public int v; } public partial class In { public int w; }", "Early::In* p; class In")]
-    // a constant it passes it has as a value
-    [InlineData("public In i; public const int K = 2; public unsafe struct In { public const int Z = K + 1; public fixed byte b[K]; }",
-        "struct In { static constexpr int Z = 3; uint8_t b[2]; }; Early::In i; static constexpr int K = 2;")]
     // it stays behind anything else it names outside a body, behind what an attribute of it spells, and where it names the native side
+    [InlineData("public In i; public const int K = 2; public unsafe struct In { public const int Z = K + 1; }", "Early::In i; static constexpr int K = 2; struct In")]
     [InlineData("public In i; [Constexpr] public static readonly int S = 2; public struct In { [Constexpr] public static readonly int Z = S + 1; }", "Early::In i; static constexpr int S = 2; struct In")]
     [InlineData("public In i; [IfDefined(\"GATE\")] public const int G = 2; public struct In { public const int Z = G + 1; }", "Early::In i; #if GATE static constexpr int G = 2; #endif struct In")]
     [InlineData("public In i; public const int K = 2; public struct In { [IfDefined(\"K\")] public int g; }", "Early::In i; static constexpr int K = 2; struct In")]

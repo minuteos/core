@@ -345,17 +345,20 @@ class CppHeaderGenerator
     {
         var writing = _model;
         var ordered = members.ToList();
-        // a member declares with the types its declaration writes: not with its bodies, values, sizes and attributes, nor with what a task brings
+        // a member declares with the types its declaration writes: not with its bodies, values, sizes and attributes, nor with what a task brings,
+        // and not at all where it is not written as declared
         bool Declares(SyntaxNode n) => n is not (BlockSyntax or ArrowExpressionClauseSyntax or AccessorListSyntax or ConstructorInitializerSyntax
-            or EqualsValueClauseSyntax or AttributeListSyntax or BracketedArgumentListSyntax or TypeParameterConstraintClauseSyntax)
-            && !(n.Parent is MethodDeclarationSyntax { ReturnType: var result } && n == result && AsyncClassifier.IsTask(_model.GetTypeInfo(result).Type));
+            or EqualsValueClauseSyntax or AttributeListSyntax or BracketedArgumentListSyntax or TypeParameterConstraintClauseSyntax or InterfaceDeclarationSyntax)
+            && !(n.Parent is MethodDeclarationSyntax { ReturnType: var result } && n == result && AsyncClassifier.IsTask(_model.GetTypeInfo(result).Type))
+            && !(n is MemberDeclarationSyntax member && (MemberMarkers.IfDefined(member, _model) != null || MemberMarkers.IsNativeStub(member, _model)))
+            && !(n is ParameterSyntax given && MemberMarkers.CppTypeOf(given, _model) != null);
         static bool Body(SyntaxNode n) => n is BlockSyntax or ArrowExpressionClauseSyntax or ConstructorInitializerSyntax
             && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or AccessorDeclarationSyntax;
         // a type written in parts is written where one of them stands: it keeps its place
         static INamedTypeSymbol? Nested((MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv) x)
             => x.m is BaseTypeDeclarationSyntax and not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)
                 && x.model.GetDeclaredSymbol(x.m) is INamedTypeSymbol { DeclaringSyntaxReferences.Length: 1 } type ? type : null;
-        var done = new HashSet<SyntaxNode>();
+        HashSet<SyntaxNode> done = [];
 
         bool Ahead((MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv) nested, int to, HashSet<SyntaxNode> begun)
         {
@@ -381,10 +384,9 @@ class CppHeaderGenerator
                 if (n is not ExpressionSyntax e) continue;
                 var of = Bound(e);
                 // where the native side has a say, C++ text stands that nothing here reads
-                if (of != null && (ObjectModel.Foreign(of, _model.Compilation) || ObjectModel.Native(of.ContainingType))) return false;
-                // C++ reads a function's body with every class around it complete, and a constant not yet declared is written as its value
-                if (of is not (ITypeSymbol or IFieldSymbol { IsConst: true }) && Passed(of) is >= 0 and var member && Nested(passed[member]) == null
-                    && !n.Ancestors().Any(Body)) return false;
+                if (of != null && (MemberMarkers.CppName(of) != null || ObjectModel.Foreign(of, _model.Compilation) || ObjectModel.Native(of.ContainingType))) return false;
+                // C++ reads a function's body with every class around it complete: a member named there need not be declared yet
+                if (of is not ITypeSymbol && Passed(of) is >= 0 and var member && Nested(passed[member]) == null && !n.Ancestors().Any(Body)) return false;
                 // a type named anywhere may be one it holds: that one goes first
                 foreach (var held in Named(e).Concat(Parts(of as ITypeSymbol ?? of?.ContainingType)))
                 {
@@ -408,12 +410,13 @@ class CppHeaderGenerator
             int first = ordered.FindIndex(0, at, other =>
             {
                 UseModel(other.model);
-                return MemberMarkers.IfDefined(other.m, _model) == null && other.m.DescendantNodes(Declares).OfType<TypeSyntax>()
+                return Declares(other.m) && other.m.DescendantNodes(Declares).OfType<TypeSyntax>()
                     .Any(written => Declares(written) && Parts(_model.GetTypeInfo(written).Type).Any(part => SymbolEqualityComparer.Default.Equals(part.OriginalDefinition, type)));
             });
             if (first < 0) continue;
-            var (asWritten, moved) = (ordered.ToList(), done.ToHashSet());
-            if (!Ahead(nested, first, [])) (ordered, done) = (asWritten, moved);
+            var asWritten = ordered.ToList();
+            done = [];
+            if (!Ahead(nested, first, [])) ordered = asWritten;
         }
         UseModel(writing);
         return ordered;

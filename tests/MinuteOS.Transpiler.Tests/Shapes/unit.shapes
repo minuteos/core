@@ -115,7 +115,7 @@ ok public unsafe struct Early { public fixed byte b[K]; public const int K = 3; 
 ok [ByVal] public class Early { State s; public State Get() { return s; } public void Set(State v) { s = v; } public enum State { Idle, Busy } }
 ok [ByVal] public class Early { public const int M = K + 1; const int K = 3; public const int Z = M + K; int[] none; }
 ok public struct Early { public In i; public int n = In.K; public Early() { } public struct In { public int v; public const int K = 3; } }
-ok public struct Early { public In i; public const int K = 3; public struct In { public int v; public unsafe fixed byte b[K]; } }
+gap(declaration-order) public struct Early { public In i; public const int K = 3; public struct In { public int v; public unsafe fixed byte b[K]; } }
 ok public struct Early { public In i; public struct Other { public int a; } public struct In { public Other o; } }
 ok public struct Early { public In i; public struct Other { public int a; public static int G() => 2; } public struct In { public int a; public int F() => Other.G(); } }
 ok public struct Early { public In i; public struct C { public int a; } public struct Other { public C c; } public struct In { public Other o; public C c; } }
@@ -138,7 +138,9 @@ gap(declaration-order) [ByVal] public class Early { public In? p; public partial
 gap(declaration-order) public static class Ext { extension(In x) { public int V() => x.v; } public struct In { public int v; } }
 gap(declaration-order) [Union] public class Early { public In a; public int raw; public struct In { public int v; } }
 gap(declaration-order) public struct Early { public In i; public struct Other { public unsafe In* p; } public struct In { public Other o; } }
-ok public struct Early { public In i; public const int K = 2; public struct In { public int a; public int G(int q = K) => q; } }
+gap(declaration-order) public struct Early { public In i; public const int K = 2; public struct In { public int a; public int G(int q = K) => q; } }
+ok [ByVal] public class Early { public static int Take([CppType("void*")] In? a) { return 1; } public const Item? Nil = null; [ByVal] public class In { public const Item? Mine = Nil; public int v; } }
+ok public struct Early { public In2 x; public N y; public struct N { public int a; } public struct In2 { public N n; } }
 gap(declaration-order) public struct Early { public In i; public static readonly int S = 2; public struct In { public int a; public int b = S; public In() { } } }
 gap(declaration-order) [ByVal] public class Early { public In i; struct Hid { public int a; } public struct In { Hid h; public int V() => h.a; } }
 gap(declaration-order) public unsafe struct Early { [Constexpr] public static readonly int Z = sizeof(In); public struct In { public int a; } }
