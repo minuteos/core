@@ -217,3 +217,10 @@ refused public struct Early { public const char C = Late.H; public const int D =
 refused public struct Outer { public Inner i; public const int A = Inner.W; public struct Inner { public int v; public const int W = sizeof(char) * 2; } }
 ok public struct S { public const int Z = -1 << sizeof(char); public const long Y = -3L << sizeof(char); public static int M(int x) { return (-1 << sizeof(char)) + (-1 << x) + (-2 << 3); } }
 gap(fixed-size) public unsafe struct S { public fixed byte b['é']; }
+ok [ByVal] public class C { public int P { get; set; } public static int M(C a) { for (int i = 0; i < 2; _ = a.P = i++) { } return a.P; } }
+ok [ByVal] public class C { public int P { get; set; } public void S(int x) => _ = P = x; public int Q { get => P; set => _ = P = value; } }
+ok [ByVal] public class C { public int P { get; set; } static int n; static int Next() { return n++; } public static int M(C a) { int s = 0; do { s += 1; } while ((a.P = Next()) < 7); return s; } }
+ok [ByVal] public class C { static int n; static int Next() { return n++; } public static int M() { int s = 0; do { s += 1; } while (Next() + Next() < 7); return s; } }
+ok [ByVal] public class C { static int n; static int Next() { return n++; } public static int M() { int s = 0; do { s += 1; if (s == 2) continue; s += 3; } while (Next() + Next() < 7); return s; } }
+ok [ByVal] public class C { public int P { get; set; } public long L { get; set; } public static long M(C a, C b) { int d = a.P = default; long e = a.L = default; a.P = b.P = default; return d + e; } }
+ok public struct P2 { public int v; } [ByVal] public class C { public P2 Q { get; set; } public static int M(C a, C b) { P2 d = a.Q = default(P2); a.Q = b.Q = default; return d.v; } }
