@@ -219,7 +219,10 @@ thing it may name and pass: a member named in a function body, since C++
 reads a body with every class around it complete. A type named in a body
 still counts, for a body may create what the class holds. One written in
 parts keeps its place, as does one that names anything whose worth is not
-C#'s to say. A header body stands in its class when every type it
+C#'s to say. To the members it passed, a type written ahead stays as
+unfinished as it was: they are written as they would have been, so a move
+reorders the text of a class and rewrites none of it. A header body stands
+in its class when every type it
 names is complete there. One that names a type its header defines further
 down, in its signature or its body, is declared in the class and defined
 below every type of the header, in the namespace of its class. Three kinds
@@ -231,13 +234,12 @@ value, a default argument, an enum member. In those, and in a body that
 stays in its class, a C# constant that names a later type is written as its
 value, typed as the expression is. So is one of a type nested further down
 in the class, and one of the class itself that comes later in it, where C++
-reads the text in place: a constant's or a static's value, an enum member.
-One the native side names keeps its name: its value is not C#'s to say, nor
-is that of a constant made of one. One behind `[IfDefined]` keeps its name
-too, for it may not be there at all. Where C++ cannot name such a constant
-either, it is refused. A fixed size is written as its value wherever it
-stands, since the model binds no name in one; only a size that names the
-native side is printed as written.
+reads the text in place: a constant's or a static's value, an enum member, a
+fixed size. One the native side names keeps its name: its value is not C#'s
+to say, nor is that of a constant made of one. One behind `[IfDefined]`
+keeps its name too, for it may not be there at all. Where C++ cannot name
+such a constant either, it is refused; only a fixed size, which is written
+whole, takes a gated constant's value.
 
 ## The per-body IR
 

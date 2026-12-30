@@ -24,6 +24,7 @@ class CppHeaderGenerator
     // the types this header defines and has not finished, and those it is writing, outermost first
     private readonly HashSet<ISymbol> _unfinished = new(SymbolEqualityComparer.Default);
     private readonly List<ISymbol> _writing = new();
+    private readonly HashSet<ISymbol> _held = new(SymbolEqualityComparer.Default);
     // which types the text being written cannot name: a constant of one is written as its value. None, for a body placed below.
     private Func<INamedTypeSymbol, bool>? _unnameable;
     // the constants written so far: text C++ reads in place cannot name one of a class being written that comes later in it
@@ -773,7 +774,7 @@ class CppHeaderGenerator
         {
             WriteLine("public:");
             _indent++;
-            foreach (var (m, model, recv) in NestedAhead(publicMembers)) { UseModel(model); _extensionReceiver = recv; GenerateClassMember(m, qualifiedName); }
+            InOrder(publicMembers, x => { UseModel(x.model); _extensionReceiver = x.recv; GenerateClassMember(x.m, qualifiedName); });
             _extensionReceiver = null;
             UseModel(_fileModel);
             _indent--;
@@ -814,7 +815,7 @@ class CppHeaderGenerator
             _body.AppendLine();
             WriteLine("private:");
             _indent++;
-            foreach (var (m, model, recv) in NestedAhead(privateMembers)) { UseModel(model); _extensionReceiver = recv; GenerateClassMember(m, qualifiedName); }
+            InOrder(privateMembers, x => { UseModel(x.model); _extensionReceiver = x.recv; GenerateClassMember(x.m, qualifiedName); });
             _extensionReceiver = null;
             foreach (var (prop, model) in autoProps)
             {
@@ -1018,8 +1019,7 @@ class CppHeaderGenerator
         WriteLine("{");
         _indent++;
 
-        foreach (var (m, _, _) in NestedAhead(str.Members.Select(m => (m, _model, (ParameterSyntax?)null)).ToList()))
-            GenerateClassMember(m, qualifiedName);
+        InOrder(str.Members.Select(m => (m, _model, (ParameterSyntax?)null)).ToList(), x => GenerateClassMember(x.m, qualifiedName));
 
         // Auto-property accessors reference their backing field; classes declare
         // these in the private section, a struct declares them here.
@@ -1193,10 +1193,13 @@ class CppHeaderGenerator
             var elemType = MapType(field.Declaration.Type);
             foreach (var v in field.Declaration.Variables)
             {
-                // the model binds no name in a size, so it is written as its value, wherever it stands: only the native side's is no one's to write
-                bool native = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
-                    .Any(n => ObjectModel.Foreign(Bound(n), _model.Compilation, gated: false));
-                var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => !native
+                var named = v.ArgumentList!.Arguments.SelectMany(a => a.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()).Select(Bound).ToList();
+                bool value = v.ArgumentList.Arguments.Any(a => Names(a.Expression, Incomplete)) || named.Any(Undeclared);
+                // the size is written whole, as its names or as its value: a gated constant has its value, the native side's is no one's to write
+                if (value && named.FirstOrDefault(n => ObjectModel.Foreign(n, _model.Compilation, gated: false)) is { } foreign)
+                    throw new TranspileException(
+                        $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} names what C++ has not declared yet beside `{foreign.Name}`, whose value is the native side's to say: nothing can stand for it there");
+                var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => value
                     && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
             }
@@ -1551,7 +1554,26 @@ class CppHeaderGenerator
 
     // What a class declares sees complete only what was finished before it.
     private bool Incomplete(INamedTypeSymbol type)
-        => _unfinished.Contains(type.OriginalDefinition) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
+        => (_unfinished.Contains(type.OriginalDefinition) || Kept(type.OriginalDefinition)) && !_writing.Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
+
+    private bool Kept(INamedTypeSymbol? type) => type != null && (_held.Contains(type) || Kept(type.ContainingType));
+
+    // A nested type written ahead of its place stays unfinished to the members it passed: they are written as they were, so that
+    // a move reorders a class's text and rewrites none of it.
+    private void InOrder(List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> members,
+        Action<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> write)
+    {
+        var ordered = NestedAhead(members);
+        for (int at = 0; at < ordered.Count; at++)
+        {
+            int place = members.IndexOf(ordered[at]);
+            var ahead = ordered.Take(at).Where(early => members.IndexOf(early) > place)
+                .Select(early => early.model.GetDeclaredSymbol(early.m)).OfType<ISymbol>().ToList();
+            _held.UnionWith(ahead);
+            write(ordered[at]);
+            _held.ExceptWith(ahead);
+        }
+    }
 
     // The model binds no constant in a fixed buffer's size: a name there is bound as if written in its place, and the field's symbol has the value.
     private ISymbol? Bound(ExpressionSyntax named)
