@@ -95,10 +95,7 @@ static class ObjectModel
         }
         static string Named(ITypeSymbol t) => IsReferenceClass(t) ? "a reference class" : "a [ByVal] class";
 
-        // an attribute's arguments and a native stub are not emitted: what they say is judged where the program uses it
-        bool Unemitted(SyntaxNode n) => n is AttributeListSyntax || n is MemberDeclarationSyntax m
-            && NativeMember(m is BaseFieldDeclarationSyntax f ? model.GetDeclaredSymbol(f.Declaration.Variables[0]) : model.GetDeclaredSymbol(m));
-        foreach (var node in root.DescendantNodes(n => !Unemitted(n)))
+        foreach (var node in root.DescendantNodes())
         {
             if (node is not (TypeSyntax or ExpressionSyntax) or IdentifierNameSyntax { IsVar: true }) continue;
             var type = model.GetTypeInfo(node);
@@ -107,9 +104,9 @@ static class ObjectModel
                     $"`{node}` at {node.GetLocation().GetLineSpan()} {(Optional(type.Type) ? "is" : "is taken as")} a nullable value type - "
                     + "the dialect has none: what a value is emitted as has no room for `null` (docs/dialect.md)");
             if (node.Kind() is SyntaxKind.AddExpression or SyntaxKind.AddAssignmentExpression && type.Type?.SpecialType == SpecialType.System_String
-                && model.GetSymbolInfo(node).Symbol is IMethodSymbol { MethodKind: MethodKind.BuiltinOperator } && !IsValue((ExpressionSyntax)node, model))
+                && model.GetSymbolInfo(node).Symbol is IMethodSymbol { MethodKind: MethodKind.BuiltinOperator } && !model.GetConstantValue(node).HasValue)
                 throw new TranspileException(
-                    $"`{node}` at {node.GetLocation().GetLineSpan()} joins strings where C# has not made one string of them - "
+                    $"`{node}` at {node.GetLocation().GetLineSpan()} joins strings as the program runs - "
                     + "a string is a view of bytes that already stand somewhere, and the joined ones have nowhere to stand (docs/dialect.md)");
         }
         static bool Optional(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;

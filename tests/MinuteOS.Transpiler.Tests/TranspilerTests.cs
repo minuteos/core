@@ -4807,6 +4807,7 @@ public class TranspilerTests
     [InlineData("static void F() { System.Nullable<int> x = 1; }", "`System.Nullable<int>`")]
     [InlineData("static T Id<T>(T x) { return x; } static void F() { Id<int?>(1); }", "`Id<int?>(1)`")]
     [InlineData("static int F(St[]? all) { return all?.Length ?? 0; }", "`all?.Length`")]
+    [InlineData("[MinuteOS.Attributes.CppName(\"nat_f\")] static extern int Nat(int? c = null);", "`int?`")]
     public void Transpile_NullableValueType_IsRefused(string member, string named)
     {
         var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
@@ -4816,13 +4817,17 @@ public class TranspilerTests
     }
 
     [Theory]
-    // what is not emitted is not judged: the program is, where it uses it
-    [InlineData("[CppName(\"Nat\")] public class Nat { public static int? last; public static extern int F(int? c = null); } public static class W { static int M() { return Nat.F(); } }", "return Nat::F();")]
+    // a constant join is C#'s, wherever it stands: one nothing emits is left alone
     [InlineData("[CppName(\"NAT_S\")] public static class Nat { public const string A = \"a\"; public const string B = A + \"b\"; } public static class W { [System.Obsolete(\"see \" + Nat.A)] static int M() { return 1; } }", "return 1;")]
     // an operator of the program's is a call, whatever it gives back
     [InlineData("public struct V { public static string operator +(V a, V b) => \"x\"; } public static class W { static int M(V a, V b) { string s = a + b; return s.Length; } }", "V::op_Addition(a, b)")]
-    public void Transpile_NullableOrJoinThatIsNotTheProgramsToEmit_IsLeftAlone(string source, string emitted)
+    public void Transpile_JoinThatIsNoRunTimeJoin_IsLeftAlone(string source, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes;\n" + source, "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_ConstantJoinOfANativeString_IsRefusedWhereItIsEmitted()
+        => Assert.Contains("`Nat.A + \"b\"` at W.cs: (1,", Assert.Throws<TranspileException>(() => _transpiler.Transpile("using MinuteOS.Attributes;\n"
+            + "[CppName(\"NAT_S\")] public static class Nat { public const string A = \"a\"; } public static class W { static int Len(string s) { return 1; } static int M() { return Len(Nat.A + \"b\"); } }", "W.cs")).Message);
 
     [Fact]
     public void Transpile_ValueTakenAsNullable_IsRefused()

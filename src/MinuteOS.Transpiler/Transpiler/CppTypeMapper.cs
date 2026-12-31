@@ -112,6 +112,9 @@ class CppTypeMapper
                 ? $"{Qualify(named, named.Name)}<{string.Join(", ", named.TypeArguments.Select(t => MapType(t, headers)))}>"
                 : Qualify(named, named.Name);
 
+        if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+            throw new TranspileException($"`{named}` is a nullable value type - the dialect has none (docs/dialect.md)");
+
         // Primitives via SpecialType (covers int, string, object, void, etc.)
         if (s_specialKeywords.TryGetValue(named.SpecialType, out var keyword))
             return Mapped(_map.MapPrimitiveToCpp(keyword) ?? keyword, headers);

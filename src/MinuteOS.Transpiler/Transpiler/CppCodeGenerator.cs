@@ -991,8 +991,9 @@ class CppCodeGenerator
                     $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is not C#'s to write: nothing can stand for it there");
         }
         // a join of constant strings is the one string C# made of them; any other is refused (ObjectModel.Validate)
-        if (expr.IsKind(SyntaxKind.AddExpression) && _model.GetTypeInfo(expr).Type?.SpecialType == SpecialType.System_String && Constant(expr) is { } joined)
-            return joined;
+        if (expr.IsKind(SyntaxKind.AddExpression) && _model.GetConstantValue(expr) is { HasValue: true, Value: string })
+            return Constant(expr) ?? throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} joins strings one of which is not C#'s to write: nothing can stand for the string they make");
         switch (expr)
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.

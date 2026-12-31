@@ -36,11 +36,10 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **A `ref` local is a C++ reference**: it names one thing for good, so
   `r = ref other` is refused. A `ref` field is bound once, by
   `f = ref x` in a `[Constexpr]` constructor, which initializes it.
-- **`T?` of a value type is refused**, wherever what is emitted writes it
-  or an expression there has it or is taken as it (`ObjectModel.Validate`):
-  a struct, a scalar or an enum is emitted as its value, which has no room
-  for `null`. A native stub and an attribute's arguments are not emitted:
-  what they say is judged where the program uses it.
+- **`T?` of a value type is refused**, wherever it is written, a native
+  stub included, or an expression has it or is taken as it
+  (`ObjectModel.Validate`): a struct, a scalar or an enum is emitted as its
+  value, which has no room for `null`.
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
@@ -452,8 +451,9 @@ without elements: an initializer is refused);
 byte for each ASCII character, and it converts where a parameter or a local
 takes it directly (`shapes.md`, `string`, for where it does not). A `+` of
 constant strings is the one string C# made of them, a byte written `\x`
-in it included (`runs.md`, `char-byte`); any other built-in `+` or `+=` of
-a string is refused, as the joined bytes have nowhere to stand.
+in it included (`runs.md`, `char-byte`), and is refused where it is emitted
+and a piece of it is the native side's to say; any other built-in `+` or
+`+=` of a string is refused, as the joined bytes have nowhere to stand.
 Open: `$"..."`, also refused, is the form a string built as the program
 runs is to take, through C#'s interpolated string handlers into a sink the
 program names, with no string made on the way.
