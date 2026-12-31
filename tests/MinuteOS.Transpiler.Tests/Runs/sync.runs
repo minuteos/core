@@ -161,3 +161,7 @@ differs(throws) public static long M() { int m = -2147483647 - 1; return System.
 differs(throws) public static long M() { int lo = 10, hi = 0; return System.Math.Clamp(5, lo, hi); }
 differs(throws) enum Fa { A = 1 } enum Fb { B = 1 } public static long M() { Fa f = Fa.A; return f.HasFlag(Fb.B) ? 1 : 0; }
 same public static long M() { float x = 0.5f; return (long)(System.MathF.Sin(x) * 1000000) + (long)(System.MathF.Cos(x) * 1000000) * 10000000L + (long)(System.MathF.Tan(x) * 1000) * 100000000000000L + (long)(System.MathF.Abs(-x) * 10) + (long)(System.MathF.Atan2(x, 2.0f) * 1000) * 100; }
+same struct Xd { public int v; public Xd(int a) { v = a; } } static Xd kept; public static long M() { Xd c = default; Xd d = new Xd(4); Xd e = new Xd(); Xd f = default(Xd); return c.v * 1000 + d.v * 100 + e.v * 10 + f.v + kept.v; }
+differs(struct-zero) struct Zd { public int f = 4; public Zd() { } } public static long M() { Zd z = default; return z.f; }
+differs(struct-zero) struct Zp { public int f; public Zp() { f = 7; } public Zp(int a) { f = a; } } struct Ho { public Zp z; } public static long M() { Ho h = default; return h.z.f; }
+same struct Dq { public int v; public Dq(int a = 2) { v = a; } } struct Hq { public Dq d; } public static long M() { Dq z = default; Dq n = new Dq(); Dq k = new Dq(5); Hq h = default; return z.v * 1000 + n.v * 100 + k.v * 10 + h.d.v; }
