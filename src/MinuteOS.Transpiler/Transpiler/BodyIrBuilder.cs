@@ -1899,7 +1899,9 @@ sealed class BodyIrBuilder
             // later await means the value must survive a suspension - a computation in
             // local temps capped by a store into the frame temp.
             RecordRefs(e, _curState);
-            if (!awaitsFollow) return new ExprPart(e, PartMode.Operand);
+            // a constant is the same after the await and needs no slot to wait in: not one that names a local, which the later state would have to reach
+            if (!awaitsFollow || _model.GetConstantValue(e).HasValue && !e.DescendantNodesAndSelf().Any(n => _model.GetSymbolInfo(n).Symbol is ILocalSymbol))
+                return new ExprPart(e, PartMode.Operand);
             // braces are what a native parameter makes of them, which a frame slot is not
             if (Lists.Braced(e, _model))
                 throw new TranspileException(

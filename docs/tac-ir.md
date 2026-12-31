@@ -231,7 +231,9 @@ expression as the statement it is.
    same emission as a sync body).
 
 6. **Evaluation order across an await** - the async decomposition spills
-   the operands ahead of an await, an awaited call's arguments are taken
+   the operands ahead of an await (not a constant, which is the same
+   after it and is written where it is used, unless it names a local the
+   later state would have to reach), an awaited call's arguments are taken
    in order ahead of the call like any other's, and a compound store
    whose target other code could change meanwhile spills the old value
    first (`total += await F()` on a field) - refused when the target
