@@ -954,6 +954,49 @@ class CppCodeGenerator
     /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
     internal bool IsValue(ExpressionSyntax expr) => ObjectModel.IsValue(expr, _model);
 
+    // What a C literal says for a constant string, piece by piece as the source spells it: a character it names with `\x` is that byte,
+    // as a `char` is (ObjectModel.NoByte), through the joins and the constants that carry it, where any other character is its UTF-8.
+    private static string Spelled(ExpressionSyntax expr, SemanticModel model)
+    {
+        switch (expr)
+        {
+            case ParenthesizedExpressionSyntax within: return Spelled(within.Expression, model);
+            case PostfixUnaryExpressionSyntax sure when sure.IsKind(SyntaxKind.SuppressNullableWarningExpression): return Spelled(sure.Operand, model);
+            case CastExpressionSyntax cast: return Spelled(cast.Expression, model);
+            case BinaryExpressionSyntax joined when joined.IsKind(SyntaxKind.AddExpression): return Spelled(joined.Left, model) + Spelled(joined.Right, model);
+            case LiteralExpressionSyntax { Token: { RawKind: (int)SyntaxKind.StringLiteralToken, Text: ['"', ..] text, ValueText: var said } }:
+                var bytes = new List<bool>();
+                for (int i = 1; i < text.Length - 1; i++)
+                {
+                    bytes.Add(text[i] == '\\' && text[i + 1] == 'x');
+                    if (text[i] != '\\') continue;
+                    switch (text[++i])
+                    {
+                        // C# takes up to four hex digits
+                        case 'x': for (int digits = 0; digits < 4 && Uri.IsHexDigit(text[i + 1]); digits++) i++; break;
+                        case 'u': i += 4; break;
+                        // past U+FFFF it is two UTF-16 units
+                        case 'U': if (Convert.ToInt32(text.Substring(i + 1, 8), 16) > 0xFFFF) bytes.Add(false); i += 8; break;
+                    }
+                }
+                if (bytes.Count != said.Length) throw new InvalidOperationException($"`{text}` is not read as C# reads it");
+                return string.Concat(said.Select((c, i) => Character(c, bytes[i])));
+        }
+        if (model.GetSymbolInfo(expr).Symbol is IFieldSymbol { HasConstantValue: true } or ILocalSymbol { HasConstantValue: true }
+            && model.GetSymbolInfo(expr).Symbol!.DeclaringSyntaxReferences is [var declared] && declared.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var made })
+            return Spelled(made, model.Compilation.GetSemanticModel(made.SyntaxTree));
+        return string.Concat((model.GetConstantValue(expr).Value as string ?? "").Select(c => Character(c, false)));
+
+        static string Character(char c, bool named) => c switch
+        {
+            // three octal digits end by themselves
+            >= (char)0x80 and <= (char)0xFF when named => "\\" + Convert.ToString(c, 8),
+            '\\' => "\\\\", '"' => "\\\"", '?' => "\\?", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
+            < ' ' or (char)0x7F => "\\" + Convert.ToString(c, 8).PadLeft(3, '0'),
+            _ => c.ToString(),
+        };
+    }
+
     // A C# constant as C++ writes its value, of the type the expression has.
     private CppExpr? Constant(ExpressionSyntax expr)
     {
@@ -964,13 +1007,9 @@ class CppCodeGenerator
         return new CppText(value switch
         {
             bool b => b ? "true" : "false",
-            string s => "\"" + string.Concat(s.Select(c => c switch
-            {
-                '\\' => "\\\\", '"' => "\\\"", '?' => "\\?", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
-                // three octal digits end by themselves
-                < ' ' => "\\" + Convert.ToString(c, 8).PadLeft(3, '0'),
-                _ => c.ToString(),
-            })) + "\"",
+            string s when s.Where((c, i) => char.IsHighSurrogate(c) ? !(i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) : char.IsLowSurrogate(c) && !(i > 0 && char.IsHighSurrogate(s[i - 1]))).Any()
+                => throw new TranspileException($"`{expr}` at {expr.GetLocation().GetLineSpan()} has half of a surrogate pair, which is no character UTF-8 can write"),
+            string => "\"" + Spelled(expr, _model) + "\"",
             float f when float.IsFinite(f) => Real(f.ToString("R", inv)) + "f",
             double d when double.IsFinite(d) => Real(d.ToString("R", inv)),
             float or double => throw new TranspileException(
@@ -1733,12 +1772,13 @@ class CppCodeGenerator
     // is given the literal bare, as a macro may take it apart.
     private static CppExpr CString(ExpressionSyntax said, CppExpr value, string? pinned) => value switch
     {
-        CppString whole when pinned?.Replace(" ", "") is null or "constchar*" => Atom(whole.Literal ?? "NULL"),
-        CppString whole => new CppCast(pinned, Atom(whole.Literal ?? "NULL")),
+        CppString whole when pinned?.Replace(" ", "") is null or "constchar*" => Atom(whole.Literal ?? "nullptr"),
+        CppString whole => new CppCast(pinned, Atom(whole.Literal ?? "nullptr")),
         CppCond { Then: { } then } picked => new CppCond(picked.If, CString(said, then, pinned), CString(said, picked.Else, pinned)),
         _ => throw new TranspileException(
-            $"`{said}` at {said.GetLocation().GetLineSpan()} is given where a C string is taken, which only a string C# knows whole can be - "
-            + "a constant, or what a conditional picks among constants: the view any other string is has no terminator (docs/dialect.md)"),
+            $"`{said}` at {said.GetLocation().GetLineSpan()} is given where a C string is taken, which only the literal of a string C# knows whole can be - "
+            + "a constant, or what a conditional picks among constants, with no `await` after it in the statement: "
+            + "the view any other string is has no terminator (docs/dialect.md)"),
     };
 
     // What a constructor is given by `new`, `: base(...)` or `: this(...)`: its C++ tag, then each argument as a call's.

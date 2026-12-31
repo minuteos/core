@@ -25,24 +25,24 @@ static class ObjectModel
             || of.ContainingType?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute") == true);
     }
 
-    /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant whose value is made of what is
+    /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant - a local one too - whose value is made of what is
     /// foreign, and, if they count, a gated one, which has its value but may not be there at all. <paramref name="chars"/> says
     /// whether what C# and a one-byte `char` count differently is foreign too.</summary>
     internal static bool Foreign(ISymbol? named, Compilation compilation, bool gated = true, bool chars = true, HashSet<ISymbol>? seen = null)
     {
         if (named is INamedTypeSymbol type) return Native(type);
-        if (named is not IFieldSymbol field) return false;
+        if (named is not (IFieldSymbol or ILocalSymbol { HasConstantValue: true })) return false;
         // a constant a reference brings is the framework's: C#'s value of it is the value
-        if (NativeMember(field) && !field.DeclaringSyntaxReferences.IsEmpty) return true;
-        if (gated && field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")) return true;
-        if (!field.HasConstantValue || !(seen ??= new(SymbolEqualityComparer.Default)).Add(field)) return false;
-        return field.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(declared => declared switch
+        if (NativeMember(named) && !named.DeclaringSyntaxReferences.IsEmpty) return true;
+        if (gated && named.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")) return true;
+        if (named is IFieldSymbol { HasConstantValue: false } || !(seen ??= new(SymbolEqualityComparer.Default)).Add(named)) return false;
+        return named.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(declared => declared switch
         {
             VariableDeclaratorSyntax { Initializer.Value: var value } => Made(value),
             EnumMemberDeclarationSyntax { EqualsValue.Value: var value } => Made(value),
             // an enum member with no value written is one more than the member before it
-            EnumMemberDeclarationSyntax => field.ContainingType.GetMembers().OfType<IFieldSymbol>()
-                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, field)).LastOrDefault() is { } before && Foreign(before, compilation, gated, chars, seen),
+            EnumMemberDeclarationSyntax => named.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, named)).LastOrDefault() is { } before && Foreign(before, compilation, gated, chars, seen),
             _ => false,
         });
 
@@ -78,20 +78,6 @@ static class ObjectModel
             .Where(op => !NativeMember(model.GetDeclaredSymbol(op.Syntax) ?? model.GetEnclosingSymbol(op.Syntax.SpanStart)))
             .SelectMany(op => op.DescendantsAndSelf());
 
-    // Whether a string literal's text has a `\x` escape of 0x80 to 0xFF.
-    private static bool NamesByte(string text)
-    {
-        for (int i = 1; i < text.Length - 1; i++)
-        {
-            if (text[i] != '\\' || text[++i] != 'x') continue;
-            // C# takes up to four hex digits
-            int end = i + 1;
-            while (end < text.Length && end - i <= 4 && Uri.IsHexDigit(text[end])) end++;
-            if (Convert.ToInt32(text[(i + 1)..end], 16) is >= 0x80 and <= 0xFF) return true;
-        }
-        return false;
-    }
-
     /// <summary>A hierarchy has one model: a derived object is its base, so both copy or neither does.</summary>
     public static void Validate(SemanticModel model, SyntaxNode root)
     {
@@ -123,10 +109,6 @@ static class ObjectModel
             if (op is ICoalesceOperation { Value.Type.SpecialType: SpecialType.System_String } or ICoalesceAssignmentOperation { Target.Type.SpecialType: SpecialType.System_String })
                 throw new TranspileException(
                     $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
-            if (op is ILiteralOperation { Syntax: LiteralExpressionSyntax { Token: { RawKind: (int)SyntaxKind.StringLiteralToken, Text: ['"', ..] text } } said } && NamesByte(text))
-                throw new TranspileException(
-                    $"`{said}` at {said.GetLocation().GetLineSpan()} names with `\\x` what C# reads as a character, of two UTF-8 bytes, and C++ as one byte: "
-                    + "write the character itself, or the bytes as numbers (docs/dialect.md)");
         }
 
         // a `string` pinned to a C++ type is a C string, which an argument is told to be (CppCodeGenerator.Given) and nothing that reads it here can take
@@ -134,10 +116,10 @@ static class ObjectModel
             if (model.GetDeclaredSymbol(pinned) is { Type: { SpecialType: SpecialType.System_String } or IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_String } } taken
                 && MemberMarkers.CppTypeOf(pinned, model) is { } pin
                 && !(pinned.Parent?.Parent is MethodDeclarationSyntax or ConstructorDeclarationSyntax && !pinned.Modifiers.Any(SyntaxKind.ThisKeyword)
-                    && (NativeMember(taken.ContainingSymbol) || taken.ContainingSymbol.IsExtern)))
+                    && (taken.Type.SpecialType == SpecialType.System_String || taken.IsParams) && (NativeMember(taken.ContainingSymbol) || taken.ContainingSymbol.IsExtern)))
                 throw new TranspileException(
-                    $"`{pinned}` at {pinned.GetLocation().GetLineSpan()} pins a `string` to `{pin}`, and a string is a view wherever this side reads it: "
-                    + "only a parameter of a native stub's method or constructor takes a C string (docs/dialect.md)");
+                    $"`{pinned}` at {pinned.GetLocation().GetLineSpan()} pins a `string` to `{pin}`: a C string is what a `string` or a `params string[]` parameter of a native stub's "
+                    + "method or constructor takes, and a string is a view everywhere else (docs/dialect.md)");
 
         foreach (var node in root.DescendantNodes())
         {

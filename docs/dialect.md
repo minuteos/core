@@ -396,7 +396,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches gives there what its C++ gives |
 | `[Include("h")]` | header a native stub lives in. A stub without one, and a function or type the type map maps, bring the header the map's `includes` names for their C++ name; a type of the program brings none, whatever it is called |
 | `[ExternC]` | static method emitted as a free `extern "C"` function under its C# name: the linker-facing surface (libc entry points, `__aeabi_` helpers). Declared after the class it is written in, in that class's namespace; one of a struct, after the struct, outside any namespace |
-| `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back, a `ref` or `out` argument as a reference to it). A `char` pointer on a native stub's `string` makes the parameter a C string, given only a string C# knows whole and written as the literal with no cast; on a `string` this side emits that pin is refused |
+| `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back, a `ref` or `out` argument as a reference to it). On a `string` it makes the parameter a C string, which only a native stub's method or constructor takes: given only a string C# knows whole, written as the literal (`string =` below) |
 | `[ConstPointer]` | parameter is `const T*` |
 | `[Owned]` | static ownership pin (docs/memory.md Tier 1). On a `T?` **return**: the method hands the caller an owner — its `return new T()` pool-allocates (`new (::MemPoolGet<T>()->Alloc()) T()`), the receiving local gets `::MemPoolGet<T>()->Free` placed on every exit; inferred without the pin when every return is an exact-type `new` or producer call. On a `T?` **parameter**: the callee assumes the release; the argument must carry ownership (fresh `new`, producer call, or a top-level non-awaited handoff of an owner). On a `T?` **field**: the container's teardown frees it; every ctor assigns it exactly once, it is borrow-only elsewhere, and the carrying type cannot travel by value. Declared `T?`, with `T` a reference class, the field is a **slot** (docs/handoff.md): it starts empty, `f = source;` refills it and `f = null;` empties it, releasing what it held, and `Own.Take(ref f)` hands that back as an owner |
 | `[ByVal]` | the class has the value model: `T` is a value that is copied, `T?` a raw pointer the program manages. Without it a class is a reference class (Core contracts). For small values that are copied, hardware register blocks and the kernel's hand-managed nodes. A static class, a `[Collected]` class and a native stub (`[CppName]`) carry none; a class and its base agree. On a partial class it may be repeated on each part |
@@ -473,21 +473,28 @@ a byte for each ASCII character. A string C# knows whole is written as
 that view, not as a C literal whose type C++ would pick: a literal, a
 `nameof` and a `+` of constants from the value C# gives them, each
 character escaped as C++ needs; a join is refused where it is emitted and
-a piece of it is the native side's to say. A `\x` in a plain literal names
-a byte and is written as one (in a join it is the character's UTF-8
-bytes: `runs.md`, `char-byte`). `null` is the view of nothing, which is
+a piece of it is the native side's to say. A constant's name is written as
+its value too, wherever it is read. A `\x80` to `\xFF` names a byte, as in
+a `char`, and stays that byte through the joins and the constants that
+carry it, where any other character past ASCII is its UTF-8 bytes; half of
+a surrogate pair is refused. `null` is the view of nothing, which is
 not the empty string. `==` and `!=` compare what two strings say
 (`::_same`, `base/Span.h`). A `switch` over a string, and `??` and `??=`
 over one, are refused: C++ has no form of them for a view.
 A C string is what a native stub takes where it says so: a `string`
-parameter, or a `params` of them, pinned to a `char` pointer
+parameter, or a `params` of them, that a method or a constructor of a
+native stub (or an `extern` one) pins to a C++ type
 (`[CppType("const char*")] string s`), and a native stub's
-`params object[]`, which is C's `...`. What is given there is written as
-the C literal - a named constant as its value, `null` as `NULL` - and must
-be a string C# knows whole: a constant, or what a conditional picks among
-constants, since the view any other string is has no terminator. The pin
-on a parameter this side emits, where the string would be read as a view,
-is refused. Any other built-in `+` or `+=` of a string is refused, as the
+`params object[]`, which is C's `...`. The argument given there is written
+as the C literal - bare for a `const char*`, which a macro may take apart,
+cast to any other pin, `null` as `nullptr` - and must be a string C# knows
+whole: a constant, or what a conditional picks among constants, since the
+view any other string is has no terminator. One evaluated ahead of an
+`await` in the same statement waits in the frame as a view, and is refused
+the same. The pin anywhere else is refused: on a parameter this side
+emits, where the string would be read as a view, and on an operator's, a
+conversion's or an indexer's operand, an extension's receiver and a
+`string[]`, which no argument list hands a C string to. Any other built-in `+` or `+=` of a string is refused, as the
 joined bytes have nowhere to stand.
 Open: `$"..."`, also refused, is the form a string built as the program
 runs is to take, through C#'s interpolated string handlers into a sink the

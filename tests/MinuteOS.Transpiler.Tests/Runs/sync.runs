@@ -60,7 +60,7 @@ same public static long M() { var d = new VD(); return d.Call(); }
 same static int Twice(int a) { return a * 2; } public static unsafe long M() { delegate*<int, int> f = &Twice; return f(21); }
 differs(char-byte) public static long M() { string s = "é"; return s.Length; }
 differs(char-byte) public static long M() { string s = "héllo"; return s[1]; }
-differs(char-byte) public static long M() { string s = "\xe9" + "a"; return s.Length; }
+same public static long M() { string s = "\xe9" + "a"; return s.Length; }
 differs(char-byte) public static long M() { return sizeof(char); }
 same const char Hi8 = (char)233; const int Up8 = Hi8 + 1; public static long M() { char c = Hi8; return Up8 * 1000 + c; }
 same public static long M() { int x = n + 2; return (-1 << x) + (1 << 3); }
@@ -167,3 +167,8 @@ differs(throws) public static long M() { int m = -2147483647 - 1; return System.
 differs(throws) public static long M() { int lo = 10, hi = 0; return System.Math.Clamp(5, lo, hi); }
 differs(throws) enum Fa { A = 1 } enum Fb { B = 1 } public static long M() { Fa f = Fa.A; return f.HasFlag(Fb.B) ? 1 : 0; }
 same public static long M() { float x = 0.5f; return (long)(System.MathF.Sin(x) * 1000000) + (long)(System.MathF.Cos(x) * 1000000) * 10000000L + (long)(System.MathF.Tan(x) * 1000) * 100000000000000L + (long)(System.MathF.Abs(-x) * 10) + (long)(System.MathF.Atan2(x, 2.0f) * 1000) * 100; }
+same [CppName("native_clen"), Include("run.h")] static int CLen([CppType("const char*")] string s) { return s.Length; } const string KX = "\xff"; public static long M() { return CLen(KX) * 10 + KX.Length; }
+same [CppName("native_clen"), Include("run.h")] static int CLen([CppType("const char*")] string s) { return s.Length; } const string Sk = ("\xe9" + "ab")!; static int Pick(bool c) { return CLen(c ? Sk : "\x80\x81" + Sk); } public static long M() { const string L = Sk + "\x7f"; return Pick(true) * 100 + Pick(false) * 10 + CLen(L) + L[0] * 1000; }
+same [CppName("native_cnull"), Include("run.h")] static int CNull([CppType("const char*")] string s) { return s == null ? 1 : 0; } const string N = null; static int Pick(bool c) { return CNull(c ? null : "a"); } public static long M() { return CNull(null) + CNull(N) * 2 + CNull("") * 4 + Pick(true) * 8 + Pick(false) * 16; }
+same [CppName("RLITLEN"), Include("run.h")] static int Lit([CppType("const char*")] string s) { return s.Length; } const string Sk = "abc"; public static long M() { return Lit(Sk) * 10 + Lit("a" + Sk) + Lit(nameof(M)) * 100; }
+same [CppName("native_v2"), Include("run.h")] static int V2([CppType("const char*")] string f, params object[] a) { return ((string)a[0]).Length * 100 + (int)a[1]; } const string Sk = "abc"; public static long M() { return V2("%s%d", Sk, 7) + V2("%s%d", nameof(M), 1) * 1000; }
