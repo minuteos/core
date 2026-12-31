@@ -1851,6 +1851,10 @@ class CppCodeGenerator
 
     private CppExpr Call(InvocationExpressionSyntax invocation)
     {
+        // a name no string view was made of (Whole): the literal, left for C++ to make of it what the type map says a string is
+        if (invocation.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" }
+            && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
+            return Atom($"\"{nm}\"");
         CheckOwnedReceipt(invocation);
         using var anchors = _stmtSplit && IsHoistableCall(invocation) ? AnchorCallee(invocation) : null;
         // lazy: the callee renders first, and an intrinsic renders its own arguments
