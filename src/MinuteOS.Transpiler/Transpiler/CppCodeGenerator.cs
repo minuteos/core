@@ -493,9 +493,8 @@ class CppCodeGenerator
     private bool OperandsUnordered(SyntaxNode n) => n switch
     {
         InvocationExpressionSyntax i => Unordered(i.ArgumentList.Arguments)
-            // an extension's receiver prints as its first argument
-            || i.Expression is MemberAccessExpressionSyntax && _model.GetSymbolInfo(i).Symbol is IMethodSymbol m
-                && MemberMarkers.ExtensionHolder(m) != null
+            // an extension's receiver, or a mapped method's, prints as its first argument
+            || ExtensionReceiver(i) != null
                 && Conflict(CopiedReceiver(i) is { } copied ? EvaluationOf(copied) : Reach(i.Expression), Following(i.ArgumentList.Arguments, -1)),
         BaseObjectCreationExpressionSyntax { ArgumentList: { } list } => Unordered(list.Arguments),
         ConstructorInitializerSyntax chained => Unordered(chained.ArgumentList.Arguments),
