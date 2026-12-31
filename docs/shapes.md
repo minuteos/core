@@ -64,7 +64,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `library-type` | a type of the .NET library that the type map gives no C++ type is written by its C# name: an enum's constant, `decimal`, an interface as a parameter's type; an interface's member is written for whatever is bound to a type parameter, a number included, which has none | owed a refusal: the type map is asked by more than what emits |
 | `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take, as is a member read off a literal; a `const string` member is a `constexpr` span, which is no literal type | |
-| `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to; a static field of such a struct is constructed the same way | |
 | `partial-struct` | each part of a `partial struct` is emitted as a struct of its own | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
