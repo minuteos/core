@@ -153,9 +153,11 @@ drove every rule, and `ports/README.md` for validation workflow).
   enum the native side declares (`[CppName]`) is left to its header, which
   alone knows what it is there and which operators it has: nothing is
   written out for it, the 0 included (`shapes.md`, `native-enum`). A
-  register field declared as an enum is that enum where it is read and
-  bits of the register's word where it is stored: a cast takes it across
-  either way.
+  register field declared as an enum of the program is that enum where it
+  is read - the field's bits converted to it, so no wider than its
+  underlying type - and bits of the register's word where it is stored,
+  where it goes as its underlying type; one declared as a native enum
+  stays the word either way.
 - **A number is computed in the type C# gave it.** C++ converts a
   printed operand as C# does wherever the two promote alike, and nothing
   is written. Where they do not - an `int` beside a `uint`, which C#
@@ -423,7 +425,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `volatile` field | passes straight through to C++ `volatile` — C#-*defined* MMIO register blocks (`public volatile uint CTRL;`) and ISR-shared state |
 | `[Init(order = 0)]` | whole-program init registration: every `[Init]` public static parameterless method in the compilation is collected into one **generated** `minuteos_init()` of direct calls — ascending order, ties by qualified name (deterministic). The startup binds it with `[CppName("minuteos_init")]`. Replaces minuteOS 1.x's linker-section function registries (`.rospec.hwinit.fn` pointer arrays + `__hwinit_start..end` walking) and `__init_array` iteration: no tables, no indirection — the transpiler sees the whole program, so it just writes the calls. Ahead of them it calls the `__cctor` of every class with static inline members (class-name order). Emitted only when something registers or such a member exists |
 | `[Section(".isr_vector")]` / `[Used]` / `[Weak]` | linker placement on fields/methods → `__attribute__((section/used/weak))` on the **definition** (declaration stays clean). A non-constexpr static array field with an initializer declares `static T x[];` in-class and defines out-of-line — the vector-table shape. Enables fully C#-authored startup (see `minuteos2/`) |
-| `[RegisterFields("TIM_CCMR1")]` | register **field view**: a `[CppName("uint32_t")]` struct whose properties name one hardware register's fields, lowered through the CMSIS `<prefix>_<FIELD>_Pos/_Msk` defines. `reg = new() { F = v, … }` → one composed store (unlisted fields zero); `reg = reg with { F = v }` → one `MODMASK` (unlisted fields preserved); `reg.F = v` → single-field `MODMASK`; `reg.F` → masked extract. The access count/order is always exactly what the source says — writes are never merged behind your back, so ordered sequences (`WPR = 0xCA; WPR = 0x53;`) stay ordered; combining is the explicit `new`/`with` form. Compound ops on a field (`reg.F |= x`) are rejected (they would hide a second volatile read). A `_raw` alias (`[CppName]` duck-typed to the same register) keeps `ref`-taking (`MODMASK`/`await_mask`) working |
+| `[RegisterFields("TIM_CCMR1")]` | register **field view**: a `[CppName("uint32_t")]` struct whose properties name one hardware register's fields, lowered through the CMSIS `<prefix>_<FIELD>_Pos/_Msk` defines. `reg = new() { F = v, … }` → one composed store (unlisted fields zero); `reg = reg with { F = v }` → one `MODMASK` (unlisted fields preserved); `reg.F = v` → single-field `MODMASK`; `reg.F` → masked extract. The access count/order is always exactly what the source says — writes are never merged behind your back, so ordered sequences (`WPR = 0xCA; WPR = 0x53;`) stay ordered; combining is the explicit `new`/`with` form. Compound ops on a field (`reg.F |= x`) are rejected (they would hide a second volatile read). A store to a field is a statement: where its value is used it is refused, as the `MODMASK` has none to give but the register. A `_raw` alias (`[CppName]` duck-typed to the same register) keeps `ref`-taking (`MODMASK`/`await_mask`) working |
 | `partial class` | merged into one emitted C++ class across all its declarations (even in different files) — a generated driver partial (accessors + generated methods) composes with a hand-written partial's behaviour on one type; emitted at the declaration with the base clause, and members pulled in from other files bring their cross-file includes with them |
 
 ## Injected surfaces (never emitted)

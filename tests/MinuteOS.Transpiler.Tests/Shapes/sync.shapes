@@ -83,7 +83,7 @@ ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = (uint)n; }
 ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = x = 2; }
 ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = U(x); }
 ok static unsafe void M(Item? p, uint x, bool c) { tim.R.Lo = tim.R.Hi; }
-ok static unsafe void M(Item? p, uint x, bool c) { x = tim.R.Lo = 5; }
+refused static unsafe void M(Item? p, uint x, bool c) { x = tim.R.Lo = 5; }
 ok static unsafe void M(Item? p, uint x, bool c) { tim.R = tim.R with { Lo = 5 }; }
 ok static unsafe void M(Item? p, uint x, bool c) { tim.R = tim.R with { Lo = x + 1, Hi = c ? 1u : 2u }; }
 ok static unsafe void M(Item? p, uint x, bool c) { tim.R = tim.R with { }; }

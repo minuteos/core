@@ -739,22 +739,36 @@ public class TranspilerTests
         var cpp = System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile("""
             using MinuteOS.Attributes;
             public enum E : byte { X = 1, Y = 2 }
-            [CppName("uint32_t")] [RegisterFields("REG")] public struct Bits { public E Lo { get => 0; set { } } public uint Hi { get => 0; set { } } }
+            [CppName("NE")] public enum NE : byte { A = 1 }
+            [CppName("uint32_t")] [RegisterFields("REG")] public struct Bits { public E Lo { get => 0; set { } } public uint Hi { get => 0; set { } } public NE Nat { get => 0; set { } } }
             [CppName("TIM_TypeDef")] public class Tim { public Bits R; }
             public class W
             {
                 static Tim? t;
                 static bool Clear() { t.R.Lo = 0; return t.R.Lo == 0; }
                 static E Set(E v) { t.R.Lo = v; t.R = new() { Lo = E.X, Hi = 3 }; t.R = t.R with { Lo = E.Y }; return t.R.Lo; }
+                // an enum the native side declares is left to its header: the word it is positioned as
+                static bool Native(NE v) { t.R.Nat = v; return t.R.Nat == 0; }
             }
             """, "G.cs").OutputFiles.Select(f => f.Content)), @"\s+", " ");
-        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, ((uint32_t)(E)0 << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
+        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, ((uint8_t)(E)0 << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
         Assert.Contains("= (E)((t->R & REG_Lo_Msk) >> REG_Lo_Pos) == (E)0;", cpp);
-        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, ((uint32_t)v << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
-        Assert.Contains("->R = (((uint32_t)E::X << REG_Lo_Pos) & REG_Lo_Msk) | ((3 << REG_Hi_Pos) & REG_Hi_Msk);", cpp);
-        Assert.Contains("REG_Lo_Msk, ((uint32_t)E::Y << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
+        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, ((uint8_t)v << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
+        Assert.Contains("->R = (((uint8_t)E::X << REG_Lo_Pos) & REG_Lo_Msk) | ((3 << REG_Hi_Pos) & REG_Hi_Msk);", cpp);
+        Assert.Contains("REG_Lo_Msk, ((uint8_t)E::Y << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
         Assert.Contains("return (E)((t->R & REG_Lo_Msk) >> REG_Lo_Pos);", cpp);
+        Assert.Contains("MODMASK(t->R, REG_Nat_Msk, (v << REG_Nat_Pos) & REG_Nat_Msk);", cpp);
+        Assert.Contains("= (t->R & REG_Nat_Msk) >> REG_Nat_Pos == 0;", cpp);
     }
+
+    [Theory]
+    [InlineData("static uint A(uint v) { return t.R.Hi = v; }")]
+    [InlineData("static void A(uint v) { t.R.Hi = t.R.Hi = v; }")]
+    [InlineData("static void A(uint v) { uint x = t.R.Hi = v; }")]
+    public void Transpile_RegisterFieldStoreUsedAsAValue_IsRefused(string member)
+        => Assert.Contains("the value of a store to a register field is used", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using MinuteOS.Attributes;\n[CppName(\"uint32_t\")] [RegisterFields(\"REG\")] public struct Bits { public uint Hi { get => 0; set { } } } "
+            + "[CppName(\"TIM_TypeDef\")] public class Tim { public Bits R; } public class W { static Tim? t; " + member + " }", "G.cs")).Message);
 
     [Fact]
     public void Transpile_EnumStepOfARegisterField_FailsLoud()

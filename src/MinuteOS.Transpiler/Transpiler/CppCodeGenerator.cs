@@ -1401,6 +1401,11 @@ class CppCodeGenerator
                 throw new TranspileException(
                     $"Compound assignment to register field '{fma.Name}' at {assign.GetLocation().GetLineSpan()}"
                     + " - RMW the whole register explicitly: reg = reg with { ... }");
+            // the store is one `MODMASK`, whose value is the register and not what was assigned
+            if (!Unused(_model.GetOperation(assign)))
+                throw new TranspileException(
+                    $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - the value of a store to a register field is used, "
+                    + "and the store has none to give: assign in a statement of its own");
             var f = $"{fpfx}_{fma.Name.Identifier.Text}";
             return new CppCall(Atom("MODMASK"), [Expr(fma.Expression), Atom($"{f}_Msk"), Positioned(value(ValueAs.Folded), f, fma.Name)]);
         }
@@ -1465,14 +1470,15 @@ class CppCodeGenerator
         return Stored(assign, Expr(assign.Left), split, old, value);
     }
 
+    // A statement's value goes nowhere, nor does one given to a discard that goes nowhere.
+    private static bool Unused(IOperation? stored) => stored?.Parent is Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation
+        || stored?.Parent is Microsoft.CodeAnalysis.Operations.ISimpleAssignmentOperation { Target: Microsoft.CodeAnalysis.Operations.IDiscardOperation } dropped
+            && dropped.Value == stored && Unused(dropped);
+
     // The value of an assignment is what was assigned, and a setter's call has none: where the value is used, it is taken first, as the
     // property's type, and stands after the call.
     private CppExpr Set(AssignmentExpressionSyntax assign, IPropertySymbol prop, CppExpr setter, IReadOnlyList<CppExpr> receiver, CppExpr given, bool split)
     {
-        // a statement's value goes nowhere, nor does one given to a discard that goes nowhere
-        static bool Unused(IOperation? stored) => stored?.Parent is Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation
-            || stored?.Parent is Microsoft.CodeAnalysis.Operations.ISimpleAssignmentOperation { Target: Microsoft.CodeAnalysis.Operations.IDiscardOperation } dropped
-                && dropped.Value == stored && Unused(dropped);
         if (Unused(_model.GetOperation(assign)))
             return new CppCall(setter, [.. receiver, given]);
         if (!split)
@@ -1641,7 +1647,7 @@ class CppCodeGenerator
         {
             var f = $"{rpfx}_{access.Name.Identifier.Text}";
             var bits = new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
-            return symbol is IPropertySymbol { Type: { TypeKind: TypeKind.Enum } read } ? new CppCast(_typeMapper.MapType(read), bits) : bits;
+            return ProgramEnum((symbol as IPropertySymbol)?.Type) is { } read ? new CppCast(_typeMapper.MapType(read), bits) : bits;
         }
 
         // a table's length is its initializer's (the C array is declared without a bound); any other array, and a string, is a span,
@@ -2194,10 +2200,11 @@ class CppCodeGenerator
 
     private static CppExpr Or(IEnumerable<CppExpr> values) => values.Aggregate((l, r) => new CppBinary(l, "|", r));
 
-    // A field declared as an enum is that enum in C# and bits of the register's word in C++, which no enum shifts into: a cast takes it across.
+    // A field declared as an enum of the program is that enum in C# and bits of the register's word in C++, which no `enum class` shifts
+    // into: it goes there as its underlying type, as it does to any arithmetic (Operate).
     private CppExpr Positioned(CppExpr value, string field, SimpleNameSyntax named)
-        => new CppBinary(new CppBinary(_model.GetSymbolInfo(named).Symbol is IPropertySymbol { Type.TypeKind: TypeKind.Enum, ContainingType: var word }
-            ? new CppCast(_typeMapper.MapType(word), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
+        => new CppBinary(new CppBinary(ProgramEnum((_model.GetSymbolInfo(named).Symbol as IPropertySymbol)?.Type) is { } stored
+            ? new CppCast(_typeMapper.MapType(stored.EnumUnderlyingType!), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
 
     /// <summary>`v with { F = x, ... }` as a value: masked merge over v.</summary>
     private CppExpr RegisterWith(WithExpressionSyntax w, string pfx)
