@@ -339,13 +339,17 @@ drove every rule, and `ports/README.md` for validation workflow).
   `override` where it replaces one. An interface declares its members the
   same way - each a virtual function, pure where it has no body, so a
   default body is what a class that gives none inherits - and its
-  constants and nested types as a class does; a `static abstract` member
-  is a constraint on a type argument and declares nothing. What needs an
-  implementation file has none there and is refused: a static with
-  storage, a task member with a body. C++ takes a property to replace
-  any virtual one of its name in what its class derives from, where C#
-  takes only the one it overrides or implements: one C# keeps apart is
-  refused. An indexer is not dispatched, and a `virtual` one is refused.
+  constants, nested enums and nested interfaces as a class does; a
+  `static abstract` member is a constraint on a type argument and
+  declares nothing. What needs an implementation file has none there and
+  is refused: a static with storage, a task member with a body, a nested
+  class or struct. C++ has C#'s mapping of an interface's members only in
+  the plain case, and the rest is refused: a class that leaves a member
+  to one a base class brings (C++ would take the default body, or none),
+  a class that lists an interface its base implements (two bases), and a
+  property of the name of a virtual one - a base's or an interface's -
+  that C# keeps apart from it, where C++ would take it to replace that
+  one. An indexer written as `operator[]` is replaced the same way.
   A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs

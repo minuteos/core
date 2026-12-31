@@ -174,8 +174,6 @@ public class CppNameTests
     // an interface's or a base's indexer is named with the one that implements or overrides it
     [InlineData("public interface I { uint this[int i] { get; } } public class D : I { public uint this[int i] => 3; public uint this[uint i] => 2; }",
         "unsigned get_Item__int(int i) const { return 3; }")]
-    [InlineData("public interface I { uint this[int i] { get; } } public class X : I { public uint this[int i] => 3; public uint this[uint i] => 2; } "
-        + "public class B { public uint this[int i] => 1; } public class D : B, I { } public class W { static uint F(D d) { return d[0]; } }", "return d->get_Item__int(0);")]
     [InlineData("[ByVal] public class B { public virtual uint this[int i] => 1; public uint this[uint i] => 2; } [ByVal] public class D : B { public override uint this[int i] => 3; }",
         "unsigned get_Item__int(int i) const override { return 3; }")]
     // a `const` function hands the field out by reference
@@ -412,7 +410,7 @@ public class CppNameTests
 
     [Theory]
     [InlineData("public interface I { uint M(); } public class A : I { public uint M() { return 1; } } public class B : A, I { public new uint M() { return 2; } }",
-        "both stand for `I.M()`, which has one name in C++")]
+        "lists `I` again, which `A` implements")]
     [InlineData("public class A { [CppName(\"f\")] public virtual uint M() { return 1; } } public class B : A { [CppName(\"f\")] public new uint M() { return 2; } }",
         "the one that hides would override the other")]
     // `C` makes one function of `I.M` and `J.M`, so what `L` gives `J` would override what `K` gave `I`
@@ -422,7 +420,7 @@ public class CppNameTests
         + "public class L : Base, J { uint J.M() { return 3; } }", "the derived one would override or hide the other")]
     [InlineData("public interface I { uint M(); } public interface J { uint M(); } public class C : I, J { public uint M() { return 1; } } "
         + "public class P : I { uint I.M() { return 2; } } public class Q : P, J { public uint M() { return 3; } }", "the derived one would override or hide the other")]
-    [InlineData("public interface I { uint P { get; } } public class A : I { uint I.P => 1; } public class B : A, I { public uint P => 2; }", "the derived one would override or hide the other")]
+    [InlineData("public interface I { uint P { get; } } public class A : I { uint I.P => 1; } public class B : A, I { public uint P => 2; }", "lists `I` again, which `A` implements")]
     [InlineData("using System; public class A : IEquatable<A> { public bool Equals(A? o) => true; } public class B : A, IEquatable<B> { public bool Equals(B? o) => false; }",
         "the derived one would override or hide the other")]
     [InlineData("using System; public struct A : IEquatable<ushort>, IEquatable<int> { public bool Equals(ushort x) => true; public bool Equals(int x) => false; }",

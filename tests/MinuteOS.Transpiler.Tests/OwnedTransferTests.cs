@@ -165,9 +165,9 @@ public class OwnedTransferTests
             + "public interface IPlain { Seg? Make(); } public class M : IPlain { public Seg? Make() { return new Seg(1); } }")).Message);
 
     [Fact]
-    public void AMemberABaseClassLendsToAnInterface_IsAProducerByItsOwnMark()
-        => Assert.Contains("`Base.Make()` implements [Owned] `IMake.Make()` for `M`", Assert.Throws<TranspileException>(() => Cpp(Makers
-            + "public class Base { public Seg Make() { return Hold.kept; } } public class M : Base, IMake { }")).Message);
+    public void AMemberABaseClassLendsToAStructuralInterface_IsAProducerByItsOwnMark()
+        => Assert.Contains("`Base.Make()` implements [Owned] `IShape.Make()` for `M`", Assert.Throws<TranspileException>(() => Cpp(Makers
+            + "[Structural] public interface IShape { [Owned] Seg Make(); } public class Base { public Seg Make() { return Hold.kept; } } public class M : Base, IShape { }")).Message);
 
     [Fact]
     public void OwnedMethod_ReturningNew_PoolAllocates()
