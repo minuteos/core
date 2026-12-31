@@ -804,10 +804,31 @@ public class TranspilerTests
         Assert.DoesNotContain("_prop_P", header);
     }
 
+    [Theory]
+    [InlineData("public interface IW { async Task<int> V(int a) { await Task.Yield(); return a; } }", "a task member with a body of its own")]
+    [InlineData("public interface IW { static int n; }", "a static that needs storage")]
+    [InlineData("public interface IW { static int Count { get; set; } }", "a static that needs storage")]
+    public void Transpile_InterfaceMemberThatNeedsAnImplementationFile_IsRefused(string source, string what)
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile("using System.Threading.Tasks;\n" + source, "W.cs")).Message;
+        Assert.Contains("`IW` at W.cs: (1,", message);
+        Assert.Contains(what, message);
+    }
+
+    [Theory]
+    // a class below an implementer that names a member of the interface again, without implementing it
+    [InlineData("public interface ID { int P => 1; } public class T1 : ID { } public class T2 : T1 { public int P => 9; }", "`ID.P`")]
+    // a member no one outside sees
+    [InlineData("public interface ID { int P => 1; } public class T3 : ID { int P => 7; public int Own() { return P; } }", "`ID.P`")]
+    // an explicit implementation beside a base's virtual of the same name
+    [InlineData("public interface IP { int V { get; } } public class B { public virtual int V => 1; } public class D : B, IP { int IP.V => 2; }", "`B.V`")]
+    public void Transpile_PropertyCSharpKeepsApartFromAVirtualOneOfItsName_IsRefused(string source, string named)
+        => Assert.Contains("has the name of " + named, Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "W.cs")).Message);
+
     [Fact]
-    public void Transpile_TaskMemberOfAnInterfaceWithABody_IsRefused()
-        => Assert.Contains("`V` at W.cs: (1,", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
-            "using System.Threading.Tasks;\npublic interface IW { async Task<int> V(int a) { await Task.Yield(); return a; } }", "W.cs")).Message);
+    public void Transpile_VirtualIndexer_IsRefused()
+        => Assert.Contains("an indexer is not dispatched", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "public class B { public virtual int this[int i] => i; }", "W.cs")).Message);
 
     [Theory]
     [InlineData("static async Task<int> G<T>(T a) { await Task.Yield(); return 1; }")]

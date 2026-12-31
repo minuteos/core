@@ -338,8 +338,14 @@ drove every rule, and `ports/README.md` for validation workflow).
   C# says `virtual` or `abstract`, pure where it is `abstract`,
   `override` where it replaces one. An interface declares its members the
   same way - each a virtual function, pure where it has no body, so a
-  default body is what a class that gives none inherits; a static member
-  with no body is a constraint on a type argument and declares nothing.
+  default body is what a class that gives none inherits - and its
+  constants and nested types as a class does; a `static abstract` member
+  is a constraint on a type argument and declares nothing. What needs an
+  implementation file has none there and is refused: a static with
+  storage, a task member with a body. C++ takes a property to replace
+  any virtual one of its name in what its class derives from, where C#
+  takes only the one it overrides or implements: one C# keeps apart is
+  refused. An indexer is not dispatched, and a `virtual` one is refused.
   A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs
