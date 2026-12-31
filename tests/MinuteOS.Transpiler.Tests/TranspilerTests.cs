@@ -3333,10 +3333,19 @@ public class TranspilerTests
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("public static class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Theory]
+    [InlineData("static uint M() { return uint.MaxValue; }", "return 4294967295u;")]
+    [InlineData("static int M(int a = int.MinValue) { return a; }", "int a = (-2147483647 - 1)")]
+    [InlineData("static double M() { return System.Math.PI; }", "return 3.141592653589793;")]
+    public void Transpile_LibraryConstant_IsItsValue(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("public static class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
     [InlineData("static int M(int x) { return x.GetHashCode(); }", "`x.GetHashCode()` at W.cs: (0,53)-(0,68) uses `int.GetHashCode`, which is the .NET library's")]
     [InlineData("static int M() { return System.Environment.TickCount; }", "uses `System.Environment.TickCount`, which is the .NET library's")]
     [InlineData("static uint M(uint x) { return System.Numerics.BitOperations.RotateLeft(x, 3); }", "uses `System.Numerics.BitOperations.RotateLeft`, which is the .NET library's")]
     [InlineData("static bool M(float x) { return float.IsNaN(x); }", "uses `float.IsNaN`, which is the .NET library's")]
+    [InlineData("static string M() { return string.Empty; }", "uses `string.Empty`, which is the .NET library's")]
+    [InlineData("static int M() { return char.MaxValue; }", "`char.MaxValue` at W.cs: (0,48)-(0,61) is no single byte")]
     public void Transpile_LibraryMemberNothingStandsFor_IsRefused(string member, string refusal)
         => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);
 

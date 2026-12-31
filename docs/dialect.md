@@ -440,7 +440,10 @@ The .NET library is not there when the program runs. A member of a
 `System` type is written only where a rule of the dialect writes it (a
 `Length`, a delegate's call, `Unsafe`), where the type map names a function
 for it, or where the map gives its type a C++ type whose member it then is
-(`Span<T>`); any other is refused where it is emitted. The map's functions
+(`Span<T>`); a constant is the value C# gives it (`int.MaxValue`,
+`Math.PI`), held to what a constant here can be (`char.MaxValue` is no
+byte, `float.NaN` no finite number); any other is refused where it is
+emitted. The map's functions
 (`TypeMap.cs`) live in `base/Math.h`, which needs no C or C++ library and no
 libgcc, and behave as C# defines them: `Math.Min/Max/Abs/Clamp` =
 `::_min<T>` and the rest, `T` being the overload C# chose (a NaN is handed

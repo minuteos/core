@@ -994,6 +994,10 @@ class CppCodeGenerator
         if (expr.IsKind(SyntaxKind.AddExpression) && _model.GetConstantValue(expr) is { HasValue: true, Value: string })
             return Constant(expr) ?? throw new TranspileException(
                 $"`{expr}` at {expr.GetLocation().GetLineSpan()} joins strings one of which is not C#'s to write: nothing can stand for the string they make");
+        // a constant of the .NET library is the value C# gives it: its name is not there to read
+        if (expr is MemberAccessExpressionSyntax && _model.GetSymbolInfo(expr).Symbol is IFieldSymbol { HasConstantValue: true } library && ObjectModel.Library(library)
+            && Constant(expr) is { } worth)
+            return worth;
         switch (expr)
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
@@ -1744,9 +1748,8 @@ class CppCodeGenerator
     // and itself not named there, would be emitted by its C# name, which nothing in the C++ answers to.
     private void RequirePresent(ExpressionSyntax at, ISymbol? member)
     {
-        if (member is { DeclaringSyntaxReferences.IsEmpty: true, IsImplicitlyDeclared: false }
-                and (IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension } or IPropertySymbol or IFieldSymbol)
-            && member.ContainingNamespace?.ToDisplayString() is { } from && (from == "System" || from.StartsWith("System.")) && !_typeMapper.Maps(member.ContainingType))
+        if (member is IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension } or IPropertySymbol or IFieldSymbol
+            && ObjectModel.Library(member) && !_typeMapper.Maps(member.ContainingType))
             throw new TranspileException(
                 $"`{at}` at {at.GetLocation().GetLineSpan()} uses `{member.ContainingType.ToDisplayString()}.{member.Name}`, which is the .NET library's: "
                 + "it is not there when the program runs, and the type map names nothing for it (docs/dialect.md)");
