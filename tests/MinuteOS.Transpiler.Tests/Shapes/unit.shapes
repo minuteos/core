@@ -40,7 +40,7 @@ gap(packed-default) [Packed] [ByVal] public unsafe class Handle { internal byte*
 ok public struct Early { public Late.E e; } public class Late { public enum E { A, B } }
 ok public struct Early { public const char C = Late.C; } public class Late { public const char C = 'x'; }
 ok public struct Early { public const float F = Late.F; } public class Late { public const float F = 1.5f; }
-gap(string) public struct Early { public static int F(string s = Late.S) { return 1; } } public class Late { public const string S = "x"; }
+ok public struct Early { public static int F(string s = Late.S) { return 1; } } public class Late { public const string S = "x"; }
 ok public struct Early { public static int F(LateS s = default) { return 1; } } public struct LateS { public int v; }
 ok public class Early { [Constexpr] static readonly int[] t = { Late.N, 2 }; } public class Late { public const int N = 4; }
 ok [ByVal] public class Early { public int x = Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
@@ -95,11 +95,11 @@ ok public struct Early { public int a = Late.N, b = Late.N << 2; public uint m =
 ok public unsafe struct Early { public fixed byte a[Late.N * 2]; public fixed int b[Late.N + In.K]; public struct In { public const int K = 3; } } public class Late { public const int N = 4; }
 ok public struct Early { public const int K = In.K + 1; public int v = In.K; public Early() { } public static int F(int x = In.K) => x; public struct In { public const int K = 3; } }
 ok namespace A { public struct Early { public const int M = B.Late.N; public int e = B.Late.N; public Early() { } } } namespace B { public class Late { public const int N = 4; } }
-gap(string) public struct Early { public const string S = Late.S; public static int F(string s = Late.S + "y") { return 1; } } public class Late { public const string S = "x"; }
+ok public struct Early { public const string S = Late.S; public static int F(string s = Late.S + "y") { return 1; } } public class Late { public const string S = "x"; }
 ok public struct Early { public const nint P = Late.P; public const nuint Q = Late.Q; } public class Late { public const nint P = -1; public const nuint Q = 5; }
 refused public struct Early { public const float F = Late.F; } public class Late { public const float F = 1.0f / 0.0f; }
 ok public struct Early { public static int F() => Late.N + 1; public int P => Late.N; } public class Late { public const int N = 4; }
-gap(string) public class Late { public const string S = "x"; }
+ok public class Late { public const string S = "x"; }
 ok [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public struct Early { public const int M = Late.N; public static int F() => Late.N + 1; public static NE Q(NE a) => a; } public class Late { [CppName("NPri_Low")] public const int N = 7; }
 ok public struct Early { public static int F(int x) => (int)(x > 0 ? Box<int>.Kind.B : Box<int>.Kind.A); } public struct Box<T> { public enum Kind { A, B } public T v; }
 ok public struct Early { static T Pick<T>(T a, T b) => a; public static long F(long x) => Pick(x, In.L); public const long M = In.L; public struct In { public const long L = 4; } }
@@ -195,7 +195,7 @@ ok public struct LinkedList { public int n; } [ByVal] public class H { static re
 ok public struct LinkedList { public int n; } [ByVal] public class H { public static int M() { LinkedList l = default; l.n = 1; return l.n; } }
 ok public enum Span { A, B } [ByVal] public class H { public static int M(int x) { return x == (int)Span.B ? 1 : 0; } }
 ok [ByVal] public class Timeout { public int v; } [ByVal] public class H { public Timeout t; public int M() { return t.v; } }
-ok [ByVal] public class C { [CppName("native_print"), Include("natives.h")] static void Print(string s) { } public static void M() { Print("hi"); } }
+ok [ByVal] public class C { [CppName("native_print"), Include("natives.h")] static void Print([CppType("const char*")] string s) { } public static void M() { Print("hi"); } }
 ok [ByVal] public class C { public static unsafe int M(int* p) { System.Span<int> s = new System.Span<int>(p, 2); return s[0]; } }
 ok [ByVal] public class C { public static unsafe int M(void* p) { var s = (System.Span<int>*)p; return s == null ? 0 : 1; } }
 refused public struct Qs { public int v; public async System.Threading.Tasks.Task<int> Go() { await MinuteOS.Async.Yield(); return v; } }
@@ -226,5 +226,38 @@ ok [ByVal] public class C { public int P { get; set; } public long L { get; set;
 ok public struct P2 { public int v; } [ByVal] public class C { public P2 Q { get; set; } public static int M(C a, C b) { P2 d = a.Q = default(P2); a.Q = b.Q = default; return d.v; } }
 ok public struct K : System.IDisposable { public int v; public void Dispose() { v = 0; } } public class W { static void C<T>(ref T a) where T : System.IDisposable { a.Dispose(); } static void M(K a) { C(ref a); } }
 ok public class W { [Constexpr] static float Lo(float a, float b) { return System.Math.Max(a, b); } [Constexpr] static uint Bits(float f) { return System.BitConverter.SingleToUInt32Bits(f); } }
+ok public class W { [Constexpr] static bool Is(string a) { return a == "x"; } static bool M() { return Is("x"); } }
+ok public class W { static string[] T = { "a", "bc" }; static string F(int i) { return T[i]; } static bool M() { return F(0) == T[1]; } }
+ok public class W { [Constexpr] static int L(string s) { return s.Length + s[0]; } static int M() { return L("ab"); } }
+refused public class W { public int this[[CppType("const char*")] string s] => 1; }
+ok public class W { [CppName("native_u8"), Include("natives.h")] static int U8([CppType("const unsigned char*")] string s) => 0; [CppName("native_nstr"), Include("natives.h")] static int Ns([CppType("NStr")] string s) => 0; const string K = "k"; static int M(bool c) { return U8(K) + U8(null) + Ns(c ? "a" : K) + Ns(c ? null : null); } }
+ok [CppName("NTag"), Include("natives.h")] public struct NTag { public NTag([CppType("const char*")] string s) { } } public class W { static NTag M() { return new NTag("x"); } }
+ok [CppName("NTag"), Include("natives.h")] public struct NTag { } public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; static int M(bool c) { return Puts(nameof(NTag)) + Puts(("a")!) + Puts(c ? null : null); } }
+ok public class W { [Include("natives.h")] static extern int native_puts([CppType("const char*")] string s); static int M() { return native_puts("x"); } }
+ok public class W { [CppName("LITLEN"), Include("natives.h")] static int Lit([CppType("const char*")] string s) => 0; const string K = "abc"; static int M() { return Lit(K) + Lit("a" + K); } }
+ok public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; static int M() { const string L = "l"; const string N = null; return Puts(L) + Puts(N) + L.Length; } }
+ok public class Early { public static int N = Late.Puts(Late.S); } public class Late { public const string S = "x"; [CppName("native_puts"), Include("natives.h")] public static int Puts([CppType("const char*")] string s) => 0; }
+refused [CppName("NTag"), Include("natives.h")] public struct NTag { public static NTag operator +(NTag a, [CppType("const char*")] string s) => default; } public class W { static void M(NTag t) { t = t + "y"; } }
+refused [CppName("NTag"), Include("natives.h")] public struct NTag { public static implicit operator NTag([CppType("const char*")] string s) => default; } public class W { static void M() { NTag t = "x"; } }
+refused public static class X { [CppName("native_puts"), Include("natives.h")] public static int Puts([CppType("const char*")] this string s) => 0; } public class W { static int M() { return "a".Puts(); } }
+refused public class W { [CppName("native_puts"), Include("natives.h")] static int Names([CppType("const char**")] string[] r) => 0; static int M() { return Names(["a", "b"]); } }
+refused public partial class W { private static partial int F([CppType("const char*")] string s); private static partial int F(string s) { return 0; } }
+refused public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; [IfDefined("FOO")] const string G = "g"; static int M() { return Puts(G); } }
+refused [CppName("NS2"), Include("natives.h")] public class NS { public const string A = "a"; } public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; static int M() { const string L = NS.A; return Puts(L); } }
+refused public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; static string S = "s"; static int M(bool c) { return Puts(c ? "a" : S); } }
+refused public class W { static string S = "\ud800x"; }
+gap(boxing) public class W { [CppName("native_print"), Include("natives.h")] static int Print([CppType("const char*")] string f, params object[] a) => 0; static int M() { return Print("%s", (object)"y"); } }
 gap(default-struct) public struct Fi { public int f = 4; public Fi(int a) { f += a; } } public class W { static int F() { Fi z = default; return z.f; } }
 ok public struct D2 { public int v; public D2(int a = 1) { v = a; } public D2(long b = 2) { v = (int)b; } } public class W { static int F() { D2 z = default; D2 n = new D2(); return z.v + n.v; } }
+ok [CppName("NS2"), Include("natives.h")] public class NS { [CppName("NATIVE_STR")] public const string A = null; } public class W { static int Len(string s) { return s.Length; } const string B = NS.A; static int M() { const string L = NS.A; return Len(NS.A) + Len(L) + Len(B); } }
+refused [CppName("NS2"), Include("natives.h")] public class NS { [CppName("NATIVE_STR")] public const string A = null; } public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; static int M() { return Puts(NS.A); } }
+ok [CppName("NTag"), Include("natives.h")] public struct NTag { } public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; const string A = nameof(NTag); const string K = "\xe9"; static int M() { return Puts(A) + Puts(unchecked("a" + K)) + Puts(checked(K)); } }
+refused public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; const string K = "k"; static int M() { return Puts($"a{K}"); } }
+ok public class W { [CppName("native_print"), Include("natives.h")] static int Print([CppType("const char*")] string f, object a) => 0; [CppName("native_print"), Include("natives.h")] static int P2<T>([CppType("const char*")] string f, T a) => 0; static int M() { return Print("%s", "y") + P2("%s", "y") + P2("%d", 1); } }
+refused public class W { [CppName("native_print"), Include("natives.h")] static int Print([CppType("const char*")] string f, object a) => 0; static int M(string v) { return Print("%s", v); } }
+ok public class W { [CppName("native_view"), Include("natives.h")] static int View([CppType("ReadOnlySpan<char>")] object s) => 0; [CppName("native_view"), Include("natives.h")] static int V2<T>(T s) => 0; static int M(string v) { return View(v) + V2(v); } }
+refused public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] ref string s) => 0; }
+refused public class W { static extern int native_print([CppType("const char*")] string f, [CppType("const char*")] params string[] a); }
+ok public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] object s) => 0; [CppName("native_puts"), Include("natives.h")] static int P2<T>([CppType("const char*")] T s) => 0; [CppName("native_print"), Include("natives.h")] static int P3([CppType("const char*")] string f, [CppType("const char*")] params object[] a) => 0; static int M() { return Puts("x") + P2("x") + P3("%s", "y"); } }
+refused public class W { static int n; static int Next() { return ++n; } [Include("natives.h")] static extern int native_puti([CppType("const char*")] string s, int k); static int M() { return native_puti(n > 0 ? "a" : "b", Next()); } }
+ok public class W { static int n; static int Next() { return ++n; } [Include("natives.h")] static extern int native_puti([CppType("const char*")] string s, int k); static int M() { bool first = n > 0; return native_puti(first ? "a" : "b", Next()); } }

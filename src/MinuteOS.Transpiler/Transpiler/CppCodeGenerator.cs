@@ -827,6 +827,16 @@ class CppCodeGenerator
     // An `enum class` has no arithmetic: an enum's runs on its underlying type and comes back as the type C# gives the result.
     private CppExpr Operate(ExpressionSyntax at, string token, IReadOnlyList<CppExpr> values)
     {
+        // C# compares strings by what they say, and a view has no comparison of its own (base/Span.h)
+        if (at is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } compared
+            && _model.GetTypeInfo(compared.Left).ConvertedType?.SpecialType == SpecialType.System_String
+            && _model.GetTypeInfo(compared.Right).ConvertedType?.SpecialType == SpecialType.System_String
+            // a string the type map makes another type of is compared as that type has it
+            && StringIsView)
+        {
+            var same = new CppCall(Atom("::_same"), values);
+            return token == "==" ? same : new CppUnary("!", same);
+        }
         var (operands, result) = Signature(_model, at);
         var arithmetic = token is not ("==" or "!=" or "<" or "<=" or ">" or ">=");
         var through = operands.Select(t => arithmetic && ProgramEnum(t) is { } en ? _typeMapper.MapType(en.EnumUnderlyingType!) : null).ToList();
@@ -944,6 +954,65 @@ class CppCodeGenerator
     /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
     internal bool IsValue(ExpressionSyntax expr) => ObjectModel.IsValue(expr, _model);
 
+    // What a C literal says for a constant string, piece by piece as the source spells it: a character it names with `\x` is that byte,
+    // as a `char` is (ObjectModel.NoByte), through the joins and the constants that carry it, where any other character is its UTF-8.
+    private static string Spelled(ExpressionSyntax expr, SemanticModel model)
+    {
+        switch (expr)
+        {
+            case ParenthesizedExpressionSyntax within: return Spelled(within.Expression, model);
+            case PostfixUnaryExpressionSyntax sure when sure.IsKind(SyntaxKind.SuppressNullableWarningExpression): return Spelled(sure.Operand, model);
+            case CastExpressionSyntax cast: return Spelled(cast.Expression, model);
+            case CheckedExpressionSyntax kept: return Spelled(kept.Expression, model);
+            case BinaryExpressionSyntax joined when joined.IsKind(SyntaxKind.AddExpression): return Spelled(joined.Left, model) + Spelled(joined.Right, model);
+            case ConditionalExpressionSyntax picked when model.GetConstantValue(picked.Condition).Value is bool first:
+                return Spelled(first ? picked.WhenTrue : picked.WhenFalse, model);
+            case LiteralExpressionSyntax literal when Named(literal) is { } bytes:
+                return string.Concat(literal.Token.ValueText.Select((c, i) => Character(c, bytes[i])));
+        }
+        var named = model.GetSymbolInfo(expr).Symbol;
+        if (named is IFieldSymbol { HasConstantValue: true } or ILocalSymbol { HasConstantValue: true }
+            && named.DeclaringSyntaxReferences is [var declared] && declared.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var made })
+            return Spelled(made, model.Compilation.GetSemanticModel(made.SyntaxTree));
+        // what has no pieces says its value; a form with pieces this does not follow could carry such a byte unseen
+        if (expr is not (LiteralExpressionSyntax or DefaultExpressionSyntax or InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } })
+            && named is not IFieldSymbol { HasConstantValue: true, DeclaringSyntaxReferences.IsEmpty: true })
+            throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} is a constant string in a form that is not written from its pieces: "
+                + "write a literal, a join of constants or a constant's name (docs/dialect.md)");
+        return string.Concat((model.GetConstantValue(expr).Value as string ?? "").Select(c => Character(c, false)));
+
+        // Which characters of a plain string literal the source names with `\x` as a byte past ASCII; null for any other literal.
+        static bool[]? Named(LiteralExpressionSyntax literal)
+        {
+            if (literal.Token is not { RawKind: (int)SyntaxKind.StringLiteralToken, Text: ['"', ..] text, ValueText: var said }) return null;
+            var bytes = new List<bool>();
+            for (int i = 1; i < text.Length - 1; i++)
+            {
+                bytes.Add(text[i] == '\\' && text[i + 1] == 'x' && said[bytes.Count] is >= (char)0x80 and <= (char)0xFF);
+                if (text[i] != '\\') continue;
+                switch (text[++i])
+                {
+                    // C# takes up to four hex digits
+                    case 'x': for (int digits = 0; digits < 4 && Uri.IsHexDigit(text[i + 1]); digits++) i++; break;
+                    case 'u': i += 4; break;
+                    // past U+FFFF it is two UTF-16 units
+                    case 'U': if (Convert.ToInt32(text.Substring(i + 1, 8), 16) > 0xFFFF) bytes.Add(false); i += 8; break;
+                }
+            }
+            return bytes.Count == said.Length ? [.. bytes] : throw new InvalidOperationException($"`{text}` is not read as C# reads it");
+        }
+
+        static string Character(char c, bool named) => c switch
+        {
+            // three octal digits end by themselves
+            _ when named => "\\" + Convert.ToString(c, 8),
+            '\\' => "\\\\", '"' => "\\\"", '?' => "\\?", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
+            < ' ' or (char)0x7F => "\\" + Convert.ToString(c, 8).PadLeft(3, '0'),
+            _ => c.ToString(),
+        };
+    }
+
     // A C# constant as C++ writes its value, of the type the expression has.
     private CppExpr? Constant(ExpressionSyntax expr)
     {
@@ -954,12 +1023,9 @@ class CppCodeGenerator
         return new CppText(value switch
         {
             bool b => b ? "true" : "false",
-            string s => "\"" + string.Concat(s.Select(c => c switch
-            {
-                '\\' => "\\\\", '"' => "\\\"", '?' => "\\?", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
-                < ' ' => "\\" + Convert.ToString(c, 8).PadLeft(3, '0'),
-                _ => c.ToString(),
-            })) + "\"",
+            string s when s.Where((c, i) => char.IsHighSurrogate(c) ? !(i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) : char.IsLowSurrogate(c) && !(i > 0 && char.IsHighSurrogate(s[i - 1]))).Any()
+                => throw new TranspileException($"`{expr}` at {expr.GetLocation().GetLineSpan()} has half of a surrogate pair, which is no character UTF-8 can write"),
+            string => "\"" + Spelled(expr, _model) + "\"",
             float f when float.IsFinite(f) => Real(f.ToString("R", inv)) + "f",
             double d when double.IsFinite(d) => Real(d.ToString("R", inv)),
             float or double => throw new TranspileException(
@@ -975,6 +1041,20 @@ class CppCodeGenerator
         }, CppPrec.Unary);
     }
 
+    private bool StringIsView => _typeMapper.StringIsView(_model.Compilation);
+
+    // A string C# knows whole (ObjectModel.WholeString) is one node whatever names it: what takes a C string reads the literal out of it (Given).
+    private CppExpr? Whole(ExpressionSyntax expr)
+    {
+        if (!StringIsView || !ObjectModel.WholeString(expr, _model)) return null;
+        return new CppString(_model.GetConstantValue(expr).Value is string ? Constant(expr)!.Print() : null,
+            _typeMapper.MapType(_model.Compilation.GetSpecialType(SpecialType.System_String)));
+    }
+
+    private static string? Pinned(IParameterSymbol? parameter)
+        => parameter?.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.CppTypeAttribute")
+            ?.ConstructorArguments.FirstOrDefault().Value as string;
+
     private CppExpr Node(ExpressionSyntax expr)
     {
         RequireOperator(expr);
@@ -982,6 +1062,7 @@ class CppCodeGenerator
             throw new TranspileException(
                 $"`{expr}` at {expr.GetLocation().GetLineSpan()} is no single byte, and a `char` is one UTF-8 byte: "
                 + "write the character in a string, or the byte as a number (docs/dialect.md)");
+        if (Whole(expr) is { } whole) return whole;
         if (AsValue?.Invoke(expr) == true)
         {
             if (Constant(expr) is { } constant) return constant;
@@ -1664,8 +1745,10 @@ class CppCodeGenerator
             : _model.GetSymbolInfo(call).Symbol is IMethodSymbol { IsStatic: false } library && ObjectModel.Library(library)
                 && call.Expression is MemberAccessExpressionSyntax of ? of.Expression : null;
 
+    // The parameter argument `i` lands in: a `params` takes every one from its place on.
     private IParameterSymbol? Parameter(SyntaxNode call, int i)
-        => _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
+        => _model.GetSymbolInfo(call).Symbol is not IMethodSymbol { Parameters: { Length: > 0 } taken } ? null
+            : i < taken.Length ? taken[i] : taken[^1].IsParams ? taken[^1] : null;
 
     // The arguments C# wrote for a call, a creation or a chained constructor.
     private static SeparatedSyntaxList<ArgumentSyntax> Written(SyntaxNode call) => call switch
@@ -1679,12 +1762,59 @@ class CppCodeGenerator
     // What argument `i` of a call or a construction is given as, whichever route brought its value: pinned to its parameter's type, safe for a macro.
     private CppExpr Given(SyntaxNode call, int i, CppExpr value)
     {
-        if (Parameter(call, i)?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax ps
-            && MemberMarkers.CppTypeOf(ps, _model.Compilation.GetSemanticModel(ps.SyntaxTree)) is string pinned)
-            // a `ref` or `out` argument is the place itself, which a cast to the type would copy
-            value = TacIr.Pinned(Written(call)[i].RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword ? pinned + "&" : pinned, value);
+        var parameter = Parameter(call, i);
+        if (Pinned(parameter) is var pinned && (pinned != null || Unsaid(call, parameter) != null))
+        {
+            var said = Written(call)[i];
+            // a string where a C++ type is pinned, or where a native stub does not say `string`: the C literal of one C# knows whole
+            if (StringIsView && _model.GetTypeInfo(said.Expression) is var info && (info.Type ?? info.ConvertedType) is { SpecialType: SpecialType.System_String })
+            {
+                // any other string has no terminator: refused where a C string is surely taken; elsewhere cast to the pin, or left the view for C++ to deduce
+                bool surely = pinned != null ? One(parameter!).SpecialType == SpecialType.System_String : Unsaid(call, parameter) is { SpecialType: SpecialType.System_Object };
+                value = CString(value, pinned) ?? (surely ? throw new TranspileException(
+                        $"`{said}` at {said.GetLocation().GetLineSpan()} is given where a C string is taken, which only the literal of a string C# knows whole can be - "
+                        + (Picked(said.Expression)
+                            ? "written in its place, where the order of this statement, or an `await` in it, holds it in a temp first: evaluate what its condition reads, or what follows it, into a local"
+                            : "a constant, or what a conditional picks among constants: the view any other string is has no terminator")
+                        + " (docs/dialect.md)")
+                    : pinned != null ? TacIr.Pinned(pinned, value) : value);
+            }
+            else if (pinned != null)
+                // a `ref` or `out` argument is the place itself, which a cast to the type would copy
+                value = TacIr.Pinned(said.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword ? pinned + "&" : pinned, value);
+        }
         return call is InvocationExpressionSyntax invoked && !IsHoistableCall(invoked) ? MacroArgument(value) : value;
     }
+
+    // The type one argument of a parameter is declared as: a `params` takes them one by one.
+    private static ITypeSymbol One(IParameterSymbol parameter)
+        => parameter.OriginalDefinition.Type is IArrayTypeSymbol many && parameter.IsParams ? many.ElementType : parameter.OriginalDefinition.Type;
+
+    // What a parameter of a native stub is declared as where it does not say `string` and C's `...` may stand behind it: `object`, or a
+    // type parameter of the method that C++ is left to deduce - one a call names, like a class's, is the type C# says.
+    private ITypeSymbol? Unsaid(SyntaxNode call, IParameterSymbol? parameter)
+        => parameter != null && ObjectModel.NativeMember(parameter.ContainingSymbol) && One(parameter) is var one
+            && (one.SpecialType == SpecialType.System_Object || one is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Method }
+                && call is InvocationExpressionSyntax { Expression: not (GenericNameSyntax or MemberAccessExpressionSyntax { Name: GenericNameSyntax }) })
+            ? one : null;
+
+    // The C literal of a whole string, which ends in the terminator a view does not have: bare for a `const char*`, as a macro may take it
+    // apart, cast to any other pin. Null for any other value.
+    private static CppExpr? CString(CppExpr value, string? pinned) => value switch
+    {
+        CppString whole when pinned?.Replace(" ", "") is null or "constchar*" => Atom(whole.Literal ?? "nullptr"),
+        CppString whole => new CppCast(pinned, Atom(whole.Literal ?? "nullptr")),
+        CppCond { Then: { } then } picked when CString(then, pinned) is { } first && CString(picked.Else, pinned) is { } second => new CppCond(picked.If, first, second),
+        _ => null,
+    };
+
+    // Whether an expression is written as a C string could be: a whole string, or a conditional that picks among them. For a message only.
+    private bool Picked(ExpressionSyntax said) => said switch
+    {
+        ParenthesizedExpressionSyntax within => Picked(within.Expression),
+        ConditionalExpressionSyntax pick => Picked(pick.WhenTrue) && Picked(pick.WhenFalse),
+        _ => ObjectModel.WholeString(said, _model),
+    };
 
     // What a constructor is given by `new`, `: base(...)` or `: this(...)`: its C++ tag, then each argument as a call's.
     protected List<CppExpr> Constructing(SyntaxNode at, string type, IEnumerable<CppExpr> values)
@@ -1721,10 +1851,6 @@ class CppCodeGenerator
 
     private CppExpr Call(InvocationExpressionSyntax invocation)
     {
-        // nameof(x) is a compile-time constant string, not a call.
-        if (invocation.Expression is IdentifierNameSyntax { Identifier.Text: "nameof" }
-            && _model.GetConstantValue(invocation) is { HasValue: true, Value: string nm })
-            return Atom($"\"{nm}\"");
         CheckOwnedReceipt(invocation);
         using var anchors = _stmtSplit && IsHoistableCall(invocation) ? AnchorCallee(invocation) : null;
         // lazy: the callee renders first, and an intrinsic renders its own arguments
