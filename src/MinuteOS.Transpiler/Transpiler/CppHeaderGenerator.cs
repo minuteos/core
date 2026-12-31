@@ -363,7 +363,7 @@ class CppHeaderGenerator
         // a member declares with the types its declaration writes: not with its bodies, values, sizes and attributes, nor with what a task brings,
         // and not at all where it is not written as declared
         bool Declares(SyntaxNode n) => n is not (BlockSyntax or ArrowExpressionClauseSyntax or AccessorListSyntax or ConstructorInitializerSyntax
-            or EqualsValueClauseSyntax or AttributeListSyntax or BracketedArgumentListSyntax or TypeParameterConstraintClauseSyntax or InterfaceDeclarationSyntax)
+            or EqualsValueClauseSyntax or AttributeListSyntax or BracketedArgumentListSyntax or TypeParameterConstraintClauseSyntax)
             && !(n.Parent is MethodDeclarationSyntax { ReturnType: var result } && n == result && AsyncClassifier.IsTask(_model.GetTypeInfo(result).Type))
             && !(n is MemberDeclarationSyntax member && (MemberMarkers.IfDefined(member, _model) != null || MemberMarkers.IsNativeStub(member, _model)
                 || member is MethodDeclarationSyntax method && (MemberMarkers.IsExternC(method, _model) || AsyncClassifier.IsIntrinsicDefinition(method, _model, _options))
@@ -373,7 +373,7 @@ class CppHeaderGenerator
             && n.Parent is BaseMethodDeclarationSyntax or BasePropertyDeclarationSyntax or AccessorDeclarationSyntax;
         // a type written in parts is written where one of them stands: it keeps its place
         static INamedTypeSymbol? Nested((MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv) x)
-            => x.m is BaseTypeDeclarationSyntax and not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)
+            => x.m is BaseTypeDeclarationSyntax and not ExtensionBlockDeclarationSyntax
                 && x.model.GetDeclaredSymbol(x.m) is INamedTypeSymbol { DeclaringSyntaxReferences.Length: 1 } type ? type : null;
         HashSet<SyntaxNode> done = [];
 
@@ -551,10 +551,10 @@ class CppHeaderGenerator
             {
                 foreach (var member in members)
                 {
-                    // not written, or not for sure: a native stub, a gated member, a suspend intrinsic's definition, of an interface all but its methods and properties
+                    // not written, or not for sure: a native stub, a gated member, a suspend intrinsic's definition, what an interface does not declare
                     if (MemberMarkers.IsNativeStub(member, _model) || MemberMarkers.IfDefined(member, _model) != null
                         || member is MethodDeclarationSyntax unwritten && AsyncClassifier.IsIntrinsicDefinition(unwritten, _model, _options)
-                        || member.Parent is InterfaceDeclarationSyntax && (member is not (MethodDeclarationSyntax or PropertyDeclarationSyntax) || member is MethodDeclarationSyntax made && BoundNames.Made(made)))
+                        || member.Parent is InterfaceDeclarationSyntax && !OfInterface(member))
                         continue;
                     if (Stays(member))
                     {
@@ -567,9 +567,6 @@ class CppHeaderGenerator
                     }
                     switch (member)
                     {
-                        // a nested interface is not written
-                        case InterfaceDeclarationSyntax:
-                            break;
                         case TypeDeclarationSyntax nested:
                             // an extension block's receiver is a parameter of each of its members
                             if (nested is ExtensionBlockDeclarationSyntax { ParameterList.Parameters: [{ Type: { } receiver } self] } && MemberMarkers.CppTypeOf(self, _model) == null
@@ -1110,28 +1107,47 @@ class CppHeaderGenerator
 
         foreach (var member in iface.Members)
         {
-            // an indexer BoundNames named is no member of the C++ class, as the indexer is none
-            if (member is MethodDeclarationSyntax method && !BoundNames.Made(method))
-            {
-                var ret = MapType(method.ReturnType);
-                var parms = GenerateParameterList(method.ParameterList);
-                WriteLine($"virtual {ret} {CppNames.Of(method, _model)}({parms}) = 0;");
-            }
-            else if (member is PropertyDeclarationSyntax prop)
-            {
-                var propType = MapType(prop.Type);
-                // Generate virtual getter/setter
-                if (prop.AccessorList?.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration)) == true)
-                    WriteLine($"virtual {propType} get{prop.Identifier.Text}() = 0;");
-                if (prop.AccessorList?.Accessors.Any(a => a.IsKind(SyntaxKind.SetAccessorDeclaration)) == true)
-                    WriteLine($"virtual void set{prop.Identifier.Text}({propType} value) = 0;");
-            }
+            // an interface has no implementation file, where a static's storage, a task's frame and states and a class's members are written
+            var needs = member is FieldDeclarationSyntax field && !HasModifier(field, SyntaxKind.ConstKeyword)
+                    || member is PropertyDeclarationSyntax auto && HasModifier(auto, SyntaxKind.StaticKeyword) && IsAutoProperty(auto) ? "a static that needs storage"
+                : member is MethodDeclarationSyntax { } bodied && !Pure(bodied) && AsyncClassifier.IsAsync(bodied, _model) ? "a task member with a body of its own"
+                : member is ClassDeclarationSyntax or StructDeclarationSyntax ? "a class or a struct"
+                : null;
+            if (needs != null)
+                throw new TranspileException(
+                    $"`{iface.Identifier.Text}` at {member.GetLocation().GetLineSpan()} declares {needs}, which an interface has no implementation file for: declare it outside");
+            if (HasModifier(member, SyntaxKind.StaticKeyword) && HasModifier(member, SyntaxKind.VirtualKeyword))
+                throw new TranspileException(
+                    $"`{iface.Identifier.Text}` at {member.GetLocation().GetLineSpan()} declares a `static virtual` member, which C++ finds by name in the type argument alone: "
+                    + "a type that declares none would have none - make it `static abstract`");
         }
+        var name = _outerClasses + iface.Identifier.Text;
+        InOrder(iface.Members.Where(OfInterface).Select(m => (m, _model, (ParameterSyntax?)null)).ToList(), x => GenerateClassMember(x.m, name));
 
         _indent--;
         WriteLine("};");
         _body.AppendLine();
     }
+
+    // What of an interface is a member of the C++ class: not a `static abstract` one, which is what a type argument is held to and C++ finds by name.
+    private static bool OfInterface(MemberDeclarationSyntax member)
+        => member is BasePropertyDeclarationSyntax or MethodDeclarationSyntax or FieldDeclarationSyntax or EnumDeclarationSyntax or InterfaceDeclarationSyntax
+            && !(HasModifier(member, SyntaxKind.StaticKeyword) && Pure(member));
+
+    // A member with no body of its own that what derives must give one: `abstract`, or an interface's instance member.
+    private static bool Pure(MemberDeclarationSyntax member)
+        => HasModifier(member, SyntaxKind.AbstractKeyword) || member.Parent is InterfaceDeclarationSyntax && !HasModifier(member, SyntaxKind.StaticKeyword) && member switch
+        {
+            MethodDeclarationSyntax method => method.Body == null && method.ExpressionBody == null,
+            BasePropertyDeclarationSyntax prop => prop is not (PropertyDeclarationSyntax { ExpressionBody: not null } or IndexerDeclarationSyntax { ExpressionBody: not null })
+                && prop.AccessorList?.Accessors.All(a => a.Body == null && a.ExpressionBody == null) != false,
+            _ => false,
+        };
+
+    // A member that what derives may replace: C++ dispatches to it only where the base says `virtual`.
+    private static bool Virtual(MemberDeclarationSyntax member)
+        => !HasModifier(member, SyntaxKind.StaticKeyword)
+            && (HasModifier(member, SyntaxKind.VirtualKeyword) || HasModifier(member, SyntaxKind.AbstractKeyword) || member.Parent is InterfaceDeclarationSyntax);
 
     private void GenerateClassMember(MemberDeclarationSyntax member, string className)
     {
@@ -1171,7 +1187,7 @@ class CppHeaderGenerator
                 GenerateConstructorDeclaration(ctor, className);
                 break;
 
-            case ClassDeclarationSyntax or StructDeclarationSyntax or EnumDeclarationSyntax:
+            case ClassDeclarationSyntax or StructDeclarationSyntax or EnumDeclarationSyntax or InterfaceDeclarationSyntax:
                 GenerateType((BaseTypeDeclarationSyntax)member);
                 break;
 
@@ -1304,8 +1320,18 @@ class CppHeaderGenerator
         // block's receiver; like any static member function it cannot be const.
         var recv = _extensionReceiver;
         bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword) || recv != null;
-        var staticKw = isStatic ? "static " : "";
+        // a property is replaced as a method is: `virtual` where the base says so, which C++ needs told to dispatch to what replaces it
+        bool replaces = HasModifier(prop, SyntaxKind.OverrideKeyword);
+        if (_model.GetDeclaredSymbol(prop) is { ContainingType: { TypeKind: TypeKind.Class } own } declared
+            && Bases(own).Concat(own.AllInterfaces).SelectMany(t => t.GetMembers(prop.Identifier.Text)).OfType<IPropertySymbol>()
+                .FirstOrDefault(other => !other.IsStatic && (other.IsVirtual || other.IsAbstract || other.IsOverride || other.ContainingType.TypeKind == TypeKind.Interface)
+                    && !Replaces(declared, other)) is { } apart)
+            throw new TranspileException(
+                $"`{prop.Identifier.Text}` at {prop.Identifier.GetLocation().GetLineSpan()} has the name of `{apart.ToDisplayString()}`, which C# keeps apart from it "
+                + "and C++ would take it to replace: give one of them another name (docs/dialect.md)");
+        var staticKw = isStatic ? "static " : Virtual(prop) && !replaces ? "virtual " : "";
         var constKw = isStatic ? "" : " const";
+        var overrideKw = replaces ? " override" : "";
         // The receiver, as a leading getter parameter / a setter parameter before value.
         var recvParm = recv is { Type: not null }
             ? CppCodeGenerator.Declare(MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text)
@@ -1321,15 +1347,23 @@ class CppHeaderGenerator
             var expr = TranslateExpression(prop.ExpressionBody.Expression);
             if (below)
             {
-                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw};");
+                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw}{overrideKw};");
                 Below($"{Outside(prop, "", type + " ", prop.Identifier.Text, getParms, constKw)} {{ return {expr}; }}");
             }
             else
-                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} {{ return {expr}; }}");
+                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw}{overrideKw} {{ return {expr}; }}");
             return;
         }
 
         if (prop.AccessorList == null) return;
+
+        if (Pure(prop))
+        {
+            foreach (var accessor in prop.AccessorList.Accessors)
+                WriteLine(accessor.IsKind(SyntaxKind.GetAccessorDeclaration)
+                    ? $"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} = 0;" : $"{staticKw}void {prop.Identifier.Text}({setParms}) = 0;");
+            return;
+        }
 
         bool hasGetter = prop.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
         bool hasSetter = prop.AccessorList.Accessors.Any(a => a.Kind() is SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration);
@@ -1340,17 +1374,17 @@ class CppHeaderGenerator
             var fieldName = AutoPropBackingName(prop.Identifier.Text);
 
             if (hasGetter)
-                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw} {{ return {fieldName}; }}");
+                WriteLine($"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw}{overrideKw} {{ return {fieldName}; }}");
             if (hasSetter)
-                WriteLine($"{staticKw}void {prop.Identifier.Text}({setParms}) {{ {fieldName} = value; }}");
+                WriteLine($"{staticKw}void {prop.Identifier.Text}({setParms}){overrideKw} {{ {fieldName} = value; }}");
         }
         else
         {
             foreach (var accessor in prop.AccessorList.Accessors)
             {
                 var head = accessor.IsKind(SyntaxKind.GetAccessorDeclaration)
-                    ? $"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw}"
-                    : $"{staticKw}void {prop.Identifier.Text}({setParms})";
+                    ? $"{staticKw}{type} {prop.Identifier.Text}({getParms}){constKw}{overrideKw}"
+                    : $"{staticKw}void {prop.Identifier.Text}({setParms}){overrideKw}";
                 bool isGet = accessor.IsKind(SyntaxKind.GetAccessorDeclaration);
                 var outside = below
                     ? isGet ? Outside(prop, "", type + " ", prop.Identifier.Text, getParms, constKw) : Outside(prop, "", "void ", prop.Identifier.Text, setParms)
@@ -1373,7 +1407,7 @@ class CppHeaderGenerator
                     // except in a class template or an extension block, where it must be
                     // inline in the header (the definition can never be emitted out of
                     // line). The setter declaration also keeps `static` (H4).
-                    if (!_inGenericType && recv == null) WriteLine($"{head};");
+                    if (!_inGenericType && recv == null && prop.Parent is not InterfaceDeclarationSyntax) WriteLine($"{head};");
                     else if (outside == null) EmitInlineBody(head, accessor);
                     else
                     {
@@ -1386,6 +1420,26 @@ class CppHeaderGenerator
                     WriteLine($"{head};");
                 }
             }
+        }
+    }
+
+    private static IEnumerable<INamedTypeSymbol> Bases(INamedTypeSymbol type)
+    {
+        for (var up = type.BaseType; up != null; up = up.BaseType) yield return up;
+    }
+
+    // Whether C# has a property stand for another: one it overrides, however far up, or an interface's that it - or what it overrides -
+    // implements for the class that lists the interface.
+    private static bool Replaces(IPropertySymbol declared, IPropertySymbol other)
+    {
+        bool Is(ISymbol? target) => target != null && !declared.IsStatic && Overrides(declared).Prepend(declared)
+            .Any(up => SymbolEqualityComparer.Default.Equals(up.OriginalDefinition, target.OriginalDefinition));
+        return Is(other) || other.ContainingType.TypeKind == TypeKind.Interface
+            && Bases(declared.ContainingType).Prepend(declared.ContainingType).Any(lists => Is(lists.FindImplementationForInterfaceMember(other)));
+
+        static IEnumerable<IPropertySymbol> Overrides(IPropertySymbol from)
+        {
+            for (var up = from.OverriddenProperty; up != null; up = up.OverriddenProperty) yield return up;
         }
     }
 
@@ -1417,8 +1471,12 @@ class CppHeaderGenerator
         var parms = GenerateParameterList(method.ParameterList);
         // An extension-block member is a static holder method (receiver = first param).
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword) || _extensionReceiver != null;
-        bool isVirtual = HasModifier(method, SyntaxKind.VirtualKeyword) || HasModifier(method, SyntaxKind.AbstractKeyword);
+        bool isVirtual = Virtual(method);
         bool isOverride = HasModifier(method, SyntaxKind.OverrideKeyword);
+        if ((isVirtual || isOverride) && method.TypeParameterList != null)
+            throw new TranspileException(
+                $"`{method.Identifier.Text}` at {method.Identifier.GetLocation().GetLineSpan()} is generic and can be replaced, and C++ has no virtual template: "
+                + "make the class generic, or the method one that is not replaced");
         bool isAsync = AsyncClassifier.IsAsync(method, _model);
 
         var prefix = "";
@@ -1445,7 +1503,7 @@ class CppHeaderGenerator
             var n = CppNames.Of(method, _model);
             var asyncParams = string.IsNullOrEmpty(parms) ? "" : $", {parms}";
             var prefixAsync = isStatic ? "static " : (isVirtual && !isOverride ? "virtual " : "");
-            var pureSuffix = HasModifier(method, SyntaxKind.AbstractKeyword) ? " = 0" : "";
+            var pureSuffix = Pure(method) ? " = 0" : "";
             // the signature types (_drState, async_res_t) come from the ABI floor
             _includes.Add(_options.AsyncAbiInclude);
             WriteLine($"{prefixAsync}async_res_t {n}(_drState __ret, void* __retf{asyncParams}){suffix}{pureSuffix};");
@@ -1474,8 +1532,10 @@ class CppHeaderGenerator
             // [DeferInline]: declare in-class, define below every type (a later sibling
             // it dereferences is complete only there), always-inline. A body that names a later type goes there by itself.
             bool always = MemberMarkers.IsDeferInline(method, _model);
-            bool inHeader = !HasModifier(method, SyntaxKind.AbstractKeyword)
-                && (method.ExpressionBody != null || MemberMarkers.IsEmptyBody(method, _model) || isGeneric || _inGenericType
+            // a template's body cannot be split from it, and an interface has no implementation file for its default bodies
+            bool noFile = isGeneric || _inGenericType || method.Parent is InterfaceDeclarationSyntax;
+            bool inHeader = !Pure(method)
+                && (method.ExpressionBody != null || MemberMarkers.IsEmptyBody(method, _model) || noFile
                     || MemberMarkers.ForcesHeaderBody(method, _model)
                     || (MemberMarkers.IsInlinableBody(method, _model) && PackedReturnWords(method) == null));
             if (always || (inHeader && constexprKw == "" && NamesLater(method)))
@@ -1490,7 +1550,7 @@ class CppHeaderGenerator
                 return;
             }
 
-            if (HasModifier(method, SyntaxKind.AbstractKeyword))
+            if (Pure(method))
             {
                 WriteLine($"{head} = 0;");
             }
@@ -1503,7 +1563,7 @@ class CppHeaderGenerator
             {
                 WriteLine($"{head} {{ }}");
             }
-            else if (isGeneric || _inGenericType || MemberMarkers.ForcesHeaderBody(method, _model) || statements)
+            else if (noFile || MemberMarkers.ForcesHeaderBody(method, _model) || statements)
             {
                 EmitInlineBody(head, method);
             }
@@ -1857,7 +1917,16 @@ class CppHeaderGenerator
         var parms = string.Join(", ", indexer.ParameterList.Parameters
             .Select(p => $"{MapType(p.Type!)} {p.Identifier.Text}"));
         var kw = MemberMarkers.IsConstexpr(indexer, _model) ? "constexpr " : "";
+        // replaced as a property is; what replaces a native one is left as it was, as its header says whether there is anything to replace
+        var virtualKw = Virtual(indexer) && !HasModifier(indexer, SyntaxKind.OverrideKeyword) ? "virtual " : "";
+        var overrideKw = HasModifier(indexer, SyntaxKind.OverrideKeyword)
+            && !ObjectModel.NativeMember((_model.GetDeclaredSymbol(indexer) as IPropertySymbol)?.OverriddenProperty) ? " override" : "";
 
+        if (Pure(indexer))
+        {
+            WriteLine($"virtual {retType}{refSuffix} operator[]({parms}) const = 0;");
+            return;
+        }
         var getExpr = indexer.ExpressionBody?.Expression
             ?? indexer.AccessorList?.Accessors
                 .FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration))?.ExpressionBody?.Expression;
@@ -1869,11 +1938,11 @@ class CppHeaderGenerator
         if (kw == "" && NamesLater(indexer))
         {
             _unnameable = null;
-            WriteLine($"{retType}{refSuffix} operator[]({parms}) const;");
+            WriteLine($"{virtualKw}{retType}{refSuffix} operator[]({parms}) const{overrideKw};");
             Below($"{Outside(indexer, "", retType + refSuffix + " ", "operator[]", parms, " const")} {{ return {TranslateExpression(getExpr)}; }}");
         }
         else
-            WriteLine($"{kw}{retType}{refSuffix} operator[]({parms}) const {{ return {TranslateExpression(getExpr)}; }}");
+            WriteLine($"{kw}{virtualKw}{retType}{refSuffix} operator[]({parms}) const{overrideKw} {{ return {TranslateExpression(getExpr)}; }}");
     }
 
     private void GenerateEvent(EventDeclarationSyntax evt)
@@ -1931,7 +2000,7 @@ class CppHeaderGenerator
 
     private static bool IsAutoProperty(PropertyDeclarationSyntax prop)
         => prop.AccessorList is { Accessors.Count: > 0 } list
-        && list.Accessors.All(a => a.Body == null && a.ExpressionBody == null);
+        && list.Accessors.All(a => a.Body == null && a.ExpressionBody == null) && !Pure(prop);
 
     // A distinctive backing-field name that won't collide with idiomatic _camelCase fields.
     internal static string AutoPropBackingName(string property) => $"_prop_{property}";

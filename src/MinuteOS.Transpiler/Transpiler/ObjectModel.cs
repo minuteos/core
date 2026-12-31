@@ -111,6 +111,27 @@ static class ObjectModel
                     $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
         }
 
+        // C++ has C#'s mapping of an interface's members only where the class that lists the interface declares what implements them, and
+        // lists it once: a member a base class brings is no override of the interface's, and an interface listed again is a second base
+        foreach (var decl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        {
+            if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol lists || Native(lists)) continue;
+            foreach (var listed in lists.Interfaces.Where(i => !i.DeclaringSyntaxReferences.IsEmpty && !Native(i)
+                         && !i.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute")))
+            {
+                if (lists.BaseType is { } above && above.AllInterfaces.Contains(listed, SymbolEqualityComparer.Default))
+                    throw new TranspileException(
+                        $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} lists `{listed.Name}` again, which `{above.Name}` implements: "
+                        + "C++ would have two of it - list it once, and replace the members through `virtual` and `override` (docs/dialect.md)");
+                foreach (var member in listed.GetMembers().Where(m => !m.IsStatic && m is IPropertySymbol or IMethodSymbol { MethodKind: MethodKind.Ordinary }))
+                    if (lists.FindImplementationForInterfaceMember(member) is { ContainingType: { TypeKind: TypeKind.Class } from } brought
+                        && !SymbolEqualityComparer.Default.Equals(from, lists))
+                        throw new TranspileException(
+                            $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} leaves `{listed.Name}.{member.Name}` to `{brought.ToDisplayString()}`, which it inherits: "
+                            + $"C++ takes a member for an interface's only in the class that lists the interface - declare it in `{lists.Name}` (docs/dialect.md)");
+            }
+        }
+
         // a `string` pinned to a C++ type is a C string, which an argument is told to be (CppCodeGenerator.Given) and nothing that reads it here can take
         foreach (var pinned in root.DescendantNodes().OfType<ParameterSyntax>())
             if (model.GetDeclaredSymbol(pinned) is { Type: { SpecialType: SpecialType.System_String } or IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_String } } taken

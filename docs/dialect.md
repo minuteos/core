@@ -334,7 +334,25 @@ drove every rule, and `ports/README.md` for validation workflow).
   constructor fails loud for the same reason. So do a record, a primary
   constructor and a delegate declaration: none has a lowering.
 - **A property is a getter and a setter function** (`P()`, `P(value)`; an
-  `init` accessor is a setter). A getter is a const member function, so a
+  `init` accessor is a setter), replaced as a method is: `virtual` where
+  C# says `virtual` or `abstract`, pure where it is `abstract`,
+  `override` where it replaces one. An interface declares its members the
+  same way - each a virtual function, pure where it has no body, so a
+  default body is what a class that gives none inherits - and its
+  constants, nested enums and nested interfaces as a class does; a
+  `static abstract` member is a constraint on a type argument and
+  declares nothing, and a `static virtual` one, whose default a type that
+  declares none would not have, is refused. So is a generic method that
+  can be replaced: C++ has no virtual template. What needs an implementation file has none there and
+  is refused: a static with storage, a task member with a body, a nested
+  class or struct. C++ has C#'s mapping of an interface's members only in
+  the plain case, and the rest is refused: a class that leaves a member
+  to one a base class brings (C++ would take the default body, or none),
+  a class that lists an interface its base implements (two bases), and a
+  property of the name of a virtual one - a base's or an interface's -
+  that C# keeps apart from it, where C++ would take it to replace that
+  one. An indexer is replaced the same way.
+  A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs
   nothing, like a span's. A write calls the setter, and a compound
