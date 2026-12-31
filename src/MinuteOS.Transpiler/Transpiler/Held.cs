@@ -320,11 +320,6 @@ static class Held
                 case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } either when Either(Flow(either.Left, model))
                     && Either(Flow(either.Right, model)) && IsPointer(either.Left, model) != IsPointer(either.Right, model):
                     throw Mixed(either, "chooses between a pointer (T?) and an object");
-                // a `T?` of a value type is emitted as `T`: on every route `??` would test the value itself
-                case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } either
-                    when model.GetTypeInfo(either.Left).Type is { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }:
-                    throw new TranspileException($"`{either}` at {either.GetLocation().GetLineSpan()} tests a nullable value for null, "
-                        + "and nothing holds the null of one (docs/shapes.md, nullable-value)");
                 // only a delegate held by value tests as null or not
                 case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } either
                     when Flow(either.Left, model) is { TypeKind: TypeKind.Class or TypeKind.Interface } left && Either(left) && !IsPointer(either.Left, model):

@@ -41,6 +41,7 @@ same public static long M() { int s = 0; foreach (var c in cells) s += c; return
 same public static long M() { int s = 0; for (int i = 0, j = 10; i < j; i++, j--) s += j - i; return s; }
 same public static long M() { cells[1] += cells[0]; cells[cells.Length - 1]++; return cells[1] * 100 + cells[3]; }
 same public static long M() { string s = "hello"; return s.Length + s[1]; }
+same public static long M() { string s = "he" + "l\\?" + nameof(M); return s.Length * 1000 + s[3] + s[5]; }
 same public static long M() { int i = 0; cells[i++] += 5; return cells[0] * 10 + i; }
 same public static long M() { cells[Next()] += Next(); return cells[1] * 100 + n; }
 same public static long M() { SQ = 5; SQ += SQ + Next(); return SQ; }
@@ -53,6 +54,7 @@ same public static long M() { var d = new VD(); return d.Call(); }
 same static int Twice(int a) { return a * 2; } public static unsafe long M() { delegate*<int, int> f = &Twice; return f(21); }
 differs(char-byte) public static long M() { string s = "é"; return s.Length; }
 differs(char-byte) public static long M() { string s = "héllo"; return s[1]; }
+differs(char-byte) public static long M() { string s = "\xe9" + "a"; return s.Length; }
 differs(char-byte) public static long M() { return sizeof(char); }
 same const char Hi8 = (char)233; const int Up8 = Hi8 + 1; public static long M() { char c = Hi8; return Up8 * 1000 + c; }
 same public static long M() { int x = n + 2; return (-1 << x) + (1 << 3); }

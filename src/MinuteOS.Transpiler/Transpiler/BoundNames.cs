@@ -280,11 +280,6 @@ static class BoundNames
             {
                 case IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr }:
                     throw Unnamed(use.Syntax, op, "is reached through `&&` or `||`: write the test and the `&` or `|` apart");
-                case IBinaryOperation { IsLifted: true } or IUnaryOperation { IsLifted: true } or ICompoundAssignmentOperation { IsLifted: true }
-                    or IIncrementOrDecrementOperation { IsLifted: true }:
-                case IConversionOperation { Operand.Type.OriginalDefinition.SpecialType: SpecialType.System_Nullable_T }
-                        when op.Parameters[0].Type.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T:
-                    throw Unnamed(use.Syntax, op, "is lifted over a nullable operand");
                 case IBinaryOperation when written is BinaryExpressionSyntax both:
                     return Static(op, use.Syntax.SpanStart, Operands(written, both.Left, both.Right));
                 case IUnaryOperation:

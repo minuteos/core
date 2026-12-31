@@ -491,7 +491,6 @@ class CppHeaderGenerator
         }
         void Holds(ITypeSymbol? value)
         {
-            if (value is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } optional) value = optional.TypeArguments[0];
             if (value is INamedTypeSymbol of && ObjectModel.IsByValueObject(of)) Laid(of);
         }
 

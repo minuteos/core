@@ -148,7 +148,7 @@ gap(declaration-order) public struct Early { [Constexpr] public static readonly 
 gap(declaration-order) public enum E { A = B, B = 1 }
 ok public unsafe struct Early { [ExternC] public static int hook(In x) { return 1; } public fixed byte b[In.K + byte.MaxValue]; public struct In { public const int K = 3; } }
 ok public unsafe struct Early { [IfDefined("NOPE")] public const int G = 2; [ExternC] public static int hook(In x) { return 1; } public fixed byte b[In.K + G]; public struct In { public const int K = 3; } }
-ok public unsafe struct Early { [ByVal] public partial class X { public In? p; } public fixed byte b[In.K + byte.MaxValue]; public struct In { public const int K = 3; } public partial class X : Item { public X() : base(1) { } } }
+ok public unsafe struct Early { [ByVal] public partial class X { public In p; } public fixed byte b[In.K + byte.MaxValue]; public struct In { public const int K = 3; } public partial class X : Item { public X() : base(1) { } } }
 ok [ByVal] public class Early { public static readonly In? s = new In(); public const int A = unchecked((byte)(In.B + 100)); [ByVal] public class In { public const byte B = 200; public int v; } }
 ok [ByVal] public class Early { public static readonly In? s = new In(); public const int Z = sizeof(char) + In.K; [ByVal] public class In { public const int K = 3; public int v; } }
 gap(fixed-size) public unsafe struct Early { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; public fixed byte b[N]; }
@@ -163,11 +163,11 @@ ok namespace X { public struct P { public Y.Q q; } } namespace Y { public struct
 ok public struct A { public B b; } public struct B { public C c; } public struct C { public int v; } public struct D { public A a; public static int F() => 1; }
 ok public class X { public Y? p = null; } public interface IZ { int Get(); } public class Y { public IZ? z; }
 ok [ByVal] public class Pin { Port? port; [Constexpr] public Pin(Port? p) { port = p; } } public interface IZ { int Get(); } [ByVal] public class Port { public IZ? z; public static Pin A() => new Pin(null); }
-ok public class X { public Y? p = null; } public struct Z { public int a; } public class Y { public Z? n; }
-ok public class X { public static YS s; } public struct Z { public int a; } public struct YS { public Z? n; }
+refused public class X { public Y? p = null; } public struct Z { public int a; } public class Y { public Z? n; }
+refused public class X { public static YS s; } public struct Z { public int a; } public struct YS { public Z? n; }
 ok public class Y { public IZ? z; } public interface IZ { int Get(); }
-ok public class X { public SS? n; } public struct SS { public int a; }
-ok public class X { public SS? P { get; set; } } public struct SS { public int a; }
+refused public class X { public SS? n; } public struct SS { public int a; }
+refused public class X { public SS? P { get; set; } } public struct SS { public int a; }
 ok public class X { public bool b = Y.s == null; } public interface IZ { int Get(); } public class Y { public static Y? s; public IZ? z; }
 gap(declaration-order) [ByVal] public class Early : Late { } [ByVal] public class Late { public int v; public Early? e; }
 gap(declaration-order) public struct X { public T t; } public class U { public X x; } public struct T { public U? u; }

@@ -345,12 +345,6 @@ public class EvaluationOrderTests
         Assert.Contains("would run twice", ex.Message);
     }
 
-    [Theory]
-    [InlineData("int Or(int? k) { return k ?? 1; }")]
-    [InlineData("async Task<uint> Or(uint? k) { return k ?? await R(); }")]
-    public void Coalesce_OnANullableValue_FailsLoud(string member)
-        => Assert.Contains("tests a nullable value for null", Assert.Throws<TranspileException>(() => Async(member)).Message);
-
     private string Chosen(string statement) => Async(
         "async Task<C?> Make() { await Async.DelayTicks(1); return null; } public async Task M(C? given) { " + statement + " }");
 
@@ -377,7 +371,6 @@ public class EvaluationOrderTests
     }
 
     [Theory]
-    [InlineData("uint? kept = null; kept ??= await R();")]
     [InlineData("Pick(1)!.peer ??= await Make();")]   // tested and stored into, the target would be reached twice
     public void AwaitedCoalescingStore_IntoAnythingButPointerStorage_FailsLoud(string statement)
         => Assert.Contains("`??=` needs a pointer", Assert.Throws<TranspileException>(() => Chosen(statement)).Message);

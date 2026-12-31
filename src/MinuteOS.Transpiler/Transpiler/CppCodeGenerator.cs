@@ -847,7 +847,7 @@ class CppCodeGenerator
             return new CppCast(folded.Value is long ? "int64_t" : "int", new CppBinary(new CppCast(folded.Value is long ? "uint64_t" : "unsigned", taken[0]), token, taken[1]));
         }
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
-        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Bare(result)!), value) : value;
+        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(result!), value) : value;
     }
 
     // C# takes a shift's count modulo the width of what it shifts, where C++ leaves one at or past the width undefined.
@@ -861,7 +861,7 @@ class CppCodeGenerator
             _ => null,
         };
         if (shifted == null) return count;
-        int mask = Bare(shifted)!.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 ? 63 : 31;
+        int mask = shifted!.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 ? 63 : 31;
         var written = Held.Peeled(shift is AssignmentExpressionSyntax assign ? assign.Right : ((BinaryExpressionSyntax)shift).Right);
         if (_model.GetConstantValue(written) is not { HasValue: true, Value: int by }) return new CppBinary(count, "&", Atom(mask.ToString()));
         // a name keeps its use, and the compiler folds the mask
@@ -871,8 +871,8 @@ class CppCodeGenerator
 
     // The type C# converts every operand to where none has it and C++'s own promotion stops short: `long` for an `int` beside a `uint`. One operand is told.
     private string? Widened(IReadOnlyList<ExpressionSyntax> operands)
-        => operands.All(o => _model.GetConversion(o) is { IsImplicit: true, IsIdentity: false } converted && (converted.IsNumeric || converted.IsNullable))
-            && Bare(_model.GetTypeInfo(operands[0]).ConvertedType) is { SpecialType: not SpecialType.System_Int32, IsValueType: true } to ? _typeMapper.MapType(to) : null;
+        => operands.All(o => _model.GetConversion(o) is { IsImplicit: true, IsIdentity: false } converted && converted.IsNumeric)
+            && _model.GetTypeInfo(operands[0]).ConvertedType is { SpecialType: not SpecialType.System_Int32, IsValueType: true } to ? _typeMapper.MapType(to) : null;
 
     // The types a built-in operator takes its operands as and gives its result as, from the bound tree; nothing for any other.
     private static (ITypeSymbol?[] Operands, ITypeSymbol? Result) Signature(SemanticModel model, ExpressionSyntax at) => model.GetOperation(at) switch
@@ -885,13 +885,9 @@ class CppCodeGenerator
         _ => ([], null),
     };
 
-    // `E?` is emitted as `E` (shapes.md, nullable-value), so a lifted operator is the plain one.
-    private static ITypeSymbol? Bare(ITypeSymbol? t)
-        => t is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments: [var of] } ? of : t;
-
     // An enum the native side declares is its header's: what it is there (an enum, an integer) and which operators it has is not this side's to know.
     private static INamedTypeSymbol? ProgramEnum(ITypeSymbol? t)
-        => Bare(t) is INamedTypeSymbol { TypeKind: TypeKind.Enum } en && !ObjectModel.Native(en) ? en : null;
+        => t is INamedTypeSymbol { TypeKind: TypeKind.Enum } en && !ObjectModel.Native(en) ? en : null;
 
     /// <summary>Whether `at` stores or steps by a built-in operator that C++ lacks for an `enum class`.</summary>
     internal static bool IsEnumArithmetic(SemanticModel model, ExpressionSyntax at)
@@ -947,9 +943,7 @@ class CppCodeGenerator
     public Func<ExpressionSyntax, bool>? AsValue { get; set; }
 
     /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
-    internal bool IsValue(ExpressionSyntax expr)
-        => _model.GetConstantValue(expr) is { HasValue: true, Value: not null } && _model.GetTypeInfo(expr).Type != null
-            && !expr.DescendantNodesAndSelf().Any(n => ObjectModel.Foreign(n, _model));
+    internal bool IsValue(ExpressionSyntax expr) => ObjectModel.IsValue(expr, _model);
 
     // A C# constant as C++ writes its value, of the type the expression has.
     private CppExpr? Constant(ExpressionSyntax expr)
@@ -996,6 +990,10 @@ class CppCodeGenerator
                 throw new TranspileException(
                     $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is not C#'s to write: nothing can stand for it there");
         }
+        // a join of constant strings is the one string C# made of them; any other is refused (ObjectModel.Validate)
+        if (expr.IsKind(SyntaxKind.AddExpression) && _model.GetConstantValue(expr) is { HasValue: true, Value: string })
+            return Constant(expr) ?? throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} joins strings one of which is not C#'s to write: nothing can stand for the string they make");
         switch (expr)
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.
