@@ -826,6 +826,21 @@ public class TranspilerTests
     public void Transpile_PropertyCSharpKeepsApartFromAVirtualOneOfItsName_IsRefused(string source, string named)
         => Assert.Contains("has the name of " + named, Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "W.cs")).Message);
 
+    [Theory]
+    [InlineData("static IFoo Get(IFoo? k) { return k; }")]
+    [InlineData("static int F(IFoo k) { return k.M(); }")]
+    [InlineData("static IFoo? kept; static int F() { IFoo k = kept; return k.M(); }")]
+    [InlineData("static int F(IFoo[] all) { return all[0].M(); }")]
+    [InlineData("static int F(Ref? r) { return ((IFoo)r).M(); }")]
+    [InlineData("static unsafe int F(delegate*<IFoo, int> f, IFoo? k) { return f(k); }")]
+    public void Transpile_InterfaceHeldByValue_IsRefused(string member)
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } public class W { " + member + " }", "W.cs")).Message;
+        Assert.StartsWith("`IFoo` at W.cs: (0,", message);
+        Assert.Contains("is an interface, which nothing holds by value: write `IFoo?`", message);
+    }
+
     [Fact]
     public void Transpile_IndexerThatIsReplaced_IsVirtual()
     {

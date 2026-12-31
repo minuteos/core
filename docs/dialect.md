@@ -44,7 +44,8 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
-  = by value. Declared types decide, not flow state (`Held`): Roslyn's
+  = by value, which an interface is never held by: declared without `?`
+  it is refused. Declared types decide, not flow state (`Held`): Roslyn's
   annotation of an expression, or of a `var`, says what is known at that
   spot, not what the C++ holds. One answer is read by everything that asks -
   `->` or `.`, a frame slot's or a temp's type, a copy or a binding in a

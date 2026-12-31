@@ -85,7 +85,7 @@ public class ImmortalRuleTests
     [InlineData("Rig r = new Rig(); r.spare = e;", "")]
     public void LocalObject_MayNotBeKept_HoweverItIsStored(string statements, string names)
     {
-        var message = Rejected("static void F(Sink sink, IPut put, Bag bag) { Engine e = new Engine(); " + statements + " }");
+        var message = Rejected("static void F(Sink sink, IPut? put, Bag bag) { Engine e = new Engine(); " + statements + " }");
         Assert.Contains("heap `new Engine` at W.cs: (", message);
         Assert.Contains("escapes via `e`", message);
         Assert.Contains(names, message);
