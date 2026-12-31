@@ -1357,6 +1357,17 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_StringTheTypeMapMakesAnotherType_IsLeftToCpp()
+    {
+        var typeMap = TypeMap.CreateDefault();
+        typeMap.Primitives["string"] = "const char*";
+        Assert.Contains("const char* a = \"x\"; const char* b = \"M\"; const char* c = NULL; #line 1 \"W.cs\" auto&& __t0 = Len(K); #line 1 \"W.cs\" auto&& __t1 = Len(\"kq\");", System.Text.RegularExpressions.Regex.Replace(
+            string.Concat(new TranspilerDriver(new TranspilerOptions { TypeMap = typeMap }).Transpile(
+                "public static class W { const string K = \"k\"; static int Len(string s) { return 1; } static int M() { string a = \"x\"; string b = nameof(M); string c = null; return Len(K) + Len(K + \"q\"); } }", "W.cs")
+                .OutputFiles.Select(f => f.Content)), @"\s+", " "));
+    }
+
+    [Fact]
     public void Transpile_CustomFunctionMap_NamesAFunctionOfTheArgumentsAndBringsItsHeader()
     {
         var typeMap = TypeMap.CreateDefault();
@@ -2335,7 +2346,7 @@ public class TranspilerTests
     [Theory]
     [InlineData("static int M(int x) { return Three(a: x, b: 2) + Three(x, b: Next(), c: 4); }", "auto&& __t0 = Three(x, 2);", "Three(x, __t1, 4)")]
     [InlineData("static async Task<int> M(int x) { return Three(a: x, b: 2, c: await Leaf(x)) + Three(x, await Leaf(x)); }",
-        "f.__x2 = W::Three(f.___x0___x3, 2, f.__x1);", "auto&& __t0 = W::Three(f.___x0___x3, f._x___x4);")]
+        "f.__x3 = W::Three(f.___x0___x4, f.__x1, f.__x2);", "auto&& __t0 = W::Three(f.___x0___x4, f._x___x5);")]
     public void Transpile_NamedAndOptionalArguments_StandWhereTheirParametersDo(string member, string first, string second)
     {
         var unit = _transpiler.Transpile($$"""
@@ -5317,8 +5328,7 @@ public class TranspilerTests
     // a frame slot is what the local or the operand is, not what flow says of it
     [InlineData("static async Task<int> F() { var x = new Box(); x.v = 2; await Task.Yield(); return x.v; }", "Box x;")]
     [InlineData("static async Task<int> F(Box? p) { if (p == null) return 0; return Two(p, await L()); }", "Box* __x0;")]
-    // a constant waits in no slot: it is the same after the await
-    [InlineData("static async Task<int> F() { return Both(default, await L()); }", "Both({}, f.__x0)")]
+    [InlineData("static async Task<int> F() { return Both(default, await L()); }", "Box __x0;")]
     public void Transpile_PointerOrValue_IsWhatIsDeclaredAndPrinted(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
