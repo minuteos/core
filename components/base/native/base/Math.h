@@ -1,5 +1,6 @@
 // What the type map gives the .NET library's arithmetic (TypeMap.cs): System.Math, System.Numerics.BitOperations,
-// System.BitConverter and Enum.HasFlag, as C# defines them. Nothing here needs a C or C++ library, or libgcc.
+// System.BitConverter and Enum.HasFlag, as C# defines them. Nothing here needs a C or C++ library, nor more of libgcc than
+// arithmetic on a `float` or a `double` itself does where the core has none.
 #pragma once
 
 #include <cstdint>

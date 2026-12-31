@@ -1357,6 +1357,21 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_CustomFunctionMap_NamesAFunctionOfTheArgumentsAndBringsItsHeader()
+    {
+        var typeMap = TypeMap.CreateDefault();
+        typeMap.Functions["Dev.Send"] = "dev_send";
+        typeMap.Functions["System.MathF.Max"] = "std::max";
+        var result = new TranspilerDriver(new TranspilerOptions { TypeMap = typeMap }).Transpile(
+            "public class Dev { public void Send(int v) { } } public static class W { static float M(Dev d, float x) { d.Send(3); return System.MathF.Max(x, 1.5f); } }", "W.cs");
+        var text = string.Concat(result.OutputFiles.Select(f => f.Content));
+        // a mapped method of the program's own is the function alone, as it was
+        Assert.Contains("dev_send(3);", text);
+        Assert.Contains("return std::max(x, 1.5f);", text);
+        Assert.Contains("#include <algorithm>", text);
+    }
+
+    [Fact]
     public void Transpile_Namespace_EmitsRealNamespaceBlock()
     {
         var result = _transpiler.Transpile("""
@@ -3352,6 +3367,7 @@ public class TranspilerTests
     [InlineData("static bool M(float x) { return float.IsNaN(x); }", "uses `float.IsNaN`, which is the .NET library's")]
     [InlineData("static string M() { return string.Empty; }", "uses `string.Empty`, which is the .NET library's")]
     [InlineData("static unsafe delegate*<int, int> M() { return &System.Math.Abs; }", "uses `System.Math.Abs`, which is the .NET library's")]
+    [InlineData("static int M(System.Tuple<System.Func<int>> t) { return t.Item1(); }", "uses `System.Tuple<System.Func<int>>.Item1`, which is the .NET library's")]
     [InlineData("static int M() { return char.MaxValue; }", "`char.MaxValue` at W.cs: (0,48)-(0,61) is no single byte")]
     public void Transpile_LibraryMemberNothingStandsFor_IsRefused(string member, string refusal)
         => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);

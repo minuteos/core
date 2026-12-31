@@ -1030,7 +1030,8 @@ class CppCodeGenerator
             case MemberAccessExpressionSyntax access:
                 return InlineRead(access, Member(access));
             case IdentifierNameSyntax id:
-                if (!(id.Parent is InvocationExpressionSyntax named && named.Expression == id)) RequirePresent(id, _model.GetSymbolInfo(id).Symbol);
+                if (!(_model.GetSymbolInfo(id).Symbol is IMethodSymbol && id.Parent is InvocationExpressionSyntax named && named.Expression == id))
+                    RequirePresent(id, _model.GetSymbolInfo(id).Symbol);
                 return InlineRead(id, Atom(TranslateIdentifier(id)));
             case ElementAccessExpressionSyntax elem:
                 return Element(elem);
@@ -1577,7 +1578,7 @@ class CppCodeGenerator
                 : new CppCast("int", new CppCall(new CppMember(Expr(access.Expression), ".", "Length"), []));
 
         // a method that is called is the call's to judge, which knows what the map names for it
-        if (!(access.Parent is InvocationExpressionSyntax called && called.Expression == access)) RequirePresent(access, symbol);
+        if (!(symbol is IMethodSymbol && access.Parent is InvocationExpressionSyntax called && called.Expression == access)) RequirePresent(access, symbol);
         var right = Named(access.Name);
         if (access.Name is GenericNameSyntax generic && symbol is IMethodSymbol && !ObjectModel.Native(symbol.ContainingType))
             right = Given(right, generic);
@@ -1755,7 +1756,7 @@ class CppCodeGenerator
             && ObjectModel.Library(member) && !_typeMapper.Maps(member.ContainingType) && !(member.IsAbstract && member.ContainingType.TypeKind == TypeKind.Interface))
             throw new TranspileException(
                 $"`{at}` at {at.GetLocation().GetLineSpan()} uses `{member.ContainingType.ToDisplayString()}.{member.Name}`, which is the .NET library's: "
-                + "it is not there when the program runs, and the type map names nothing for it (docs/dialect.md)");
+                + "it is not there when the program runs, and nothing stands for it here (docs/dialect.md)");
     }
 
     // An extension's receiver is its first parameter (GenerateParameterList): the call is the holder's static.
@@ -1837,7 +1838,7 @@ class CppCodeGenerator
     protected string? MappedFunction(InvocationExpressionSyntax invocation)
         => _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol m
             && _typeMapper.Map.Functions.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out var fn)
-            ? fn.EndsWith("<>") && (m.ReducedFrom ?? m).Parameters is [var first, ..] ? $"{fn[..^1]}{_typeMapper.MapType(first.Type)}>" : fn : null;
+            ? fn.EndsWith("<>") && (m.GetConstructedReducedFrom() ?? m).Parameters is [var first, ..] ? $"{fn[..^1]}{_typeMapper.MapType(first.Type)}>" : fn : null;
 
     // A [Collected] allocation may suspend (the collector's safepoint, docs/gc.md),
     // so only the frame lowering may realize it - as the awaitable alloc plus a

@@ -33,9 +33,9 @@ static class Receivers
     }
 
     // What C# calls on a copy, and what its C++ function can change: a const one changes a `mutable` field alone, and an extension block is given a copy in both.
-    // A library's own method has no C++ that could change anything: a mapped function is given a copy.
+    // A method of a number or an enum (`HasFlag`) has no C++ that could change one: a mapped function is given a copy.
     static bool Changes(IMethodSymbol called, Compilation program) => called is { IsReadOnly: false, ContainingType: { TypeKind: not TypeKind.Extension } type }
-        && !(ObjectModel.Library(called) && !called.IsAbstract)
+        && !(ObjectModel.Library(called) && type.SpecialType != SpecialType.None)
         && (type.TypeKind == TypeKind.Interface || !(called.MethodKind == MethodKind.PropertyGet || called.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ConstAttribute"))
             || Mutable(type, program));
 
