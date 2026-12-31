@@ -83,6 +83,10 @@ kernel's only view of an activation is the TCB.
   await/forward graph, conservative for dynamic dispatch) decides per await
   site whether the callee can ever deliver an exception result; throw-free
   awaits emit no `IsException` checks at all.
+- A frame, its states and its entry are written for one method of one class.
+  A generic class's type parameters reach them, as the class is a template;
+  a generic method that returns a task is refused, as each would have to be
+  a template of its own (open).
 
 ## The 1.x scheduler ABI (historical — the seed's starting point)
 

@@ -770,6 +770,13 @@ public class TranspilerTests
             "using MinuteOS.Attributes;\n[CppName(\"uint32_t\")] [RegisterFields(\"REG\")] public struct Bits { public uint Hi { get => 0; set { } } } "
             + "[CppName(\"TIM_TypeDef\")] public class Tim { public Bits R; } public class W { static Tim? t; " + member + " }", "G.cs")).Message);
 
+    [Theory]
+    [InlineData("static async Task<int> G<T>(T a) { await Task.Yield(); return 1; }")]
+    [InlineData("static Task G<T>(T a) { return Task.CompletedTask; }")]
+    public void Transpile_GenericMethodThatReturnsATask_IsRefused(string member)
+        => Assert.Contains("`G<T>` at W.cs: (1,", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using System.Threading.Tasks;\npublic class W { " + member + " }", "W.cs")).Message);
+
     [Fact]
     public void Transpile_EnumStepOfARegisterField_FailsLoud()
     {
@@ -1792,7 +1799,7 @@ public class TranspilerTests
     [InlineData("static Task<int> F() { return (Leaf(1)); }")]
     [InlineData("static Task F() => (Task)Leaf(1);")]
     // a member that only shares the completed task's name
-    [InlineData("public class H<T> where T : Task { public T CompletedTask => default!; } static Task F<T>(H<T> me) where T : Task { return me.CompletedTask; }")]
+    [InlineData("public class H<T> where T : Task { public T CompletedTask => default!; public static Task F(H<T> me) { return me.CompletedTask; } }")]
     public void Transpile_ReturnedTaskThatIsNoCall_KeepsTheForwardsRefusal(string member)
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("using System.Threading.Tasks; [ByVal] public class W { "
@@ -4302,8 +4309,8 @@ public class TranspilerTests
     [InlineData("async Task<Big> Wide() { await Async.DelayTicks(1); return Big.A; }", "`Big`")]
     [InlineData("async Task<uint[]?> Wide() { await Async.DelayTicks(1); return null; }", "`uint[]?`")]
     [InlineData("async Task<string?> Wide() { await Async.DelayTicks(1); return null; }", "`string?`")]
-    [InlineData("async Task<T> Wide<T>(T a) { await Async.DelayTicks(1); return a; }", "`T`")]
-    [InlineData("async Task<T?> Wide<T>(T? a) { await Async.DelayTicks(1); return a; }", "`T?`")]
+    [InlineData("public class H<T> { public async Task<T> Wide(T a) { await Async.DelayTicks(1); return a; } }", "`T`")]
+    [InlineData("public class H<T> { public async Task<T?> Wide(T? a) { await Async.DelayTicks(1); return a; } }", "`T?`")]
     [InlineData("Task<long> Wide() { return Task.FromResult(1L); }", "`long`")]
     [InlineData("[Worker] async Task<long> Wide() { await Async.DelayTicks(1); return 1; }", "`long`")]
     [InlineData("async Task Reads() { long v = await radio.Wait(1); n = (uint)v; }", "`radio.Wait(1)`")]
@@ -5629,9 +5636,9 @@ public class TranspilerTests
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
             using System.Threading.Tasks;
             using MinuteOS;
-            [ByVal] public class C
+            [ByVal] public class C<T> where T : Task<int>
             {
-                public async Task<int> M<T>(T stash) where T : Task<int>
+                public async Task<int> M(T stash)
                 {
                     await Async.DelayTicks(1);
                     return await stash;
