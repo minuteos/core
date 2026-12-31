@@ -935,17 +935,10 @@ class CppCodeGenerator
         return new CppCall(Atom($"ReadOnlySpan<{elements}>"), [Node(read), Atom(length.ToString())]);
     }
 
-    // The enum a constant 0 becomes by itself, which C++ wants told: not a native one (its header's), nor where it meets a register field (a word).
+    // The enum a constant 0 becomes by itself, which C++ wants told: not a native one (its header's).
     internal static ITypeSymbol? ZeroAsEnum(SemanticModel model, ExpressionSyntax zero)
         => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en
-            && !ObjectModel.Native(en)
-            && !(zero.Parent switch
-                {
-                    AssignmentExpressionSyntax a when a.Right == zero => a.Left,
-                    BinaryExpressionSyntax b => b.Left == zero ? b.Right : b.Left,
-                    _ => null,
-                } is { } other && MemberMarkers.RegisterFieldsPrefix(model.GetSymbolInfo(other).Symbol?.ContainingType) != null)
-            ? en : null;
+            && !ObjectModel.Native(en) ? en : null;
 
     /// <summary>Whether a header cannot name what an expression names where it stands: a constant is then
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
@@ -1409,7 +1402,7 @@ class CppCodeGenerator
                     $"Compound assignment to register field '{fma.Name}' at {assign.GetLocation().GetLineSpan()}"
                     + " - RMW the whole register explicitly: reg = reg with { ... }");
             var f = $"{fpfx}_{fma.Name.Identifier.Text}";
-            return new CppCall(Atom("MODMASK"), [Expr(fma.Expression), Atom($"{f}_Msk"), Positioned(value(ValueAs.Folded), f)]);
+            return new CppCall(Atom("MODMASK"), [Expr(fma.Expression), Atom($"{f}_Msk"), Positioned(value(ValueAs.Folded), f, fma.Name)]);
         }
 
         // Whole-register RMW (X.R = X.R with { F = v, ... }): the idiomatic single
@@ -1647,7 +1640,8 @@ class CppCodeGenerator
             && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(access.Expression).Type) is string rpfx)
         {
             var f = $"{rpfx}_{access.Name.Identifier.Text}";
-            return new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
+            var bits = new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
+            return symbol is IPropertySymbol { Type: { TypeKind: TypeKind.Enum } read } ? new CppCast(_typeMapper.MapType(read), bits) : bits;
         }
 
         // a table's length is its initializer's (the C array is declared without a bound); any other array, and a string, is a span,
@@ -2195,13 +2189,15 @@ class CppCodeGenerator
                 throw new TranspileException(
                     $"Register view initializer entry '{e}' at {e.GetLocation().GetLineSpan()} must be 'Field = value'");
             var name = $"{pfx}_{f.Identifier.Text}";
-            return ((CppExpr)Atom($"{name}_Msk"), Positioned(Expr(a.Right), name));
+            return ((CppExpr)Atom($"{name}_Msk"), Positioned(Expr(a.Right), name, f));
         }).ToList() ?? [];
 
     private static CppExpr Or(IEnumerable<CppExpr> values) => values.Aggregate((l, r) => new CppBinary(l, "|", r));
 
-    private static CppExpr Positioned(CppExpr value, string field)
-        => new CppBinary(new CppBinary(value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
+    // A field declared as an enum is that enum in C# and bits of the register's word in C++, which no enum shifts into: a cast takes it across.
+    private CppExpr Positioned(CppExpr value, string field, SimpleNameSyntax named)
+        => new CppBinary(new CppBinary(_model.GetSymbolInfo(named).Symbol is IPropertySymbol { Type.TypeKind: TypeKind.Enum, ContainingType: var word }
+            ? new CppCast(_typeMapper.MapType(word), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
 
     /// <summary>`v with { F = x, ... }` as a value: masked merge over v.</summary>
     private CppExpr RegisterWith(WithExpressionSyntax w, string pfx)

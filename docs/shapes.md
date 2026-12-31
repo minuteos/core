@@ -69,7 +69,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
-| `register-enum` | an enum as a register field's type: a member stored to it is shifted as the enum, and a read comes back as the register word | a constant 0 works |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |

@@ -152,9 +152,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   stand. An
   enum the native side declares (`[CppName]`) is left to its header, which
   alone knows what it is there and which operators it has: nothing is
-  written out for it, the 0 included (`shapes.md`, `native-enum`). Where a
-  0 meets a register field it stays the word it is positioned as; an enum
-  member there is not covered (`register-enum`).
+  written out for it, the 0 included (`shapes.md`, `native-enum`). A
+  register field declared as an enum is that enum where it is read and
+  bits of the register's word where it is stored: a cast takes it across
+  either way.
 - **A number is computed in the type C# gave it.** C++ converts a
   printed operand as C# does wherever the two promote alike, and nothing
   is written. Where they do not - an `int` beside a `uint`, which C#

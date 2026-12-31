@@ -733,18 +733,27 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_ZeroForAnEnumRegisterField_StaysAWord()
+    public void Transpile_EnumRegisterField_CrossesTheWordByACast()
     {
-        // the field's value is positioned in the register's word: an `enum class` has no `<<`
-        var cpp = string.Concat(_transpiler.Transpile("""
+        // the field's value is positioned in the register's word, which an `enum class` neither shifts into nor comes out of
+        var cpp = System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile("""
             using MinuteOS.Attributes;
             public enum E : byte { X = 1, Y = 2 }
-            [CppName("uint32_t")] [RegisterFields("REG")] public struct Bits { public E Lo { get => 0; set { } } }
+            [CppName("uint32_t")] [RegisterFields("REG")] public struct Bits { public E Lo { get => 0; set { } } public uint Hi { get => 0; set { } } }
             [CppName("TIM_TypeDef")] public class Tim { public Bits R; }
-            public class W { static Tim? t; static bool Clear() { t.R.Lo = 0; return t.R.Lo == 0; } }
-            """, "G.cs").OutputFiles.Select(f => f.Content));
-        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, (0 << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
-        Assert.DoesNotContain("(E)0", cpp);
+            public class W
+            {
+                static Tim? t;
+                static bool Clear() { t.R.Lo = 0; return t.R.Lo == 0; }
+                static E Set(E v) { t.R.Lo = v; t.R = new() { Lo = E.X, Hi = 3 }; t.R = t.R with { Lo = E.Y }; return t.R.Lo; }
+            }
+            """, "G.cs").OutputFiles.Select(f => f.Content)), @"\s+", " ");
+        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, ((uint32_t)(E)0 << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
+        Assert.Contains("= (E)((t->R & REG_Lo_Msk) >> REG_Lo_Pos) == (E)0;", cpp);
+        Assert.Contains("MODMASK(t->R, REG_Lo_Msk, ((uint32_t)v << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
+        Assert.Contains("->R = (((uint32_t)E::X << REG_Lo_Pos) & REG_Lo_Msk) | ((3 << REG_Hi_Pos) & REG_Hi_Msk);", cpp);
+        Assert.Contains("REG_Lo_Msk, ((uint32_t)E::Y << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
+        Assert.Contains("return (E)((t->R & REG_Lo_Msk) >> REG_Lo_Pos);", cpp);
     }
 
     [Fact]
