@@ -770,6 +770,97 @@ public class TranspilerTests
             "using MinuteOS.Attributes;\n[CppName(\"uint32_t\")] [RegisterFields(\"REG\")] public struct Bits { public uint Hi { get => 0; set { } } } "
             + "[CppName(\"TIM_TypeDef\")] public class Tim { public Bits R; } public class W { static Tim? t; " + member + " }", "G.cs")).Message);
 
+    [Fact]
+    public void Transpile_InterfaceMembers_AreDeclaredAsAnAbstractClassDeclaresThem()
+    {
+        var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public interface IThing
+            {
+                int V { get; set; }
+                int Get(int a);
+                int Twice(int a) => Get(a) * 2;
+                Task<int> Later(int x);
+                static abstract int Held();
+                static int Help() => 2;
+            }
+            public class W { public interface INested { uint F(); } }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains("class IThing { public: virtual int V() const = 0; virtual void V(int value) = 0; virtual int Get(int a) = 0; "
+            + "virtual int Twice(int a) { return Get(a) * 2; } virtual async_res_t Later(_drState __ret, void* __retf, int x) = 0; static int Help() { return 2; } };", header);
+        Assert.Contains("class INested { public: virtual unsigned F() = 0; };", header);
+    }
+
+    [Fact]
+    public void Transpile_PropertyThatIsReplaced_IsVirtual()
+    {
+        // C++ dispatches to what replaces a member only where the base says `virtual`
+        var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile("""
+            public abstract class B { public abstract int P { get; } public virtual int Q { get; set; } public virtual int R => 1; }
+            public class D : B { int q; public override int P => 7; public override int Q { get => q; set => q = value; } public override int R => 2; }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains("virtual int P() const = 0; virtual int Q() const { return _prop_Q; } virtual void Q(int value) { _prop_Q = value; } virtual int R() const { return 1; }", header);
+        Assert.Contains("int P() const override { return 7; } int Q() const override { return q; } void Q(int value) override { q = value; } int R() const override { return 2; }", header);
+        Assert.DoesNotContain("_prop_P", header);
+    }
+
+    [Theory]
+    [InlineData("public interface IW { async Task<int> V(int a) { await Task.Yield(); return a; } }", "a task member with a body of its own")]
+    [InlineData("public interface IW { static int n; }", "a static that needs storage")]
+    [InlineData("public interface IW { static int Count { get; set; } }", "a static that needs storage")]
+    [InlineData("public interface IW { class In { public int v; } }", "a class or a struct")]
+    public void Transpile_InterfaceMemberThatNeedsAnImplementationFile_IsRefused(string source, string what)
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile("using System.Threading.Tasks;\n" + source, "W.cs")).Message;
+        Assert.Contains("`IW` at W.cs: (1,", message);
+        Assert.Contains(what, message);
+    }
+
+    [Theory]
+    // a class below an implementer that names a member of the interface again, without implementing it
+    [InlineData("public interface ID { int P => 1; } public class T1 : ID { } public class T2 : T1 { public int P => 9; }", "`ID.P`")]
+    // a member no one outside sees
+    [InlineData("public interface ID { int P => 1; } public class T3 : ID { int P => 7; public int Own() { return P; } }", "`ID.P`")]
+    // an explicit implementation beside a base's virtual of the same name
+    [InlineData("public interface IP { int V { get; } } public class B { public virtual int V => 1; } public class D : B, IP { int IP.V => 2; }", "`B.V`")]
+    public void Transpile_PropertyCSharpKeepsApartFromAVirtualOneOfItsName_IsRefused(string source, string named)
+        => Assert.Contains("has the name of " + named, Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "W.cs")).Message);
+
+    [Fact]
+    public void Transpile_IndexerThatIsReplaced_IsVirtual()
+    {
+        var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
+            "public class B { public virtual int this[int i] => i; } public class D : B { public override int this[int i] => i + 1; }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains("virtual int operator[](int i) const { return i; }", header);
+        Assert.Contains("int operator[](int i) const override { return i + 1; }", header);
+        Assert.Contains("virtual int operator[](int i) const = 0;", _transpiler.Transpile("public interface IP { int this[int i] { get; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+    }
+
+    [Theory]
+    // a member a base class brings is no override of the interface's: a default body would win, a pure one leave the class abstract
+    [InlineData("public interface IX { int F() => 2; } public class Bx { public int F() { return 1; } } public class Dx : Bx, IX { }", "`Dx` at W.cs: (0,", "leaves `IX.F` to `Bx.F()`")]
+    [InlineData("public interface IX { int P { get; } } public class Bx { public int P => 1; } public class Dx : Bx, IX { }", "`Dx` at W.cs: (0,", "leaves `IX.P` to `Bx.P`")]
+    // an interface a base implements is a base of the C++ class already
+    [InlineData("public interface IE { int V { get; } } public class E1 : IE { public int V => 2; } public class E2 : E1, IE { }", "`E2` at W.cs: (0,", "lists `IE` again")]
+    // C++ has no virtual template, and finds a static of a type argument by name alone
+    [InlineData("public interface IP { T Get<T>(T a); }", "`Get` at W.cs: (0,", "C++ has no virtual template")]
+    [InlineData("public class B { public virtual T Get<T>(T a) { return a; } }", "`Get` at W.cs: (0,", "C++ has no virtual template")]
+    [InlineData("public interface IZ { static virtual int Dv(int v) { return v; } }", "`IZ` at W.cs: (0,", "a `static virtual` member")]
+    public void Transpile_InterfaceMappingCppDoesNotHave_IsRefused(string source, string at, string what)
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "W.cs")).Message;
+        Assert.Contains(at, message);
+        Assert.Contains(what, message);
+    }
+
+    [Fact]
+    public void Transpile_OverrideOfWhatImplementsAnInterface_IsNoClash()
+        => Assert.Contains("int V() const override { return 1; }", _transpiler.Transpile(
+            "public interface IP { int V { get; } } public abstract class A : IP { public abstract int V { get; } } public class K : A { public override int V => 1; }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+
     [Theory]
     [InlineData("static async Task<int> G<T>(T a) { await Task.Yield(); return 1; }")]
     [InlineData("static Task G<T>(T a) { return Task.CompletedTask; }")]
