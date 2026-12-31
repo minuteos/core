@@ -84,6 +84,10 @@ class CppTypeMapper
     /// <summary>The C++ class itself - what `new`, a base clause or a pool is spelled with - where MapType gives a variable's type.</summary>
     public string MapObject(ITypeSymbol symbol, ISet<string>? headers = null) => symbol is INamedTypeSymbol named ? MapNamed(named, headers) : MapType(symbol, headers);
 
+    /// <summary>Whether the type map gives a type the program does not declare a C++ type of its own, whose members are then that type's.</summary>
+    public bool Maps(INamedTypeSymbol named)
+        => named.TypeArguments.Length > 0 ? _map.FindGenericCsToCpp(named.Name) != null || named.Name is "Action" or "Func" : _map.FindNamedCsToCpp(named.Name) != null;
+
     private string Mapped(string cpp, ISet<string>? headers)
     {
         if (headers != null && _map.GetInclude(cpp.Split('<')[0].Trim()) is { } header) headers.Add(header);

@@ -224,3 +224,5 @@ ok [ByVal] public class C { static int n; static int Next() { return n++; } publ
 ok [ByVal] public class C { static int n; static int Next() { return n++; } public static int M() { int s = 0; do { s += 1; if (s == 2) continue; s += 3; } while (Next() + Next() < 7); return s; } }
 ok [ByVal] public class C { public int P { get; set; } public long L { get; set; } public static long M(C a, C b) { int d = a.P = default; long e = a.L = default; a.P = b.P = default; return d + e; } }
 ok public struct P2 { public int v; } [ByVal] public class C { public P2 Q { get; set; } public static int M(C a, C b) { P2 d = a.Q = default(P2); a.Q = b.Q = default; return d.v; } }
+ok public struct K : System.IDisposable { public int v; public void Dispose() { v = 0; } } public class W { static void C<T>(ref T a) where T : System.IDisposable { a.Dispose(); } static void M(K a) { C(ref a); } }
+ok public class W { [Constexpr] static float Lo(float a, float b) { return System.Math.Max(a, b); } [Constexpr] static uint Bits(float f) { return System.BitConverter.SingleToUInt32Bits(f); } }

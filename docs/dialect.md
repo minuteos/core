@@ -32,7 +32,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   they are judged only in a struct that has such a field, its own or of a
   struct it holds. An extension block is given a copy of what its members
   are called on, in C# too, so `extension(ref T)` is refused outside a
-  native holder: a `this ref` extension method is given the variable.
+  native holder: a `this ref` extension method is given the variable. A
+  method of a number or an enum (`HasFlag`) changes nothing.
 - **A `ref` local is a C++ reference**: it names one thing for good, so
   `r = ref other` is refused. A `ref` field is bound once, by
   `f = ref x` in a `[Constexpr]` constructor, which initializes it.
@@ -436,10 +437,29 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 ## BCL mappings
 
-`Math.Min/Max/Abs/Clamp` = `std::`; `MathF.*` = C float functions;
-`BitConverter.SingleToUInt32Bits`/back = `unsafe_cast<>`;
-`BitOperations.LeadingZeroCount` = `__builtin_clz` (for a `ulong` too, which
-is wrong: a debt, `status/transpiler.md`); `Task.Delay/Yield` =
+The .NET library is not there when the program runs. A member of a
+`System` type is written only where a rule of the dialect writes it (a
+`Length`, a delegate's call, `Unsafe`), where the type map names a function
+for it, or where the map gives its type a C++ type whose member it then is
+(`Span<T>`), or where an interface leaves it to whatever implements
+it; a constant is the value C# gives it (`int.MaxValue`,
+`Math.PI`), held to what a constant here can be (`char.MaxValue` is no
+byte, `float.NaN` no finite number); any other is refused where it is
+emitted (a library type with no mapping is not yet: `shapes.md`,
+`library-type`). The map's functions
+(`TypeMap.cs`) live in `base/Math.h`, which needs no C or C++ library, and
+behave as C# defines them: `Math.Min/Max/Abs/Clamp` =
+`::_min<T>` and the rest, `T` being the overload C# chose (a NaN is handed
+on, `-0` is below `+0`; where C# throws - `Abs` of the smallest integer,
+`Clamp` with its bounds crossed, `HasFlag` of another enum - a value comes
+back: `runs.md`, `throws`; `float` and `double` arithmetic is the core's
+or libgcc's, as anywhere); `BitOperations.LeadingZeroCount/TrailingZeroCount/PopCount` =
+`::_clz<T>`/`::_ctz<T>`/`::_popcount<T>` (a zero counts all its bits);
+`BitConverter.SingleToUInt32Bits`/back = `::_bits<To, From>`; `Enum.HasFlag`
+= `::_has`, a function of what it is called on; `Math.Sqrt` and `MathF.Sqrt/Sin/Cos/Tan/Abs/Atan2` = the
+compiler's `__builtin_` of that name: an instruction where the core has
+one, else a call of the C function, which the image must then bring.
+`Task.Delay/Yield` =
 suspends; array fields with initializers = C arrays (`.Length` = the
 initializer's count; taken as a value, the span of its elements - a
 `[Constexpr]` one only as a `ReadOnlySpan`; the native side takes the array
