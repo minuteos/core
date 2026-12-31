@@ -78,6 +78,20 @@ static class ObjectModel
             .Where(op => !NativeMember(model.GetDeclaredSymbol(op.Syntax) ?? model.GetEnclosingSymbol(op.Syntax.SpanStart)))
             .SelectMany(op => op.DescendantsAndSelf());
 
+    // Whether a string literal's text has a `\x` escape of 0x80 to 0xFF.
+    private static bool NamesByte(string text)
+    {
+        for (int i = 1; i < text.Length - 1; i++)
+        {
+            if (text[i] != '\\' || text[++i] != 'x') continue;
+            // C# takes up to four hex digits
+            int end = i + 1;
+            while (end < text.Length && end - i <= 4 && Uri.IsHexDigit(text[end])) end++;
+            if (Convert.ToInt32(text[(i + 1)..end], 16) is >= 0x80 and <= 0xFF) return true;
+        }
+        return false;
+    }
+
     /// <summary>A hierarchy has one model: a derived object is its base, so both copy or neither does.</summary>
     public static void Validate(SemanticModel model, SyntaxNode root)
     {
@@ -109,7 +123,21 @@ static class ObjectModel
             if (op is ICoalesceOperation { Value.Type.SpecialType: SpecialType.System_String } or ICoalesceAssignmentOperation { Target.Type.SpecialType: SpecialType.System_String })
                 throw new TranspileException(
                     $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
+            if (op is ILiteralOperation { Syntax: LiteralExpressionSyntax { Token: { RawKind: (int)SyntaxKind.StringLiteralToken, Text: ['"', ..] text } } said } && NamesByte(text))
+                throw new TranspileException(
+                    $"`{said}` at {said.GetLocation().GetLineSpan()} names with `\\x` what C# reads as a character, of two UTF-8 bytes, and C++ as one byte: "
+                    + "write the character itself, or the bytes as numbers (docs/dialect.md)");
         }
+
+        // a `string` pinned to a C++ type is a C string, which an argument is told to be (CppCodeGenerator.Given) and nothing that reads it here can take
+        foreach (var pinned in root.DescendantNodes().OfType<ParameterSyntax>())
+            if (model.GetDeclaredSymbol(pinned) is { Type: { SpecialType: SpecialType.System_String } or IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_String } } taken
+                && MemberMarkers.CppTypeOf(pinned, model) is { } pin
+                && !(pinned.Parent?.Parent is MethodDeclarationSyntax or ConstructorDeclarationSyntax && !pinned.Modifiers.Any(SyntaxKind.ThisKeyword)
+                    && (NativeMember(taken.ContainingSymbol) || taken.ContainingSymbol.IsExtern)))
+                throw new TranspileException(
+                    $"`{pinned}` at {pinned.GetLocation().GetLineSpan()} pins a `string` to `{pin}`, and a string is a view wherever this side reads it: "
+                    + "only a parameter of a native stub's method or constructor takes a C string (docs/dialect.md)");
 
         foreach (var node in root.DescendantNodes())
         {
@@ -131,7 +159,8 @@ static class ObjectModel
     /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
     public static bool IsValue(ExpressionSyntax expr, SemanticModel model)
         => model.GetConstantValue(expr) is { HasValue: true, Value: not null } && model.GetTypeInfo(expr).Type != null
-            && !expr.DescendantNodesAndSelf().Any(n => Foreign(n, model));
+            // what a `nameof` names is not read
+            && !expr.DescendantNodesAndSelf(n => n is not InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } }).Any(n => Foreign(n, model));
 
     /// <summary>A reference held through a pointer: `T?`, a reference class, or a type parameter that can only be one.</summary>
     public static bool IsPointer(ITypeSymbol? t)

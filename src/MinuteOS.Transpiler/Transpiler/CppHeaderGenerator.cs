@@ -161,10 +161,9 @@ class CppHeaderGenerator
             if (model.GetSymbolInfo(written).Symbol is ITypeSymbol type)
                 _typeMapper.MapType(type, _includes);
 
-        // a string is written as the view it is (CppCodeGenerator.Said), whether or not anything names its type
+        // a string is written as the view it is (CppString), whether or not anything names its type
         foreach (var said in within.DescendantNodes(n => n is not AttributeListSyntax && !(n is MemberDeclarationSyntax m && MemberMarkers.IsNativeStub(m, model))).OfType<ExpressionSyntax>())
-            if (model.GetTypeInfo(said) is var info && (info.Type ?? info.ConvertedType) is { SpecialType: SpecialType.System_String } view
-                && !said.AncestorsAndSelf().OfType<ExpressionSyntax>().Any(within => CppCodeGenerator.ToCString(within, model)))
+            if (model.GetTypeInfo(said) is var info && (info.Type ?? info.ConvertedType) is { SpecialType: SpecialType.System_String } view)
                 _typeMapper.MapType(view, _includes);
 
         foreach (var id in within.DescendantNodes().OfType<IdentifierNameSyntax>())
@@ -1297,7 +1296,7 @@ class CppHeaderGenerator
         var constKw = isStatic ? "" : " const";
         // The receiver, as a leading getter parameter / a setter parameter before value.
         var recvParm = recv is { Type: not null }
-            ? CppCodeGenerator.Declare(MemberMarkers.EmittedCppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text)
+            ? CppCodeGenerator.Declare(MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text)
             : "";
         var getParms = recvParm;
         var setParms = recvParm.Length > 0 ? $"{recvParm}, {type} value" : $"{type} value";
@@ -1843,8 +1842,6 @@ class CppHeaderGenerator
         var (retType, refSuffix) = indexer.Type is RefTypeSyntax r
             ? (MapType(r.Type), "&")
             : (MapType(indexer.Type), "");
-        // an indexer's parameter takes no pin, and one that would make a C string of it is refused as any this side emits
-        foreach (var taken in indexer.ParameterList.Parameters) MemberMarkers.EmittedCppTypeOf(taken, _model);
         var parms = string.Join(", ", indexer.ParameterList.Parameters
             .Select(p => $"{MapType(p.Type!)} {p.Identifier.Text}"));
         var kw = MemberMarkers.IsConstexpr(indexer, _model) ? "constexpr " : "";
@@ -1998,7 +1995,7 @@ class CppHeaderGenerator
 
     private string? Given(ParameterSyntax parameter)
     {
-        var given = MemberMarkers.EmittedCppTypeOf(parameter, _model);
+        var given = MemberMarkers.CppTypeOf(parameter, _model);
         if (given != null) TrackInclude(given);
         return given;
     }
