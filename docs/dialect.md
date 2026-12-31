@@ -403,7 +403,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches gives there what its C++ gives |
 | `[Include("h")]` | header a native stub lives in. A stub without one, and a function or type the type map maps, bring the header the map's `includes` names for their C++ name; a type of the program brings none, whatever it is called |
 | `[ExternC]` | static method emitted as a free `extern "C"` function under its C# name: the linker-facing surface (libc entry points, `__aeabi_` helpers). Declared after the class it is written in, in that class's namespace; one of a struct, after the struct, outside any namespace |
-| `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back, a `ref` or `out` argument as a reference to it). On a `string` it makes the parameter a C string, which only a native stub's method or constructor takes: given only a string C# knows whole, written as the literal (`string =` below) |
+| `[CppType("const char*")]` | pins a parameter's emitted type (async pointer params travel as `nint`; call sites cast back, a `ref` or `out` argument as a reference to it). On a `string` it makes the parameter a C string, which only a native stub's or an `extern` method or constructor takes: given only a string C# knows whole, written as the literal (`string =` below) |
 | `[ConstPointer]` | parameter is `const T*` |
 | `[Owned]` | static ownership pin (docs/memory.md Tier 1). On a `T?` **return**: the method hands the caller an owner — its `return new T()` pool-allocates (`new (::MemPoolGet<T>()->Alloc()) T()`), the receiving local gets `::MemPoolGet<T>()->Free` placed on every exit; inferred without the pin when every return is an exact-type `new` or producer call. On a `T?` **parameter**: the callee assumes the release; the argument must carry ownership (fresh `new`, producer call, or a top-level non-awaited handoff of an owner). On a `T?` **field**: the container's teardown frees it; every ctor assigns it exactly once, it is borrow-only elsewhere, and the carrying type cannot travel by value. Declared `T?`, with `T` a reference class, the field is a **slot** (docs/handoff.md): it starts empty, `f = source;` refills it and `f = null;` empties it, releasing what it held, and `Own.Take(ref f)` hands that back as an owner |
 | `[ByVal]` | the class has the value model: `T` is a value that is copied, `T?` a raw pointer the program manages. Without it a class is a reference class (Core contracts). For small values that are copied, hardware register blocks and the kernel's hand-managed nodes. A static class, a `[Collected]` class and a native stub (`[CppName]`) carry none; a class and its base agree. On a partial class it may be repeated on each part |
@@ -500,10 +500,12 @@ argument given there is written as the C literal - bare for a
 `const char*`, which a macro may take apart, cast to any other pin, `null`
 as `nullptr` - and must be a string C# knows whole written in its place: a
 constant, or what a conditional picks among constants, since the view any
-other string is has no terminator; one evaluated ahead of an `await` in
-the same statement waits in the frame as a view, and is refused the same.
-A stub's type parameter takes what C++ deduces: the literal of a string C#
-knows whole, any other as the view. A stub that says `string` unpinned
+other string is has no terminator; one that an `await`, or the order of
+its statement, holds in a temp ahead of the call is a view there, and is
+refused the same. A stub's type parameter that C++ deduces takes the
+literal of a string C# knows whole and any other as the view (one the call
+names is the view C# says), and a pinned parameter that is not a `string`
+takes that literal cast to the pin, any other string cast as it was. A stub that says `string` unpinned
 where the native takes `...` hands it a view and C++ says nothing: pin it.
 The pin anywhere else is refused: on a parameter this side emits, where
 the string would be read as a view, on a `ref`, `out` or `in` one, and on

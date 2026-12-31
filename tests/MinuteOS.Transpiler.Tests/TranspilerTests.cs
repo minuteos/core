@@ -4948,6 +4948,35 @@ public class TranspilerTests
         => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile(
             "using MinuteOS.Attributes;\npublic static class W { static int Len(string s) { return 1; } " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)), @"\s+", " "));
 
+    [Theory]
+    // pinned, declared `string`: the literal, bare for `const char*`
+    [InlineData("static void N([CppType(\"const char*\")] string s) { }", "N(K); N(c ? K : null);", "n(\"k\"); n(c ? \"k\" : nullptr);")]
+    [InlineData("static void N([CppType(\"NStr\")] string s) { }", "N(K);", "n((NStr)\"k\");")]
+    // pinned, declared another type: the literal cast to the pin, any other string cast as the view it is
+    [InlineData("static void N([CppType(\"const char*\")] object s) { }", "N(K);", "n(\"k\");")]
+    [InlineData("static void N([CppType(\"const void*\")] object s) { }", "N(K); N(v);", "n((const void*)\"k\"); n((const void*)v);")]
+    [InlineData("static void N<T>([CppType(\"const char*\")] T s) { }", "N(K);", "n(\"k\");")]
+    // unpinned `object`, behind which C's `...` may stand: the literal
+    [InlineData("static void N(object s) { }", "N(K);", "n(\"k\");")]
+    [InlineData("static void N(int n, params object[] a) { }", "N(1, K, 2);", "n(1, \"k\", 2);")]
+    // a type parameter C++ deduces: the literal, any other string as the view; one the call names is the type C# says
+    [InlineData("static void N<T>(T s) { }", "N(K); N(v); N<string>(K);", "n(\"k\"); n(v); n<ReadOnlySpan<char>>(ReadOnlySpan<char>(\"k\"));")]
+    // unpinned `string`: the view
+    [InlineData("static void N(string s) { }", "N(K); N(null);", "n(ReadOnlySpan<char>(\"k\")); n(ReadOnlySpan<char>());")]
+    public void Transpile_StringGivenToANativeStub_IsWhatItsParameterTakes(string stub, string calls, string emitted)
+        => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class W { const string K = \"k\"; [CppName(\"n\")] " + stub + " static void M(bool c, string v) { " + calls + " } }", "W.cs")
+            .OutputFiles.Select(f => f.Content)), @"\s+", " "));
+
+    [Theory]
+    [InlineData("static void N([CppType(\"const char*\")] string s) { }", "N(v);", "a constant, or what a conditional picks among constants")]
+    [InlineData("static void N(object s) { }", "N(v);", "a constant, or what a conditional picks among constants")]
+    [InlineData("static int n; static int Next() { return ++n; } static extern int N([CppType(\"const char*\")] string s, int k);", "N(n > 0 ? K : null, Next());", "holds it in a temp first")]
+    public void Transpile_StringNoCStringCanBe_IsRefusedWhereOneIsSurelyTaken(string stub, string calls, string refusal)
+        => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class W { const string K = \"k\"; " + (stub.Contains("extern") ? "" : "[CppName(\"n\")] ") + stub
+            + " static void M(bool c, string v) { " + calls + " } }", "W.cs")).Message);
+
     [Fact]
     public void Transpile_StringNothingNamesTheTypeOf_BringsItsHeader()
         => Assert.Contains("base/Span.h", _transpiler.Transpile("public static class W { static int M(int x) { return nameof(x).Length; } }", "W.cs")

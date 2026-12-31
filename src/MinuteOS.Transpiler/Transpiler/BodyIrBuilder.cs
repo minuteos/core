@@ -400,7 +400,7 @@ sealed class BodyIrBuilder
     // simple `=`, or a framed declarator with an initializer, is a write; everything
     // else (compound targets, ++/--, ref args) reads. The conditional flag mirrors
     // GenerateEmbeddedStatement: a ref inside the embedded body of an if/loop or a
-    // switch section may not execute. nameof arguments never render, so no refs.
+    // switch section may not execute. What is printed as a value (Valued) renders no name, so no refs.
     private FrameRef[] WalkRefs(SyntaxNode stmt, IReadOnlyCollection<SyntaxNode>? held = null)
     {
         // Unfiltered: framing is decided after the walk, and the coloring filters the
@@ -435,7 +435,9 @@ sealed class BodyIrBuilder
         => n is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } inv
         && _model.GetConstantValue(inv).HasValue;
     // What is printed as a value and so reads no local it names: a `nameof`, a string C# knows whole (CppCodeGenerator.Whole).
-    private bool Valued(SyntaxNode n) => IsNameofCall(n) || n is ExpressionSyntax said && ObjectModel.WholeString(said, _model);
+    private bool Valued(SyntaxNode n) => IsNameofCall(n) || n is ExpressionSyntax said
+        && (_stringIsView ??= new CppTypeMapper(_options.TypeMap).StringIsView(_model.Compilation)) && ObjectModel.WholeString(said, _model);
+    private bool? _stringIsView;
 
     // Whether `node` sits in a conditionally-executed position within `root`: the
     // embedded body of an if/else/loop, or a switch section.

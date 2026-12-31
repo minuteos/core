@@ -37,3 +37,4 @@ NTag operator+(NTag a, const char* s);
 #define NATIVE_STR "native"
 #include <base/Span.h>
 int native_view(ReadOnlySpan<char> s);
+int native_puti(const char* s, int k);
