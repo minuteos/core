@@ -770,6 +770,45 @@ public class TranspilerTests
             "using MinuteOS.Attributes;\n[CppName(\"uint32_t\")] [RegisterFields(\"REG\")] public struct Bits { public uint Hi { get => 0; set { } } } "
             + "[CppName(\"TIM_TypeDef\")] public class Tim { public Bits R; } public class W { static Tim? t; " + member + " }", "G.cs")).Message);
 
+    [Fact]
+    public void Transpile_InterfaceMembers_AreDeclaredAsAnAbstractClassDeclaresThem()
+    {
+        var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile("""
+            using System.Threading.Tasks;
+            public interface IThing
+            {
+                int V { get; set; }
+                int Get(int a);
+                int Twice(int a) => Get(a) * 2;
+                Task<int> Later(int x);
+                static abstract int Held();
+                static int Help() => 2;
+            }
+            public class W { public interface INested { uint F(); } }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains("class IThing { public: virtual int V() const = 0; virtual void V(int value) = 0; virtual int Get(int a) = 0; "
+            + "virtual int Twice(int a) { return Get(a) * 2; } virtual async_res_t Later(_drState __ret, void* __retf, int x) = 0; static int Help() { return 2; } };", header);
+        Assert.Contains("class INested { public: virtual unsigned F() = 0; };", header);
+    }
+
+    [Fact]
+    public void Transpile_PropertyThatIsReplaced_IsVirtual()
+    {
+        // C++ dispatches to what replaces a member only where the base says `virtual`
+        var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile("""
+            public abstract class B { public abstract int P { get; } public virtual int Q { get; set; } public virtual int R => 1; }
+            public class D : B { int q; public override int P => 7; public override int Q { get => q; set => q = value; } public override int R => 2; }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
+        Assert.Contains("virtual int P() const = 0; virtual int Q() const { return _prop_Q; } virtual void Q(int value) { _prop_Q = value; } virtual int R() const { return 1; }", header);
+        Assert.Contains("int P() const override { return 7; } int Q() const override { return q; } void Q(int value) override { q = value; } int R() const override { return 2; }", header);
+        Assert.DoesNotContain("_prop_P", header);
+    }
+
+    [Fact]
+    public void Transpile_TaskMemberOfAnInterfaceWithABody_IsRefused()
+        => Assert.Contains("`V` at W.cs: (1,", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using System.Threading.Tasks;\npublic interface IW { async Task<int> V(int a) { await Task.Yield(); return a; } }", "W.cs")).Message);
+
     [Theory]
     [InlineData("static async Task<int> G<T>(T a) { await Task.Yield(); return 1; }")]
     [InlineData("static Task G<T>(T a) { return Task.CompletedTask; }")]

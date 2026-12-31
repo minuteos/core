@@ -475,7 +475,7 @@ public class CppNameTests
     }
 
     [Theory]
-    [InlineData("public class B { public virtual uint P => 1; } public class D1 : B { public override uint P => 2; } public class D2 : D1 { public override uint P => 3; }", "unsigned P() const { return 3; }")]
+    [InlineData("public class B { public virtual uint P => 1; } public class D1 : B { public override uint P => 2; } public class D2 : D1 { public override uint P => 3; }", "unsigned P() const override { return 3; }")]
     [InlineData("public class W { static uint M(string? s) { return 1; } static uint M(uint x) { return 2; } }", "M__string(")]
     [InlineData("public class Stream { } public class Deco : Stream { public Deco(Stream? s) { } public static Deco Wrap(Deco? d) { return new Deco(d); } }", "Deco(d)")]
     [InlineData("[ByVal] public class S { } [ByVal] public class D : S { public D(S? s) { } public static D Wrap(D? d) { return new D(d); } }", "D(D::ctor__S(), d)")]
