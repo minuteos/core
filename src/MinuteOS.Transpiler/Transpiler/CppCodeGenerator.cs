@@ -1572,6 +1572,7 @@ class CppCodeGenerator
                 ? Atom(length.ToString())
                 : new CppCast("int", new CppCall(new CppMember(Expr(access.Expression), ".", "Length"), []));
 
+        if (symbol is not IMethodSymbol) RequirePresent(access, symbol);
         var right = Named(access.Name);
         if (access.Name is GenericNameSyntax generic && symbol is IMethodSymbol && !ObjectModel.Native(symbol.ContainingType))
             right = Given(right, generic);
@@ -1652,7 +1653,9 @@ class CppCodeGenerator
 
     // An extension method's receiver, which is its first argument: the call is the holder's static.
     private ExpressionSyntax? ExtensionReceiver(InvocationExpressionSyntax call)
-        => MappedFunction(call) == null ? ExtensionCall(call)?.Receiver : null;
+        => MappedFunction(call) == null ? ExtensionCall(call)?.Receiver
+            // a mapped method of an instance is a function of it
+            : _model.GetSymbolInfo(call).Symbol is IMethodSymbol { IsStatic: false } && call.Expression is MemberAccessExpressionSyntax of ? of.Expression : null;
 
     private IParameterSymbol? Parameter(SyntaxNode call, int i)
         => _model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && i < callee.Parameters.Length ? callee.Parameters[i] : null;
@@ -1733,7 +1736,20 @@ class CppCodeGenerator
                 return intrinsic;
             }
         }
+        if (MappedFunction(invocation) == null) RequirePresent(invocation, _model.GetSymbolInfo(invocation).Symbol);
         return new CppCall(Callee(invocation), args.ToList());
+    }
+
+    // The framework is not there when the program runs: a member of it that no rule here writes, of a type the type map gives no C++ type
+    // and itself not named there, would be emitted by its C# name, which nothing in the C++ answers to.
+    private void RequirePresent(ExpressionSyntax at, ISymbol? member)
+    {
+        if (member is { DeclaringSyntaxReferences.IsEmpty: true, IsImplicitlyDeclared: false }
+                and (IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension } or IPropertySymbol or IFieldSymbol)
+            && member.ContainingNamespace?.ToDisplayString() is { } from && (from == "System" || from.StartsWith("System.")) && !_typeMapper.Maps(member.ContainingType))
+            throw new TranspileException(
+                $"`{at}` at {at.GetLocation().GetLineSpan()} uses `{member.ContainingType.ToDisplayString()}.{member.Name}`, which is the .NET library's: "
+                + "it is not there when the program runs, and the type map names nothing for it (docs/dialect.md)");
     }
 
     // An extension's receiver is its first parameter (GenerateParameterList): the call is the holder's static.
@@ -1811,10 +1827,11 @@ class CppCodeGenerator
         };
     }
 
+    // What the type map names for a call. `<>` in it takes the first parameter's type: C# chose the overload, and C++ is told which.
     protected string? MappedFunction(InvocationExpressionSyntax invocation)
         => _model.GetSymbolInfo(invocation).Symbol is IMethodSymbol m
             && _typeMapper.Map.Functions.TryGetValue($"{m.ContainingType.ToDisplayString()}.{m.Name}", out var fn)
-            ? fn : null;
+            ? fn.EndsWith("<>") && m.Parameters.Length > 0 ? $"{fn[..^1]}{_typeMapper.MapType(m.Parameters[0].Type)}>" : fn : null;
 
     // A [Collected] allocation may suspend (the collector's safepoint, docs/gc.md),
     // so only the frame lowering may realize it - as the awaitable alloc plus a

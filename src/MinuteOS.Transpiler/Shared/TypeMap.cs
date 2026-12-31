@@ -101,16 +101,15 @@ public class TypeMap
                 ["LinkedList"] = "collections/LinkedList.h",
                 ["async_res_t"] = "kernel/async.h",
                 ["mono_t"] = "kernel/async.h",
-                ["std::min"] = "algorithm",
-                ["std::max"] = "algorithm",
-                ["std::clamp"] = "algorithm",
-                ["std::abs"] = "cstdlib",
-                ["sqrtf"] = "math.h",
-                ["sinf"] = "math.h",
-                ["cosf"] = "math.h",
-                ["tanf"] = "math.h",
-                ["fabsf"] = "math.h",
-                ["atan2f"] = "math.h",
+                ["::_min"] = "base/Math.h",
+                ["::_max"] = "base/Math.h",
+                ["::_clamp"] = "base/Math.h",
+                ["::_abs"] = "base/Math.h",
+                ["::_clz"] = "base/Math.h",
+                ["::_ctz"] = "base/Math.h",
+                ["::_popcount"] = "base/Math.h",
+                ["::_bits"] = "base/Math.h",
+                ["::_has"] = "base/Math.h",
             },
             // The kernel.Async surface mirrors the async_delay_*/async_sleep_* macros;
             // the awaited argument becomes the AsyncResult value. Yield is a zero-tick sleep.
@@ -132,23 +131,28 @@ public class TypeMap
                 ["System.Threading.Tasks.Task.Yield"] = "SleepTicks",
             },
             // Plain function mappings (C# fully-qualified method -> C++ name)
+            // `<>` is filled with the type of the first parameter of the overload C# chose (CppCodeGenerator.MappedFunction);
+            // a method of an instance is given it as the first argument
             Functions = new()
             {
-                ["System.Math.Min"] = "std::min",
-                ["System.Math.Max"] = "std::max",
-                ["System.Math.Abs"] = "std::abs",
-                ["System.Math.Clamp"] = "std::clamp",
-                // MathF maps to the C float functions minuteOS uses directly
-                ["System.MathF.Sqrt"] = "sqrtf",
-                ["System.MathF.Sin"] = "sinf",
-                ["System.MathF.Cos"] = "cosf",
-                ["System.MathF.Tan"] = "tanf",
-                ["System.MathF.Abs"] = "fabsf",
-                ["System.MathF.Atan2"] = "atan2f",
-                // bit reinterpretation and intrinsics
-                ["System.BitConverter.SingleToUInt32Bits"] = "unsafe_cast<uint32_t>",
-                ["System.BitConverter.UInt32BitsToSingle"] = "unsafe_cast<float>",
-                ["System.Numerics.BitOperations.LeadingZeroCount"] = "__builtin_clz",
+                ["System.Math.Min"] = "::_min<>",
+                ["System.Math.Max"] = "::_max<>",
+                ["System.Math.Abs"] = "::_abs<>",
+                ["System.Math.Clamp"] = "::_clamp<>",
+                // the compiler's own: an instruction where the core has one, else the C function of that name, which the image must then bring
+                ["System.Math.Sqrt"] = "__builtin_sqrt",
+                ["System.MathF.Sqrt"] = "__builtin_sqrtf",
+                ["System.MathF.Sin"] = "__builtin_sinf",
+                ["System.MathF.Cos"] = "__builtin_cosf",
+                ["System.MathF.Tan"] = "__builtin_tanf",
+                ["System.MathF.Abs"] = "__builtin_fabsf",
+                ["System.MathF.Atan2"] = "__builtin_atan2f",
+                ["System.BitConverter.SingleToUInt32Bits"] = "::_bits<uint32_t>",
+                ["System.BitConverter.UInt32BitsToSingle"] = "::_bits<float>",
+                ["System.Numerics.BitOperations.LeadingZeroCount"] = "::_clz<>",
+                ["System.Numerics.BitOperations.TrailingZeroCount"] = "::_ctz<>",
+                ["System.Numerics.BitOperations.PopCount"] = "::_popcount<>",
+                ["System.Enum.HasFlag"] = "::_has",
             },
         };
     }

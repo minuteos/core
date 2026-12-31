@@ -57,13 +57,12 @@ whoever filed the row; the gate checks only that this table names it:
 | `property-place` | a parenthesized property is not seen as the target it is | |
 | `value-init` | `{}` where nothing says its type: a `new()` taken into a temp ahead of the call it is an argument of | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
-| `bcl` | a library call with no mapping passes through as written: a member of a primitive, an enum (`HasFlag`) or a string literal, a `Math` or `BitOperations` function | |
 | `array-null` | an array is a `Span`, which C++ neither compares with `NULL` or a pointer nor takes `NULL` into | |
 | `params` | a class with no constructor of its own, derived from one whose constructor takes only `params`: C# calls it with nothing, where no call is written to refuse, and C++ has no default constructor | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `declaration-order` | what the header's order (`docs/transpiler-architecture.md`, "Where a header's text stands") leaves: two types, or two types nested in a class, that each name the other; a type, or a type nested in a class, that would have to pass something it names, though by a pointer, or something that brings a macro, such as a `[Peripheral]` holder; a nested type that names, outside a function body, a constant or a static it would pass; a public nested type that holds a private one; a nested type written in parts, the receiver of an extension block or a member of a `[Union]` class, declared below what uses it; a `[Constexpr]` member's value that names a `[Constexpr]` method of its class, a type nested further down or a `[Constexpr]` member that comes later; an enum member whose value is a later member of its enum | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
-| `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take; a `const string` member is a `constexpr` span, which is no literal type | |
+| `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take, as is a member read off a literal; a `const string` member is a `constexpr` span, which is no literal type | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to; a static field of such a struct is constructed the same way | |
 | `partial-struct` | each part of a `partial struct` is emitted as a struct of its own | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
@@ -86,7 +85,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-new` | a type parameter `new T()` creates is given a pointer - a reference class, a `T?`: there is no object to make where it stands, and `T()` would be the null pointer, so `_made` has C++ refuse the instantiation | which members of a generic are instantiated is C++'s to know, so the refusal is its own: a check here either refuses what C++ never instantiates or misses what it reaches through another member |
 | `native-conversion` | a conversion a native stub declares into an emitted class is written as nothing, C++'s own: but C++ has none to an emitted class, whose constructors are `explicit` | owed a refusal at the declaration |
 | `generic-async` | the entry of a generic `async` or `Task` method is declared in the class without its template header | |
-| `unsafe-cast` | `BitConverter`'s bit casts map to `unsafe_cast<>`, which this tree does not have | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |
 | `float-literal` | a `float` literal with no decimal point keeps its `f`, which C++ reads as a suffix of an integer | |

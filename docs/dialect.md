@@ -436,10 +436,22 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 ## BCL mappings
 
-`Math.Min/Max/Abs/Clamp` = `std::`; `MathF.*` = C float functions;
-`BitConverter.SingleToUInt32Bits`/back = `unsafe_cast<>`;
-`BitOperations.LeadingZeroCount` = `__builtin_clz` (for a `ulong` too, which
-is wrong: a debt, `status/transpiler.md`); `Task.Delay/Yield` =
+The .NET library is not there when the program runs. A member of a
+`System` type is written only where a rule of the dialect writes it (a
+`Length`, a delegate's call, `Unsafe`), where the type map names a function
+for it, or where the map gives its type a C++ type whose member it then is
+(`Span<T>`); any other is refused where it is emitted. The map's functions
+(`TypeMap.cs`) live in `base/Math.h`, which needs no C or C++ library and no
+libgcc, and behave as C# defines them: `Math.Min/Max/Abs/Clamp` =
+`::_min<T>` and the rest, `T` being the overload C# chose (a NaN is handed
+on, `-0` is below `+0`; `Abs` of the smallest integer wraps where C#
+throws); `BitOperations.LeadingZeroCount/TrailingZeroCount/PopCount` =
+`::_clz<T>`/`::_ctz<T>`/`::_popcount<T>` (a zero counts all its bits);
+`BitConverter.SingleToUInt32Bits`/back = `::_bits<>`; `Enum.HasFlag` =
+`::_has`; `Math.Sqrt` and `MathF.Sqrt/Sin/Cos/Tan/Abs/Atan2` = the
+compiler's `__builtin_` of that name: an instruction where the core has
+one, else a call of the C function, which the image must then bring.
+`Task.Delay/Yield` =
 suspends; array fields with initializers = C arrays (`.Length` = the
 initializer's count; taken as a value, the span of its elements - a
 `[Constexpr]` one only as a `ReadOnlySpan`; the native side takes the array
