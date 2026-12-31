@@ -439,7 +439,7 @@ refused static int M(Item? p, int x) { return Copy(p, x); }
 ok static unsafe int M(Item? p, int x, bool c, int* q) { return (cells).Length + (cells.Length); }
 
 refused static unsafe int M(Item? p, int x, bool c, int* q) { return (-x).GetHashCode(); }
-gap(string) static unsafe int M(Item? p, int x, bool c, int* q) { return (nameof(x)).Length + (sizeof(int)); }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { return (nameof(x)).Length + (sizeof(int)); }
 
 refused static unsafe void M(Item? p, int x, bool c) { System.Func<int> f = () => x = 5; n = f(); }
 gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<int, int> f = a => n = a; n = f(1); }
@@ -492,9 +492,24 @@ ok static int Over(int a) { return a; } static int Over(Item? a) { return 1; } s
 
 ok static int Len(string s) { return s.Length; } static int M() { return Len("abc"); }
 ok static bool M(string s, byte b, uint k) { return s[(int)k] == b; }
-gap(string) static int Len(string s) { return s.Length; } static int M(bool c) { return Len(c ? "abc" : "de"); }
-gap(string) static bool M(string a, string b) { return a == b; }
-gap(string) static int Len(string s) { return s.Length; } static int M() { return Len(@"a\b"); }
+ok static int Len(string s) { return s.Length; } static int M(bool c) { return Len(c ? "abc" : "de"); }
+ok static bool M(string a, string b) { return a == b; }
+ok static int Len(string s) { return s.Length; } static int M() { return Len(@"a\b"); }
+ok static int Len(string s) { return s.Length; } static int M() { return Len(@"a""b") + Len("""a\b"""); }
+ok static int Len(string s) { return s.Length; } static string Pick(bool c) { return c ? "a" : "bc"; } static int M(int i) { string s = i > 0 ? "abc" : i < 0 ? "de" : Pick(true); return Len(s); }
+ok static bool M(string a, string b) { return a != b && "x" == a && !(b == null); }
+ok static string? F; static int M(bool c) { F = null; var s = c ? null : "x"; return F == null || s == null ? 1 : F.Length; }
+ok static int Len(string s) { return s.Length; } static T Id<T>(T x) { return x; } static int M() { var v = "abc"; return Len(Id("q")) + Len(v); }
+ok const string SA = "a"; const string SB = SA + "b"; static bool M(string s) { return s == SB || s == (SA); }
+refused static int M(string a) { switch (a) { case "x": return 1; default: return 0; } }
+refused static int Len(string s) { return s.Length; } static int M(string s) { return Len(s ?? "x"); }
+refused static int M(string s) { s ??= "x"; return s.Length; }
+refused static bool M(string a) { return a.Equals("x"); }
+refused [CppName("native_print")] static int Print([CppType("const char*")] string f) => 0; static int M(string s) { return Print(s); }
+refused static int Take([CppType("const char*")] string s) { return 1; }
+ok [CppName("native_print")] static int Print([CppType("const char*")] string f) => 0; const string K = "k"; static int M(bool c) { return Print(c ? K + "x" : (@"a\b")!) + Print(null); }
+ok static int Len(string s) { return s.Length; } static int M() { return Len("??=") + Len("\01") + Len((string)null); }
+gap(boxing) static bool M(string a, object o) { return (object)a == o; }
 ok static int M() { Pt s = default(Pt); return s.Plus(s.Bump()); }
 ok static int M(int i) { return Holder.pts[i].Plus(Next()); }
 ok static int M() { Pt s = default(Pt); return s.Plus(Next()) + 1; }
@@ -537,7 +552,7 @@ refused [Constexpr] static readonly int[] fixedTbl = { 1, 2 }; static int All(in
 ok static int Sum(System.ReadOnlySpan<int> a, int b) { return b; } static int M(bool c) { System.ReadOnlySpan<int> a = []; return Sum([], 3) + Sum([], Next()) + Sum(c ? [] : a, 3); }
 ok [CppName("native_claim")] static int Claim(byte[] r, int k) => 0; static int M(int x) { return Claim([0, 2, 7], x) + Claim(new byte[] { 1, 2, 3 }, Next()) + Claim(([1, 2, 3])!, x); }
 ok [CppName("native_nest")] static int Nest(byte[][] r) => 0; static int M() { return Nest([[1, 2], [3, 4]]) + Nest([[], []]); }
-ok [CppName("native_print")] static int Print(string f, params int[] v) => 0; static int M(int x) { return Print("x", 1, x) + Print("y"); }
+ok [CppName("native_print")] static int Print([CppType("const char*")] string f, params int[] v) => 0; static int M(int x) { return Print("x", 1, x) + Print("y"); }
 ok static uint Pv(params uint[] a) { return a[0]; }
 refused static uint Pv(params uint[] a) { return a[0]; } static uint M() { return Pv(1, 2); }
 gap(boxing) static bool M(uint x) { object o = x; return o != null; }

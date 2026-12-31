@@ -100,6 +100,17 @@ static class ObjectModel
         }
         static string Named(ITypeSymbol t) => IsReferenceClass(t) ? "a reference class" : "a [ByVal] class";
 
+        // what C++ has no form of for a view: judged where it is emitted, as a native stub's body is whatever made the C# compile
+        foreach (var op in Emitted(model, root))
+        {
+            if (op is ISwitchOperation { Value: { Type.SpecialType: SpecialType.System_String } over })
+                throw new TranspileException(
+                    $"`switch ({over.Syntax})` at {over.Syntax.GetLocation().GetLineSpan()} picks by a string, and a C++ `switch` picks by a number: compare it with `==` (docs/dialect.md)");
+            if (op is ICoalesceOperation { Value.Type.SpecialType: SpecialType.System_String } or ICoalesceAssignmentOperation { Target.Type.SpecialType: SpecialType.System_String })
+                throw new TranspileException(
+                    $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
+        }
+
         foreach (var node in root.DescendantNodes())
         {
             if (node is not (TypeSyntax or ExpressionSyntax) or IdentifierNameSyntax { IsVar: true }) continue;

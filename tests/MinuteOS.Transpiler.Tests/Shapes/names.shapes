@@ -105,7 +105,7 @@ ok public enum F0 : byte { X = 1, Y = 2 } public class W { static F0 f; static F
 refused public enum F0 { X = 1, Y = 2 } public class W { static F0 Q { get; set; } static void Up() { Q++; } }
 refused public enum F0 { X = 1, Y = 2 } public class W { static F0 Or(F0? a) { return a ?? 0; } }
 refused public enum F0 { X = 1, Y = 2 } public class W { static bool No(F0? a) { return a == null; } }
-ok [CppName("NS2"), Include("natives.h")] public class NS { [CppName("native_print")] public static extern int Take(string f); public const string A = "a"; public const string B = A + "b"; } public class W { [System.Obsolete("see " + NS.A)] static int F() { return NS.Take("x"); } }
+ok [CppName("NS2"), Include("natives.h")] public class NS { [CppName("native_print")] public static extern int Take([CppType("const char*")] string f); public const string A = "a"; public const string B = A + "b"; } public class W { [System.Obsolete("see " + NS.A)] static int F() { return NS.Take("x"); } }
 ok public struct V { public static string operator +(V a, V b) => "x"; } public class W { static int F(V a, V b) { string s = a + b; return s.Length; } }
 refused public enum EB : byte { A = 1, B = 2 } public class W { static EB M(EB? a, EB? b) { return (EB)(a | b); } static EB N(EB? a) { return (EB)~a; } static void S(EB? a, EB? b) { a |= b; a++; } }
 ok public enum E { A = 1, B = 2 } public class W { static int F(E e) { switch (e) { case E.A | E.B: return 3; default: return 1; } } }

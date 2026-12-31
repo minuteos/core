@@ -11,7 +11,7 @@ public static unsafe class Program
     static uint zeroed;                     // .bss: must read 0
 
     // semihosting test harness (the observer, not the OS)
-    [CppName("sh_write0"), Include("semihosting.h")] static void Print(string s) { }
+    [CppName("sh_write0"), Include("semihosting.h")] static void Print([CppType("const char*")] string s) { }
     [CppName("sh_exit"), Include("semihosting.h")] static void Exit(int code) { }
 
     //! Last [Init] step (order 10, after Board's -10 and 0), from another file -

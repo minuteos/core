@@ -161,6 +161,11 @@ class CppHeaderGenerator
             if (model.GetSymbolInfo(written).Symbol is ITypeSymbol type)
                 _typeMapper.MapType(type, _includes);
 
+        // a string is written as the view it is (CppCodeGenerator.Said), whether or not anything names its type
+        foreach (var said in within.DescendantNodes(n => n is not AttributeListSyntax && !(n is MemberDeclarationSyntax m && MemberMarkers.IsNativeStub(m, model))).OfType<ExpressionSyntax>())
+            if (model.GetTypeInfo(said) is var info && (info.Type ?? info.ConvertedType) is { SpecialType: SpecialType.System_String } view && !CppCodeGenerator.ToCString(said, model))
+                _typeMapper.MapType(view, _includes);
+
         foreach (var id in within.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
             var symbol = model.GetSymbolInfo(id).Symbol;
@@ -1991,6 +1996,10 @@ class CppHeaderGenerator
     private string? Given(ParameterSyntax parameter)
     {
         var given = MemberMarkers.CppTypeOf(parameter, _model);
+        if (given != null && parameter.Type != null && _model.GetTypeInfo(parameter.Type).Type?.SpecialType == SpecialType.System_String)
+            throw new TranspileException(
+                $"`{parameter}` at {parameter.GetLocation().GetLineSpan()} pins a `string` to `{given}`, and a string is a view wherever this side reads it: "
+                + "only a native stub's parameter takes a C string (docs/dialect.md)");
         if (given != null) TrackInclude(given);
         return given;
     }

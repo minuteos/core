@@ -40,7 +40,7 @@ gap(packed-default) [Packed] [ByVal] public unsafe class Handle { internal byte*
 ok public struct Early { public Late.E e; } public class Late { public enum E { A, B } }
 ok public struct Early { public const char C = Late.C; } public class Late { public const char C = 'x'; }
 ok public struct Early { public const float F = Late.F; } public class Late { public const float F = 1.5f; }
-gap(string) public struct Early { public static int F(string s = Late.S) { return 1; } } public class Late { public const string S = "x"; }
+ok public struct Early { public static int F(string s = Late.S) { return 1; } } public class Late { public const string S = "x"; }
 ok public struct Early { public static int F(LateS s = default) { return 1; } } public struct LateS { public int v; }
 ok public class Early { [Constexpr] static readonly int[] t = { Late.N, 2 }; } public class Late { public const int N = 4; }
 ok [ByVal] public class Early { public int x = Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
@@ -95,11 +95,11 @@ ok public struct Early { public int a = Late.N, b = Late.N << 2; public uint m =
 ok public unsafe struct Early { public fixed byte a[Late.N * 2]; public fixed int b[Late.N + In.K]; public struct In { public const int K = 3; } } public class Late { public const int N = 4; }
 ok public struct Early { public const int K = In.K + 1; public int v = In.K; public Early() { } public static int F(int x = In.K) => x; public struct In { public const int K = 3; } }
 ok namespace A { public struct Early { public const int M = B.Late.N; public int e = B.Late.N; public Early() { } } } namespace B { public class Late { public const int N = 4; } }
-gap(string) public struct Early { public const string S = Late.S; public static int F(string s = Late.S + "y") { return 1; } } public class Late { public const string S = "x"; }
+ok public struct Early { public const string S = Late.S; public static int F(string s = Late.S + "y") { return 1; } } public class Late { public const string S = "x"; }
 ok public struct Early { public const nint P = Late.P; public const nuint Q = Late.Q; } public class Late { public const nint P = -1; public const nuint Q = 5; }
 refused public struct Early { public const float F = Late.F; } public class Late { public const float F = 1.0f / 0.0f; }
 ok public struct Early { public static int F() => Late.N + 1; public int P => Late.N; } public class Late { public const int N = 4; }
-gap(string) public class Late { public const string S = "x"; }
+ok public class Late { public const string S = "x"; }
 ok [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public struct Early { public const int M = Late.N; public static int F() => Late.N + 1; public static NE Q(NE a) => a; } public class Late { [CppName("NPri_Low")] public const int N = 7; }
 ok public struct Early { public static int F(int x) => (int)(x > 0 ? Box<int>.Kind.B : Box<int>.Kind.A); } public struct Box<T> { public enum Kind { A, B } public T v; }
 ok public struct Early { static T Pick<T>(T a, T b) => a; public static long F(long x) => Pick(x, In.L); public const long M = In.L; public struct In { public const long L = 4; } }
@@ -195,7 +195,7 @@ ok public struct LinkedList { public int n; } [ByVal] public class H { static re
 ok public struct LinkedList { public int n; } [ByVal] public class H { public static int M() { LinkedList l = default; l.n = 1; return l.n; } }
 ok public enum Span { A, B } [ByVal] public class H { public static int M(int x) { return x == (int)Span.B ? 1 : 0; } }
 ok [ByVal] public class Timeout { public int v; } [ByVal] public class H { public Timeout t; public int M() { return t.v; } }
-ok [ByVal] public class C { [CppName("native_print"), Include("natives.h")] static void Print(string s) { } public static void M() { Print("hi"); } }
+ok [ByVal] public class C { [CppName("native_print"), Include("natives.h")] static void Print([CppType("const char*")] string s) { } public static void M() { Print("hi"); } }
 ok [ByVal] public class C { public static unsafe int M(int* p) { System.Span<int> s = new System.Span<int>(p, 2); return s[0]; } }
 ok [ByVal] public class C { public static unsafe int M(void* p) { var s = (System.Span<int>*)p; return s == null ? 0 : 1; } }
 refused public struct Qs { public int v; public async System.Threading.Tasks.Task<int> Go() { await MinuteOS.Async.Yield(); return v; } }
@@ -226,3 +226,6 @@ ok [ByVal] public class C { public int P { get; set; } public long L { get; set;
 ok public struct P2 { public int v; } [ByVal] public class C { public P2 Q { get; set; } public static int M(C a, C b) { P2 d = a.Q = default(P2); a.Q = b.Q = default; return d.v; } }
 ok public struct K : System.IDisposable { public int v; public void Dispose() { v = 0; } } public class W { static void C<T>(ref T a) where T : System.IDisposable { a.Dispose(); } static void M(K a) { C(ref a); } }
 ok public class W { [Constexpr] static float Lo(float a, float b) { return System.Math.Max(a, b); } [Constexpr] static uint Bits(float f) { return System.BitConverter.SingleToUInt32Bits(f); } }
+ok public class W { [Constexpr] static bool Is(string a) { return a == "x"; } static bool M() { return Is("x"); } }
+ok public class W { static string[] T = { "a", "bc" }; static string F(int i) { return T[i]; } static bool M() { return F(0) == T[1]; } }
+ok public class W { [Constexpr] static int L(string s) { return s.Length + s[0]; } static int M() { return L("ab"); } }
