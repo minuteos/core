@@ -238,12 +238,14 @@ drove every rule, and `ports/README.md` for validation workflow).
     brace list - where C# converts nothing, so native code names the
     class too. Where a tagged one is what C# calls with
     no argument written, the class also gets a default constructor that
-    calls it: C++ constructs a member or a base with nothing. A struct
-    that declares constructors and none that takes no argument is given
-    the one C++ would have had (`S() = default`), which is the zero value
-    C# has of every struct: `default`, a static, `new S()`. One it
-    declares itself, and its field initializers, C++ runs there too,
-    where C# has the zero (`runs.md`, `struct-zero`). A `default`
+    calls it: C++ constructs a member or a base with nothing. Not for a
+    struct: there C# has the zero value - `default`, a static, `new S()` -
+    whatever constructors it declares, so one that declares some is given
+    back the constructor C++ would have had (`S() = default`). One it
+    declares itself with no parameter is what C++ runs there instead
+    (`runs.md`, `struct-zero`), and a struct that initializes a field
+    where it is declared gets none, as C++ would run the initializer
+    (`shapes.md`, `default-struct`). A `default`
     argument of a constructor is written with its type (`(S){}`), and
     so is one given as a type parameter C++ deduces.
   - A member inherited from a base that depends on a type parameter

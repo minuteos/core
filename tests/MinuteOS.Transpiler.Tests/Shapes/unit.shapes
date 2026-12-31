@@ -226,3 +226,5 @@ ok [ByVal] public class C { public int P { get; set; } public long L { get; set;
 ok public struct P2 { public int v; } [ByVal] public class C { public P2 Q { get; set; } public static int M(C a, C b) { P2 d = a.Q = default(P2); a.Q = b.Q = default; return d.v; } }
 ok public struct K : System.IDisposable { public int v; public void Dispose() { v = 0; } } public class W { static void C<T>(ref T a) where T : System.IDisposable { a.Dispose(); } static void M(K a) { C(ref a); } }
 ok public class W { [Constexpr] static float Lo(float a, float b) { return System.Math.Max(a, b); } [Constexpr] static uint Bits(float f) { return System.BitConverter.SingleToUInt32Bits(f); } }
+gap(default-struct) public struct Fi { public int f = 4; public Fi(int a) { f += a; } } public class W { static int F() { Fi z = default; return z.f; } }
+ok public struct D2 { public int v; public D2(int a = 1) { v = a; } public D2(long b = 2) { v = (int)b; } } public class W { static int F() { D2 z = default; D2 n = new D2(); return z.v + n.v; } }

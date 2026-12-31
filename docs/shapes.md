@@ -64,6 +64,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `library-type` | a type of the .NET library that the type map gives no C++ type is written by its C# name: an enum's constant, `decimal`, an interface as a parameter's type; an interface's member is written for whatever is bound to a type parameter, a number included, which has none | owed a refusal: the type map is asked by more than what emits |
 | `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take, as is a member read off a literal; a `const string` member is a `constexpr` span, which is no literal type | |
+| `default-struct` | `default` of a struct that declares a constructor and initializes a field where it is declared is `{}`, which C++ gives no constructor to: one it could have would run the initializers, where C# has zeros | |
 | `partial-struct` | each part of a `partial struct` is emitted as a struct of its own | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
@@ -78,7 +79,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `interface-value` | an interface type written without `?` is emitted as a value of the abstract class | `byref.md` keeps `I?` as the spelling; the plain form is owed a refusal or the reference model |
 | `nested-interface` | an interface declared in a class is not emitted, and its name stays in use | |
 | `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |
-| `packed-default` | the register-return wrapper of a `[Packed]` type declares one with no arguments, which a declared constructor takes away; its definition below the class repeats a default argument | |
+| `packed-default` | the register-return wrapper of a `[Packed]` class declares one with no arguments, which a declared constructor takes away; its definition below the class repeats a default argument | |
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |
 | `interface-async` | an interface's `Task` member is declared without the linkage arguments its implementations take, so they hide it instead of overriding it | |
 | `generic-held` | a type parameter's value, an object or a pointer to C++, is printed as it stands where it is handed to what is declared a pointer or tested for `null`: that compiles where the argument is a pointer, and for an object C++ has neither a conversion nor a null. And a type that is written out for a value C++ deduced - a frame slot, a temporary's - still carries the type arguments Roslyn inferred (`Gw<Box>` for a `Gw<Box*>`) | the dialect takes no address behind the program's back, and an object is never null: `_at` there would compile both into something else. Owed a refusal C++ words itself, as `_made` does; the written type is owed the model's (`Held.Declared`) |

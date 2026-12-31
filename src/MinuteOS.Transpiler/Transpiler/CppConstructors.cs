@@ -34,9 +34,10 @@ static class CppConstructors
     // `{}` initializes from what takes no argument, which must not also convert what is given for its first: the default that calls it does
     static bool Defaulted(IMethodSymbol ctor) => ctor.Parameters.All(p => p.IsOptional);
 
-    /// <summary>Whether C# calls this tagged constructor where no argument is written, so C++ needs a default that does.</summary>
+    /// <summary>Whether C# calls this tagged constructor where no argument is written, so C++ needs a default that does.
+    /// Never a struct's: there C# has the zero value, whatever a constructor's parameters default to.</summary>
     public static bool StandsForNone(IMethodSymbol ctor)
-        => Tag(ctor) != null && ctor.Parameters.All(p => p.IsOptional)
+        => Tag(ctor) != null && ctor.ContainingType.TypeKind != TypeKind.Struct && ctor.Parameters.All(p => p.IsOptional)
             && ctor.ContainingType.InstanceConstructors.Count(c => !c.IsImplicitlyDeclared && c.Parameters.All(p => p.IsOptional)) == 1;
 
     static (int Least, int Most) ArgumentCounts(IMethodSymbol ctor)

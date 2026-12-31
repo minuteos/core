@@ -1376,7 +1376,9 @@ public class TranspilerTests
     [InlineData("public struct X { public int v; public X(int a) { v = a; } }", "X() = default;", true)]
     [InlineData("public struct X { public int v; }", "X()", false)]
     [InlineData("public struct X { public int v; public X() { v = 1; } public X(int a) { v = a; } }", "= default", false)]
-    [InlineData("public struct X { public int v; public X(int a = 2) { v = a; } }", "= default", false)]
+    [InlineData("public struct X { public int v; public X(int a = 2) { v = a; } }", "X() = default;", true)]
+    [InlineData("public struct X { public int v; public X(int a = 2) { v = a; } }", "X() : X(", false)]
+    [InlineData("public struct X { public int v = 4; public X(int a) { v = a; } }", "= default", false)]
     public void Transpile_StructWithConstructors_KeepsItsZeroValue(string source, string text, bool emitted)
         => Assert.Equal(emitted, _transpiler.Transpile(source, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.Contains(text));
 
