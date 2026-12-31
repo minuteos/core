@@ -153,8 +153,7 @@ sealed class BodyIrBuilder
     private static void RequireWord(ITypeSymbol? type, SyntaxNode at)
     {
         if (type == null) return;
-        var scalar = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n ? n.TypeArguments[0] : type;
-        if (scalar is INamedTypeSymbol { EnumUnderlyingType: { } underlying }) scalar = underlying;
+        var scalar = type is INamedTypeSymbol { EnumUnderlyingType: { } underlying } ? underlying : type;
         // what the type mapper makes a pointer: an annotated class, or an annotated class-constrained type parameter
         bool pointer = type is INamedTypeSymbol or ITypeParameterSymbol && ObjectModel.IsPointer(type) && type.SpecialType == SpecialType.None;
         if (pointer || scalar.SpecialType is SpecialType.System_Object or SpecialType.System_Boolean or SpecialType.System_Char

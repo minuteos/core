@@ -276,14 +276,16 @@ public class CppNameTests
     [InlineData("s[i++] += 1u;", "would be evaluated twice")]
     [InlineData("h.R += 1u;", "would be evaluated twice")]
     [InlineData("var t = new V[2]; t[a] += 1u;", "would be evaluated twice")]
-    [InlineData("h?.f += 1u;", "writes what `?.` reached")]
     [InlineData("var b = a -= 3u;", "is used for its value")]
     [InlineData("if (a && a) { }", "is reached through `&&` or `||`")]
     [InlineData("foreach (uint x in new V[2]) { }", "converts each element where no call can stand")]
-    [InlineData("V? n = a; var b = n + 1u;", "is lifted over a nullable operand")]
-    [InlineData("V? n = a; var b = (uint?)n;", "is lifted over a nullable operand")]
     public void An_operator_no_call_can_stand_for_is_refused(string body, string why)
         => Assert.Contains(why, Rejected(Stepped + "public class W { static H? Get() { return null; } static void F(V a, H h, System.Span<V> s, int i) { " + body + " } }"));
+
+    [Fact]
+    public void An_operator_that_writes_what_a_conditional_access_reached_is_refused()
+        => Assert.Contains("writes what `?.` reached", Rejected("[ByVal] public class C { public static C operator +(C a, uint b) => a; } public class H { public C c; } "
+            + "public class W { static void F(H? h) { h?.c += 1u; } }"));
 
     [Theory]
     [InlineData("static void F(Walk w) { foreach (uint x in w) { } }", "`w` at W.cs: (3,320)-(3,321) is walked by `GetEnumerator` in C#, where the emitted loop calls `begin` and `end` of `Walk`")]
@@ -334,10 +336,8 @@ public class CppNameTests
     [InlineData("[ByVal] public class G<T> { public enum NE { A, B } } public class Outer { enum NE { A, B } [ByVal] public class D<T> : G<T> { public uint F() { return (uint)NE.B; } } }",
         "is a type nested in `G<T>`")]
     [InlineData("[ByVal] public class G<T> { public enum NE { A, B } } [ByVal] public class D<T> : G<T> { public NE e; }", "is a type nested in `G<T>`")]
-    [InlineData("[ByVal] public class P { public uint this[int i] => 0; public uint this[uint i] => 1; } public class W { static void F(P? p) { var b = p?[1]; } }",
+    [InlineData("[ByVal] public class P { public P? this[int i] => null; public P? this[uint i] => null; } public class W { static void F(P? p) { var b = p?[1]; } }",
         "is used in a form no call stands for")]
-    [InlineData("public struct V { public static implicit operator V(uint u) => default; } public class W { static V F(uint? a, V b) { V r = a ?? b; return r; } }",
-        "is used where it cannot be written out by name")]
     public void A_use_the_rewrite_cannot_keep_to_what_CSharp_bound_is_refused(string src, string why) => Assert.Contains(why, Rejected(src));
 
     const string Stepped = "public struct V { public uint v; public static V operator +(V a, uint b) => a; public static V operator ++(V a) => a; public void operator -=(uint k) { v -= k; } "

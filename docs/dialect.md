@@ -36,6 +36,10 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **A `ref` local is a C++ reference**: it names one thing for good, so
   `r = ref other` is refused. A `ref` field is bound once, by
   `f = ref x` in a `[Constexpr]` constructor, which initializes it.
+- **`T?` of a value type is refused**, wherever it is written, a native
+  stub included, or an expression has it or is taken as it
+  (`ObjectModel.Validate`): a struct, a scalar or an enum is emitted as its
+  value, which has no room for `null`.
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
@@ -149,8 +153,7 @@ drove every rule, and `ports/README.md` for validation workflow).
   alone knows what it is there and which operators it has: nothing is
   written out for it, the 0 included (`shapes.md`, `native-enum`). Where a
   0 meets a register field it stays the word it is positioned as; an enum
-  member there is not covered (`register-enum`), nor is `E?`
-  (`nullable-value`).
+  member there is not covered (`register-enum`).
 - **A number is computed in the type C# gave it.** C++ converts a
   printed operand as C# does wherever the two promote alike, and nothing
   is written. Where they do not - an `int` beside a `uint`, which C#
@@ -204,7 +207,7 @@ drove every rule, and `ports/README.md` for validation workflow).
     a property, `?.`, an index that does more than read or is converted
     by the program, or one that is a `ref` property or indexer of the
     program's - or is converted on the way; an instance compound operator
-    used for its value; an operator lifted over a nullable operand; the
+    used for its value; the
     element conversion of a `foreach`; `?[` on an indexer that is a named
     getter; a name the program writes that reaches the function made of
     an operator or an indexer (`V.op_Addition(a, 5)`); and any use the
@@ -342,8 +345,7 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **`a ??= b`** tests and assigns pointer (`T?`) storage whose read runs no
   code (`a ? a : (a = b)`: the target prints three
   times); any other target fails loud. **`a ?? b`** is GNU `a ?: b`, which
-  reads `a` once. Both test a pointer: a `T?` of a value type is refused
-  under `??` (`shapes.md`, `nullable-value`). Over an await the test runs
+  reads `a` once. Both test a pointer. Over an await the test runs
   ahead of it, and `??=` then stores whatever the target holds by then.
 - **A discard has no storage.** `_ = x` is its right side, dropped
   explicitly as a statement (`(void)(x)`). `out _` is refused: the callee
@@ -447,7 +449,14 @@ without elements: an initializer is refused);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text: only a literal makes one, a
 byte for each ASCII character, and it converts where a parameter or a local
-takes it directly (`shapes.md`, `string`, for where it does not).
+takes it directly (`shapes.md`, `string`, for where it does not). A `+` of
+constant strings is the one string C# made of them, a byte written `\x`
+in it included (`runs.md`, `char-byte`), and is refused where it is emitted
+and a piece of it is the native side's to say; any other built-in `+` or
+`+=` of a string is refused, as the joined bytes have nowhere to stand.
+Open: `$"..."`, also refused, is the form a string built as the program
+runs is to take, through C#'s interpolated string handlers into a sink the
+program names, with no string made on the way.
 
 ## Idioms
 

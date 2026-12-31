@@ -97,7 +97,7 @@ public class StoredBorrowTests
     public void Holder_IsRefused_WhenItIsAStruct()
         => Assert.Contains("escapes via `b`", Rejected(Bus + """
             public struct Driver { Bus? bus; public Driver(Bus? b) { bus = b; } public void Tx() { bus.Send(1); } }
-            [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); return b.n; } }
+            [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver d = new Driver(b); return b.n; } }
             """));
 
     [Theory]

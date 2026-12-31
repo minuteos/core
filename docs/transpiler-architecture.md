@@ -471,9 +471,7 @@ the operator is built in), not rediscovered from the syntax per site.
   initializer's; the native side takes the array itself (`Lists.Native`).
   Integers wrap as C#'s do: a shift's count is masked to the width of
   what it shifts (`Count`), and the build passes `-fwrapv`.
-  Not covered: `T?` of a value type, which holds no null
-  (`shapes.md`, `nullable-value`), and a table compared with `null`
-  (`array-null`).
+  Not covered: a table compared with `null` (`array-null`).
 
 - Choices (`?:`, `??`, `&&`, `||`) - an arm runs only where it is chosen.
   The translator prints C++'s own operator (GNU `?:` for `??`), the
@@ -550,8 +548,8 @@ An operator with no translation never reaches a node: `>>>`, `>>>=` and
 `^1` have no C++ spelling, `is` and `as` need the RTTI minuteOS lacks. The
 translator and the await walk refuse them by one check (`RequireOperator`).
 `a ?? b` is a node only where the translator builds it (GNU `?:`); over an
-await it is branch states, like `||`. It tests a pointer on every route: on
-a nullable value it is refused (`Held.Validate`).
+await it is branch states, like `||`. It tests a pointer on every route: a
+nullable value is refused wherever it stands (`ObjectModel.Validate`).
 
 **Still text** (a debt: each is an escape the form exists to close). What a
 translator renders whole enters the tree as `CppText`: text labelled with
