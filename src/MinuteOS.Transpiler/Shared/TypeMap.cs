@@ -101,6 +101,17 @@ public class TypeMap
                 ["LinkedList"] = "collections/LinkedList.h",
                 ["async_res_t"] = "kernel/async.h",
                 ["mono_t"] = "kernel/async.h",
+                // for a map of the user's that names these
+                ["std::min"] = "algorithm",
+                ["std::max"] = "algorithm",
+                ["std::clamp"] = "algorithm",
+                ["std::abs"] = "cstdlib",
+                ["sqrtf"] = "math.h",
+                ["sinf"] = "math.h",
+                ["cosf"] = "math.h",
+                ["tanf"] = "math.h",
+                ["fabsf"] = "math.h",
+                ["atan2f"] = "math.h",
                 ["::_min"] = "base/Math.h",
                 ["::_max"] = "base/Math.h",
                 ["::_clamp"] = "base/Math.h",
@@ -132,7 +143,7 @@ public class TypeMap
             },
             // Plain function mappings (C# fully-qualified method -> C++ name)
             // `<>` is filled with the type of the first parameter of the overload C# chose (CppCodeGenerator.MappedFunction);
-            // a method of an instance is given it as the first argument
+            // a method of a library's instance is given it as the first argument
             Functions = new()
             {
                 ["System.Math.Min"] = "::_min<>",
@@ -147,8 +158,8 @@ public class TypeMap
                 ["System.MathF.Tan"] = "__builtin_tanf",
                 ["System.MathF.Abs"] = "__builtin_fabsf",
                 ["System.MathF.Atan2"] = "__builtin_atan2f",
-                ["System.BitConverter.SingleToUInt32Bits"] = "::_bits<uint32_t>",
-                ["System.BitConverter.UInt32BitsToSingle"] = "::_bits<float>",
+                ["System.BitConverter.SingleToUInt32Bits"] = "::_bits<uint32_t, float>",
+                ["System.BitConverter.UInt32BitsToSingle"] = "::_bits<float, uint32_t>",
                 ["System.Numerics.BitOperations.LeadingZeroCount"] = "::_clz<>",
                 ["System.Numerics.BitOperations.TrailingZeroCount"] = "::_ctz<>",
                 ["System.Numerics.BitOperations.PopCount"] = "::_popcount<>",

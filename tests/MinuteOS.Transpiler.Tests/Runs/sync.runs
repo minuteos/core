@@ -156,3 +156,7 @@ same public static long M() { uint z = 0; ulong big = 1UL << 40; int neg = -8; r
 same [System.Flags] enum Fl { A = 1, B = 2, C = 4 } public static long M() { Fl f = Fl.A | Fl.C; return (f.HasFlag(Fl.A) ? 1 : 0) + (f.HasFlag(Fl.B) ? 2 : 0) + (f.HasFlag(Fl.A | Fl.C) ? 4 : 0) + (f.HasFlag((Fl)0) ? 8 : 0); }
 same public static long M() { float f = 1.5f; uint u = System.BitConverter.SingleToUInt32Bits(f); return u + (long)(System.BitConverter.UInt32BitsToSingle(0x40400000u) * 10) * 10000000000L + (long)(System.Math.Sqrt(2.0) * 1000000) * 100000000000000L + (long)System.MathF.Sqrt(9.0f); }
 same const uint TopOf = uint.MaxValue; public static long M() { return int.MaxValue + (long)TopOf + byte.MaxValue + short.MinValue + (long)(System.Math.PI * 1000000) * 10000000000L + (long.MinValue + 1 < 0 ? 1 : 0); }
+same static readonly float Fm = System.Math.Max(1.5f, 2.5f); static readonly uint Ub = System.BitConverter.SingleToUInt32Bits(1.5f); public static long M() { int i = 1; return (long)(Fm * 10) + Ub % 1000 * 100 + System.BitConverter.SingleToUInt32Bits(i) * 100000L; }
+differs(throws) public static long M() { int m = -2147483647 - 1; return System.Math.Abs(m); }
+differs(throws) public static long M() { int lo = 10, hi = 0; return System.Math.Clamp(5, lo, hi); }
+differs(throws) enum Fa { A = 1 } enum Fb { B = 1 } public static long M() { Fa f = Fa.A; return f.HasFlag(Fb.B) ? 1 : 0; }

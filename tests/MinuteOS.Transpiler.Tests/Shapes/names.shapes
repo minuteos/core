@@ -121,6 +121,7 @@ gap(register-enum) [CppName("uint32_t")] [RegisterFields("REG")] public struct R
 gap(native-enum) [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public class W { static bool Z(NE a) { return a == 0; } }
 ok public enum E { A = 1, B = 2 } public class W { const bool C = true; static int F(E e) { switch (e) { case C ? E.A : E.B: return 1; default: return 2; } } }
 ok [System.Flags] public enum F0 { X = 1, Y = 2 } public class W { static bool Has(F0 a) { return a.HasFlag(F0.X); } }
+ok [System.Flags] public enum F0 { X = 1, Y = 2 } public class W { static readonly F0 f; static bool M(in F0 g) { return f.HasFlag(F0.X) && g.HasFlag(F0.Y); } }
 refused [System.Flags] public enum F0 { X = 1, Y = 2 } public class W { static int n; static F0 Nx() { n++; return F0.X; } static F0 Ny() { n *= 2; return F0.Y; } static bool M() { return Nx().HasFlag(Ny()); } }
 gap(exception) [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
 

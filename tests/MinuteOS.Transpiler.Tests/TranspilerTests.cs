@@ -3326,7 +3326,7 @@ public class TranspilerTests
     [InlineData("static long M(int a, long b) { return System.Math.Max(a, b); }", "return ::_max<int64_t>(a, b);")]
     [InlineData("static int M(ulong v) { return System.Numerics.BitOperations.LeadingZeroCount(v); }", "return ::_clz<uint64_t>(v);")]
     [InlineData("static float M(float x) { return System.MathF.Sqrt(x); }", "return __builtin_sqrtf(x);")]
-    [InlineData("static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }", "return ::_bits<uint32_t>(f);")]
+    [InlineData("static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }", "return ::_bits<uint32_t, float>(f);")]
     // a mapped method of an instance is a function of it
     [InlineData("[System.Flags] public enum F { A = 1, B = 2 } static bool M(F f) { return f.HasFlag(F.A | F.B); }", "return ::_has(f, ")]
     public void Transpile_MappedLibraryCall_IsTheFunctionTheMapNames(string member, string emitted)
@@ -3336,8 +3336,14 @@ public class TranspilerTests
     [InlineData("static uint M() { return uint.MaxValue; }", "return 4294967295u;")]
     [InlineData("static int M(int a = int.MinValue) { return a; }", "int a = (-2147483647 - 1)")]
     [InlineData("static double M() { return System.Math.PI; }", "return 3.141592653589793;")]
+    [InlineData("static double M() { return PI; }", "return 3.141592653589793;")]
     public void Transpile_LibraryConstant_IsItsValue(string member, string emitted)
-        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("public static class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using static System.Math;\npublic static class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_LibraryInterfaceMember_IsWhateverImplementsIt()
+        => Assert.Contains("::_at(a)->Dispose();", string.Concat(_transpiler.Transpile("public struct K : System.IDisposable { public int v; public void Dispose() { v = 0; } } "
+            + "public static class W { static void C<T>(ref T a) where T : System.IDisposable { a.Dispose(); } static void M(K a) { C(ref a); } }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Theory]
     [InlineData("static int M(int x) { return x.GetHashCode(); }", "`x.GetHashCode()` at W.cs: (0,53)-(0,68) uses `int.GetHashCode`, which is the .NET library's")]
@@ -3345,6 +3351,7 @@ public class TranspilerTests
     [InlineData("static uint M(uint x) { return System.Numerics.BitOperations.RotateLeft(x, 3); }", "uses `System.Numerics.BitOperations.RotateLeft`, which is the .NET library's")]
     [InlineData("static bool M(float x) { return float.IsNaN(x); }", "uses `float.IsNaN`, which is the .NET library's")]
     [InlineData("static string M() { return string.Empty; }", "uses `string.Empty`, which is the .NET library's")]
+    [InlineData("static unsafe delegate*<int, int> M() { return &System.Math.Abs; }", "uses `System.Math.Abs`, which is the .NET library's")]
     [InlineData("static int M() { return char.MaxValue; }", "`char.MaxValue` at W.cs: (0,48)-(0,61) is no single byte")]
     public void Transpile_LibraryMemberNothingStandsFor_IsRefused(string member, string refusal)
         => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);
