@@ -828,10 +828,11 @@ class CppCodeGenerator
     // An `enum class` has no arithmetic: an enum's runs on its underlying type and comes back as the type C# gives the result.
     private CppExpr Operate(ExpressionSyntax at, string token, IReadOnlyList<CppExpr> values)
     {
-        // C# compares strings by what they say, and a view has no comparison of its own (base/Span.h)
+        // C# compares strings by what they say, and a view has no comparison of its own (base/Span.h); a native side's string is compared as its header has it
         if (at is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } compared
             && _model.GetTypeInfo(compared.Left).ConvertedType?.SpecialType == SpecialType.System_String
-            && _model.GetTypeInfo(compared.Right).ConvertedType?.SpecialType == SpecialType.System_String)
+            && _model.GetTypeInfo(compared.Right).ConvertedType?.SpecialType == SpecialType.System_String
+            && !ToNative(compared.Left, _model) && !ToNative(compared.Right, _model))
         {
             var same = new CppCall(Atom("::_same"), values);
             return token == "==" ? same : new CppUnary("!", same);
@@ -990,12 +991,22 @@ class CppCodeGenerator
         => _model.GetConstantValue(expr).Value is string && !ToNative(expr, _model)
             ? new CppCall(Atom(_typeMapper.MapType(_model.Compilation.GetSpecialType(SpecialType.System_String))), [constant]) : constant;
 
-    /// <summary>Whether a string goes to native code as it stands: an argument of a native callee, or what a conditional picks for one.</summary>
+    /// <summary>Whether what takes a string is typed by C++ and not by this side: a native callee's parameter or one pinned by `[CppType]`,
+    /// a native member stored to or compared with. Reached through parentheses and a conditional's arms.</summary>
     internal static bool ToNative(ExpressionSyntax expr, SemanticModel model)
     {
         while (expr.Parent is ParenthesizedExpressionSyntax || expr.Parent is ConditionalExpressionSyntax picked && picked.Condition != expr)
             expr = (ExpressionSyntax)expr.Parent;
-        return expr.Parent is ArgumentSyntax { Parent.Parent: { } call } && ObjectModel.NativeMember(model.GetSymbolInfo(call).Symbol);
+        return expr.Parent switch
+        {
+            ArgumentSyntax { Parent.Parent: { } call } argument => ObjectModel.NativeMember(model.GetSymbolInfo(call).Symbol)
+                || (model.GetOperation(argument) as IArgumentOperation)?.Parameter?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ParameterSyntax taking
+                    && MemberMarkers.CppTypeOf(taking, model.Compilation.GetSemanticModel(taking.SyntaxTree)) != null,
+            AssignmentExpressionSyntax store when store.Right == expr => ObjectModel.NativeMember(model.GetSymbolInfo(store.Left).Symbol),
+            BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } compared
+                => ObjectModel.NativeMember(model.GetSymbolInfo(Held.Peeled(compared.Left == expr ? compared.Right : compared.Left)).Symbol),
+            _ => false,
+        };
     }
 
     private CppExpr Node(ExpressionSyntax expr)

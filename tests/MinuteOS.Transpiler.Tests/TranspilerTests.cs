@@ -4859,6 +4859,11 @@ public class TranspilerTests
     [InlineData("static bool M(string a) { return null == a; }", "return ::_same(ReadOnlySpan<char>(), a);")]
     // native code is given the C literal: what takes it is its header's to say
     [InlineData("[CppName(\"native_print\")] static void Print(string s) { } static void M(bool c) { Print(c ? (\"a\") : @\"b\\c\"); Print(null); }", "native_print(c ? \"a\" : \"b\\\\c\"); native_print(NULL);")]
+    [InlineData("[CppName(\"NatS\")] public static class NatS { public static string Name; public static string Get() { return null; } } static bool M(bool c) { NatS.Name = c ? \"a\" : null; return NatS.Name == null || NatS.Get() != \"x\"; }",
+        "NatS::Name = c ? \"a\" : NULL;")]
+    [InlineData("[CppName(\"NatS\")] public static class NatS { public static string Name; public static string Get() { return null; } } static bool M(bool c) { NatS.Name = c ? \"a\" : null; return NatS.Name == null || NatS.Get() != \"x\"; }",
+        "return NatS::Name == NULL || NatS::Get() != \"x\";")]
+    [InlineData("static int Take([CppType(\"const char*\")] string s) { return 1; } static int M() { return Take(\"a\"); }", "return Take((const char*)\"a\");")]
     public void Transpile_String_IsTheViewItIs(string member, string emitted)
         => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile(
             "using MinuteOS.Attributes;\npublic static class W { static int Len(string s) { return 1; } " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)), @"\s+", " "));

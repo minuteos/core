@@ -68,7 +68,7 @@ Three neighbouring topics have their own pages. Who owns an object and when it i
 
 ## How it is checked
 
-- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1966 tests: 593 single tests plus 1373 data rows, in 26 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
+- **Exact-text tests.** `dotnet test` on `tests/MinuteOS.Transpiler.Tests` runs 1969 tests: 593 single tests plus 1376 data rows, in 26 files. All pass. Most transpile a snippet and compare the emitted C++ with an exact string.
 - **The shapes gate**, part of the same run. A *shape* is one line of C#. It is dropped into a small fixed program, transpiled on its own, and compiled with the host `g++ -std=gnu++17 -fsyntax-only -Wall -Werror`. Each row records what must happen. There are 1226 rows in 7 files: 958 `ok`, 182 `refused`, 86 `gap`.
 - **The run gate**, part of the same run. A row is one line of C#. It is run on .NET, and transpiled, compiled with the host `g++ -Os` and run under the address and undefined-behaviour sanitizers; both must print and return the same. Every row is a program on the kernel, so `async` code runs too, and the kernel's own C# runs beside its C++. There are 242 rows: 230 `same`, 12 `differs`. A `differs` row is a known difference with a key; the 4 keys are in [`../runs.md`](../runs.md).
 - **Gap rows are debts with a name.** A gap row is a shape the transpiler accepts whose C++ does not compile, or warns. The gate fails if such a row starts to compile, so the list cannot go stale. The 86 rows have 37 keys. The largest are `declaration-order` (18), `bcl` (5) and `generic-new` (5).
