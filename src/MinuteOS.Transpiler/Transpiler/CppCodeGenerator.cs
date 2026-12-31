@@ -964,33 +964,45 @@ class CppCodeGenerator
             case PostfixUnaryExpressionSyntax sure when sure.IsKind(SyntaxKind.SuppressNullableWarningExpression): return Spelled(sure.Operand, model);
             case CastExpressionSyntax cast: return Spelled(cast.Expression, model);
             case BinaryExpressionSyntax joined when joined.IsKind(SyntaxKind.AddExpression): return Spelled(joined.Left, model) + Spelled(joined.Right, model);
-            case LiteralExpressionSyntax { Token: { RawKind: (int)SyntaxKind.StringLiteralToken, Text: ['"', ..] text, ValueText: var said } }:
-                var bytes = new List<bool>();
-                for (int i = 1; i < text.Length - 1; i++)
-                {
-                    bytes.Add(text[i] == '\\' && text[i + 1] == 'x');
-                    if (text[i] != '\\') continue;
-                    switch (text[++i])
-                    {
-                        // C# takes up to four hex digits
-                        case 'x': for (int digits = 0; digits < 4 && Uri.IsHexDigit(text[i + 1]); digits++) i++; break;
-                        case 'u': i += 4; break;
-                        // past U+FFFF it is two UTF-16 units
-                        case 'U': if (Convert.ToInt32(text.Substring(i + 1, 8), 16) > 0xFFFF) bytes.Add(false); i += 8; break;
-                    }
-                }
-                if (bytes.Count != said.Length) throw new InvalidOperationException($"`{text}` is not read as C# reads it");
-                return string.Concat(said.Select((c, i) => Character(c, bytes[i])));
+            case ConditionalExpressionSyntax picked when model.GetConstantValue(picked.Condition).Value is bool first:
+                return Spelled(first ? picked.WhenTrue : picked.WhenFalse, model);
+            case LiteralExpressionSyntax literal when Named(literal) is { } bytes:
+                return string.Concat(literal.Token.ValueText.Select((c, i) => Character(c, bytes[i])));
         }
         if (model.GetSymbolInfo(expr).Symbol is IFieldSymbol { HasConstantValue: true } or ILocalSymbol { HasConstantValue: true }
             && model.GetSymbolInfo(expr).Symbol!.DeclaringSyntaxReferences is [var declared] && declared.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var made })
             return Spelled(made, model.Compilation.GetSemanticModel(made.SyntaxTree));
+        // a form this does not follow says its value, which a byte within it would not survive
+        if (expr.DescendantNodes().OfType<LiteralExpressionSyntax>().Any(within => Named(within)?.Contains(true) == true))
+            throw new TranspileException(
+                $"`{expr}` at {expr.GetLocation().GetLineSpan()} carries a byte written `\\x` through what is not followed to it: write the string as a literal, a join or a constant");
         return string.Concat((model.GetConstantValue(expr).Value as string ?? "").Select(c => Character(c, false)));
+
+        // Which characters of a plain string literal the source names with `\x` as a byte past ASCII; null for any other literal.
+        static bool[]? Named(LiteralExpressionSyntax literal)
+        {
+            if (literal.Token is not { RawKind: (int)SyntaxKind.StringLiteralToken, Text: ['"', ..] text, ValueText: var said }) return null;
+            var bytes = new List<bool>();
+            for (int i = 1; i < text.Length - 1; i++)
+            {
+                bytes.Add(text[i] == '\\' && text[i + 1] == 'x' && said[bytes.Count] is >= (char)0x80 and <= (char)0xFF);
+                if (text[i] != '\\') continue;
+                switch (text[++i])
+                {
+                    // C# takes up to four hex digits
+                    case 'x': for (int digits = 0; digits < 4 && Uri.IsHexDigit(text[i + 1]); digits++) i++; break;
+                    case 'u': i += 4; break;
+                    // past U+FFFF it is two UTF-16 units
+                    case 'U': if (Convert.ToInt32(text.Substring(i + 1, 8), 16) > 0xFFFF) bytes.Add(false); i += 8; break;
+                }
+            }
+            return bytes.Count == said.Length ? [.. bytes] : throw new InvalidOperationException($"`{text}` is not read as C# reads it");
+        }
 
         static string Character(char c, bool named) => c switch
         {
             // three octal digits end by themselves
-            >= (char)0x80 and <= (char)0xFF when named => "\\" + Convert.ToString(c, 8),
+            _ when named => "\\" + Convert.ToString(c, 8),
             '\\' => "\\\\", '"' => "\\\"", '?' => "\\?", '\n' => "\\n", '\r' => "\\r", '\t' => "\\t",
             < ' ' or (char)0x7F => "\\" + Convert.ToString(c, 8).PadLeft(3, '0'),
             _ => c.ToString(),
