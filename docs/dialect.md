@@ -456,9 +456,10 @@ character's UTF-8 bytes: `runs.md`, `char-byte`); a join is refused where it
 is emitted and a piece of it is the native side's to say. `null` is the view
 of nothing, which is not the empty string. `==` and `!=` compare what two
 strings say (`::_same`, `base/Span.h`); a `switch` over a string is refused.
-Handed to a native callee as its argument, through a conditional's arms too,
-a string C# knows stays the C literal (`"x"`, `NULL`): what takes it is that
-side's header's to say. Any other built-in `+` or `+=` of a string is
+Where C++ types what takes it - a native callee's parameter or one pinned by
+`[CppType]`, a native member stored to or compared with - a string C# knows
+stays the C literal (`"x"`, `NULL`), through a conditional's arms too, and
+the comparison is the header's own. Any other built-in `+` or `+=` of a string is
 refused, as the joined bytes have nowhere to stand.
 Open: `$"..."`, also refused, is the form a string built as the program
 runs is to take, through C#'s interpolated string handlers into a sink the
