@@ -53,6 +53,11 @@ static class AsyncClassifier
                 throw new TranspileException(
                     $"`async {method.Identifier.Text}` at {at} is a method of a struct: C# runs it on a copy it keeps, and a frame has only the "
                     + "address of the struct, which may be gone by the time it resumes - make it `static` and pass what it needs (docs/async-lowering/README.md)");
+            // its entry, its frame and its states would each be a template: only a class's type parameters reach them yet
+            if (method.TypeParameterList != null && IsAsync(method, model) && !MemberMarkers.IsNativeStub(method, model))
+                throw new TranspileException(
+                    $"`{method.Identifier.Text}{method.TypeParameterList}` at {at} is a generic method that returns a task, which is not supported yet: "
+                    + "give the type parameter to its class, or write the method once for each type (docs/async-lowering/README.md)");
             if (!isAsync && MemberMarkers.IsWorker(method, model))
                 throw new TranspileException(
                     $"`[Worker] {method.Identifier.Text}` at {at} is not `async`: a worker is an `async` method run on a stack of its own "
