@@ -1899,7 +1899,8 @@ sealed class BodyIrBuilder
             // later await means the value must survive a suspension - a computation in
             // local temps capped by a store into the frame temp.
             RecordRefs(e, _curState);
-            if (!awaitsFollow) return new ExprPart(e, PartMode.Operand);
+            // what prints as a value reads nothing and is the same after the await: a C string, which only a literal in its place is, cannot wait in a slot
+            if (!awaitsFollow || Valued(e)) return new ExprPart(e, PartMode.Operand);
             // braces are what a native parameter makes of them, which a frame slot is not
             if (Lists.Braced(e, _model))
                 throw new TranspileException(

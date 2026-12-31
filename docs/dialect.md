@@ -500,9 +500,9 @@ argument given there is written as the C literal - bare for a
 `const char*`, which a macro may take apart, cast to any other pin, `null`
 as `nullptr` - and must be a string C# knows whole written in its place: a
 constant, or what a conditional picks among constants, since the view any
-other string is has no terminator; one that an `await`, or the order of
-its statement, holds in a temp ahead of the call is a view there, and is
-refused the same. A stub's type parameter that C++ deduces takes the
+other string is has no terminator; a pick that an `await`, or the order
+of its statement, holds in a temp ahead of the call is a view there, and
+is refused the same. A stub's type parameter that C++ deduces takes the
 literal of a string C# knows whole and any other as the view (one the call
 names is the view C# says), and a pinned parameter that is not a `string`
 takes that literal cast to the pin, any other string cast as it was. A stub that says `string` unpinned

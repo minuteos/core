@@ -298,7 +298,8 @@ And the escalation: **general await-expression decomposition**. Any expression
 containing awaits — `for (; await x < await y || await z && await q; )` —
 lowers to a state sequence: awaits hoist into synthesized frame temps
 (`__xN`), await-free operands to the *left* of a later await are hoisted too
-(C#'s left-to-right side-effect order survives the suspension), comparisons
+(C#'s left-to-right side-effect order survives the suspension; a string
+C# knows whole is written where it is used instead), comparisons
 and arithmetic combine the temps, and `||`/`&&`/`?:` become branch states so
 the right side's awaits run **only when the left doesn't decide**. Works in
 statements too (`uint v = await X() + await Y();`, awaited call arguments,
