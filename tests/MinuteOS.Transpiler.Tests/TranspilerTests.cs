@@ -685,8 +685,6 @@ public class TranspilerTests
     [InlineData("static int Gap(E a, E b) { return a - b; }", "return (uint8_t)((uint8_t)a - (uint8_t)b);")]
     [InlineData("static bool Same(E a, E b) { return a == b; }", "return a == b;")]
     [InlineData("static E Zero() { return 0; }", "return (E)0;")]
-    [InlineData("static E Lifted(E? a, E? b) { return (E)(a | b); }", "return (E)(E)((uint8_t)a | (uint8_t)b);")]
-    [InlineData("static void LiftedStore(E? a, E? b) { a |= b; a++; }", "a = (E)((uint8_t)a + 1);")]
     [InlineData("static void Set() { e |= E.X; }", "e = (E)((uint8_t)e | (uint8_t)E::X);")]
     [InlineData("static void Clear() { e &= ~E.Y; }", "e = (E)((uint8_t)e & (uint8_t)(E)~(uint8_t)E::Y);")]
     [InlineData("static void Back() { e -= E.X; }", "e = (E)((uint8_t)e - (uint8_t)E::X);")]
@@ -1789,7 +1787,6 @@ public class TranspilerTests
     [InlineData("static async Task F() { var t = Task.CompletedTask; await Task.Yield(); }", "t", "t = Task.CompletedTask")]
     [InlineData("static async Task F() { var t = Leaf(1); await Task.Yield(); }", "t", "t = Leaf(1)")]
     [InlineData("static Task<int> P => Leaf(1);", "P", "static Task<int> P => Leaf(1);")]
-    [InlineData("static ValueTask<int>? maybe;", "maybe", "maybe")]
     [InlineData("static void Each(System.Span<Task> all) { }", "all", "System.Span<Task> all")]
     [InlineData("static void Each(Task[] all) { foreach (var one in all) { } }", "all", "Task[] all")]
     [InlineData("public static explicit operator Task(W w) => Task.CompletedTask;", "operator", "public static explicit operator Task(W w) => Task.CompletedTask;")]
@@ -2219,7 +2216,6 @@ public class TranspilerTests
     [Theory]
     // an `int` beside a `uint` is a `long` in C#, where C++ would make both unsigned: one operand says so
     [InlineData("static long M(int a, uint b) { return a + b; }", "return (int64_t)a + b;")]
-    [InlineData("static long? M(int? a, uint b) { return a + b; }", "return (int64_t)a + b;")]
     [InlineData("static bool M(int a, uint b) { return a < b; }", "return (int64_t)a < b;")]
     [InlineData("static long M(uint b) { return -b; }", "return -(int64_t)b;")]
     [InlineData("static long M(uint b) { return b + (-1); }", "return (int64_t)b + -1;")]
@@ -2229,7 +2225,6 @@ public class TranspilerTests
     [InlineData("static long M(int a, uint b, bool c) { return c ? a : b; }", "return c ? (int64_t)a : b;")]
     [InlineData("static double M(int a, uint b, bool c) { return c ? a : b; }", "return c ? (double)a : b;")]
     [InlineData("static long M(int a, uint b, bool c) { long r = (c ? a : b) + Next(); return r; }", "(c ? (int64_t)a : b) + __t2;")]
-    [InlineData("static long? M(int a, uint b, bool c) { return c ? a : b; }", "return c ? (int64_t)a : b;")]
     [InlineData("static long M(uint b, bool c) { long r = c ? Next() + Next() : b; return r; }", "auto&& __t4 = (int64_t)__t3;")]
     [InlineData("static long M(uint b) { return -(b + 1); }", "return -(int64_t)(b + 1);")]
     // in a frame the choice waits as the type it was made in
@@ -4207,7 +4202,6 @@ public class TranspilerTests
     [InlineData("async Task<float> Wide() { await Async.DelayTicks(1); return 1; }", "`float`")]
     [InlineData("async Task<double> Wide() { await Async.DelayTicks(1); return 1; }", "`double`")]
     [InlineData("async Task<Pair> Wide() { await Async.DelayTicks(1); return default; }", "`Pair`")]
-    [InlineData("async Task<Pair?> Wide() { await Async.DelayTicks(1); return default; }", "`Pair?`")]
     [InlineData("async Task<Base> Wide() { await Async.DelayTicks(1); return new Base(); }", "`Base`")]
     [InlineData("async Task<Big> Wide() { await Async.DelayTicks(1); return Big.A; }", "`Big`")]
     [InlineData("async Task<uint[]?> Wide() { await Async.DelayTicks(1); return null; }", "`uint[]?`")]
@@ -4241,7 +4235,6 @@ public class TranspilerTests
     [InlineData("ushort")]
     [InlineData("nint")]
     [InlineData("nuint")]
-    [InlineData("int?")]
     [InlineData("Mode")]
     [InlineData("object")]
     [InlineData("W?")]
@@ -4806,6 +4799,35 @@ public class TranspilerTests
         => Assert.Contains("is no single byte, and a `char` is one UTF-8 byte", Assert.Throws<TranspileException>(
             () => _transpiler.Transpile("public static class W { static void M() { " + statement + " } }", "W.cs")).Message);
 
+    [Theory]
+    [InlineData("static int F(int? a) { return 1; }", "`int?`")]
+    [InlineData("static E? F() { return default; }", "`E?`")]
+    [InlineData("static St? held;", "`St?`")]
+    [InlineData("static void F() { var x = (uint?)1; }", "`(uint?)1`")]
+    [InlineData("static void F() { System.Nullable<int> x = 1; }", "`System.Nullable<int>`")]
+    [InlineData("static T Id<T>(T x) { return x; } static void F() { Id<int?>(1); }", "`Id<int?>(1)`")]
+    [InlineData("static int F(St[]? all) { return all?.Length ?? 0; }", "`all?.Length`")]
+    public void Transpile_NullableValueType_IsRefused(string member, string named)
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "public enum E { A } public struct St { public int v; } public static class W { " + member + " }", "W.cs")).Message;
+        Assert.Contains(named + " at W.cs: (", message);
+        Assert.Contains("is a nullable value type - the dialect has none", message);
+    }
+
+    [Theory]
+    [InlineData("static string F(string a) { return a + \"x\"; }", "`a + \"x\"`")]
+    [InlineData("static string F(string a) { a += \"x\"; return a; }", "`a += \"x\"`")]
+    [InlineData("static string F(int n) { return \"n\" + n; }", "`\"n\" + n`")]
+    public void Transpile_StringJoin_IsRefused(string member, string named)
+        => Assert.Contains(named + " at W.cs: (0,", Assert.Throws<TranspileException>(
+            () => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);
+
+    [Fact]
+    public void Transpile_JoinOfConstantStrings_IsTheStringCSharpMade()
+        => Assert.Contains("return Len(\"Wab\\?\");", string.Concat(_transpiler.Transpile(
+            "public static class W { static int Len(string s) { return 1; } static int F() { return Len(nameof(W) + \"a\" + \"b?\"); } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
     [Fact]
     public void Transpile_NativeCharConstant_IsWrittenByName()
         => Assert.Contains("return NAT_X;", string.Concat(_transpiler.Transpile(
@@ -5137,7 +5159,6 @@ public class TranspilerTests
     [InlineData("public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } static int G(IFoo? f) { return f == null ? 0 : f.M(); } static async Task<int> F(IFoo? ip, Ref r) { var x = ip ?? r; await Task.Yield(); return G(x) + Next(); }", "IFoo* x;")]
     // what prints one way is not the model's: a string, a struct
     [InlineData("static int F(string?[] a) { int r = a[0]!.Length + Next(); return r; }", ".Length()")]
-    [InlineData("public struct St { public int v; public St(int x) { v = x; } } static int F() { St? x = new St(1)!; return Next(); }", "St(1)")]
     public void Transpile_PointerOrValue_KeepsWhatAlreadyHeld(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile(HeldWorld + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 

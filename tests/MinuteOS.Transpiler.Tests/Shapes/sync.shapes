@@ -508,7 +508,9 @@ ok static float M(float x) { return System.MathF.Sqrt(x); }
 ok static MinuteOS.Timeout M() { return MinuteOS.Timeout.Infinite; }
 gap(bcl) static double M(double x) { return System.Math.Sqrt(x); }
 gap(bcl) static int M(uint x) { return System.Numerics.BitOperations.PopCount(x); }
-gap(string) static string M(string a) { return a + "x"; }
+refused static string M(string a) { return a + "x"; }
+ok static int Len(string s) { return s.Length; } static int M() { return Len("ab" + "c" + nameof(M)); }
+refused static string M(string a) { a += "x"; return a; }
 ok static readonly uint[] tbl = { 1, 2, 3 }; static int M() { return tbl.Length; }
 ok static readonly int[] tbl = { 1, 2, 3 }; static int Sum(System.ReadOnlySpan<int> a) { return a[0]; } static int M() { System.ReadOnlySpan<int> a = tbl; return Sum(tbl) + a[1]; }
 ok static readonly int[] tbl = [1, 2]; static int Sum(int[] a) { return a.Length; } static System.Span<int> Get() { return tbl; } static int M(bool c) { var a = tbl; System.Span<int> s = c ? tbl : Get(); int k = 0; foreach (var x in tbl) k += x; return Sum(tbl) + Sum(tbl!) + a[0] + s.Length + k + tbl[1] + Sum(tbl) * Next(); }

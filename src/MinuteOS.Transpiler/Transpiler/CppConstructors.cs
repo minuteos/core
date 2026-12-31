@@ -50,7 +50,6 @@ static class CppConstructors
                 if (SymbolEqualityComparer.Default.Equals(at.OriginalDefinition, from.OriginalDefinition)) return true;
             return false;
         }
-        if (given is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments: [var held] }) given = held;
         // a derived class may implement any interface
         return given is ITypeParameterSymbol or { TypeKind: TypeKind.Interface or TypeKind.Dynamic } || Derives(given, type) || Derives(type, given);
     }

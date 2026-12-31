@@ -63,14 +63,13 @@ whoever filed the row; the gate checks only that this table names it:
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `declaration-order` | what the header's order (`docs/transpiler-architecture.md`, "Where a header's text stands") leaves: two types, or two types nested in a class, that each name the other; a type, or a type nested in a class, that would have to pass something it names, though by a pointer, or something that brings a macro, such as a `[Peripheral]` holder; a nested type that names, outside a function body, a constant or a static it would pass; a public nested type that holds a private one; a nested type written in parts, the receiver of an extension block or a member of a `[Union]` class, declared below what uses it; a `[Constexpr]` member's value that names a `[Constexpr]` method of its class, a type nested further down or a `[Constexpr]` member that comes later; an enum member whose value is a later member of its enum | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
-| `string` | a `string` chosen by a conditional, compared with `==`, joined with `+` or written verbatim (`@"..."`) is emitted as text C++ does not take; a `const string` member is a `constexpr` span, which is no literal type | |
+| `string` | a `string` chosen by a conditional, compared with `==` or written verbatim (`@"..."`) is emitted as text C++ does not take; a `const string` member is a `constexpr` span, which is no literal type | |
 | `default-struct` | `default` of a struct that declares a constructor is `{}`, which C++ gives no constructor to; a static field of such a struct is constructed the same way | |
 | `partial-struct` | each part of a `partial struct` is emitted as a struct of its own | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
 | `register-enum` | an enum as a register field's type: a member stored to it is shifted as the enum, and a read comes back as the register word | a constant 0 works |
-| `nullable-value` | `T?` of a value type is emitted as `T`: nothing holds its `null` (`??` on one is refused) | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |

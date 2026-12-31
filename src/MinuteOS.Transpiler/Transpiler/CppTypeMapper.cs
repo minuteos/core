@@ -112,10 +112,6 @@ class CppTypeMapper
                 ? $"{Qualify(named, named.Name)}<{string.Join(", ", named.TypeArguments.Select(t => MapType(t, headers)))}>"
                 : Qualify(named, named.Name);
 
-        // Nullable<T> -> T (C++ has no nullable value types in this model)
-        if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-            return MapType(named.TypeArguments[0], headers);
-
         // Primitives via SpecialType (covers int, string, object, void, etc.)
         if (s_specialKeywords.TryGetValue(named.SpecialType, out var keyword))
             return Mapped(_map.MapPrimitiveToCpp(keyword) ?? keyword, headers);

@@ -94,7 +94,28 @@ static class ObjectModel
                     + "is an identity, not a value to compute with: mark the class [ByVal] (docs/byref.md)");
         }
         static string Named(ITypeSymbol t) => IsReferenceClass(t) ? "a reference class" : "a [ByVal] class";
+
+        foreach (var node in root.DescendantNodes())
+        {
+            if (node is not (TypeSyntax or ExpressionSyntax) or IdentifierNameSyntax { IsVar: true }) continue;
+            var type = model.GetTypeInfo(node);
+            if (Optional(type.Type) || Optional(type.ConvertedType))
+                throw new TranspileException(
+                    $"`{node}` at {node.GetLocation().GetLineSpan()} is a nullable value type - the dialect has none: "
+                    + "what a value is emitted as has no room for `null` (docs/dialect.md)");
+            if (node is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } or AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression }
+                && type.Type?.SpecialType == SpecialType.System_String && !IsValue((ExpressionSyntax)node, model))
+                throw new TranspileException(
+                    $"`{node}` at {node.GetLocation().GetLineSpan()} joins strings as the program runs - "
+                    + "a string is a view of bytes that already stand somewhere, and the joined ones have nowhere to stand (docs/dialect.md)");
+        }
+        static bool Optional(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
     }
+
+    /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
+    public static bool IsValue(ExpressionSyntax expr, SemanticModel model)
+        => model.GetConstantValue(expr) is { HasValue: true, Value: not null } && model.GetTypeInfo(expr).Type != null
+            && !expr.DescendantNodesAndSelf().Any(n => Foreign(n, model));
 
     /// <summary>A reference held through a pointer: `T?`, a reference class, or a type parameter that can only be one.</summary>
     public static bool IsPointer(ITypeSymbol? t)
