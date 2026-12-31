@@ -935,17 +935,10 @@ class CppCodeGenerator
         return new CppCall(Atom($"ReadOnlySpan<{elements}>"), [Node(read), Atom(length.ToString())]);
     }
 
-    // The enum a constant 0 becomes by itself, which C++ wants told: not a native one (its header's), nor where it meets a register field (a word).
+    // The enum a constant 0 becomes by itself, which C++ wants told: not a native one (its header's).
     internal static ITypeSymbol? ZeroAsEnum(SemanticModel model, ExpressionSyntax zero)
         => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en
-            && !ObjectModel.Native(en)
-            && !(zero.Parent switch
-                {
-                    AssignmentExpressionSyntax a when a.Right == zero => a.Left,
-                    BinaryExpressionSyntax b => b.Left == zero ? b.Right : b.Left,
-                    _ => null,
-                } is { } other && MemberMarkers.RegisterFieldsPrefix(model.GetSymbolInfo(other).Symbol?.ContainingType) != null)
-            ? en : null;
+            && !ObjectModel.Native(en) ? en : null;
 
     /// <summary>Whether a header cannot name what an expression names where it stands: a constant is then
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
@@ -1408,8 +1401,13 @@ class CppCodeGenerator
                 throw new TranspileException(
                     $"Compound assignment to register field '{fma.Name}' at {assign.GetLocation().GetLineSpan()}"
                     + " - RMW the whole register explicitly: reg = reg with { ... }");
+            // the store is one `MODMASK`, whose value is the register and not what was assigned
+            if (!Unused(_model.GetOperation(assign)))
+                throw new TranspileException(
+                    $"`{assign}` at {assign.GetLocation().GetLineSpan()} is not supported - the value of a store to a register field is used, "
+                    + "and the store has none to give: assign in a statement of its own");
             var f = $"{fpfx}_{fma.Name.Identifier.Text}";
-            return new CppCall(Atom("MODMASK"), [Expr(fma.Expression), Atom($"{f}_Msk"), Positioned(value(ValueAs.Folded), f)]);
+            return new CppCall(Atom("MODMASK"), [Expr(fma.Expression), Atom($"{f}_Msk"), Positioned(value(ValueAs.Folded), f, fma.Name)]);
         }
 
         // Whole-register RMW (X.R = X.R with { F = v, ... }): the idiomatic single
@@ -1472,14 +1470,15 @@ class CppCodeGenerator
         return Stored(assign, Expr(assign.Left), split, old, value);
     }
 
+    // A statement's value goes nowhere, nor does one given to a discard that goes nowhere.
+    private static bool Unused(IOperation? stored) => stored?.Parent is Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation
+        || stored?.Parent is Microsoft.CodeAnalysis.Operations.ISimpleAssignmentOperation { Target: Microsoft.CodeAnalysis.Operations.IDiscardOperation } dropped
+            && dropped.Value == stored && Unused(dropped);
+
     // The value of an assignment is what was assigned, and a setter's call has none: where the value is used, it is taken first, as the
     // property's type, and stands after the call.
     private CppExpr Set(AssignmentExpressionSyntax assign, IPropertySymbol prop, CppExpr setter, IReadOnlyList<CppExpr> receiver, CppExpr given, bool split)
     {
-        // a statement's value goes nowhere, nor does one given to a discard that goes nowhere
-        static bool Unused(IOperation? stored) => stored?.Parent is Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation
-            || stored?.Parent is Microsoft.CodeAnalysis.Operations.ISimpleAssignmentOperation { Target: Microsoft.CodeAnalysis.Operations.IDiscardOperation } dropped
-                && dropped.Value == stored && Unused(dropped);
         if (Unused(_model.GetOperation(assign)))
             return new CppCall(setter, [.. receiver, given]);
         if (!split)
@@ -1647,7 +1646,8 @@ class CppCodeGenerator
             && MemberMarkers.RegisterFieldsPrefix(_model.GetTypeInfo(access.Expression).Type) is string rpfx)
         {
             var f = $"{rpfx}_{access.Name.Identifier.Text}";
-            return new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
+            var bits = new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
+            return ProgramEnum((symbol as IPropertySymbol)?.Type) is { } read ? new CppCast(_typeMapper.MapType(read), bits) : bits;
         }
 
         // a table's length is its initializer's (the C array is declared without a bound); any other array, and a string, is a span,
@@ -2195,13 +2195,16 @@ class CppCodeGenerator
                 throw new TranspileException(
                     $"Register view initializer entry '{e}' at {e.GetLocation().GetLineSpan()} must be 'Field = value'");
             var name = $"{pfx}_{f.Identifier.Text}";
-            return ((CppExpr)Atom($"{name}_Msk"), Positioned(Expr(a.Right), name));
+            return ((CppExpr)Atom($"{name}_Msk"), Positioned(Expr(a.Right), name, f));
         }).ToList() ?? [];
 
     private static CppExpr Or(IEnumerable<CppExpr> values) => values.Aggregate((l, r) => new CppBinary(l, "|", r));
 
-    private static CppExpr Positioned(CppExpr value, string field)
-        => new CppBinary(new CppBinary(value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
+    // A field declared as an enum of the program is that enum in C# and bits of the register's word in C++, which no `enum class` shifts
+    // into: it goes there as its underlying type, as it does to any arithmetic (Operate).
+    private CppExpr Positioned(CppExpr value, string field, SimpleNameSyntax named)
+        => new CppBinary(new CppBinary(ProgramEnum((_model.GetSymbolInfo(named).Symbol as IPropertySymbol)?.Type) is { } stored
+            ? new CppCast(_typeMapper.MapType(stored.EnumUnderlyingType!), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
 
     /// <summary>`v with { F = x, ... }` as a value: masked merge over v.</summary>
     private CppExpr RegisterWith(WithExpressionSyntax w, string pfx)
