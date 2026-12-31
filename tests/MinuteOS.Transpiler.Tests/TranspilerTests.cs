@@ -1357,6 +1357,17 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_StringTheTypeMapMakesAnotherType_IsLeftToCpp()
+    {
+        var typeMap = TypeMap.CreateDefault();
+        typeMap.Primitives["string"] = "const char*";
+        Assert.Contains("const char* a = \"x\"; const char* b = \"M\"; const char* c = NULL; #line 1 \"W.cs\" auto&& __t0 = Len(K); #line 1 \"W.cs\" auto&& __t1 = Len(\"kq\");", System.Text.RegularExpressions.Regex.Replace(
+            string.Concat(new TranspilerDriver(new TranspilerOptions { TypeMap = typeMap }).Transpile(
+                "public static class W { const string K = \"k\"; static int Len(string s) { return 1; } static int M() { string a = \"x\"; string b = nameof(M); string c = null; return Len(K) + Len(K + \"q\"); } }", "W.cs")
+                .OutputFiles.Select(f => f.Content)), @"\s+", " "));
+    }
+
+    [Fact]
     public void Transpile_CustomFunctionMap_NamesAFunctionOfTheArgumentsAndBringsItsHeader()
     {
         var typeMap = TypeMap.CreateDefault();
