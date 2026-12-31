@@ -828,6 +828,14 @@ class CppCodeGenerator
     // An `enum class` has no arithmetic: an enum's runs on its underlying type and comes back as the type C# gives the result.
     private CppExpr Operate(ExpressionSyntax at, string token, IReadOnlyList<CppExpr> values)
     {
+        // C# compares strings by what they say, and a view has no comparison of its own (base/Span.h)
+        if (at is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression } compared
+            && _model.GetTypeInfo(compared.Left).ConvertedType?.SpecialType == SpecialType.System_String
+            && _model.GetTypeInfo(compared.Right).ConvertedType?.SpecialType == SpecialType.System_String)
+        {
+            var same = new CppCall(Atom("::_same"), values);
+            return token == "==" ? same : new CppUnary("!", same);
+        }
         var (operands, result) = Signature(_model, at);
         var arithmetic = token is not ("==" or "!=" or "<" or "<=" or ">" or ">=");
         var through = operands.Select(t => arithmetic && ProgramEnum(t) is { } en ? _typeMapper.MapType(en.EnumUnderlyingType!) : null).ToList();
@@ -976,6 +984,20 @@ class CppCodeGenerator
         }, CppPrec.Unary);
     }
 
+    // A constant as it is handed on: a string is the view it is, where its C literal would be whatever C++ makes of one.
+    // Native code is given the literal, which that side's header says how to take.
+    private CppExpr Said(ExpressionSyntax expr, CppExpr constant)
+        => _model.GetConstantValue(expr).Value is string && !ToNative(expr, _model)
+            ? new CppCall(Atom(_typeMapper.MapType(_model.Compilation.GetSpecialType(SpecialType.System_String))), [constant]) : constant;
+
+    /// <summary>Whether a string goes to native code as it stands: an argument of a native callee, or what a conditional picks for one.</summary>
+    internal static bool ToNative(ExpressionSyntax expr, SemanticModel model)
+    {
+        while (expr.Parent is ParenthesizedExpressionSyntax || expr.Parent is ConditionalExpressionSyntax picked && picked.Condition != expr)
+            expr = (ExpressionSyntax)expr.Parent;
+        return expr.Parent is ArgumentSyntax { Parent.Parent: { } call } && ObjectModel.NativeMember(model.GetSymbolInfo(call).Symbol);
+    }
+
     private CppExpr Node(ExpressionSyntax expr)
     {
         RequireOperator(expr);
@@ -985,15 +1007,21 @@ class CppCodeGenerator
                 + "write the character in a string, or the byte as a number (docs/dialect.md)");
         if (AsValue?.Invoke(expr) == true)
         {
-            if (Constant(expr) is { } constant) return constant;
+            if (Constant(expr) is { } constant) return Said(expr, constant);
             if (_model.GetSymbolInfo(expr).Symbol is IFieldSymbol named && !ObjectModel.NativeMember(named) && ObjectModel.Foreign(named, _model.Compilation))
                 throw new TranspileException(
                     $"`{expr}` at {expr.GetLocation().GetLineSpan()} is read where C++ has not declared it yet, and its value is not C#'s to write: nothing can stand for it there");
         }
-        // a join of constant strings is the one string C# made of them; any other is refused (ObjectModel.Validate)
-        if (expr.IsKind(SyntaxKind.AddExpression) && _model.GetConstantValue(expr) is { HasValue: true, Value: string })
-            return Constant(expr) ?? throw new TranspileException(
-                $"`{expr}` at {expr.GetLocation().GetLineSpan()} joins strings one of which is not C#'s to write: nothing can stand for the string they make");
+        // a string C# knows whole - a literal, a join of constants (any other is refused, ObjectModel.Validate), a `nameof` - is written from its value;
+        // a plain literal stands as written: a `\x` in it names a byte, which the value no longer tells from the character
+        if ((expr is LiteralExpressionSyntax or InvocationExpressionSyntax || expr.IsKind(SyntaxKind.AddExpression))
+            && _model.GetConstantValue(expr) is { HasValue: true, Value: string })
+            return Said(expr, expr is LiteralExpressionSyntax { Token: { RawKind: (int)SyntaxKind.StringLiteralToken, Text: ['"', ..] } plain }
+                ? Atom(plain.Text)
+                : Constant(expr) ?? throw new TranspileException(
+                    $"`{expr}` at {expr.GetLocation().GetLineSpan()} joins strings one of which is not C#'s to write: nothing can stand for the string they make"));
+        if (expr.IsKind(SyntaxKind.NullLiteralExpression) && _model.GetTypeInfo(expr).ConvertedType is { SpecialType: SpecialType.System_String } view && !ToNative(expr, _model))
+            return new CppCall(Atom(_typeMapper.MapType(view)), []);
         switch (expr)
         {
             // `a ?? b` on a T? (a pointer per the contract) is a null-guarded pick: GNU `?:` reads `a` once.

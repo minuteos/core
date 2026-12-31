@@ -97,6 +97,9 @@ static class ObjectModel
 
         foreach (var node in root.DescendantNodes())
         {
+            if (node is SwitchStatementSyntax { Expression: var over } && model.GetTypeInfo(over).Type?.SpecialType == SpecialType.System_String)
+                throw new TranspileException(
+                    $"`switch ({over})` at {over.GetLocation().GetLineSpan()} picks by a string, and a C++ `switch` picks by a number: compare it with `==` (docs/dialect.md)");
             if (node is not (TypeSyntax or ExpressionSyntax) or IdentifierNameSyntax { IsVar: true }) continue;
             var type = model.GetTypeInfo(node);
             if (Optional(type.Type) || Optional(type.ConvertedType))

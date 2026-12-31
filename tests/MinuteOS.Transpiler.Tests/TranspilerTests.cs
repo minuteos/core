@@ -4844,8 +4844,34 @@ public class TranspilerTests
 
     [Fact]
     public void Transpile_JoinOfConstantStrings_IsTheStringCSharpMade()
-        => Assert.Contains("return Len(\"Wab\\?\");", string.Concat(_transpiler.Transpile(
+        => Assert.Contains("return Len(ReadOnlySpan<char>(\"Wab\\?\"));", string.Concat(_transpiler.Transpile(
             "public static class W { static int Len(string s) { return 1; } static int F() { return Len(nameof(W) + \"a\" + \"b?\"); } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("static int M() { return Len(@\"a\\b\"\"c\"); }", "return Len(ReadOnlySpan<char>(\"a\\\\b\\\"c\"));")]
+    [InlineData("static int M() { return Len(\"\"\"a\\b\"\"\"); }", "return Len(ReadOnlySpan<char>(\"a\\\\b\"));")]
+    [InlineData("static int M(bool c) { return Len(c ? \"abc\" : \"de\"); }", "return Len(c ? ReadOnlySpan<char>(\"abc\") : ReadOnlySpan<char>(\"de\"));")]
+    [InlineData("static int M(bool c) { var s = c ? null : \"x\"; return Len(s); }", "auto s = c ? ReadOnlySpan<char>() : ReadOnlySpan<char>(\"x\");")]
+    [InlineData("static T Id<T>(T x) { return x; } static int M() { return Len(Id(\"q\")); }", "Id(ReadOnlySpan<char>(\"q\"))")]
+    [InlineData("const string S = \"x\"; static int M(string s = S) { return Len(s); }", "static constexpr ReadOnlySpan<char> S = ReadOnlySpan<char>(\"x\");")]
+    [InlineData("static bool M(string a, string b) { return a == b; }", "return ::_same(a, b);")]
+    [InlineData("static bool M(string a) { return a != \"x\"; }", "return !::_same(a, ReadOnlySpan<char>(\"x\"));")]
+    [InlineData("static bool M(string a) { return null == a; }", "return ::_same(ReadOnlySpan<char>(), a);")]
+    // native code is given the C literal: what takes it is its header's to say
+    [InlineData("[CppName(\"native_print\")] static void Print(string s) { } static void M(bool c) { Print(c ? (\"a\") : @\"b\\c\"); Print(null); }", "native_print(c ? \"a\" : \"b\\\\c\"); native_print(NULL);")]
+    public void Transpile_String_IsTheViewItIs(string member, string emitted)
+        => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class W { static int Len(string s) { return 1; } " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)), @"\s+", " "));
+
+    [Fact]
+    public void Transpile_StringNothingNamesTheTypeOf_BringsItsHeader()
+        => Assert.Contains("base/Span.h", _transpiler.Transpile("public static class W { static int M(int x) { return nameof(x).Length; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+
+    [Fact]
+    public void Transpile_SwitchOverAString_IsRefused()
+        => Assert.Contains("`switch (a)` at W.cs: (0,57)-(0,58) picks by a string", Assert.Throws<TranspileException>(
+            () => _transpiler.Transpile("public static class W { static int M(string a) { switch (a) { case \"x\": return 1; default: return 0; } } }", "W.cs")).Message);
 
     [Fact]
     public void Transpile_NativeCharConstant_IsWrittenByName()

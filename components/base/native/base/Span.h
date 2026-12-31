@@ -23,11 +23,11 @@ template<typename T> struct ReadOnlySpan
     T* _ptr;
     size_t _len;
 
-    ReadOnlySpan() : _ptr(nullptr), _len(0) {}
+    constexpr ReadOnlySpan() : _ptr(nullptr), _len(0) {}
     ReadOnlySpan(const void* p, size_t n) : _ptr((T*)p), _len(n) {}
     // a `char` array is taken for a string literal (C# `string`): its last element, the terminator, is not text
     template<size_t N, typename U = T, typename = typename SpanOfChar<U>::yes>
-    ReadOnlySpan(const char (&text)[N]) : _ptr((T*)text), _len(N - 1) {}
+    constexpr ReadOnlySpan(const char (&text)[N]) : _ptr((T*)text), _len(N - 1) {}
 
     static ReadOnlySpan Empty() { return {}; }
 
@@ -62,6 +62,14 @@ template<typename T> struct Span : ReadOnlySpan<T>
     void Fill(T v) const { for (size_t i = 0; i < this->_len; i++) this->_ptr[i] = v; }
     void Clear() const { for (size_t i = 0; i < this->_len; i++) this->_ptr[i] = T{}; }
 };
+
+// C#'s `==` of two strings: the same bytes, and no string (`null`) is not the empty one
+inline bool _same(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
+{
+    if (a._len != b._len || !a._ptr != !b._ptr) return false;
+    for (size_t i = 0; i < a._len; i++) if (a._ptr[i] != b._ptr[i]) return false;
+    return true;
+}
 
 template<typename T> inline void ReadOnlySpan<T>::CopyTo(Span<T> dest) const
 {

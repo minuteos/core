@@ -42,6 +42,10 @@ same public static long M() { int s = 0; for (int i = 0, j = 10; i < j; i++, j--
 same public static long M() { cells[1] += cells[0]; cells[cells.Length - 1]++; return cells[1] * 100 + cells[3]; }
 same public static long M() { string s = "hello"; return s.Length + s[1]; }
 same public static long M() { string s = "he" + "l\\?" + nameof(M); return s.Length * 1000 + s[3] + s[5]; }
+same static string Pick(int i) { return i > 0 ? "abc" : i < 0 ? "de" : null; } static long Same(string a, string b) { return a == b ? 1 : 0; } public static long M() { string e = ""; return Same(Pick(1), "abc") + 2 * Same(Pick(-1), "dx") + 4 * Same(Pick(0), null) + 8 * Same(Pick(0), e) + 16 * Same(e, "") + 32 * (Pick(-1) != "de" ? 1 : 0) + 64 * Same("ab", "abc"); }
+same public static long M() { string v = @"a\b""c"; string r = """d\e"""; return v.Length * 100 + r.Length * 10 + (v[1] == r[1] ? 1 : 0) + v[3] * 1000; }
+same public static long M() { string s = "a\xe9\0b\x7f"; return s.Length * 1000 + s[1] + s[4]; }
+same const string A = "x"; static T Id<T>(T x) { return x; } public static long M() { var s = Id("xy"); return s.Length + (s == A + "y" ? 10 : 0) + nameof(M).Length * 100; }
 same public static long M() { int i = 0; cells[i++] += 5; return cells[0] * 10 + i; }
 same public static long M() { cells[Next()] += Next(); return cells[1] * 100 + n; }
 same public static long M() { SQ = 5; SQ += SQ + Next(); return SQ; }
