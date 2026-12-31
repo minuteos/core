@@ -35,26 +35,73 @@ static class MemberMarkers
         && (HasAttribute(method, model, "MinuteOS.Attributes.ConstAttribute")
             || method.Modifiers.Any(m => m.IsKind(SyntaxKind.ReadOnlyKeyword)));
 
+    // The field of the object itself that an expression is, or is part of by value: what a const member function may not change.
+    private static IFieldSymbol? Root(ExpressionSyntax e, SemanticModel model)
+    {
+        while (e is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
+            e = e is ParenthesizedExpressionSyntax p ? p.Expression : ((PostfixUnaryExpressionSyntax)e).Operand;
+        return e switch
+        {
+            MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own => Root(own.Name, model),
+            MemberAccessExpressionSyntax ma when model.GetSymbolInfo(ma).Symbol is IFieldSymbol
+                && Root(ma.Expression, model) is { } root
+                && model.GetSymbolInfo(ma.Expression).Symbol is IFieldSymbol { Type: var held }
+                && held.TypeKind != TypeKind.Pointer
+                && !ObjectModel.IsPointer(held) => root,
+            IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol as IFieldSymbol,
+            _ => null,
+        };
+    }
+
+    /// <summary>A field C++ declares `mutable`: one a getter hands out by `ref`, and an object created in place.</summary>
+    public static bool IsMutable(IFieldSymbol field, Compilation compilation)
+        => HandedOutByRef(field, compilation) || InlineMembers.CreatedType(field) != null && !InlineMembers.IsRaw(field);
+
+    /// <summary>Whether a getter's own body changes its object, by what C++ holds a const member function to: it stores to a field
+    /// of the object that is not `mutable`, or through a setter of its own, or calls a member of its own that is no const function.
+    /// Such a getter is not const (docs/dialect.md).</summary>
+    public static bool GetterChanges(IMethodSymbol? getter, Compilation compilation, HashSet<ISymbol>? chain = null)
+    {
+        if (getter is not { MethodKind: MethodKind.PropertyGet, IsStatic: false, AssociatedSymbol: IPropertySymbol { IsIndexer: false } }
+            || !(chain ??= new(SymbolEqualityComparer.Default)).Add(getter))
+            return false;
+        // reached through `this`, written or not
+        static bool Own(ExpressionSyntax e) => e is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax };
+        foreach (var body in getter.DeclaringSyntaxReferences.Select(r => r.GetSyntax()))
+        {
+            var model = compilation.GetSemanticModel(body.SyntaxTree);
+            foreach (var node in body.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+            {
+                if (MiddleEnd.Stored(node) is { } target)
+                {
+                    if (Root(target, model) is { IsStatic: false } stored && !IsMutable(stored, compilation)) return true;
+                    if (Own(target) && model.GetSymbolInfo(target).Symbol is IPropertySymbol { IsStatic: false }) return true;
+                }
+                if (node is not ExpressionSyntax used || !Own(used)) continue;
+                switch (model.GetSymbolInfo(used).Symbol)
+                {
+                    case IMethodSymbol { IsStatic: false, MethodKind: MethodKind.Ordinary } called when used.Parent is InvocationExpressionSyntax
+                        && called.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax written
+                        && compilation.GetSemanticModel(written.SyntaxTree) is var its && !IsNativeStub(written, its) && !IsConst(written, its):
+                        return true;
+                    case IPropertySymbol { IsStatic: false, GetMethod: { } read } when GetterChanges(read, compilation, chain):
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>A getter C++ gives one signature with others: a virtual one's, or an interface's. It stays a const member function.</summary>
+    public static bool GetterIsShared(IMethodSymbol getter)
+        => getter.IsVirtual || getter.IsAbstract || getter.IsOverride || getter.ContainingType.TypeKind == TypeKind.Interface
+            || getter.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers())
+                .Any(m => SymbolEqualityComparer.Default.Equals(getter.ContainingType.FindImplementationForInterfaceMember(m), getter));
+
     // A getter is a C++ const member function, so a field it hands out by `ref` - or one held
     // by value that it reaches through - is declared mutable. A pointer it holds needs nothing.
     public static bool HandedOutByRef(IFieldSymbol field, Compilation compilation)
     {
-        IFieldSymbol? Root(ExpressionSyntax e, SemanticModel model)
-        {
-            while (e is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.SuppressNullableWarningExpression })
-                e = e is ParenthesizedExpressionSyntax p ? p.Expression : ((PostfixUnaryExpressionSyntax)e).Operand;
-            return e switch
-            {
-                MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own => Root(own.Name, model),
-                MemberAccessExpressionSyntax ma when model.GetSymbolInfo(ma).Symbol is IFieldSymbol
-                    && Root(ma.Expression, model) is { } root
-                    && model.GetSymbolInfo(ma.Expression).Symbol is IFieldSymbol { Type: var held }
-                    && held.TypeKind != TypeKind.Pointer
-                    && !ObjectModel.IsPointer(held) => root,
-                IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol as IFieldSymbol,
-                _ => null,
-            };
-        }
         return field.ContainingType.DeclaringSyntaxReferences
             .SelectMany(r => r.GetSyntax().ChildNodes())
             .SelectMany(p => p is PropertyDeclarationSyntax { ExpressionBody: { } arrow } ? [arrow]

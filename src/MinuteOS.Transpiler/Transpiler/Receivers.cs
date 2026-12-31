@@ -37,7 +37,7 @@ static class Receivers
     static bool Changes(IMethodSymbol called, Compilation program) => called is { IsReadOnly: false, ContainingType: { TypeKind: not TypeKind.Extension } type }
         && !(ObjectModel.Library(called) && type.SpecialType != SpecialType.None)
         && (type.TypeKind == TypeKind.Interface || !(called.MethodKind == MethodKind.PropertyGet || called.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.ConstAttribute"))
-            || Mutable(type, program));
+            || Mutable(type, program) || MemberMarkers.GetterChanges(called, program));
 
     static bool Mutable(ITypeSymbol type, Compilation program) => type.GetMembers().OfType<IFieldSymbol>()
         .Any(f => MemberMarkers.HandedOutByRef(f, program) || f is { IsStatic: false, Type: { TypeKind: TypeKind.Struct } held } && Mutable(held, program));

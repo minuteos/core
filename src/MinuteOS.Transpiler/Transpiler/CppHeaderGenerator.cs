@@ -1277,6 +1277,17 @@ class CppHeaderGenerator
         }
     }
 
+    /// <summary>Whether a property's getter is a const member function: it is, unless its own body changes the object (docs/dialect.md).</summary>
+    internal static bool ConstGetter(PropertyDeclarationSyntax prop, SemanticModel model)
+    {
+        if (model.GetDeclaredSymbol(prop)?.GetMethod is not { } getter || !MemberMarkers.GetterChanges(getter, model.Compilation)) return true;
+        if (MemberMarkers.GetterIsShared(getter))
+            throw new TranspileException(
+                $"`{prop.Identifier.Text}` at {prop.Identifier.GetLocation().GetLineSpan()} is a getter that changes its object, and one that is virtual or an interface's: "
+                + "C++ gives all of those one signature, a const one - make it a method (docs/dialect.md)");
+        return false;
+    }
+
     private void GenerateProperty(PropertyDeclarationSyntax prop)
     {
         // A [CppName] property is a native stub - referenced, never emitted.
@@ -1288,7 +1299,7 @@ class CppHeaderGenerator
         var recv = _extensionReceiver;
         bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword) || recv != null;
         var staticKw = isStatic ? "static " : "";
-        var constKw = isStatic ? "" : " const";
+        var constKw = isStatic || !ConstGetter(prop, _model) ? "" : " const";
         // The receiver, as a leading getter parameter / a setter parameter before value.
         var recvParm = recv is { Type: not null }
             ? CppCodeGenerator.Declare(MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text)

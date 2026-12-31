@@ -1859,7 +1859,7 @@ class CppImplementationGenerator : CppCodeGenerator
         if (prop.AccessorList == null) return;
         var type = MapType(prop.Type);
         // A static member function cannot be const; only instance getters are const.
-        var constKw = HasModifier(prop, SyntaxKind.StaticKeyword) ? "" : " const";
+        var constKw = HasModifier(prop, SyntaxKind.StaticKeyword) || !CppHeaderGenerator.ConstGetter(prop, _model) ? "" : " const";
 
         foreach (var accessor in prop.AccessorList.Accessors)
         {

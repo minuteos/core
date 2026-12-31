@@ -30,7 +30,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   `[Const]` method are const member functions, which change nothing but a
   field that one of them hands out by `ref` (it is declared `mutable`), so
   they are judged only in a struct that has such a field, its own or of a
-  struct it holds. An extension block is given a copy of what its members
+  struct it holds - and a getter whose own body changes the object, which
+  is no const function, as any method is. An extension block is given a copy of what its members
   are called on, in C# too, so `extension(ref T)` is refused outside a
   native holder: a `this ref` extension method is given the variable. A
   method of a number or an enum (`HasFlag`) changes nothing.
@@ -327,7 +328,13 @@ drove every rule, and `ports/README.md` for validation workflow).
   `init` accessor is a setter). A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs
-  nothing, like a span's. A write calls the setter, and a compound
+  nothing, like a span's. A getter whose own body changes the object, by
+  what C++ holds a const function to, is not const (`GetterChanges`): it
+  stores to a field of the object that is not `mutable`, or through a
+  setter of its own, or calls a member of its own that is no const
+  function - a method not marked `[Const]` or `readonly`, another such
+  getter. One that is virtual or an interface's has one signature with the
+  others, a const one, and is refused: make it a method. A write calls the setter, and a compound
   one the getter first (`P += x` -> `P(P() + x)`): its receiver prints
   twice, so one that runs code - a call, a getter, a step - fails loud.
   The value of such an assignment is the value assigned, as the

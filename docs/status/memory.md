@@ -113,7 +113,7 @@ A `Tray` owns something, so it cannot be a plain local: `Tray t = new Tray();` i
 | Calls the analysis cannot see into | A call through an interface or into native code is assumed to keep its arguments, so a stack or pool object passed to it is refused. | Call through a class, or pass an immortal object (for an interface, typed `I?`). |
 | Interrupt handlers and slots | A handler that may empty a slot is refused: it can run between any two statements. | Pass bytes through `ByteRing` (`components/io/ByteRing.cs`) and move them to the pipe from a task. |
 | `unsafe` code and `Memory<T>` | Not checked. A raw pointer, or a `Span` built from one, is what its author says it is. | Treat these as your own responsibility. |
-| Four shapes pass the transpiler and fail in the C++ compiler | A slot filled inside a property getter, an owned field in a generic class, one under `[IfDefined]`, and a `volatile` slot. | Avoid these forms for now. |
+| Three shapes pass the transpiler and fail in the C++ compiler | An owned field in a generic class, one under `[IfDefined]`, and a `volatile` slot. | Avoid these forms for now. |
 
 ## Not there yet
 
@@ -129,7 +129,7 @@ A `Tray` owns something, so it cannot be a plain local: `Tray t = new Tray();` i
 
 ## How it is checked
 
-- **Unit tests** pin the emitted C++ and the refusal messages: 1,972 test cases in `tests/MinuteOS.Transpiler.Tests`, all passing. On this page's subject: `SlotTests` 198, `OwnedTransferTests` 99, `ViewTests` 115, `BorrowFlowTests` 71, `OwnedNewTests` with `OwnedNewCoverageTests` 67, `StoredBorrowTests` 47, `ImmortalRuleTests` 41, `ReferenceClassTests` 37, `InlineMemberTests` 27, `KeptThisTests` 20.
+- **Unit tests** pin the emitted C++ and the refusal messages: 1,980 test cases in `tests/MinuteOS.Transpiler.Tests`, all passing. On this page's subject: `SlotTests` 198, `OwnedTransferTests` 99, `ViewTests` 115, `BorrowFlowTests` 71, `OwnedNewTests` with `OwnedNewCoverageTests` 67, `StoredBorrowTests` 47, `ImmortalRuleTests` 41, `ReferenceClassTests` 37, `InlineMemberTests` 27, `KeptThisTests` 20.
 - **The shapes gate** transpiles one-line programs and compiles the result with host `g++ -fsyntax-only -Wall -Werror`. A row records `ok`, `refused`, or `gap(key)` (accepted, but the C++ does not compile), and the gate fails when a row does anything else. [`slot.shapes`](../../tests/MinuteOS.Transpiler.Tests/Shapes/slot.shapes) has 41 rows: 20 `ok`, 17 `refused`, 4 `gap`. `view.shapes` has 28 (14, 12, 2) and `ref.shapes` 60 (47, 13, 0).
 - **The boot test** runs under QEMU; CI requires a pass from both the gcc and the clang image. `KernelTest.TaskTiers` in [`samples/boot/KernelTest.cs`](../../samples/boot/KernelTest.cs) notes the pool watermark (how far the pools have ever reached into memory), then runs 50 iterations of five synchronous rounds and 20 of two `async` ones. The watermark must not move. Pools only grow, so one leaked block would move it; a leak of 16 bytes per round was found this way.
 - **The pipe** is checked the same way in `TaskPipeRead`: a pipe read empty must hold no segment, and a pool-owned pipe must live and die with a steady watermark.

@@ -1371,6 +1371,27 @@ public class TranspilerTests
         Assert.Contains("#include <algorithm>", text);
     }
 
+    [Theory]
+    // a getter is a const member function unless its own body changes the object, by what C++ holds a const one to
+    [InlineData("int n; public int Take { get { n++; return n; } }", "int Take();")]
+    [InlineData("int n; public int Seen { get { int k = n; k++; return k; } }", "int Seen() const;")]
+    [InlineData("int n; int Bump() { n++; return n; } public int Next => Bump();", "int Next() { return Bump(); }")]
+    [InlineData("int n; [Const] int Peek() { return n; } public int Seen => Peek();", "int Seen() const { return Peek(); }")]
+    [InlineData("int n; public int Take { get { n++; return n; } } public int Twice => Take * 2;", "int Twice() { return Take() * 2; }")]
+    public void Transpile_Getter_IsConstUnlessItsBodyChangesTheObject(string members, string declared)
+        => Assert.Contains(declared, _transpiler.Transpile("using MinuteOS.Attributes;\npublic class W { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+
+    [Theory]
+    [InlineData("public class W { int n; public virtual int V { get { n++; return n; } } }")]
+    [InlineData("public interface IV { int V { get; } } public class W : IV { int n; public int V { get { n++; return n; } } }")]
+    public void Transpile_GetterThatChangesItsObjectAndSharesASignature_IsRefused(string source)
+        => Assert.Contains("is a getter that changes its object, and one that is virtual or an interface's", Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "W.cs")).Message);
+
+    [Fact]
+    public void Transpile_GetterThatChangesItsObject_IsNotCalledOnACopy()
+        => Assert.Contains("`r.Take` at W.cs: (0,", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "public struct Cnt { int n; public int Take { get { n++; return n; } } } public class W { readonly Cnt r; int M() { return r.Take; } }", "W.cs")).Message);
+
     [Fact]
     public void Transpile_Namespace_EmitsRealNamespaceBlock()
     {

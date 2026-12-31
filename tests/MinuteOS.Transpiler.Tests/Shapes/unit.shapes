@@ -18,7 +18,7 @@ ok [ByVal] public class Bus { public int n = 0; public void Send(int v) { n += v
 
 refused [ByVal] public class Bus { public int n = 0; public void Send(int v) { n += v; } } [ByVal] public class Driver { public Bus? bus; public Driver(Bus? b) { bus = b; } } [ByVal] public class H { public static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); return b.n; } }
 
-gap(const-getter) [ByVal] public class Tally2 { int hits; public int Counted { get { hits++; return hits; } } }
+ok [ByVal] public class Tally2 { int hits; public int Counted { get { hits++; return hits; } } }
 
 ok public struct Early { public static int F() => Late.G(); } [ByVal] public class Late { public static int G() { return 1; } }
 ok public unsafe struct Early { public fixed byte at[Late.N]; } public class Late { public const int N = 4; }
@@ -226,3 +226,10 @@ ok [ByVal] public class C { public int P { get; set; } public long L { get; set;
 ok public struct P2 { public int v; } [ByVal] public class C { public P2 Q { get; set; } public static int M(C a, C b) { P2 d = a.Q = default(P2); a.Q = b.Q = default; return d.v; } }
 ok public struct K : System.IDisposable { public int v; public void Dispose() { v = 0; } } public class W { static void C<T>(ref T a) where T : System.IDisposable { a.Dispose(); } static void M(K a) { C(ref a); } }
 ok public class W { [Constexpr] static float Lo(float a, float b) { return System.Math.Max(a, b); } [Constexpr] static uint Bits(float f) { return System.BitConverter.SingleToUInt32Bits(f); } }
+ok public class W2 { int n; int Bump() { n++; return n; } public int Next => Bump(); public int Twice => Next * 2; [Const] int Peek() { return n; } public int Seen => Peek(); }
+ok public struct Cnt { int n; public int Take { get { n++; return n; } } public readonly int Seen => n; } public class W3 { Cnt c; readonly Cnt r; int M() { int a = c.Take; return a + c.Seen + r.Seen; } }
+refused public struct Cnt { int n; public int Take { get { n++; return n; } } } public class W3 { readonly Cnt r; int M() { return r.Take; } }
+refused public class Bs { int n; public virtual int V { get { n++; return n; } } }
+refused public interface IV { int V { get; } } public class Im : IV { int n; public int V { get { n++; return n; } } }
+ok public struct Pt { public int x; } public class W4 { Pt p; int q; public int Step { get { p.x++; return p.x; } } public int Set { get { Q = 3; return q; } } int Q { get { return q; } set { q = value; } } }
+ok public class W6 { int n; public int Local { get { int k = n; k++; return k; } } public int Other(W6 o) { return o.Local; } public int Far { get { var o = this; return o.n; } } }

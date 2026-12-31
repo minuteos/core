@@ -13,7 +13,7 @@ ok public class W { static uint G<T>(T d) where T : struct { T t = new T(); d = 
 ok public class W { static byte F() { Span<byte> v = Rings.ring.View(); ref byte b = ref v[0]; return b; } }
 ok public class W { static readonly uint[] tbl = { 1, 2 }; static uint F() { Seg? s = Rings.ring.Cur(); uint t = 0; foreach (uint x in tbl) { t += x; } return t + s.n; } }
 ok public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } } public class W { [Owned] In? held; public void Go() { In? t = Own.Take(ref held); if (t != null) t.Fill(1); held = t; } }
-gap(const-getter) public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
+ok public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
 gap(generic-owner) public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
 gap(owned-conditional) public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
 gap(volatile-slot) public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
