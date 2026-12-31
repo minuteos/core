@@ -65,7 +65,12 @@ static class ObjectModel
     internal static bool NoByte(ExpressionSyntax written, SemanticModel model)
         => model.GetTypeInfo(written).Type?.SpecialType == SpecialType.System_Char && model.GetConstantValue(written) is { HasValue: true, Value: char c }
             && (c > 0xFF || c > 0x7F && written is LiteralExpressionSyntax literal && !literal.Token.Text.StartsWith("'\\x"))
-            && !NativeMember(model.GetSymbolInfo(written).Symbol);
+            && !(model.GetSymbolInfo(written).Symbol is var named && NativeMember(named) && !Library(named));
+
+    /// <summary>A member of the .NET library, which is not there when the program runs: its value, where C# knows one, is all that stands for it.</summary>
+    internal static bool Library(ISymbol? member)
+        => member is { DeclaringSyntaxReferences.IsEmpty: true, IsImplicitlyDeclared: false }
+            && member.ContainingNamespace?.ToDisplayString() is { } from && (from == "System" || from.StartsWith("System."));
 
     /// <summary>The operations of what is emitted: an attribute's arguments and a native stub's body are not.</summary>
     internal static IEnumerable<IOperation> Emitted(SemanticModel model, SyntaxNode root)

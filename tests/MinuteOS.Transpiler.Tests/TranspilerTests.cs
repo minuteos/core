@@ -1357,6 +1357,21 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_CustomFunctionMap_NamesAFunctionOfTheArgumentsAndBringsItsHeader()
+    {
+        var typeMap = TypeMap.CreateDefault();
+        typeMap.Functions["Dev.Send"] = "dev_send";
+        typeMap.Functions["System.MathF.Max"] = "std::max";
+        var result = new TranspilerDriver(new TranspilerOptions { TypeMap = typeMap }).Transpile(
+            "public class Dev { public void Send(int v) { } } public static class W { static float M(Dev d, float x) { d.Send(3); return System.MathF.Max(x, 1.5f); } }", "W.cs");
+        var text = string.Concat(result.OutputFiles.Select(f => f.Content));
+        // a mapped method of the program's own is the function alone, as it was
+        Assert.Contains("dev_send(3);", text);
+        Assert.Contains("return std::max(x, 1.5f);", text);
+        Assert.Contains("#include <algorithm>", text);
+    }
+
+    [Fact]
     public void Transpile_Namespace_EmitsRealNamespaceBlock()
     {
         var result = _transpiler.Transpile("""
@@ -3300,7 +3315,7 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_MathFunctions_MapToStd()
+    public void Transpile_MathFunctions_MapToTheBaseHelpers()
     {
         var result = _transpiler.Transpile("""
             namespace app;
@@ -3316,10 +3331,46 @@ public class TranspilerTests
             """, "Calc.cs");
 
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        Assert.Contains("int m = std::min(v, hi);", cpp);
-        Assert.Contains("m = std::max(m, lo);", cpp);
-        Assert.Contains("return std::clamp(m, lo, hi);", cpp);
+        Assert.Contains("int m = ::_min<int>(v, hi);", cpp);
+        Assert.Contains("m = ::_max<int>(m, lo);", cpp);
+        Assert.Contains("return ::_clamp<int>(m, lo, hi);", cpp);
     }
+
+    [Theory]
+    // C# chose the overload, and C++ is told which
+    [InlineData("static long M(int a, long b) { return System.Math.Max(a, b); }", "return ::_max<int64_t>(a, b);")]
+    [InlineData("static int M(ulong v) { return System.Numerics.BitOperations.LeadingZeroCount(v); }", "return ::_clz<uint64_t>(v);")]
+    [InlineData("static float M(float x) { return System.MathF.Sqrt(x); }", "return __builtin_sqrtf(x);")]
+    [InlineData("static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }", "return ::_bits<uint32_t, float>(f);")]
+    // a mapped method of an instance is a function of it
+    [InlineData("[System.Flags] public enum F { A = 1, B = 2 } static bool M(F f) { return f.HasFlag(F.A | F.B); }", "return ::_has(f, ")]
+    public void Transpile_MappedLibraryCall_IsTheFunctionTheMapNames(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("public static class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("static uint M() { return uint.MaxValue; }", "return 4294967295u;")]
+    [InlineData("static int M(int a = int.MinValue) { return a; }", "int a = (-2147483647 - 1)")]
+    [InlineData("static double M() { return System.Math.PI; }", "return 3.141592653589793;")]
+    [InlineData("static double M() { return PI; }", "return 3.141592653589793;")]
+    public void Transpile_LibraryConstant_IsItsValue(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using static System.Math;\npublic static class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_LibraryInterfaceMember_IsWhateverImplementsIt()
+        => Assert.Contains("::_at(a)->Dispose();", string.Concat(_transpiler.Transpile("public struct K : System.IDisposable { public int v; public void Dispose() { v = 0; } } "
+            + "public static class W { static void C<T>(ref T a) where T : System.IDisposable { a.Dispose(); } static void M(K a) { C(ref a); } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("static int M(int x) { return x.GetHashCode(); }", "`x.GetHashCode()` at W.cs: (0,53)-(0,68) uses `int.GetHashCode`, which is the .NET library's")]
+    [InlineData("static int M() { return System.Environment.TickCount; }", "uses `System.Environment.TickCount`, which is the .NET library's")]
+    [InlineData("static uint M(uint x) { return System.Numerics.BitOperations.RotateLeft(x, 3); }", "uses `System.Numerics.BitOperations.RotateLeft`, which is the .NET library's")]
+    [InlineData("static bool M(float x) { return float.IsNaN(x); }", "uses `float.IsNaN`, which is the .NET library's")]
+    [InlineData("static string M() { return string.Empty; }", "uses `string.Empty`, which is the .NET library's")]
+    [InlineData("static unsafe delegate*<int, int> M() { return &System.Math.Abs; }", "uses `System.Math.Abs`, which is the .NET library's")]
+    [InlineData("static int M(System.Tuple<System.Func<int>> t) { return t.Item1(); }", "uses `System.Tuple<System.Func<int>>.Item1`, which is the .NET library's")]
+    [InlineData("static int M() { return char.MaxValue; }", "`char.MaxValue` at W.cs: (0,48)-(0,61) is no single byte")]
+    public void Transpile_LibraryMemberNothingStandsFor_IsRefused(string member, string refusal)
+        => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);
 
     [Fact]
     public void Transpile_StaticGetter_IsNotConst()
@@ -4754,9 +4805,8 @@ public class TranspilerTests
             "using MinuteOS.Attributes;\npublic struct Early { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));
 
     [Theory]
-    [InlineData("static int M(int a, int b) => System.Math.Min(a, b);", "#include <algorithm>")]
-    [InlineData("static int M(int a) => System.Math.Abs(a);", "#include <cstdlib>")]
-    [InlineData("static float M(float x) => System.MathF.Sqrt(x);", "#include <math.h>")]
+    [InlineData("static int M(int a, int b) => System.Math.Min(a, b);", "#include <base/Math.h>")]
+    [InlineData("[System.Flags] public enum F { A = 1 } static bool M(F f) => f.HasFlag(F.A);", "#include <base/Math.h>")]
     [InlineData("static MinuteOS.Timeout M() => MinuteOS.Timeout.Infinite;", "#include <kernel/async.h>")]
     [InlineData("static int M() { string s = \"hello\"; return s.Length; }", "#include <base/Span.h>")]
     [InlineData("static unsafe int M(int* p) { var s = new System.Span<int>(p, 2); return s[0]; }", "#include <base/Span.h>")]

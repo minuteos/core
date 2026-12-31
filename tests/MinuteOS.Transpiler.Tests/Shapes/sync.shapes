@@ -438,8 +438,8 @@ refused static int M(Item? p, int x) { return Copy(p, x); }
 
 ok static unsafe int M(Item? p, int x, bool c, int* q) { return (cells).Length + (cells.Length); }
 
-gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (-x).GetHashCode(); }
-gap(bcl) static unsafe int M(Item? p, int x, bool c, int* q) { return (nameof(x)).Length + (sizeof(int)); }
+refused static unsafe int M(Item? p, int x, bool c, int* q) { return (-x).GetHashCode(); }
+gap(string) static unsafe int M(Item? p, int x, bool c, int* q) { return (nameof(x)).Length + (sizeof(int)); }
 
 refused static unsafe void M(Item? p, int x, bool c) { System.Func<int> f = () => x = 5; n = f(); }
 gap(delegate) static unsafe void M(Item? p, int x, bool c) { System.Func<int, int> f = a => n = a; n = f(1); }
@@ -506,8 +506,21 @@ ok static int M(uint x) { return System.Numerics.BitOperations.LeadingZeroCount(
 ok static int M(int a) { return System.Math.Abs(a); }
 ok static float M(float x) { return System.MathF.Sqrt(x); }
 ok static MinuteOS.Timeout M() { return MinuteOS.Timeout.Infinite; }
-gap(bcl) static double M(double x) { return System.Math.Sqrt(x); }
-gap(bcl) static int M(uint x) { return System.Numerics.BitOperations.PopCount(x); }
+ok static double M(double x) { return System.Math.Sqrt(x); }
+ok static int M(uint x) { return System.Numerics.BitOperations.PopCount(x); }
+ok static long M(int a, long b, ulong v, float f) { return System.Math.Min(a, b) + System.Math.Clamp(a, 0, 9) + System.Numerics.BitOperations.LeadingZeroCount(v) + System.Numerics.BitOperations.TrailingZeroCount(a) + (long)System.Math.Max(f, 1.5f); }
+refused static int M(int x) { return x.ToString().Length; }
+refused static int M() { return System.Environment.TickCount; }
+ok static long M() { return int.MaxValue + (long)uint.MaxValue + long.MinValue + byte.MaxValue + System.Int16.MinValue + (long)System.Math.PI; }
+ok const int TopOf = int.MaxValue; static int Low(int a = int.MinValue) { return a; } static int M() { return Low() + TopOf; }
+refused static int M() { return char.MaxValue; }
+refused static float M() { return float.NaN; }
+refused static string M() { return string.Empty; }
+gap(library-type) static int M() { return (int)System.DayOfWeek.Friday; }
+gap(library-type) static decimal M(decimal a) { return a + 1; }
+gap(library-type) static void M(System.IDisposable d) { d.Dispose(); }
+gap(library-type) static int Cmp<T>(T a, T b) where T : System.IComparable<T> { return a.CompareTo(b); } static int M() { return Cmp(1, 2); }
+refused static uint M(uint x) { return System.Numerics.BitOperations.RotateLeft(x, 3); }
 refused static string M(string a) { return a + "x"; }
 ok static int Len(string s) { return s.Length; } static int M() { return Len("ab" + "c" + nameof(M)); }
 refused static string M(string a) { a += "x"; return a; }
@@ -529,7 +542,7 @@ ok static uint Pv(params uint[] a) { return a[0]; }
 refused static uint Pv(params uint[] a) { return a[0]; } static uint M() { return Pv(1, 2); }
 gap(boxing) static bool M(uint x) { object o = x; return o != null; }
 ok static int M() { _ = Next(); return 1; }
-gap(unsafe-cast) static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }
+ok static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }
 ok static int M() { var f = () => n; return f(); }
 refused static int M() { const int K = 3; var f = () => K + n; return f(); }
 refused static int Take(Item n) { return n.v; } static int M(Item? p, int x, bool c) { return Take(p) + Next(); }
