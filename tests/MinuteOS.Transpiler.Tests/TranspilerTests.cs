@@ -4816,6 +4816,20 @@ public class TranspilerTests
     }
 
     [Theory]
+    // what is not emitted is not judged: the program is, where it uses it
+    [InlineData("[CppName(\"Nat\")] public class Nat { public static int? last; public static extern int F(int? c = null); } public static class W { static int M() { return Nat.F(); } }", "return Nat::F();")]
+    [InlineData("[CppName(\"NAT_S\")] public static class Nat { public const string A = \"a\"; public const string B = A + \"b\"; } public static class W { [System.Obsolete(\"see \" + Nat.A)] static int M() { return 1; } }", "return 1;")]
+    // an operator of the program's is a call, whatever it gives back
+    [InlineData("public struct V { public static string operator +(V a, V b) => \"x\"; } public static class W { static int M(V a, V b) { string s = a + b; return s.Length; } }", "V::op_Addition(a, b)")]
+    public void Transpile_NullableOrJoinThatIsNotTheProgramsToEmit_IsLeftAlone(string source, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes;\n" + source, "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_ValueTakenAsNullable_IsRefused()
+        => Assert.Contains("`a` at W.cs: (0,54)-(0,55) is taken as a nullable value type", Assert.Throws<TranspileException>(
+            () => _transpiler.Transpile("public static class W { static bool F(int a) { return a == null; } }", "W.cs")).Message);
+
+    [Theory]
     [InlineData("static string F(string a) { return a + \"x\"; }", "`a + \"x\"`")]
     [InlineData("static string F(string a) { a += \"x\"; return a; }", "`a += \"x\"`")]
     [InlineData("static string F(int n) { return \"n\" + n; }", "`\"n\" + n`")]

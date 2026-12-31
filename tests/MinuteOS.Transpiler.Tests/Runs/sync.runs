@@ -54,6 +54,7 @@ same public static long M() { var d = new VD(); return d.Call(); }
 same static int Twice(int a) { return a * 2; } public static unsafe long M() { delegate*<int, int> f = &Twice; return f(21); }
 differs(char-byte) public static long M() { string s = "é"; return s.Length; }
 differs(char-byte) public static long M() { string s = "héllo"; return s[1]; }
+differs(char-byte) public static long M() { string s = "\xe9" + "a"; return s.Length; }
 differs(char-byte) public static long M() { return sizeof(char); }
 same const char Hi8 = (char)233; const int Up8 = Hi8 + 1; public static long M() { char c = Hi8; return Up8 * 1000 + c; }
 same public static long M() { int x = n + 2; return (-1 << x) + (1 << 3); }
