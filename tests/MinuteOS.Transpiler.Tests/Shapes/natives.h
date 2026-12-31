@@ -27,3 +27,14 @@ struct NPair { unsigned char a, b; };
 struct NNest { NPair x, y; };
 int native_nest(NNest r);
 int native_table(const int* a, int n);
+int native_puts(const char* s);
+int native_u8(const unsigned char* s);
+typedef const char* NStr;
+int native_nstr(NStr s);
+struct NTag { NTag(const char* s); NTag(); };
+NTag operator+(NTag a, const char* s);
+#define LITLEN(s) (int)(sizeof(s) - 1)
+#define NATIVE_STR "native"
+#include <base/Span.h>
+int native_view(ReadOnlySpan<char> s);
+int native_puti(const char* s, int k);

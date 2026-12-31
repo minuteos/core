@@ -1159,6 +1159,8 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var t = d.Type == null || d.Type.IsVar ? "auto" : MapType(d.Type);
         var unframed = d.Declare ? Declare(t, d.Name) : $"{t} {d.Name}";
+        // a constant string is written wherever it is read (CppCodeGenerator.Whole), so nothing may read its local
+        if (d.Sym is ILocalSymbol { IsConst: true, Type.SpecialType: SpecialType.System_String }) unframed = "[[maybe_unused]] " + unframed;
         return d.Sym != null ? P(new DeclPart(d.Sym, unframed)) : P(unframed);
     }
 

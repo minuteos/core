@@ -25,31 +25,31 @@ static class ObjectModel
             || of.ContainingType?.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute") == true);
     }
 
-    /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant whose value is made of what is
+    /// <summary>A name whose worth is not C#'s to say: one the native side declares, a constant - a local one too - whose value is made of what is
     /// foreign, and, if they count, a gated one, which has its value but may not be there at all. <paramref name="chars"/> says
     /// whether what C# and a one-byte `char` count differently is foreign too.</summary>
     internal static bool Foreign(ISymbol? named, Compilation compilation, bool gated = true, bool chars = true, HashSet<ISymbol>? seen = null)
     {
         if (named is INamedTypeSymbol type) return Native(type);
-        if (named is not IFieldSymbol field) return false;
+        if (named is not (IFieldSymbol or ILocalSymbol { HasConstantValue: true })) return false;
         // a constant a reference brings is the framework's: C#'s value of it is the value
-        if (NativeMember(field) && !field.DeclaringSyntaxReferences.IsEmpty) return true;
-        if (gated && field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")) return true;
-        if (!field.HasConstantValue || !(seen ??= new(SymbolEqualityComparer.Default)).Add(field)) return false;
-        return field.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(declared => declared switch
+        if (NativeMember(named) && !named.DeclaringSyntaxReferences.IsEmpty) return true;
+        if (gated && named.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")) return true;
+        if (named is IFieldSymbol { HasConstantValue: false } || !(seen ??= new(SymbolEqualityComparer.Default)).Add(named)) return false;
+        return named.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).Any(declared => declared switch
         {
             VariableDeclaratorSyntax { Initializer.Value: var value } => Made(value),
             EnumMemberDeclarationSyntax { EqualsValue.Value: var value } => Made(value),
             // an enum member with no value written is one more than the member before it
-            EnumMemberDeclarationSyntax => field.ContainingType.GetMembers().OfType<IFieldSymbol>()
-                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, field)).LastOrDefault() is { } before && Foreign(before, compilation, gated, chars, seen),
+            EnumMemberDeclarationSyntax => named.ContainingType.GetMembers().OfType<IFieldSymbol>()
+                .TakeWhile(m => !SymbolEqualityComparer.Default.Equals(m, named)).LastOrDefault() is { } before && Foreign(before, compilation, gated, chars, seen),
             _ => false,
         });
 
         bool Made(ExpressionSyntax value)
         {
             var model = compilation.GetSemanticModel(value.SyntaxTree);
-            return value.DescendantNodesAndSelf().Any(n => Foreign(n, model, gated, chars, seen));
+            return Read(value).Any(n => Foreign(n, model, gated, chars, seen));
         }
     }
 
@@ -100,6 +100,28 @@ static class ObjectModel
         }
         static string Named(ITypeSymbol t) => IsReferenceClass(t) ? "a reference class" : "a [ByVal] class";
 
+        // what C++ has no form of for a view: judged where it is emitted, as a native stub's body is whatever made the C# compile
+        foreach (var op in Emitted(model, root))
+        {
+            if (op is ISwitchOperation { Value: { Type.SpecialType: SpecialType.System_String } over })
+                throw new TranspileException(
+                    $"`switch ({over.Syntax})` at {over.Syntax.GetLocation().GetLineSpan()} picks by a string, and a C++ `switch` picks by a number: compare it with `==` (docs/dialect.md)");
+            if (op is ICoalesceOperation { Value.Type.SpecialType: SpecialType.System_String } or ICoalesceAssignmentOperation { Target.Type.SpecialType: SpecialType.System_String })
+                throw new TranspileException(
+                    $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
+        }
+
+        // a `string` pinned to a C++ type is a C string, which an argument is told to be (CppCodeGenerator.Given) and nothing that reads it here can take
+        foreach (var pinned in root.DescendantNodes().OfType<ParameterSyntax>())
+            if (model.GetDeclaredSymbol(pinned) is { Type: { SpecialType: SpecialType.System_String } or IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_String } } taken
+                && MemberMarkers.CppTypeOf(pinned, model) is { } pin
+                && !(pinned.Parent?.Parent is MethodDeclarationSyntax or ConstructorDeclarationSyntax && !pinned.Modifiers.Any(SyntaxKind.ThisKeyword) && taken.RefKind == RefKind.None
+                    && (NativeMember(taken.ContainingSymbol) ? taken.Type.SpecialType == SpecialType.System_String || taken.IsParams
+                        : taken.ContainingSymbol.IsExtern && taken.Type.SpecialType == SpecialType.System_String)))
+                throw new TranspileException(
+                    $"`{pinned}` at {pinned.GetLocation().GetLineSpan()} pins a `string` to `{pin}`: a C string is what a `string` parameter of a native stub's or an `extern` "
+                    + "method or constructor takes by value, or a stub's `params string[]`, and a string is a view everywhere else (docs/dialect.md)");
+
         foreach (var node in root.DescendantNodes())
         {
             if (node is not (TypeSyntax or ExpressionSyntax) or IdentifierNameSyntax { IsVar: true }) continue;
@@ -117,10 +139,21 @@ static class ObjectModel
         static bool Optional(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
     }
 
+    // The nodes of an expression that its value is read from: not what a `nameof` names.
+    private static IEnumerable<SyntaxNode> Read(ExpressionSyntax expr)
+        => expr.DescendantNodesAndSelf(n => n is not InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } });
+
     /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
     public static bool IsValue(ExpressionSyntax expr, SemanticModel model)
         => model.GetConstantValue(expr) is { HasValue: true, Value: not null } && model.GetTypeInfo(expr).Type != null
-            && !expr.DescendantNodesAndSelf().Any(n => Foreign(n, model));
+            && !Read(expr).Any(n => Foreign(n, model));
+
+    /// <summary>A string C# knows whole, which is written as its value wherever it is read: a constant string, or no string at all,
+    /// whose worth is C#'s to say - not a native constant, whatever its stub puts in its place.</summary>
+    public static bool WholeString(ExpressionSyntax expr, SemanticModel model)
+        => model.GetConstantValue(expr) is { HasValue: true, Value: var value } && model.GetTypeInfo(expr) is var info
+            && (value is string || value == null && (info.Type ?? info.ConvertedType)?.SpecialType == SpecialType.System_String)
+            && !Read(expr).Any(n => Foreign(n, model));
 
     /// <summary>A reference held through a pointer: `T?`, a reference class, or a type parameter that can only be one.</summary>
     public static bool IsPointer(ITypeSymbol? t)

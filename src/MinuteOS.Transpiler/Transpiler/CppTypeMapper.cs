@@ -17,6 +17,9 @@ class CppTypeMapper
         _map = map;
     }
 
+    /// <summary>Whether a `string` is the view: it is, unless a type map of the user's makes it another type, which C++ is then left to make of a literal.</summary>
+    public bool StringIsView(Compilation compilation) => MapType(compilation.GetSpecialType(SpecialType.System_String)) == "ReadOnlySpan<char>";
+
     /// <summary>The underlying shared type map (function mappings etc.).</summary>
     public TypeMap Map => _map;
 

@@ -2138,7 +2138,7 @@ public class TranspilerTests
                 static int Sum(ReadOnlySpan<int> a, int b) { return b; }
                 [CppName("take")] static int Take(byte[] request, int b) => 0;
                 [CppName("nest")] static int Nest(byte[][] request) => Many(1, 2);
-                [CppName("printf")] static int Print(string format, params int[] values) => 0;
+                [CppName("printf")] static int Print([CppType("const char*")] string format, params int[] values) => 0;
                 static int Many(params int[] a) { return 0; }
                 static void M() { {{statement}} }
             }
@@ -2395,7 +2395,7 @@ public class TranspilerTests
                 static int Pin([CppType("uint8_t")] Bits s, int x) { return x; }
                 static T Pick<T, U>(T a, U b) { return a; }
                 [CppName("ASSERT")] static void Check(bool b) { }
-                [CppName("SAY")] static void Say(string s) { }
+                [CppName("SAY")] static void Say([CppType("const char*")] string s) { }
                 static unsafe int M(bool c, Item? a, Item? b) { {{statements}} }
             }
             """, "W.cs");
@@ -4826,8 +4826,7 @@ public class TranspilerTests
         => Assert.Contains(include, _transpiler.Transpile("public static class W { " + member + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
 
     [Theory]
-    // a native stub's `string` is the native side's to declare, and a user type may carry a mapped name
-    [InlineData("[CppName(\"native_print\")] static void Print(string s) { } public static void M() { Print(\"hi\"); }", "base/Span.h")]
+    // a user type may carry a mapped name
     [InlineData("public static int M(Timeout t) => t.v; } public struct Timeout { public int v;", "async.h")]
     [InlineData("public static int M() { LinkedList l = default; l.n = 1; return l.n; } } public struct LinkedList { public int n;", "LinkedList.h")]
     [InlineData("[CppName(\"native_print\")] static void Print(string s) { string t = s; }", "base/Span.h")]
@@ -4905,8 +4904,129 @@ public class TranspilerTests
 
     [Fact]
     public void Transpile_JoinOfConstantStrings_IsTheStringCSharpMade()
-        => Assert.Contains("return Len(\"Wab\\?\");", string.Concat(_transpiler.Transpile(
+        => Assert.Contains("return Len(ReadOnlySpan<char>(\"Wab\\?\"));", string.Concat(_transpiler.Transpile(
             "public static class W { static int Len(string s) { return 1; } static int F() { return Len(nameof(W) + \"a\" + \"b?\"); } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
+    [InlineData("static int M() { return Len(@\"a\\b\"\"c\"); }", "return Len(ReadOnlySpan<char>(\"a\\\\b\\\"c\"));")]
+    [InlineData("static int M() { return Len(\"\"\"a\\b\"\"\"); }", "return Len(ReadOnlySpan<char>(\"a\\\\b\"));")]
+    [InlineData("static int M(bool c) { return Len(c ? \"abc\" : \"de\"); }", "return Len(c ? ReadOnlySpan<char>(\"abc\") : ReadOnlySpan<char>(\"de\"));")]
+    [InlineData("static int M(bool c) { var s = c ? null : \"x\"; return Len(s); }", "auto s = c ? ReadOnlySpan<char>() : ReadOnlySpan<char>(\"x\");")]
+    [InlineData("static T Id<T>(T x) { return x; } static int M() { return Len(Id(\"q\")); }", "Id(ReadOnlySpan<char>(\"q\"))")]
+    [InlineData("const string S = \"x\"; static int M(string s = S) { return Len(s); }", "static constexpr ReadOnlySpan<char> S = ReadOnlySpan<char>(\"x\");")]
+    [InlineData("static bool M(string a, string b) { return a == b; }", "return ::_same(a, b);")]
+    [InlineData("static bool M(string a) { return a != \"x\"; }", "return !::_same(a, ReadOnlySpan<char>(\"x\"));")]
+    [InlineData("static bool M(string a) { return null == a; }", "return ::_same(ReadOnlySpan<char>(), a);")]
+    [InlineData("static int M() { return Len((string)null) + Len(\"\\01??=\"); }", "return Len(ReadOnlySpan<char>()) + Len(ReadOnlySpan<char>(\"\\0001\\?\\?=\"));")]
+    // a native stub's `string` is a view like any other
+    [InlineData("[CppName(\"native_print\")] static void Print(string s) { } static void M(bool c) { Print(c ? \"a\" : null); }", "native_print(c ? ReadOnlySpan<char>(\"a\") : ReadOnlySpan<char>());")]
+    [InlineData("[CppName(\"NatS\")] public static class NatS { public static string Name; } static bool M() { NatS.Name = \"a\"; return NatS.Name == null; }",
+        "= ::_same(NatS::Name, ReadOnlySpan<char>());")]
+    // a `string` parameter a native stub pins takes a C string: the literal of what C# knows whole, through a conditional's arms too
+    [InlineData("[CppName(\"native_print\")] static void Print([CppType(\"const char*\")] string s) { } static void M(bool c) { Print(c ? (\"a\")! : @\"b\\c\"); Print(null); }",
+        "native_print(c ? \"a\" : \"b\\\\c\"); native_print(nullptr);")]
+    [InlineData("[CppName(\"native_print\")] static void Print(int n, [CppType(\"const char*\")] string s) { } const string K = \"k\"; static void M() { Print(1, K + \"x\"); }",
+        "native_print(1, \"kx\");")]
+    [InlineData("[CppName(\"native_print\")] static void Print([CppType(\"const char*\")] string s) { } const string K = \"k\"; static void M(bool c) { Print(K); Print(c ? K : (string)null); }",
+        "native_print(\"k\"); native_print(c ? \"k\" : nullptr);")]
+    // C's `...` takes C strings: a pinned `params`, or a native stub's `params object[]`
+    [InlineData("[CppName(\"native_print\")] static void Print([CppType(\"const char*\")] string f, [CppType(\"const char*\")] params string[] a) { } static void M() { Print(\"%s%s\", \"y\", \"z\"); }",
+        "native_print(\"%s%s\", \"y\", \"z\");")]
+    [InlineData("[CppName(\"native_print\")] static void Print([CppType(\"const char*\")] string f, params object[] a) { } static void M(int x) { Print(\"%s %d\", \"y\", x); }",
+        "native_print(\"%s %d\", \"y\", x);")]
+    // a pin other than `const char*` is a cast of the literal
+    [InlineData("[CppName(\"native_buf\")] static void Buf([CppType(\"const uint8_t*\")] string s) { } const string K = \"k\"; static void M() { Buf(K); Buf(null); }",
+        "native_buf((const uint8_t*)\"k\"); native_buf((const uint8_t*)nullptr);")]
+    // a local constant is written where it is read, like any other
+    [InlineData("[CppName(\"native_print\")] static void Print([CppType(\"const char*\")] string s) { } static int M() { const string L = \"l\"; Print(L); return Len(L); }",
+        "[[maybe_unused]] ReadOnlySpan<char> L = ReadOnlySpan<char>(\"l\"); native_print(\"l\"); return Len(ReadOnlySpan<char>(\"l\"));")]
+    // a name is C#'s to write whatever it names
+    [InlineData("[CppName(\"NLog\")] public class NLog { } static int M() { return Len(nameof(NLog)); }", "return Len(ReadOnlySpan<char>(\"NLog\"));")]
+    // a byte the source names with `\x` stays one, through a join and a constant's name; every other character is written from its value
+    [InlineData("const string K = (\"\\xe9\" + \"é\")!; static int M() { return Len(\"\\x41\\01\\x7f\" + K); }", "return Len(ReadOnlySpan<char>(\"A\\0001\\177\\351é\"));")]
+    public void Transpile_String_IsTheViewItIs(string member, string emitted)
+        => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class W { static int Len(string s) { return 1; } " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)), @"\s+", " "));
+
+    [Theory]
+    // pinned, declared `string`: the literal, bare for `const char*`
+    [InlineData("static void N([CppType(\"const char*\")] string s) { }", "N(K); N(c ? K : null);", "n(\"k\"); n(c ? \"k\" : nullptr);")]
+    [InlineData("static void N([CppType(\"NStr\")] string s) { }", "N(K);", "n((NStr)\"k\");")]
+    // pinned, declared another type: the literal cast to the pin, any other string cast as the view it is
+    [InlineData("static void N([CppType(\"const char*\")] object s) { }", "N(K);", "n(\"k\");")]
+    [InlineData("static void N([CppType(\"const void*\")] object s) { }", "N(K); N(v);", "n((const void*)\"k\"); n((const void*)v);")]
+    [InlineData("static void N<T>([CppType(\"const char*\")] T s) { }", "N(K);", "n(\"k\");")]
+    // unpinned `object`, behind which C's `...` may stand: the literal
+    [InlineData("static void N(object s) { }", "N(K);", "n(\"k\");")]
+    [InlineData("static void N(int n, params object[] a) { }", "N(1, K, 2);", "n(1, \"k\", 2);")]
+    // a type parameter C++ deduces: the literal, any other string as the view; one the call names is the type C# says
+    [InlineData("static void N<T>(T s) { }", "N(K); N(v); N<string>(K);", "n(\"k\"); n(v); n<ReadOnlySpan<char>>(ReadOnlySpan<char>(\"k\"));")]
+    // unpinned `string`: the view
+    [InlineData("static void N(string s) { }", "N(K); N(null);", "n(ReadOnlySpan<char>(\"k\")); n(ReadOnlySpan<char>());")]
+    public void Transpile_StringGivenToANativeStub_IsWhatItsParameterTakes(string stub, string calls, string emitted)
+        => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(string.Concat(_transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class W { const string K = \"k\"; [CppName(\"n\")] " + stub + " static void M(bool c, string v) { " + calls + " } }", "W.cs")
+            .OutputFiles.Select(f => f.Content)), @"\s+", " "));
+
+    [Theory]
+    [InlineData("static void N([CppType(\"const char*\")] string s) { }", "N(v);", "a constant, or what a conditional picks among constants")]
+    [InlineData("static void N(object s) { }", "N(v);", "a constant, or what a conditional picks among constants")]
+    [InlineData("static int n; static int Next() { return ++n; } static extern int N([CppType(\"const char*\")] string s, int k);", "N(n > 0 ? K : null, Next());", "holds it in a temp first")]
+    public void Transpile_StringNoCStringCanBe_IsRefusedWhereOneIsSurelyTaken(string stub, string calls, string refusal)
+        => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class W { const string K = \"k\"; " + (stub.Contains("extern") ? "" : "[CppName(\"n\")] ") + stub
+            + " static void M(bool c, string v) { " + calls + " } }", "W.cs")).Message);
+
+    [Fact]
+    public void Transpile_StringNothingNamesTheTypeOf_BringsItsHeader()
+        => Assert.Contains("base/Span.h", _transpiler.Transpile("public static class W { static int M(int x) { return nameof(x).Length; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+
+    [Theory]
+    [InlineData("static string M(string a) { return a ?? \"x\"; }", "`a ?? \"x\"` at W.cs: (0,59)-(0,67) picks by whether a string is `null`")]
+    [InlineData("static string M(string a) { a ??= \"x\"; return a; }", "`a ??= \"x\"` at W.cs: (0,52)-(0,61) picks by whether a string is `null`")]
+    public void Transpile_CoalesceOverAString_IsRefused(string member, string refusal)
+        => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);
+
+    [Theory]
+    [InlineData("static void M(string s) { Print(s); }", "`s` at W.cs: (1,")]
+    [InlineData("static void M(bool c, string s) { Print(c ? \"a\" : s); }", "`c ? \"a\" : s` at W.cs: (1,147)-(1,158) is given where a C string is taken")]
+    [InlineData("static void M() { var s = \"a\"; Print(s); }", "`s` at W.cs: (1,")]
+    [InlineData("[CppName(\"native_printf\")] static void Pf([CppType(\"const char*\")] string f, params object[] a) { } static void M(string s) { Pf(\"%s\", s); }", "`s` at W.cs: (1,")]
+    public void Transpile_StringCSharpDoesNotKnowWhole_IsNoCString(string member, string named)
+        => Assert.Contains(named, Assert.Throws<TranspileException>(() => _transpiler.Transpile("using MinuteOS.Attributes;\npublic static class W { "
+            + "[CppName(\"native_print\")] static void Print([CppType(\"const char*\")] string s) { } " + member + " }", "W.cs")).Message);
+
+    [Theory]
+    [InlineData("static int Take([CppType(\"const char*\")] string s) { return 1; }")]
+    [InlineData("[CppName(\"native_take\")] static int Take([CppType(\"const char*\")] this string s) => 0;")]
+    [InlineData("[CppName(\"native_take\")] static int Take([CppType(\"const char**\")] string[] s) => 0;")]
+    [InlineData("} [CppName(\"NTag\")] public struct NTag { public static NTag operator +(NTag a, [CppType(\"const char*\")] string s) => default;")]
+    [InlineData("} [CppName(\"NTag\")] public struct NTag { public int this[[CppType(\"const char*\")] string s] => 0;")]
+    public void Transpile_PinnedStringNoArgumentOfANativeIs_IsRefused(string member)
+        => Assert.Contains("pins a `string` to `const char*", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using MinuteOS.Attributes;\npublic static class W { " + member + " }", "W.cs")).Message);
+
+    [Fact]
+    public void Transpile_PinnedStringOfAnExternMethod_IsACString()
+        => Assert.Contains("return native_take(\"x\");", string.Concat(_transpiler.Transpile("using MinuteOS.Attributes;\npublic static class W { "
+            + "static extern int native_take([CppType(\"const char*\")] string s); static int M() { return native_take(\"x\"); } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_LocalConstantMadeOfANativeOne_IsNotWrittenAsCSharpsValue()
+        => Assert.Contains("return Len(L);", string.Concat(_transpiler.Transpile("using MinuteOS.Attributes;\n[CppName(\"NAT_S\")] public static class Nat { public const string A = \"a\"; } "
+            + "public static class W { static int Len(string s) { return 1; } static int M() { const string L = Nat.A; return Len(L); } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_RefusalOverAString_LeavesANativeStubsBodyAlone()
+        => Assert.Contains("native_len(", string.Concat(_transpiler.Transpile("using MinuteOS.Attributes;\npublic static class W { "
+            + "[CppName(\"native_len\")] static int Len(string s) { switch (s) { case \"a\": return 1; default: return (s ?? \"\").Length; } } static int M(string s) { return Len(s); } }", "W.cs")
+            .OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_SwitchOverAString_IsRefused()
+        => Assert.Contains("`switch (a)` at W.cs: (0,57)-(0,58) picks by a string", Assert.Throws<TranspileException>(
+            () => _transpiler.Transpile("public static class W { static int M(string a) { switch (a) { case \"x\": return 1; default: return 0; } } }", "W.cs")).Message);
 
     [Fact]
     public void Transpile_NativeCharConstant_IsWrittenByName()

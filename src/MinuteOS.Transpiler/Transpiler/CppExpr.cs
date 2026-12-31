@@ -45,6 +45,7 @@ abstract record CppExpr
         CppCond c => $"{If(c.If)} ? {c.Then.Under(CppPrec.Or)} : {Else(c.Else)}",
         CppAssign a => $"{a.Target.Under(CppPrec.Or)} {a.Op} {a.Value.Print()}",
         CppCall c => $"{c.Callee.Under(CppPrec.Postfix)}({string.Join(", ", c.Args.Select(a => a.Print()))})",
+        CppString s => $"{s.View}({s.Literal})",
         CppNew n => $"new ({n.Place.Print()}) {n.Value.Print()}",
         CppMember m => m.Object.Under(CppPrec.Postfix) + m.Op + m.Name,
         CppIndex i => $"{i.Object.Under(CppPrec.Postfix)}[{string.Join(", ", i.Args.Select(a => a.Print()))}]",
@@ -92,6 +93,9 @@ sealed record CppCond(CppExpr If, CppExpr? Then, CppExpr Else) : CppExpr;
 sealed record CppAssign(CppExpr Target, string Op, CppExpr Value) : CppExpr;
 
 sealed record CppCall(CppExpr Callee, IReadOnlyList<CppExpr> Args) : CppExpr;
+
+/// <summary>A string C# knows whole, as the view a `string` is: `Literal` is its C literal, null for no string. What takes a C string is given the literal itself.</summary>
+sealed record CppString(string? Literal, string View) : CppExpr;
 
 sealed record CppNew(CppExpr Place, CppCall Value) : CppExpr;
 
