@@ -1029,6 +1029,18 @@ class CppHeaderGenerator
         WriteLine("{");
         _indent++;
 
+        // C# has a struct's zero value whatever constructors it declares - `default`, `new S()`, a static - and C++ only where the
+        // struct can be made of nothing. One it declares for that, and its field initializers, C++ would run there (docs/runs.md, `struct-zero`).
+        if (_model.GetDeclaredSymbol(str) is { } made && made.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared).ToList() is { Count: > 0 } written
+            && !written.Any(c => c.Parameters.IsEmpty)
+            && !made.DeclaringSyntaxReferences.SelectMany(r => r.GetSyntax().ChildNodes()).Any(m => m switch
+                {
+                    FieldDeclarationSyntax field => !HasModifier(field, SyntaxKind.StaticKeyword) && !HasModifier(field, SyntaxKind.ConstKeyword) && field.Declaration.Variables.Any(v => v.Initializer != null),
+                    PropertyDeclarationSyntax property => !HasModifier(property, SyntaxKind.StaticKeyword) && property.Initializer != null,
+                    _ => false,
+                }))
+            WriteLine($"{str.Identifier.Text}() = default;");
+
         InOrder(str.Members.Select(m => (m, _model, (ParameterSyntax?)null)).ToList(), x => GenerateClassMember(x.m, qualifiedName));
 
         // Auto-property accessors reference their backing field; classes declare

@@ -200,7 +200,7 @@ ok [ByVal] public class C { public static unsafe int M(int* p) { System.Span<int
 ok [ByVal] public class C { public static unsafe int M(void* p) { var s = (System.Span<int>*)p; return s == null ? 0 : 1; } }
 refused public struct Qs { public int v; public async System.Threading.Tasks.Task<int> Go() { await MinuteOS.Async.Yield(); return v; } }
 ok public struct Qs { public int v; public static async System.Threading.Tasks.Task<int> Go(Qs q) { await MinuteOS.Async.Yield(); return q.v; } }
-gap(default-struct) public struct S1 { public int v; [Constexpr] public S1(int v) { this.v = v; } public static S1 zero; }
+ok public struct S1 { public int v; [Constexpr] public S1(int v) { this.v = v; } public static S1 zero; }
 gap(partial-struct) public partial struct S3 { public int a; } public partial struct S3 { public int b; }
 ok public struct Early { public const int Z = sizeof(char) + Late.K; public static int M() => Z; } public class Late { public const int K = 3; }
 ok public struct Early { public const int A = Late.W; } public class Late { public const int W = sizeof(char) * 2; }
@@ -247,3 +247,5 @@ refused [CppName("NS2"), Include("natives.h")] public class NS { public const st
 refused public class W { [CppName("native_puts"), Include("natives.h")] static int Puts([CppType("const char*")] string s) => 0; static string S = "s"; static int M(bool c) { return Puts(c ? "a" : S); } }
 refused public class W { static string S = "\ud800x"; }
 gap(boxing) public class W { [CppName("native_print"), Include("natives.h")] static int Print([CppType("const char*")] string f, params object[] a) => 0; static int M() { return Print("%s", (object)"y"); } }
+gap(default-struct) public struct Fi { public int f = 4; public Fi(int a) { f += a; } } public class W { static int F() { Fi z = default; return z.f; } }
+ok public struct D2 { public int v; public D2(int a = 1) { v = a; } public D2(long b = 2) { v = (int)b; } } public class W { static int F() { D2 z = default; D2 n = new D2(); return z.v + n.v; } }
