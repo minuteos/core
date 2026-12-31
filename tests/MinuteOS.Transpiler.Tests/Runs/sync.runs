@@ -176,3 +176,5 @@ same struct Xd { public int v; public Xd(int a) { v = a; } } static Xd kept; pub
 differs(struct-zero) struct Zd { public int f = 4; public Zd() { } } public static long M() { Zd z = default; return z.f; }
 differs(struct-zero) struct Zp { public int f; public Zp() { f = 7; } public Zp(int a) { f = a; } } struct Ho { public Zp z; } public static long M() { Ho h = default; return h.z.f; }
 same struct Dq { public int v; public Dq(int a = 2) { v = a; } } struct Hq { public Dq d; } public static long M() { Dq z = default; Dq n = new Dq(); Dq k = new Dq(5); Hq h = default; return z.v * 1000 + n.v * 100 + k.v * 10 + h.d.v; }
+same const string Kb = "\xe9"; public static long M() { string u = unchecked(Kb + "a"); string v = checked((Kb)); return u.Length * 10 + v.Length + u[0]; }
+same [CppName("native_v2"), Include("run.h")] static int V2g<T, U>([CppType("const char*")] string f, T a, U b) { return a.ToString().Length * 100 + (int)(object)b; } public static long M() { return V2g("%s%d", "abc", 7); }

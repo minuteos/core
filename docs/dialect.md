@@ -481,27 +481,34 @@ that view, not as a C literal whose type C++ would pick: a literal, a
 `nameof` and a `+` of constants from the value C# gives them, each
 character escaped as C++ needs; a join is refused where it is emitted and
 a piece of it is the native side's to say. A constant's name is written as
-its value too, wherever it is read. A `\x80` to `\xFF` names a byte, as in
-a `char`, and stays that byte through the joins and the constants that
-carry it, where any other character past ASCII is its UTF-8 bytes; half of
-a surrogate pair is refused. `null` is the view of nothing, which is
+its value too, wherever it is read - not one the native side declares,
+which is read by its name whatever its stub puts in its place. A `\x80` to
+`\xFF` names a byte, as in a `char`, and stays that byte through the joins
+and the constants that carry it, where any other character past ASCII is
+its UTF-8 bytes; a constant in a form that is not written from its pieces
+(`$"..."` of constants) and half of a surrogate pair are refused.
+`null` is the view of nothing, which is
 not the empty string. `==` and `!=` compare what two strings say
 (`::_same`, `base/Span.h`). A `switch` over a string, and `??` and `??=`
 over one, are refused: C++ has no form of them for a view.
 A C string is what a native stub takes where it says so: a `string`
-parameter, or a `params` of them, that a method or a constructor of a
-native stub (or an `extern` one) pins to a C++ type
-(`[CppType("const char*")] string s`), and a native stub's
-`params object[]`, which is C's `...`. The argument given there is written
-as the C literal - bare for a `const char*`, which a macro may take apart,
-cast to any other pin, `null` as `nullptr` - and must be a string C# knows
-whole: a constant, or what a conditional picks among constants, since the
-view any other string is has no terminator. One evaluated ahead of an
-`await` in the same statement waits in the frame as a view, and is refused
-the same. The pin anywhere else is refused: on a parameter this side
-emits, where the string would be read as a view, and on an operator's, a
-conversion's or an indexer's operand, an extension's receiver and a
-`string[]`, which no argument list hands a C string to. Any other built-in `+` or `+=` of a string is refused, as the
+parameter that a method or a constructor of a native stub, or an `extern`
+one, pins to a C++ type (`[CppType("const char*")] string s`), a stub's
+pinned `params` of them, and what a stub does not call a string at all -
+an `object`, a `params object[]` - behind which C's `...` may stand. The
+argument given there is written as the C literal - bare for a
+`const char*`, which a macro may take apart, cast to any other pin, `null`
+as `nullptr` - and must be a string C# knows whole written in its place: a
+constant, or what a conditional picks among constants, since the view any
+other string is has no terminator; one evaluated ahead of an `await` in
+the same statement waits in the frame as a view, and is refused the same.
+A stub's type parameter takes what C++ deduces: the literal of a string C#
+knows whole, any other as the view. A stub that says `string` unpinned
+where the native takes `...` hands it a view and C++ says nothing: pin it.
+The pin anywhere else is refused: on a parameter this side emits, where
+the string would be read as a view, on a `ref`, `out` or `in` one, and on
+an operator's, a conversion's or an indexer's operand, an extension's
+receiver and a `string[]`, which no argument list hands a C string to. Any other built-in `+` or `+=` of a string is refused, as the
 joined bytes have nowhere to stand.
 Open: `$"..."`, also refused, is the form a string built as the program
 runs is to take, through C#'s interpolated string handlers into a sink the

@@ -49,7 +49,7 @@ static class ObjectModel
         bool Made(ExpressionSyntax value)
         {
             var model = compilation.GetSemanticModel(value.SyntaxTree);
-            return value.DescendantNodesAndSelf().Any(n => Foreign(n, model, gated, chars, seen));
+            return Read(value).Any(n => Foreign(n, model, gated, chars, seen));
         }
     }
 
@@ -115,11 +115,12 @@ static class ObjectModel
         foreach (var pinned in root.DescendantNodes().OfType<ParameterSyntax>())
             if (model.GetDeclaredSymbol(pinned) is { Type: { SpecialType: SpecialType.System_String } or IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_String } } taken
                 && MemberMarkers.CppTypeOf(pinned, model) is { } pin
-                && !(pinned.Parent?.Parent is MethodDeclarationSyntax or ConstructorDeclarationSyntax && !pinned.Modifiers.Any(SyntaxKind.ThisKeyword)
-                    && (taken.Type.SpecialType == SpecialType.System_String || taken.IsParams) && (NativeMember(taken.ContainingSymbol) || taken.ContainingSymbol.IsExtern)))
+                && !(pinned.Parent?.Parent is MethodDeclarationSyntax or ConstructorDeclarationSyntax && !pinned.Modifiers.Any(SyntaxKind.ThisKeyword) && taken.RefKind == RefKind.None
+                    && (NativeMember(taken.ContainingSymbol) ? taken.Type.SpecialType == SpecialType.System_String || taken.IsParams
+                        : taken.ContainingSymbol.IsExtern && taken.Type.SpecialType == SpecialType.System_String)))
                 throw new TranspileException(
-                    $"`{pinned}` at {pinned.GetLocation().GetLineSpan()} pins a `string` to `{pin}`: a C string is what a `string` or a `params string[]` parameter of a native stub's "
-                    + "method or constructor takes, and a string is a view everywhere else (docs/dialect.md)");
+                    $"`{pinned}` at {pinned.GetLocation().GetLineSpan()} pins a `string` to `{pin}`: a C string is what a `string` parameter of a native stub's or an `extern` "
+                    + "method or constructor takes by value, or a stub's `params string[]`, and a string is a view everywhere else (docs/dialect.md)");
 
         foreach (var node in root.DescendantNodes())
         {
@@ -138,11 +139,21 @@ static class ObjectModel
         static bool Optional(ITypeSymbol? t) => t?.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T;
     }
 
+    // The nodes of an expression that its value is read from: not what a `nameof` names.
+    private static IEnumerable<SyntaxNode> Read(ExpressionSyntax expr)
+        => expr.DescendantNodesAndSelf(n => n is not InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } });
+
     /// <summary>Whether an expression can be written as its value: a C# constant all of whose worth is C#'s to say.</summary>
     public static bool IsValue(ExpressionSyntax expr, SemanticModel model)
         => model.GetConstantValue(expr) is { HasValue: true, Value: not null } && model.GetTypeInfo(expr).Type != null
-            // what a `nameof` names is not read
-            && !expr.DescendantNodesAndSelf(n => n is not InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } }).Any(n => Foreign(n, model));
+            && !Read(expr).Any(n => Foreign(n, model));
+
+    /// <summary>A string C# knows whole, which is written as its value wherever it is read: a constant string, or no string at all,
+    /// whose worth is C#'s to say - not a native constant, whatever its stub puts in its place.</summary>
+    public static bool WholeString(ExpressionSyntax expr, SemanticModel model)
+        => model.GetConstantValue(expr) is { HasValue: true, Value: var value } && model.GetTypeInfo(expr) is var info
+            && (value is string || value == null && (info.Type ?? info.ConvertedType)?.SpecialType == SpecialType.System_String)
+            && !Read(expr).Any(n => Foreign(n, model));
 
     /// <summary>A reference held through a pointer: `T?`, a reference class, or a type parameter that can only be one.</summary>
     public static bool IsPointer(ITypeSymbol? t)

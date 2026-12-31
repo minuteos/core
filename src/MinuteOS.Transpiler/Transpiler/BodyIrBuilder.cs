@@ -407,9 +407,9 @@ sealed class BodyIrBuilder
         // refs to the framed names anyway. Ref names are the unique raw slot names.
         bool outerCond = _condDepth > 0;
         var refs = new List<FrameRef>();
-        foreach (var node in Printed(stmt, held, n => !IsNameofCall(n)))
+        foreach (var node in Printed(stmt, held, n => !Valued(n)))
         {
-            if (node is IdentifierNameSyntax id)
+            if (node is IdentifierNameSyntax id && !Valued(id))
             {
                 // a named argument's label binds to the callee's parameter: its name is no slot of this body
                 if (id.Parent is NameColonSyntax || _model.GetSymbolInfo(id).Symbol is not { } sym
@@ -434,6 +434,8 @@ sealed class BodyIrBuilder
     private bool IsNameofCall(SyntaxNode n)
         => n is InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.Text: "nameof" } } inv
         && _model.GetConstantValue(inv).HasValue;
+    // What is printed as a value and so reads no local it names: a `nameof`, a string C# knows whole (CppCodeGenerator.Whole).
+    private bool Valued(SyntaxNode n) => IsNameofCall(n) || n is ExpressionSyntax said && ObjectModel.WholeString(said, _model);
 
     // Whether `node` sits in a conditionally-executed position within `root`: the
     // embedded body of an if/else/loop, or a switch section.
@@ -2269,7 +2271,7 @@ sealed class BodyIrBuilder
     }
     private void RecordRefs(SyntaxNode node, int state, IReadOnlyCollection<SyntaxNode>? held = null)
     {
-        foreach (var id in Printed(node, held).OfType<IdentifierNameSyntax>())
+        foreach (var id in Printed(node, held, n => !Valued(n)).OfType<IdentifierNameSyntax>().Where(id => !Valued(id)))
         {
             var sym = _model.GetSymbolInfo(id).Symbol;
             if (sym is ILocalSymbol or IParameterSymbol)

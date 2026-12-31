@@ -34,3 +34,6 @@ int native_nstr(NStr s);
 struct NTag { NTag(const char* s); NTag(); };
 NTag operator+(NTag a, const char* s);
 #define LITLEN(s) (int)(sizeof(s) - 1)
+#define NATIVE_STR "native"
+#include <base/Span.h>
+int native_view(ReadOnlySpan<char> s);
