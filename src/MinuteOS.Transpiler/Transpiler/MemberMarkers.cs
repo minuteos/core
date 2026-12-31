@@ -58,71 +58,61 @@ static class MemberMarkers
     public static bool IsMutable(IFieldSymbol field, Compilation compilation)
         => HandedOutByRef(field, compilation) || InlineMembers.CreatedType(field) != null && !InlineMembers.IsRaw(field);
 
-    /// <summary>Whether a getter's own body changes its object, by what C++ holds a const member function to: it stores to a field
-    /// of the object, none on the way `mutable`, or through a setter of its own, calls a member of its own that is no const
-    /// function, or hands on the `this` of a reference class. Such a getter is not const (docs/dialect.md).</summary>
+    /// <summary>Whether a getter's own body changes its object in a way a C++ const member function cannot be written to: it stores to
+    /// a field of the object, or through a setter of it, calls a member of it that is no const function, or gives it or a field of it
+    /// to a `ref` or `out` parameter - the object being `this` or what it holds by value, with no `mutable` field on the way. Each is
+    /// an error in a const function whatever else stands there, so only a getter that could not be const is found (docs/dialect.md).</summary>
     public static bool GetterChanges(IMethodSymbol? getter, Compilation compilation, HashSet<ISymbol>? chain = null)
     {
-        if (getter is not { MethodKind: MethodKind.PropertyGet, IsStatic: false, AssociatedSymbol: IPropertySymbol { IsIndexer: false } }
-            || !(chain ??= new(SymbolEqualityComparer.Default)).Add(getter))
+        if (getter is not { MethodKind: MethodKind.PropertyGet, IsStatic: false, AssociatedSymbol: IPropertySymbol { IsIndexer: false } property }
+            || ObjectModel.NativeMember(property) || !(chain ??= new(SymbolEqualityComparer.Default)).Add(getter))
             return false;
-        // what an operation stores to, if it stores
-        static IOperation? Stored(IOperation op) => op switch
+        // a field C++ holds const in a const function: not a reference, not `mutable`, not the native side's to declare
+        bool Held(IFieldSymbol field) => field is { IsStatic: false, RefKind: RefKind.None } && !ObjectModel.NativeMember(field) && !IsMutable(field, compilation);
+        // the object: `this` as written or implied (not what an initializer or a `with` fills), or a field it holds by value
+        bool Self(IOperation? at) => at switch
+        {
+            IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } => true,
+            IFieldReferenceOperation { Field: var field, Instance: var holder }
+                => Held(field) && field.Type.TypeKind != TypeKind.Pointer && !ObjectModel.IsPointer(field.Type) && Self(holder),
+            _ => false,
+        };
+        bool Place(IOperation? at) => at is IFieldReferenceOperation { Field: var field, Instance: var holder } && Held(field) && Self(holder);
+        static IOperation? Stored(IOperation? op) => op switch
         {
             IAssignmentOperation { Target: var target } => target,
             IIncrementOrDecrementOperation { Target: var target } => target,
             _ => null,
         };
-        // handed on as it stands: given to a parameter, stored, returned
-        static bool Handed(IOperation it)
-        {
-            while (it.Parent is IConversionOperation { IsImplicit: true } or IParenthesizedOperation) it = it.Parent;
-            return it.Parent is IArgumentOperation or IVariableInitializerOperation or IReturnOperation || it.Parent is IAssignmentOperation { Value: var value } && value == it;
-        }
-        // a field of the object, or of one it holds by value, with no `mutable` one on the way
-        bool Fixed(IOperation? place)
-        {
-            while (place is IFieldReferenceOperation { Field: { IsStatic: false } field, Instance: var holder })
-            {
-                if (IsMutable(field, compilation)) return false;
-                if (holder is IInstanceReferenceOperation) return true;
-                // on through what the object holds by value: constness does not reach what a pointer names
-                if (holder is not IFieldReferenceOperation { Field.Type: var held } || held.TypeKind == TypeKind.Pointer || ObjectModel.IsPointer(held)) return false;
-                place = holder;
-            }
-            return false;
-        }
+        // not what a lambda or a `nameof` holds: neither runs in the getter
+        static IEnumerable<IOperation> Within(IOperation op)
+            => op is IAnonymousFunctionOperation or ILocalFunctionOperation or INameOfOperation ? [] : op.ChildOperations.SelectMany(Within).Prepend(op);
+        bool Constant(IMethodSymbol called) => called.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not MethodDeclarationSyntax written
+            || compilation.GetSemanticModel(written.SyntaxTree) is var its && (IsNativeStub(written, its) || IsConst(written, its));
         foreach (var body in getter.DeclaringSyntaxReferences.Select(r => r.GetSyntax()))
         {
             var model = compilation.GetSemanticModel(body.SyntaxTree);
-            foreach (var op in body.DescendantNodesAndSelf(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
-                         .Select(n => model.GetOperation(n)).OfType<IOperation>())
+            // every operation of the body, those C# implies too (an extension's receiver is an argument with no syntax of its own)
+            foreach (var op in body.DescendantNodesAndSelf().Select(n => model.GetOperation(n)).OfType<IOperation>().Where(root => root.Parent == null).SelectMany(Within))
             {
-                if (op.Parent is INameOfOperation) continue;
-                if (Stored(op) is { } target && (Fixed(target) || target is IPropertyReferenceOperation { Instance: IInstanceReferenceOperation })) return true;
                 switch (op)
                 {
-                    // a reference class's `this` is a pointer, which a const function has to a const object only
-                    case IInstanceReferenceOperation when ObjectModel.IsReferenceClass(getter.ContainingType) && Handed(op):
+                    case IAssignmentOperation or IIncrementOrDecrementOperation when Stored(op) is var target && (Place(target)
+                        || target is IPropertyReferenceOperation { Property: { IsStatic: false, RefKind: RefKind.None, SetMethod: not null, ContainingType.TypeKind: not TypeKind.Extension } set,
+                            Instance: var of } && !ObjectModel.NativeMember(set) && Self(of)):
                         return true;
-                    case IInvocationOperation { Instance: IInstanceReferenceOperation, TargetMethod: { MethodKind: MethodKind.Ordinary } called }
-                        when called.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax written
-                            && compilation.GetSemanticModel(written.SyntaxTree) is var its && !IsNativeStub(written, its) && !IsConst(written, its):
+                    case IInvocationOperation { Instance: { } on, TargetMethod: { MethodKind: MethodKind.Ordinary, IsStatic: false } called } when Self(on) && !Constant(called):
                         return true;
-                    case IPropertyReferenceOperation { Instance: IInstanceReferenceOperation, Property.GetMethod: { } read }
-                        when Stored(op.Parent!) != op && GetterChanges(read, compilation, chain):
+                    case IPropertyReferenceOperation { Instance: { } on, Property.GetMethod: { } read } when Stored(op.Parent) != op && Self(on) && GetterChanges(read, compilation, chain):
+                        return true;
+                    case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out, Value: var given, Parent: IInvocationOperation { TargetMethod: var taker } }
+                        when !ObjectModel.NativeMember(taker) && (Place(given) || Self(given)):
                         return true;
                 }
             }
         }
         return false;
     }
-
-    /// <summary>A getter C++ gives one signature with others: a virtual one's, or an interface's. It stays a const member function.</summary>
-    public static bool GetterIsShared(IMethodSymbol getter)
-        => getter.IsVirtual || getter.IsAbstract || getter.IsOverride || getter.ContainingType.TypeKind == TypeKind.Interface
-            || getter.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers())
-                .Any(m => SymbolEqualityComparer.Default.Equals(getter.ContainingType.FindImplementationForInterfaceMember(m), getter));
 
     // A getter is a C++ const member function, so a field it hands out by `ref` - or one held
     // by value that it reaches through - is declared mutable. A pointer it holds needs nothing.

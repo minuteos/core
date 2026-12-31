@@ -229,10 +229,15 @@ ok public class W { [Constexpr] static float Lo(float a, float b) { return Syste
 ok public class W2 { int n; int Bump() { n++; return n; } public int Next => Bump(); public int Twice => Next * 2; [Const] int Peek() { return n; } public int Seen => Peek(); }
 ok public struct Cnt { int n; public int Take { get { n++; return n; } } public readonly int Seen => n; } public class W3 { Cnt c; readonly Cnt r; int M() { int a = c.Take; return a + c.Seen + r.Seen; } }
 refused public struct Cnt { int n; public int Take { get { n++; return n; } } } public class W3 { readonly Cnt r; int M() { return r.Take; } }
-refused public class Bs { int n; public virtual int V { get { n++; return n; } } }
-refused public interface IV { int V { get; } } public class Im : IV { int n; public int V { get { n++; return n; } } }
+ok public class Bs { int n; public virtual int V { get { n++; return n; } } }
+ok public interface IV { int V { get; } } public class Im : IV { int n; public int V { get { n++; return n; } } }
 ok public struct Pt { public int x; } public class W4 { Pt p; int q; public int Step { get { p.x++; return p.x; } } public int Set { get { Q = 3; return q; } } int Q { get { return q; } set { q = value; } } }
 ok public class W6 { int n; public int Local { get { int k = n; k++; return k; } } public int Other(W6 o) { return o.Local; } public int Far { get { var o = this; return o.n; } } }
-ok public class W7 { int n; public int Take { get { n++; return n; } } W7? other; public int Peek => other == null ? 0 : other.Take; public int Via { get { W7 me = this; return me.n; } } public bool Me(W7 o) { return o == this; } public bool Same => Me(this); [Const] int K() { return Peek; } }
+ok public class W7 { int n; public int Take { get { n++; return n; } } W7? other; public int Peek => other == null ? 0 : other.Take; public int Far { get { var o = this; return o.n; } } [Const] int K() { return Peek + Far; } }
+gap(const-getter) public class W7 { int n; public int Via { get { W7 me = this; return me.n; } } }
+gap(const-getter) public unsafe struct Fb { fixed byte at[4]; public int P { get { at[0] = 1; return at[0]; } } }
+ok public class W10 { int v; public ref int R => ref v; public int P { get { R = 5; return v; } } [Const] int K() { return P; } }
+ok public struct Pt2 { public int x; public int Bump() { x++; return x; } } public struct S2 { public int n; static void Z(ref S2 s) { s.n = 0; } public int P { get { Z(ref this); return n; } } } public class W11 { Pt2 p; int n; static void Set(out int x) { x = 1; } public int A => p.Bump(); public int B { get { Set(out n); return n; } } }
+ok public struct Pp { public int x; public int P => this.Up(); } public static class Ex { public static int Up(this ref Pp p) { p.x++; return p.x; } }
 ok [ByVal] public class Bx { public int x; } public struct Sx { public int y; } public class W8 { Bx b; Sx s; public int A { get { b.x++; return b.x; } } public int B { get { s.y = 2; return s.y; } } }
 ok public class W9 { static int g; public int St { get { g++; return g; } } [Const] int K() { return St; } }

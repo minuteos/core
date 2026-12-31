@@ -1378,14 +1378,15 @@ public class TranspilerTests
     [InlineData("int n; int Bump() { n++; return n; } public int Next => Bump();", "int Next() { return Bump(); }")]
     [InlineData("int n; [Const] int Peek() { return n; } public int Seen => Peek();", "int Seen() const { return Peek(); }")]
     [InlineData("int n; public int Take { get { n++; return n; } } public int Twice => Take * 2;", "int Twice() { return Take() * 2; }")]
+    [InlineData("public struct Pt { public int x; public int Bump() { x++; return x; } } Pt p; public int Via => p.Bump();", "int Via() { return p.Bump(); }")]
+    [InlineData("int n; static void Set(out int x) { x = 1; } public int Filled { get { Set(out n); return n; } }", "int Filled();")]
+    // what a const function may do stays one: a store through a `ref` getter, to another object, to what an initializer fills
+    [InlineData("int v; public ref int R => ref v; public int P { get { R = 5; return v; } }", "int P() const;")]
+    [InlineData("W? o; int n; public int P { get { if (o != null) o.n = 5; return n; } }", "int P() const;")]
+    [InlineData("int n; public int Far { get { var o = this; return o.n; } }", "int Far() const;")]
+    [InlineData("int n; [CppName(\"native_get\")] public int NP { get { n++; return n; } } public int Q => NP;", "int Q() const { return native_get; }")]
     public void Transpile_Getter_IsConstUnlessItsBodyChangesTheObject(string members, string declared)
         => Assert.Contains(declared, _transpiler.Transpile("using MinuteOS.Attributes;\npublic class W { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
-
-    [Theory]
-    [InlineData("public class W { int n; public virtual int V { get { n++; return n; } } }")]
-    [InlineData("public interface IV { int V { get; } } public class W : IV { int n; public int V { get { n++; return n; } } }")]
-    public void Transpile_GetterThatChangesItsObjectAndSharesASignature_IsRefused(string source)
-        => Assert.Contains("is a getter that changes its object, and one that is virtual or an interface's", Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "W.cs")).Message);
 
     [Fact]
     public void Transpile_GetterThatChangesItsObject_IsNotCalledOnACopy()

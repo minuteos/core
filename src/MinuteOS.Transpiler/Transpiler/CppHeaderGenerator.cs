@@ -1279,14 +1279,7 @@ class CppHeaderGenerator
 
     /// <summary>Whether a property's getter is a const member function: it is, unless its own body changes the object (docs/dialect.md).</summary>
     internal static bool ConstGetter(PropertyDeclarationSyntax prop, SemanticModel model)
-    {
-        if (model.GetDeclaredSymbol(prop)?.GetMethod is not { } getter || !MemberMarkers.GetterChanges(getter, model.Compilation)) return true;
-        if (MemberMarkers.GetterIsShared(getter))
-            throw new TranspileException(
-                $"`{prop.Identifier.Text}` at {prop.Identifier.GetLocation().GetLineSpan()} is a getter that changes its object, and one that is virtual or an interface's: "
-                + "C++ gives all of those one signature, a const one - make it a method (docs/dialect.md)");
-        return false;
-    }
+        => !MemberMarkers.GetterChanges(model.GetDeclaredSymbol(prop)?.GetMethod, model.Compilation);
 
     private void GenerateProperty(PropertyDeclarationSyntax prop)
     {

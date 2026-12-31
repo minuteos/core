@@ -328,14 +328,16 @@ drove every rule, and `ports/README.md` for validation workflow).
   `init` accessor is a setter). A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs
-  nothing, like a span's. A getter whose own body changes the object, by
-  what C++ holds a const function to, is not const (`GetterChanges`): it
-  stores to a field of the object that is not `mutable`, or through a
-  setter of its own, or calls a member of its own that is no const
-  function - a method not marked `[Const]` or `readonly`, another such
-  getter - or hands on the `this` of a reference class, a pointer, as an
-  argument, a value stored or its result. One that is virtual or an interface's has one signature with the
-  others, a const one, and is refused: make it a method. A write calls the setter, and a compound
+  nothing, like a span's. A getter whose own body changes the object in a
+  way no const function can be written to is not const (`GetterChanges`):
+  it stores to a field of the object or through a setter of it, calls a
+  member of it that is no const function - a method not marked `[Const]`
+  or `readonly`, another such getter - or gives it or a field of it to a
+  `ref` or `out` parameter; the object being `this` or what it holds by
+  value, with no `mutable` field on the way. Each is an error in a const
+  function whatever else stands there, so no getter that could be const
+  is found; what C++ takes for a change and this does not judge is left a
+  compile error (`shapes.md`, `const-getter`). A write calls the setter, and a compound
   one the getter first (`P += x` -> `P(P() + x)`): its receiver prints
   twice, so one that runs code - a call, a getter, a step - fails loud.
   The value of such an assignment is the value assigned, as the
