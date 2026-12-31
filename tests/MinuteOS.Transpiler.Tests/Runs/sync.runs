@@ -46,6 +46,7 @@ same static string Pick(int i) { return i > 0 ? "abc" : i < 0 ? "de" : null; } s
 same public static long M() { string v = @"a\b""c"; string r = """d\e"""; return v.Length * 100 + r.Length * 10 + (v[1] == r[1] ? 1 : 0) + v[3] * 1000; }
 same public static long M() { string s = "a\xe9\0b\x7f"; return s.Length * 1000 + s[1] + s[4]; }
 same public static long M() { string s = "\01??=\0"; return s.Length * 1000 + s[1] * 10 + s[4]; }
+same public static long M() { string s = "\x41\01\x7f\x1b[0m"; return s.Length * 100000 + s[0] * 1000 + s[1] * 100 + s[2] + s[4]; }
 same const string A = "x"; static T Id<T>(T x) { return x; } public static long M() { var s = Id("xy"); return s.Length + (s == A + "y" ? 10 : 0) + nameof(M).Length * 100; }
 same public static long M() { int i = 0; cells[i++] += 5; return cells[0] * 10 + i; }
 same public static long M() { cells[Next()] += Next(); return cells[1] * 100 + n; }

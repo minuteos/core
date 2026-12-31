@@ -229,3 +229,4 @@ ok public class W { [Constexpr] static float Lo(float a, float b) { return Syste
 ok public class W { [Constexpr] static bool Is(string a) { return a == "x"; } static bool M() { return Is("x"); } }
 ok public class W { static string[] T = { "a", "bc" }; static string F(int i) { return T[i]; } static bool M() { return F(0) == T[1]; } }
 ok public class W { [Constexpr] static int L(string s) { return s.Length + s[0]; } static int M() { return L("ab"); } }
+refused public class W { public int this[[CppType("const char*")] string s] => 1; }

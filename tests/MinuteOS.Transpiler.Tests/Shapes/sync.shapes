@@ -509,6 +509,9 @@ refused [CppName("native_print")] static int Print([CppType("const char*")] stri
 refused static int Take([CppType("const char*")] string s) { return 1; }
 ok [CppName("native_print")] static int Print([CppType("const char*")] string f) => 0; const string K = "k"; static int M(bool c) { return Print(c ? K + "x" : (@"a\b")!) + Print(null); }
 ok static int Len(string s) { return s.Length; } static int M() { return Len("??=") + Len("\01") + Len((string)null); }
+ok [CppName("native_print")] static int Print([CppType("const char*")] string f, params object[] a) => 0; const string K = "k"; static int M(bool c, int x) { return Print("%s %d", "y", x) + Print(K) + Print(c ? K : (string)null) + Print(c ? "x" : default); }
+ok [CppName("native_print")] static int Print([CppType("const char*")] string f, [CppType("const char*")] params string[] a) => 0; static int M() { return Print("%s%s", "y", "z"); }
+refused [CppName("native_print")] static int Print([CppType("const char*")] string f, params object[] a) => 0; static int M(string s) { return Print("%s", s); }
 gap(boxing) static bool M(string a, object o) { return (object)a == o; }
 ok static int M() { Pt s = default(Pt); return s.Plus(s.Bump()); }
 ok static int M(int i) { return Holder.pts[i].Plus(Next()); }

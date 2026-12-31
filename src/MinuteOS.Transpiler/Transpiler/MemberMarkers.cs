@@ -164,6 +164,18 @@ static class MemberMarkers
     /// <summary>The exact C++ type from [CppType("...")] on a parameter, or null.
     /// C# async methods cannot take pointer parameters; they travel as nint with
     /// the emitted type pinned back to the pointer.</summary>
+    /// <summary>The pin of a parameter this side emits. Refused where it makes a `string` a C string: the body would read it as the view
+    /// every `string` is (docs/dialect.md).</summary>
+    public static string? EmittedCppTypeOf(ParameterSyntax param, SemanticModel model)
+    {
+        var pinned = CppTypeOf(param, model);
+        if (pinned != null && CppCodeGenerator.CString(model.GetDeclaredSymbol(param)))
+            throw new TranspileException(
+                $"`{param}` at {param.GetLocation().GetLineSpan()} pins a `string` to `{pinned}`, and a string is a view wherever this side reads it: "
+                + "only a native stub's parameter takes a C string (docs/dialect.md)");
+        return pinned;
+    }
+
     public static string? CppTypeOf(ParameterSyntax param, SemanticModel model)
     {
         foreach (var list in param.AttributeLists)
