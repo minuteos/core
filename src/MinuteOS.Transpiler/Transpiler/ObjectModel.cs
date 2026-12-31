@@ -100,6 +100,15 @@ static class ObjectModel
             if (node is SwitchStatementSyntax { Expression: var over } && model.GetTypeInfo(over).Type?.SpecialType == SpecialType.System_String)
                 throw new TranspileException(
                     $"`switch ({over})` at {over.GetLocation().GetLineSpan()} picks by a string, and a C++ `switch` picks by a number: compare it with `==` (docs/dialect.md)");
+            // a native side's string is tested as its header has it
+            if (node switch
+                {
+                    BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression } pick => pick.Left,
+                    AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceAssignmentExpression } fill => fill.Left,
+                    _ => null,
+                } is { } tested && model.GetTypeInfo(tested).Type?.SpecialType == SpecialType.System_String && !NativeMember(model.GetSymbolInfo(Held.Peeled(tested)).Symbol))
+                throw new TranspileException(
+                    $"`{node}` at {node.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
             if (node is not (TypeSyntax or ExpressionSyntax) or IdentifierNameSyntax { IsVar: true }) continue;
             var type = model.GetTypeInfo(node);
             if (Optional(type.Type) || Optional(type.ConvertedType))

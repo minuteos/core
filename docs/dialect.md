@@ -458,9 +458,10 @@ of nothing, which is not the empty string. `==` and `!=` compare what two
 strings say (`::_same`, `base/Span.h`); a `switch` over a string is refused.
 Where C++ types what takes it - a native callee's parameter or one pinned by
 `[CppType]`, a native member stored to or compared with - a string C# knows
-stays the C literal (`"x"`, `NULL`), through a conditional's arms too, and
-the comparison is the header's own. Any other built-in `+` or `+=` of a string is
-refused, as the joined bytes have nowhere to stand.
+stays the C literal (`"x"`, `NULL`), through a conditional's arms and a `??`
+too, and the comparison is the header's own. A `??` or `??=` over any other
+string is refused: nothing tests a view in place. Any other built-in `+` or
+`+=` of a string is refused, as the joined bytes have nowhere to stand.
 Open: `$"..."`, also refused, is the form a string built as the program
 runs is to take, through C#'s interpolated string handlers into a sink the
 program names, with no string made on the way.

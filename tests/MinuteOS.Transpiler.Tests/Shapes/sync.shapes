@@ -502,6 +502,8 @@ ok static string? F; static int M(bool c) { F = null; var s = c ? null : "x"; re
 ok static int Len(string s) { return s.Length; } static T Id<T>(T x) { return x; } static int M() { var v = "abc"; return Len(Id("q")) + Len(v); }
 ok const string SA = "a"; const string SB = SA + "b"; static bool M(string s) { return s == SB || s == (SA); }
 refused static int M(string a) { switch (a) { case "x": return 1; default: return 0; } }
+refused static int Len(string s) { return s.Length; } static int M(string s) { return Len(s ?? "x"); }
+refused static int M(string s) { s ??= "x"; return s.Length; }
 gap(bcl) static bool M(string a) { return a.Equals("x"); }
 gap(boxing) static bool M(string a, object o) { return (object)a == o; }
 ok static int M() { Pt s = default(Pt); return s.Plus(s.Bump()); }

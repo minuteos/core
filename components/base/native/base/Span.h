@@ -64,7 +64,7 @@ template<typename T> struct Span : ReadOnlySpan<T>
 };
 
 // C#'s `==` of two strings: the same bytes, and no string (`null`) is not the empty one
-inline bool _same(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
+constexpr bool _same(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
 {
     if (a._len != b._len || !a._ptr != !b._ptr) return false;
     for (size_t i = 0; i < a._len; i++) if (a._ptr[i] != b._ptr[i]) return false;

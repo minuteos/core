@@ -992,10 +992,11 @@ class CppCodeGenerator
             ? new CppCall(Atom(_typeMapper.MapType(_model.Compilation.GetSpecialType(SpecialType.System_String))), [constant]) : constant;
 
     /// <summary>Whether what takes a string is typed by C++ and not by this side: a native callee's parameter or one pinned by `[CppType]`,
-    /// a native member stored to or compared with. Reached through parentheses and a conditional's arms.</summary>
+    /// a native member stored to or compared with. Reached through parentheses, a conditional's arms and a `??`.</summary>
     internal static bool ToNative(ExpressionSyntax expr, SemanticModel model)
     {
-        while (expr.Parent is ParenthesizedExpressionSyntax || expr.Parent is ConditionalExpressionSyntax picked && picked.Condition != expr)
+        while (expr.Parent is ParenthesizedExpressionSyntax or BinaryExpressionSyntax { RawKind: (int)SyntaxKind.CoalesceExpression }
+               || expr.Parent is ConditionalExpressionSyntax picked && picked.Condition != expr)
             expr = (ExpressionSyntax)expr.Parent;
         return expr.Parent switch
         {

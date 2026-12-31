@@ -4873,6 +4873,18 @@ public class TranspilerTests
         => Assert.Contains("base/Span.h", _transpiler.Transpile("public static class W { static int M(int x) { return nameof(x).Length; } }", "W.cs")
             .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
 
+    [Theory]
+    [InlineData("static string M(string a) { return a ?? \"x\"; }", "`a ?? \"x\"` at W.cs: (0,59)-(0,67) picks by whether a string is `null`")]
+    [InlineData("static string M(string a) { a ??= \"x\"; return a; }", "`a ??= \"x\"` at W.cs: (0,52)-(0,61) picks by whether a string is `null`")]
+    public void Transpile_CoalesceOverAString_IsRefused(string member, string refusal)
+        => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);
+
+    [Fact]
+    public void Transpile_CoalesceOverANativeString_IsTheHeadersOwn()
+        => Assert.Contains("native_print(NatS::Name ?: \"x\");", string.Concat(_transpiler.Transpile("using MinuteOS.Attributes;\npublic static class W { "
+            + "[CppName(\"NatS\")] public static class NatS { public static string Name; } [CppName(\"native_print\")] static void Print(string s) { } "
+            + "static void M() { Print(NatS.Name ?? \"x\"); } }", "W.cs").OutputFiles.Select(f => f.Content)));
+
     [Fact]
     public void Transpile_SwitchOverAString_IsRefused()
         => Assert.Contains("`switch (a)` at W.cs: (0,57)-(0,58) picks by a string", Assert.Throws<TranspileException>(
