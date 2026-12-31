@@ -233,3 +233,6 @@ refused public class Bs { int n; public virtual int V { get { n++; return n; } }
 refused public interface IV { int V { get; } } public class Im : IV { int n; public int V { get { n++; return n; } } }
 ok public struct Pt { public int x; } public class W4 { Pt p; int q; public int Step { get { p.x++; return p.x; } } public int Set { get { Q = 3; return q; } } int Q { get { return q; } set { q = value; } } }
 ok public class W6 { int n; public int Local { get { int k = n; k++; return k; } } public int Other(W6 o) { return o.Local; } public int Far { get { var o = this; return o.n; } } }
+ok public class W7 { int n; public int Take { get { n++; return n; } } W7? other; public int Peek => other == null ? 0 : other.Take; public int Via { get { W7 me = this; return me.n; } } public bool Me(W7 o) { return o == this; } public bool Same => Me(this); [Const] int K() { return Peek; } }
+ok [ByVal] public class Bx { public int x; } public struct Sx { public int y; } public class W8 { Bx b; Sx s; public int A { get { b.x++; return b.x; } } public int B { get { s.y = 2; return s.y; } } }
+ok public class W9 { static int g; public int St { get { g++; return g; } } [Const] int K() { return St; } }

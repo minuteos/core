@@ -333,7 +333,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   stores to a field of the object that is not `mutable`, or through a
   setter of its own, or calls a member of its own that is no const
   function - a method not marked `[Const]` or `readonly`, another such
-  getter. One that is virtual or an interface's has one signature with the
+  getter - or hands on the `this` of a reference class, a pointer, as an
+  argument, a value stored or its result. One that is virtual or an interface's has one signature with the
   others, a const one, and is refused: make it a method. A write calls the setter, and a compound
   one the getter first (`P += x` -> `P(P() + x)`): its receiver prints
   twice, so one that runs code - a call, a getter, a step - fails loud.

@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace MinuteOS.Transpiler;
 
@@ -58,33 +59,58 @@ static class MemberMarkers
         => HandedOutByRef(field, compilation) || InlineMembers.CreatedType(field) != null && !InlineMembers.IsRaw(field);
 
     /// <summary>Whether a getter's own body changes its object, by what C++ holds a const member function to: it stores to a field
-    /// of the object that is not `mutable`, or through a setter of its own, or calls a member of its own that is no const function.
-    /// Such a getter is not const (docs/dialect.md).</summary>
+    /// of the object, none on the way `mutable`, or through a setter of its own, calls a member of its own that is no const
+    /// function, or hands on the `this` of a reference class. Such a getter is not const (docs/dialect.md).</summary>
     public static bool GetterChanges(IMethodSymbol? getter, Compilation compilation, HashSet<ISymbol>? chain = null)
     {
         if (getter is not { MethodKind: MethodKind.PropertyGet, IsStatic: false, AssociatedSymbol: IPropertySymbol { IsIndexer: false } }
             || !(chain ??= new(SymbolEqualityComparer.Default)).Add(getter))
             return false;
-        // reached through `this`, written or not
-        static bool Own(ExpressionSyntax e) => e is IdentifierNameSyntax or MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax };
+        // what an operation stores to, if it stores
+        static IOperation? Stored(IOperation op) => op switch
+        {
+            IAssignmentOperation { Target: var target } => target,
+            IIncrementOrDecrementOperation { Target: var target } => target,
+            _ => null,
+        };
+        // handed on as it stands: given to a parameter, stored, returned
+        static bool Handed(IOperation it)
+        {
+            while (it.Parent is IConversionOperation { IsImplicit: true } or IParenthesizedOperation) it = it.Parent;
+            return it.Parent is IArgumentOperation or IVariableInitializerOperation or IReturnOperation || it.Parent is IAssignmentOperation { Value: var value } && value == it;
+        }
+        // a field of the object, or of one it holds by value, with no `mutable` one on the way
+        bool Fixed(IOperation? place)
+        {
+            while (place is IFieldReferenceOperation { Field: { IsStatic: false } field, Instance: var holder })
+            {
+                if (IsMutable(field, compilation)) return false;
+                if (holder is IInstanceReferenceOperation) return true;
+                // on through what the object holds by value: constness does not reach what a pointer names
+                if (holder is not IFieldReferenceOperation { Field.Type: var held } || held.TypeKind == TypeKind.Pointer || ObjectModel.IsPointer(held)) return false;
+                place = holder;
+            }
+            return false;
+        }
         foreach (var body in getter.DeclaringSyntaxReferences.Select(r => r.GetSyntax()))
         {
             var model = compilation.GetSemanticModel(body.SyntaxTree);
-            foreach (var node in body.DescendantNodes(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+            foreach (var op in body.DescendantNodesAndSelf(n => n is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                         .Select(n => model.GetOperation(n)).OfType<IOperation>())
             {
-                if (MiddleEnd.Stored(node) is { } target)
+                if (op.Parent is INameOfOperation) continue;
+                if (Stored(op) is { } target && (Fixed(target) || target is IPropertyReferenceOperation { Instance: IInstanceReferenceOperation })) return true;
+                switch (op)
                 {
-                    if (Root(target, model) is { IsStatic: false } stored && !IsMutable(stored, compilation)) return true;
-                    if (Own(target) && model.GetSymbolInfo(target).Symbol is IPropertySymbol { IsStatic: false }) return true;
-                }
-                if (node is not ExpressionSyntax used || !Own(used)) continue;
-                switch (model.GetSymbolInfo(used).Symbol)
-                {
-                    case IMethodSymbol { IsStatic: false, MethodKind: MethodKind.Ordinary } called when used.Parent is InvocationExpressionSyntax
-                        && called.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax written
-                        && compilation.GetSemanticModel(written.SyntaxTree) is var its && !IsNativeStub(written, its) && !IsConst(written, its):
+                    // a reference class's `this` is a pointer, which a const function has to a const object only
+                    case IInstanceReferenceOperation when ObjectModel.IsReferenceClass(getter.ContainingType) && Handed(op):
                         return true;
-                    case IPropertySymbol { IsStatic: false, GetMethod: { } read } when GetterChanges(read, compilation, chain):
+                    case IInvocationOperation { Instance: IInstanceReferenceOperation, TargetMethod: { MethodKind: MethodKind.Ordinary } called }
+                        when called.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax written
+                            && compilation.GetSemanticModel(written.SyntaxTree) is var its && !IsNativeStub(written, its) && !IsConst(written, its):
+                        return true;
+                    case IPropertyReferenceOperation { Instance: IInstanceReferenceOperation, Property.GetMethod: { } read }
+                        when Stored(op.Parent!) != op && GetterChanges(read, compilation, chain):
                         return true;
                 }
             }
