@@ -1116,6 +1116,10 @@ class CppHeaderGenerator
             if (needs != null)
                 throw new TranspileException(
                     $"`{iface.Identifier.Text}` at {member.GetLocation().GetLineSpan()} declares {needs}, which an interface has no implementation file for: declare it outside");
+            if (HasModifier(member, SyntaxKind.StaticKeyword) && HasModifier(member, SyntaxKind.VirtualKeyword))
+                throw new TranspileException(
+                    $"`{iface.Identifier.Text}` at {member.GetLocation().GetLineSpan()} declares a `static virtual` member, which C++ finds by name in the type argument alone: "
+                    + "a type that declares none would have none - make it `static abstract`");
         }
         var name = _outerClasses + iface.Identifier.Text;
         InOrder(iface.Members.Where(OfInterface).Select(m => (m, _model, (ParameterSyntax?)null)).ToList(), x => GenerateClassMember(x.m, name));
@@ -1125,19 +1129,18 @@ class CppHeaderGenerator
         _body.AppendLine();
     }
 
-    // What of an interface is a member of the C++ class: not an indexer BoundNames named, as the indexer is none, nor a `static abstract`
-    // member, which is what a type argument is held to and C++ finds by name.
+    // What of an interface is a member of the C++ class: not a `static abstract` one, which is what a type argument is held to and C++ finds by name.
     private static bool OfInterface(MemberDeclarationSyntax member)
-        => member is PropertyDeclarationSyntax or FieldDeclarationSyntax or EnumDeclarationSyntax or InterfaceDeclarationSyntax
-                || member is MethodDeclarationSyntax method && !BoundNames.Made(method)
-            ? !(HasModifier(member, SyntaxKind.StaticKeyword) && Pure(member)) : false;
+        => member is BasePropertyDeclarationSyntax or MethodDeclarationSyntax or FieldDeclarationSyntax or EnumDeclarationSyntax or InterfaceDeclarationSyntax
+            && !(HasModifier(member, SyntaxKind.StaticKeyword) && Pure(member));
 
     // A member with no body of its own that what derives must give one: `abstract`, or an interface's instance member.
     private static bool Pure(MemberDeclarationSyntax member)
         => HasModifier(member, SyntaxKind.AbstractKeyword) || member.Parent is InterfaceDeclarationSyntax && !HasModifier(member, SyntaxKind.StaticKeyword) && member switch
         {
             MethodDeclarationSyntax method => method.Body == null && method.ExpressionBody == null,
-            PropertyDeclarationSyntax prop => prop.ExpressionBody == null && prop.AccessorList?.Accessors.All(a => a.Body == null && a.ExpressionBody == null) != false,
+            BasePropertyDeclarationSyntax prop => prop is not (PropertyDeclarationSyntax { ExpressionBody: not null } or IndexerDeclarationSyntax { ExpressionBody: not null })
+                && prop.AccessorList?.Accessors.All(a => a.Body == null && a.ExpressionBody == null) != false,
             _ => false,
         };
 
@@ -1470,6 +1473,10 @@ class CppHeaderGenerator
         bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword) || _extensionReceiver != null;
         bool isVirtual = Virtual(method);
         bool isOverride = HasModifier(method, SyntaxKind.OverrideKeyword);
+        if ((isVirtual || isOverride) && method.TypeParameterList != null)
+            throw new TranspileException(
+                $"`{method.Identifier.Text}` at {method.Identifier.GetLocation().GetLineSpan()} is generic and can be replaced, and C++ has no virtual template: "
+                + "make the class generic, or the method one that is not replaced");
         bool isAsync = AsyncClassifier.IsAsync(method, _model);
 
         var prefix = "";
@@ -1915,6 +1922,11 @@ class CppHeaderGenerator
         var overrideKw = HasModifier(indexer, SyntaxKind.OverrideKeyword)
             && !ObjectModel.NativeMember((_model.GetDeclaredSymbol(indexer) as IPropertySymbol)?.OverriddenProperty) ? " override" : "";
 
+        if (Pure(indexer))
+        {
+            WriteLine($"virtual {retType}{refSuffix} operator[]({parms}) const = 0;");
+            return;
+        }
         var getExpr = indexer.ExpressionBody?.Expression
             ?? indexer.AccessorList?.Accessors
                 .FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration))?.ExpressionBody?.Expression;

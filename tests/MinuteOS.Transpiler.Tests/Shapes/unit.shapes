@@ -287,3 +287,19 @@ ok public interface IT { Kind Get(); const Kind K = Kind.A; enum Kind { A, B } c
 refused public interface IH { int Get(); class In { public int v; } }
 refused public interface ID { int P => 1; } public class T : ID { public static int P => 2; }
 refused public interface IX { int F() => 2; } public class Bx { public int F() { return 1; } } public class Dx : Bx, IX { }
+ok public interface IP { int this[int i] { get; } } public class K : IP { public int this[int i] => i; } public class W { static readonly K k = new K(); static int F(IP? p) { return p[1]; } }
+ok public interface IP { int this[int i] { get; } int this[uint i] { get; } } public class K : IP { public int this[int i] => i; public int this[uint i] => 2; } public class W { static int F(IP? p) { return p[1] + p[1u]; } }
+ok public abstract class A { public abstract int this[int i] { get; } } public class K : A { public override int this[int i] => i; } public class W { static int F(A? p) { return p[1]; } }
+ok public interface IP { int this[int i] => i + 1; } public class K : IP { } public class W { static int F(IP? p) { return p[1]; } }
+ok public unsafe interface IB { ref byte this[int i] { get; } } public unsafe class Buf : IB { public byte* p; public ref byte this[int i] => ref p[i]; } public class W { static void F(IB? b) { b[1] = 2; } }
+refused public interface IP { T Get<T>(T a); int M(); } public class W { static int F(IP? p) { return p.M(); } }
+refused public class B { public virtual T Get<T>(T a) { return a; } } public class D : B { public override T Get<T>(T a) { return a; } } public class W { static int F(B? b) { return b.Get(1); } }
+refused public interface IZ { static abstract int Zero { get; } static virtual int Dv(int v) { return v; } } public struct V2 : IZ { public static int Zero => 0; } public class W { static int Get<T>() where T : IZ { return T.Zero + T.Dv(1); } static int F() { return Get<V2>(); } }
+ok public interface IZ { static abstract int Zero { get; } static abstract int Make(int v); } public struct V2 : IZ { public static int Zero => 0; public static int Make(int v) { return v; } } public class W { static int Get<T>() where T : IZ { return T.Zero + T.Make(1); } static int F() { return Get<V2>(); } }
+gap(virtual-property) public class B { public virtual int Q { get; set; } } public class D : B { public override int Q { set { } } } public class W { static int F(D? d) { d.Q = 3; return d.Q; } }
+gap(partial-struct) public partial interface IP { int A(); } public partial interface IP { int B(); } public class W { static int F(IP? p) { return p.A() + p.B(); } }
+gap(stub-member) public interface IP { [CppName("vee")] int V(); int M(); } public class K : IP { [CppName("vee")] public int V() { return 1; } public int M() { return 2; } } public class W { static readonly K k = new K(); static int F(IP? p) { return p.V() + p.M(); } }
+gap(declaration-order) public class W { interface IA { IB? Other(); } interface IB { IA? Other(); } static int G(IA? a) { return a.Other() == null ? 0 : 1; } }
+gap(declaration-order) public class K : W.IN { public uint F() { return 1; } } public class W { public interface IN { uint F(); } static readonly K k = new K(); static uint G(IN? i) { return i.F(); } }
+gap(generic-nested) public class G<T> { public interface IN { T Get(); } public class K : IN { public T v; public T Get() { return v; } } public static T Use(IN? i) { return i.Get(); } } public class W { static int F(G<int>.IN? i) { return G<int>.Use(i); } }
+gap(declaration-order) public class W { class K : IN { public K? Make() { return null; } } interface IN { K? Make(); } static int G(IN? i) { return i.Make() == null ? 0 : 1; } }

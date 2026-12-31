@@ -65,7 +65,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `library-type` | a type of the .NET library that the type map gives no C++ type is written by its C# name: an enum's constant, `decimal`, an interface as a parameter's type; an interface's member is written for whatever is bound to a type parameter, a number included, which has none | owed a refusal: the type map is asked by more than what emits |
 | `default-struct` | `default` of a struct that declares a constructor and initializes a field where it is declared is `{}`, which C++ gives no constructor to: one it could have would run the initializers, where C# has zeros | |
 | `await-null` | a `null` evaluated ahead of an `await` in its expression waits in a frame slot declared `bool`, which an array or an `object` is not made from | |
-| `partial-struct` | each part of a `partial struct` is emitted as a struct of its own | |
+| `partial-struct` | each part of a `partial struct` or a `partial interface` is emitted as a type of its own | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
@@ -82,7 +82,8 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-new` | a type parameter `new T()` creates is given a pointer - a reference class, a `T?`: there is no object to make where it stands, and `T()` would be the null pointer, so `_made` has C++ refuse the instantiation | which members of a generic are instantiated is C++'s to know, so the refusal is its own: a check here either refuses what C++ never instantiates or misses what it reaches through another member |
 | `native-conversion` | a conversion a native stub declares into an emitted class is written as nothing, C++'s own: but C++ has none to an emitted class, whose constructors are `explicit` | owed a refusal at the declaration |
 | `interface-inherited` | an interface that derives from another is declared without it | |
-| `virtual-property` | what a virtual property meets that C++ rejects: a `[Packed]` class, copied as words; an override of a native property with a name of its own; an override that returns a type not yet complete; an abstract class held by value | |
+| `virtual-property` | what a virtual property meets that C++ rejects: a `[Packed]` class, copied as words; an override of a native property with a name of its own; an override that returns a type not yet complete; an abstract class held by value; an override of one accessor alone, which hides the other | |
+| `stub-member` | a `[CppName]` member of an emitted class or interface is taken for a native stub: it is not declared, and a body it has is dropped | owed a refusal |
 | `generic-interface` | a generic interface is declared as a class without its template header | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |

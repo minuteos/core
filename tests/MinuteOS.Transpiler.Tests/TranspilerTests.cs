@@ -834,6 +834,8 @@ public class TranspilerTests
             .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " ");
         Assert.Contains("virtual int operator[](int i) const { return i; }", header);
         Assert.Contains("int operator[](int i) const override { return i + 1; }", header);
+        Assert.Contains("virtual int operator[](int i) const = 0;", _transpiler.Transpile("public interface IP { int this[int i] { get; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
     }
 
     [Theory]
@@ -842,6 +844,10 @@ public class TranspilerTests
     [InlineData("public interface IX { int P { get; } } public class Bx { public int P => 1; } public class Dx : Bx, IX { }", "`Dx` at W.cs: (0,", "leaves `IX.P` to `Bx.P`")]
     // an interface a base implements is a base of the C++ class already
     [InlineData("public interface IE { int V { get; } } public class E1 : IE { public int V => 2; } public class E2 : E1, IE { }", "`E2` at W.cs: (0,", "lists `IE` again")]
+    // C++ has no virtual template, and finds a static of a type argument by name alone
+    [InlineData("public interface IP { T Get<T>(T a); }", "`Get` at W.cs: (0,", "C++ has no virtual template")]
+    [InlineData("public class B { public virtual T Get<T>(T a) { return a; } }", "`Get` at W.cs: (0,", "C++ has no virtual template")]
+    [InlineData("public interface IZ { static virtual int Dv(int v) { return v; } }", "`IZ` at W.cs: (0,", "a `static virtual` member")]
     public void Transpile_InterfaceMappingCppDoesNotHave_IsRefused(string source, string at, string what)
     {
         var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile(source, "W.cs")).Message;
