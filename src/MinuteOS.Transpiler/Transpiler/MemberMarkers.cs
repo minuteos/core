@@ -238,6 +238,9 @@ static class MemberMarkers
     public static bool IsStructural(InterfaceDeclarationSyntax iface, SemanticModel model)
         => HasAttribute(iface, model, "MinuteOS.Attributes.StructuralAttribute");
 
+    public static bool IsStructural(ITypeSymbol type)
+        => type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute");
+
     /// <summary>[IfDefined(macro)] on a member: the macro to gate its emission with
     /// `#if macro` / `#endif`, or null.</summary>
     public static string? IfDefined(MemberDeclarationSyntax member, SemanticModel model)

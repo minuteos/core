@@ -15,6 +15,24 @@ static class ObjectModel
         => t?.OriginalDefinition is INamedTypeSymbol { TypeKind: TypeKind.Class } c
         && c.DeclaringSyntaxReferences.Length > 0 && !MemberMarkers.IsByVal(c) && !Native(c);
 
+    /// <summary>An interface and the interfaces its C++ class derives from: those the program declares, as far as a native or a
+    /// `[Structural]` one does not stand between. Nothing for one that is not emitted itself.</summary>
+    internal static IEnumerable<INamedTypeSymbol> Derived(INamedTypeSymbol from)
+        => from.DeclaringSyntaxReferences.IsEmpty || Native(from) || MemberMarkers.IsStructural(from) ? [] : from.Interfaces.SelectMany(Derived).Prepend(from);
+
+    /// <summary>Whether a member has the signature of another, which in a type derived from the other's C# has it hide and C++ override.</summary>
+    private static bool Hides(ISymbol own, ISymbol other)
+    {
+        static IReadOnlyList<IParameterSymbol>? Takes(ISymbol of) => of switch
+        {
+            IPropertySymbol { ExplicitInterfaceImplementations.IsEmpty: true } p => p.Parameters,
+            IMethodSymbol { MethodKind: MethodKind.Ordinary, ExplicitInterfaceImplementations.IsEmpty: true } m => m.Parameters,
+            _ => null,
+        };
+        return !own.IsStatic && own.Kind == other.Kind && Takes(own) is { } mine && Takes(other) is { } theirs && mine.Count == theirs.Count
+            && mine.Zip(theirs).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(x.First.Type, x.Second.Type));
+    }
+
     internal static bool Native(INamedTypeSymbol? c) => c != null && (MemberMarkers.CppName(c) != null || Native(c.ContainingType));
 
     /// <summary>A member the native side declares: a `[CppName]`, a member of a native type or of a `[Structural]` shape, one a reference brings. Never emitted.</summary>
@@ -112,34 +130,46 @@ static class ObjectModel
         }
 
         // C++ has C#'s mapping of an interface's members only where the class that lists the interface declares what implements them, and
-        // lists it once: a member a base class brings is no override of the interface's, and an interface listed again is a second base
-        foreach (var decl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        // derives from it once: a member a base class brings is no override of the interface's, a second way to an interface is a second
+        // base, and a member with the signature of one an interface derives is that one's override, which C# has it hide
+        foreach (var decl in root.DescendantNodes().OfType<TypeDeclarationSyntax>().Where(d => d is ClassDeclarationSyntax or InterfaceDeclarationSyntax))
         {
             if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol lists || Native(lists)) continue;
-            foreach (var listed in lists.Interfaces.Where(i => !i.DeclaringSyntaxReferences.IsEmpty && !Native(i)
-                         && !i.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute")))
-            {
-                if (lists.BaseType is { } above && above.AllInterfaces.Contains(listed, SymbolEqualityComparer.Default))
-                    throw new TranspileException(
-                        $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} lists `{listed.Name}` again, which `{above.Name}` implements: "
-                        + "C++ would have two of it - list it once, and replace the members through `virtual` and `override` (docs/dialect.md)");
-                foreach (var member in listed.GetMembers().Where(m => !m.IsStatic && m is IPropertySymbol or IMethodSymbol { MethodKind: MethodKind.Ordinary }))
-                    if (lists.FindImplementationForInterfaceMember(member) is { ContainingType: { TypeKind: TypeKind.Class } from } brought
-                        && !SymbolEqualityComparer.Default.Equals(from, lists))
+            var through = new Dictionary<INamedTypeSymbol, INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            for (var above = lists.BaseType; above != null; above = above.BaseType)
+                foreach (var brought in above.Interfaces.SelectMany(Derived)) through.TryAdd(brought, lists.BaseType!);
+            foreach (var listed in lists.Interfaces.Where(i => Derived(i).Any()))
+                foreach (var reached in Derived(listed).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default))
+                {
+                    if (!through.TryAdd(reached, listed))
                         throw new TranspileException(
-                            $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} leaves `{listed.Name}.{member.Name}` to `{brought.ToDisplayString()}`, which it inherits: "
-                            + $"C++ takes a member for an interface's only in the class that lists the interface - declare it in `{lists.Name}` (docs/dialect.md)");
-            }
+                            $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} derives from `{reached.Name}` twice, through `{through[reached].Name}` and `{listed.Name}`: "
+                            + "C++ would have two of it - derive from it once (docs/dialect.md)");
+                    foreach (var member in reached.GetMembers().Where(m => !m.IsStatic && m is IPropertySymbol or IMethodSymbol { MethodKind: MethodKind.Ordinary }))
+                    {
+                        if (lists.TypeKind == TypeKind.Class && lists.FindImplementationForInterfaceMember(member) is { ContainingType: { TypeKind: TypeKind.Class } from } inherited
+                            && !SymbolEqualityComparer.Default.Equals(from, lists))
+                            throw new TranspileException(
+                                $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} leaves `{reached.Name}.{member.Name}` to `{inherited.ToDisplayString()}`, which it inherits: "
+                                + $"C++ takes a member for an interface's only in the class that lists the interface - declare it in `{lists.Name}` (docs/dialect.md)");
+                        if (lists.TypeKind == TypeKind.Interface && lists.GetMembers(member.Name).FirstOrDefault(own => Hides(own, member)) is { } hides)
+                            throw new TranspileException(
+                                $"`{hides.ToDisplayString()}` at {hides.Locations[0].GetLineSpan()} hides `{member.ToDisplayString()}`, which C# keeps apart from it and C++ would take it to replace: "
+                                + "give one of them another name (docs/dialect.md)");
+                    }
+                }
         }
 
         // an interface is an abstract class in C++, which nothing holds: what is declared of one is a pointer to it. A native member's
-        // types are its header's; a type argument is the pointer wherever a template says `T?`, which none of the library does.
+        // types are its header's; a type argument is the pointer wherever a template says `T?`, which none of the library does - one
+        // that is itself a base or a constraint is no class at all.
         foreach (var named in root.DescendantNodes().OfType<TypeSyntax>())
         {
             bool holds = named.Parent switch
             {
                 ParameterSyntax or FunctionPointerParameterSyntax or VariableDeclarationSyntax or ArrayTypeSyntax or RefTypeSyntax => true,
-                TypeArgumentListSyntax { Parent: GenericNameSyntax of } => model.GetSymbolInfo(of).Symbol is INamedTypeSymbol { DeclaringSyntaxReferences.IsEmpty: true },
+                TypeArgumentListSyntax { Parent: GenericNameSyntax of } => model.GetSymbolInfo(of).Symbol is INamedTypeSymbol { DeclaringSyntaxReferences.IsEmpty: true }
+                    && !of.Ancestors().Any(a => a is BaseListSyntax or TypeParameterConstraintClauseSyntax),
                 MethodDeclarationSyntax m => m.ReturnType == named,
                 OperatorDeclarationSyntax o => o.ReturnType == named,
                 ConversionOperatorDeclarationSyntax c => c.Type == named,
@@ -148,7 +178,7 @@ static class ObjectModel
             };
             if (holds && named is not NullableTypeSyntax && !named.IsVar
                 && model.GetTypeInfo(named).Type is INamedTypeSymbol { TypeKind: TypeKind.Interface, DeclaringSyntaxReferences.IsEmpty: false } held
-                && !Native(held) && !held.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute")
+                && !Native(held) && !MemberMarkers.IsStructural(held)
                 && !(named.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } member && MemberMarkers.IsNativeStub(member, model)))
                 throw new TranspileException(
                     $"`{named}` at {named.GetLocation().GetLineSpan()} is an interface, which nothing holds by value: write `{named}?` (docs/byref.md)");
