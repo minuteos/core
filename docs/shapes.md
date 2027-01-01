@@ -74,7 +74,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
 | `volatile-slot` | a `volatile` slot is no reference the slot floor takes | `handoff.md` |
 | `extension-property` | an extension property is not judged as the handoff its accessor call is: a pointer where the block takes an object is emitted as it stands, where a method call there is refused | |
-| `interface-value` | an interface given for a type parameter that its template holds by value is a value of the abstract class | |
+| `interface-value` | an interface given for a type parameter that its template holds by value is a value of the abstract class; held as `T[]` it compiles, as a span of them | |
 | `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |
 | `packed-default` | the register-return wrapper of a `[Packed]` class declares one with no arguments, which a declared constructor takes away; its definition below the class repeats a default argument | |
 | `boxing` | a value assigned to `object` is emitted as a conversion to `void*` | |

@@ -831,7 +831,7 @@ public class TranspilerTests
     [InlineData("static int F(IFoo k) { return k.M(); }")]
     [InlineData("static IFoo? kept; static int F() { IFoo k = kept; return k.M(); }")]
     [InlineData("static int F(IFoo[] all) { return all[0].M(); }")]
-    [InlineData("static int F(Ref? r) { return ((IFoo)r).M(); }")]
+    [InlineData("static int F(System.Span<IFoo> all) { return all[0].M(); }")]
     [InlineData("static unsafe int F(delegate*<IFoo, int> f, IFoo? k) { return f(k); }")]
     public void Transpile_InterfaceHeldByValue_IsRefused(string member)
     {
@@ -840,6 +840,15 @@ public class TranspilerTests
         Assert.StartsWith("`IFoo` at W.cs: (0,", message);
         Assert.Contains("is an interface, which nothing holds by value: write `IFoo?`", message);
     }
+
+    [Theory]
+    // what names an interface and holds nothing: a cast's operand, a type argument a template points at, a native member's own types
+    [InlineData("static int F(IFoo? k) { return ((Ref?)k).M(); }", "((Ref*)k)->M()")]
+    [InlineData("static int G<T>(T? t) where T : class, IFoo { return t.M(); } static int F(IFoo? k) { return G<IFoo>(k); }", "G<IFoo>(k)")]
+    [InlineData("[CppName(\"native_foo\")] static extern IFoo Get(); static int F() { return Get().M(); }", "native_foo().M()")]
+    public void Transpile_InterfaceNamedWhereNothingIsHeld_IsLeftAlone(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; "
+            + "public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]
     public void Transpile_IndexerThatIsReplaced_IsVirtual()
