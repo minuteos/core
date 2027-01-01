@@ -754,6 +754,8 @@ class CppHeaderGenerator
         HashSet<MemberDeclarationSyntax> unionFields = new();
         if (MemberMarkers.IsUnion(cls, _model))
         {
+            // the fields are one member, whatever access each was written with: C#'s public ones are read from outside
+            WriteLine("public:");
             _indent++;
             unionFields = EmitUnion(cls);
             _indent--;

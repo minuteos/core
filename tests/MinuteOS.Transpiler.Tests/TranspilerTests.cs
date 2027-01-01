@@ -5415,6 +5415,8 @@ public class TranspilerTests
         Assert.Contains("uint8_t index : 4;", header);
         // the union block precedes the accessor, which is not itself a data field
         Assert.True(header.IndexOf("union") < header.IndexOf("int Port()"));
+        // and is read from outside the class
+        Assert.Contains("{\npublic:\n    union\n", header);
     }
 
     [Fact]
