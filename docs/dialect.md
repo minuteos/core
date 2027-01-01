@@ -217,8 +217,8 @@ drove every rule, and `ports/README.md` for validation workflow).
     indexer stays `operator[]` where its class sees no other; where it
     sees one, each is `get_Item`, a named getter, and so is what one of
     them overrides or implements. A native type's operators stay C++'s,
-    and so do its conversions: one it declares into a value of the
-    program's is refused, as C++ has none (into a pointer it has).
+    and so do its conversions, written as nothing: what a stub declares
+    of them its header has, or C++ says so.
   - Refused, where no call can stand for the use: `&&` or `||` over a
     user `&` or `|`; a postfix step used for its value; a compound write
     whose target would be evaluated twice - one reached through a call,
@@ -449,7 +449,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 | attribute | meaning |
 |---|---|
-| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor's leading stores to its class's own members are its initializers while they follow the order C++ declares the members in, each once: from the first that does not, the body |
+| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor's leading stores to its class's own members are its initializers, each member once: from a second store to one, or a store to a base's, on, the body |
 | `[Friend(typeof(X))]` | friend declaration |
 | `[Operator("||")]` | static method emits as an operator C# cannot overload (incl. `+=`) |
 | `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches gives there what its C++ gives |

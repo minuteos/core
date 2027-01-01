@@ -117,7 +117,8 @@ static class ObjectModel
             // the constructor C# makes for a class that declares none calls the base's with nothing, and C# takes one of `params` alone
             // for that: C++ has none to call without arguments, and here no call is written for Lists to refuse
             if (t.InstanceConstructors.Any(c => c.IsImplicitlyDeclared) && t.BaseType is { DeclaringSyntaxReferences.IsEmpty: false } from && !Native(from)
-                && from.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared).ToList() is { Count: > 0 } bases && !bases.Any(c => c.Parameters.All(p => p.HasExplicitDefaultValue)))
+                && from.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared && model.Compilation.IsSymbolAccessibleWithin(c, t)).ToList() is { Count: > 0 } bases
+                && !bases.Any(c => c.Parameters.All(p => p.HasExplicitDefaultValue)))
                 throw new TranspileException(
                     $"`{t.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} declares no constructor, and the one C# makes for it constructs `{from.Name}` with nothing, "
                     + $"which only a `params` constructor of `{from.Name}` takes: C++ has none to call without arguments - declare one that names the base's (`: base(...)`) (docs/dialect.md)");
@@ -153,14 +154,6 @@ static class ObjectModel
             if (op is ICoalesceOperation { Value.Type.SpecialType: SpecialType.System_String } or ICoalesceAssignmentOperation { Target.Type.SpecialType: SpecialType.System_String })
                 throw new TranspileException(
                     $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
-
-            // a conversion a native declares is C++'s own, written as nothing: one into a type of the program is none there, where every
-            // constructor is `explicit`
-            if (op is IConversionOperation { OperatorMethod: { } declared, Type: INamedTypeSymbol { DeclaringSyntaxReferences.IsEmpty: false } into } converted
-                && NativeMember(declared) && !Native(into) && !IsPointer(converted.Type))
-                throw new TranspileException(
-                    $"`{converted.Operand.Syntax}` at {converted.Operand.Syntax.GetLocation().GetLineSpan()} is converted by `{declared.ToDisplayString()}`, which a native declares "
-                    + $"into `{into.Name}`, a type of the program: C++ has no such conversion - declare it in `{into.Name}`, or construct the value (docs/dialect.md)");
 
             // C++ has `%` for integers alone, and the core brings no library to take a real's remainder with
             if (op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Remainder, OperatorMethod: null, Type.SpecialType: SpecialType.System_Single or SpecialType.System_Double }
