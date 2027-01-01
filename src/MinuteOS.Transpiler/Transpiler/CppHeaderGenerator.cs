@@ -556,6 +556,14 @@ class CppHeaderGenerator
                         || member is MethodDeclarationSyntax unwritten && AsyncClassifier.IsIntrinsicDefinition(unwritten, _model, _options)
                         || member.Parent is InterfaceDeclarationSyntax && !OfInterface(member))
                         continue;
+                    // C++ takes a narrower return for a replacement's only where it sees that class derive from the one replaced
+                    if ((_model.GetDeclaredSymbol(member) switch
+                        {
+                            IMethodSymbol { OverriddenMethod: { } over } by => (by.ReturnType, over.ReturnType),
+                            IPropertySymbol { OverriddenProperty: { } over } by => (by.Type, over.Type),
+                            _ => default,
+                        }) is (INamedTypeSymbol narrowed, { } replaced) && !SymbolEqualityComparer.Default.Equals(narrowed, replaced))
+                        Laid(narrowed);
                     if (Stays(member))
                     {
                         Uses(member);
@@ -1375,6 +1383,9 @@ class CppHeaderGenerator
 
         bool hasGetter = prop.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
         bool hasSetter = prop.AccessorList.Accessors.Any(a => a.Kind() is SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration);
+        // an accessor replaced alone would hide the other, which bears its name in C++
+        if (replaces && hasGetter != hasSetter && _model.GetDeclaredSymbol(prop) is { OverriddenProperty: { GetMethod: not null, SetMethod: not null } both })
+            WriteLine($"using {_typeMapper.MapObject(both.ContainingType)}::{prop.Identifier.Text};");
 
         // Auto-property: accessors over a private backing field (declared in GenerateClass).
         if (IsAutoProperty(prop))
