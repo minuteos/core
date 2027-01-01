@@ -198,3 +198,9 @@ same public struct Q8 { public int X { get; } public int y; [Constexpr] public Q
 same public struct Q10 { public int x = 5; public int y; public int Z { get; set; } [Constexpr] public Q10(int a) { y = a; } } public static long M() { var q = new Q10(3); return q.x * 100 + q.y * 10 + q.Z; }
 same public struct Q11 { public int x, y; [Constexpr] public Q11(int a) { x = a; y = 2; } [Constexpr] public Q11() : this(7) { y = 3; } } public static long M() { var q = new Q11(); return q.x * 10 + q.y; }
 same public struct Q5 { public int x, y; [Constexpr] public Q5(int a) { x = a; x = a + 1; y = x + 2; } } public static long M() { var k5 = new Q5(4); return k5.x * 10 + k5.y; }
+same public struct Zc { public int x, y; [Constexpr] public Zc(int a) { x = y = a; } } public static long M() { var q = new Zc(3); return q.x * 10 + q.y; }
+same public struct Zd { public int x, y, z; [Constexpr] public Zd(int a) { x = a; y = z = a + 1; } } public static long M() { var q = new Zd(3); return q.x * 100 + q.y * 10 + q.z; }
+same public struct Zg { public int hi, lo; [Constexpr] static int Split(int a, out int low) { low = a & 15; return a >> 4; } [Constexpr] public Zg(int a) { hi = Split(a, out lo); } } public static long M() { var q = new Zg(53); return q.hi * 100 + q.lo; }
+same public struct Za { public int x, y; [Constexpr] public int Bump() { y = 7; return 1; } [Constexpr] public Za(int a) { x = Bump() + a; } } public static long M() { var q = new Za(3); return q.x * 10 + q.y; }
+same public struct Zb { public int x; public int y = 5; [Constexpr] public int Bump() { y = 7; return 1; } [Constexpr] public Zb(int a) { x = Bump() + a; } } public static long M() { var q = new Zb(3); return q.x * 10 + q.y; }
+same public struct Ze { public int x, y; [Constexpr] public Ze(int a) { x = a; y = x++ + 1; } } public static long M() { var q = new Ze(3); return q.x * 10 + q.y; }

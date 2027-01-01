@@ -198,3 +198,13 @@ ok public partial struct P2 { public int a; [Constexpr] public P2(int x) { b = x
 ok [Union] public class U { public int raw; public byte b; } public class W { public static int F(U u) { return u.raw; } }
 gap(constexpr-call) public struct Q8 { public int x; public int G() => x; [Constexpr] public Q8(int a) { x = a; x = G() + 1; } } public class W { public static int F() { var q = new Q8(1); return q.x; } }
 gap(constexpr-call) public struct Q8 { [Constexpr] public int X { get; } public int y; [Constexpr] public Q8(int a) { X = a; y = X + 1; } } public class W { public static int F() { var q = new Q8(1); return q.X + q.y; } }
+ok public struct Zc { public int x, y; [Constexpr] public Zc(int a) { x = y = a; } } public class W { public static int F() { var q = new Zc(3); return q.x * 10 + q.y; } }
+ok public struct Zg { public int hi, lo; [Constexpr] static int Split(int a, out int low) { low = a & 15; return a >> 4; } [Constexpr] public Zg(int a) { hi = Split(a, out lo); } } public class W { public static int F() { var q = new Zg(3); return q.hi + q.lo; } }
+ok public struct Q { public int x, y; [Constexpr, Const] public int G() { return y + 1; } [Constexpr] public Q(int a) { x = G(); } } public class W { public static int F() { var q = new Q(3); return q.x; } }
+ok public struct Q { public int x; [Constexpr] public Q(int a) { } } public class W { public static int F() { var q = new Q(3); return q.x; } }
+ok public struct Q { public int x, y; [Constexpr] public Q(int a) => x = a; } public class W { public static int F() { var q = new Q(3); return q.x + q.y; } }
+ok public struct Q { [IfDefined("FOO")] public int Z { get; set; } public int y; [Constexpr] public Q(int a) { y = a; } } public class W { public static int F() { var q = new Q(3); return q.y; } }
+refused public ref struct R { public ref int r; public int k; [Constexpr] public R(ref int a) { k = 1; } } public class W { public static int F() { int v = 2; var q = new R(ref v); return q.k; } }
+ok [ByVal] public class K { public int v; [Constexpr] public K(int a) { v = a; } } public struct H { public int n; public K k; [Constexpr] public H(int a) { n = a; k = new K(n); } } public class W { public static int F() { var h = new H(1); return h.k.v + h.n; } }
+gap(constexpr-member) [ByVal] public class K { public int v; [Constexpr] public K(int a) { v = a; } } public struct H { public K k; public int n; [Constexpr] public H(int a) { n = a; k = new K(a); } } public class W { public static int F() { var h = new H(1); return h.k.v + h.n; } }
+gap(constexpr-member) [Union] [ByVal] public class U { public int raw; public byte b; public int N { get; } [Constexpr] public U(int a) { N = a; } } public class W { public static int F() { var u = new U(1); return u.N; } }

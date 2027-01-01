@@ -2,6 +2,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace MinuteOS.Transpiler;
 
@@ -799,8 +800,10 @@ class CppHeaderGenerator
         var autoProps = memberSets.SelectMany(s => s.decl.Members.OfType<PropertyDeclarationSyntax>()
             .Where(p => IsAutoProperty(p) && !MemberMarkers.IsNativeStub(p, s.model))
             .Select(p => (p, s.model))).ToList();
-        var around = _layout;
-        _layout = Layout(NestedAhead(publicMembers).Concat(NestedAhead(privateMembers)), autoProps);
+        var around = (_layout, _united);
+        _layout = Layout(publicMembers.Concat(privateMembers), autoProps);
+        _united = unionFields.OfType<FieldDeclarationSyntax>().SelectMany(f => f.Declaration.Variables)
+            .Select(v => _model.GetDeclaredSymbol(v)).OfType<ISymbol>().ToHashSet(SymbolEqualityComparer.Default);
 
         if (publicMembers.Count > 0)
         {
@@ -869,7 +872,7 @@ class CppHeaderGenerator
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
-        _layout = around;
+        (_layout, _united) = around;
     }
 
     // An [ExternC] method is declared after the type it is of: C++ reads the declaration in order.
@@ -1062,8 +1065,8 @@ class CppHeaderGenerator
         // these in the private section, a struct declares them below its members.
         var autoProps = members.Where(x => x.m is PropertyDeclarationSyntax prop && IsAutoProperty(prop) && !MemberMarkers.IsNativeStub(prop, x.model))
             .Select(x => ((PropertyDeclarationSyntax)x.m, x.model)).ToList();
-        var around = _layout;
-        _layout = Layout(NestedAhead(members), autoProps);
+        var around = (_layout, _united);
+        (_layout, _united) = (Layout(members, autoProps), new HashSet<ISymbol>(SymbolEqualityComparer.Default));
 
         InOrder(members, x => { UseModel(x.model); GenerateClassMember(x.m, qualifiedName); });
 
@@ -1073,7 +1076,7 @@ class CppHeaderGenerator
             EmitAutoPropBackingField(prop);
         }
         UseModel(entered);
-        _layout = around;
+        (_layout, _united) = around;
 
         _indent--;
         WriteLine("};");
@@ -1870,16 +1873,14 @@ class CppHeaderGenerator
             Below(!one ? outside + Built(ctor)
                 : $"{outside} {{ {(ctor.ExpressionBody != null ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "")} }}");
         }
+        else if (constexprKw != "")
+        {
+            EmitConstexprConstructor(sig, init, ctor);
+        }
         else if (one)
         {
             var bodyStr = ctor.ExpressionBody != null ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "";
             WriteLine($"{sig}{init} {{ {bodyStr} }}");
-        }
-        else if (MemberMarkers.IsConstexpr(ctor, _model))
-        {
-            // A C++17 constexpr ctor must initialize members via the init list, not by
-            // body assignment - so leading `field = expr;` statements are hoisted.
-            EmitConstexprConstructor(sig, init, ctor);
         }
         else if (_inGenericType || MemberMarkers.ForcesHeaderBody(ctor, _model))
         {
@@ -1892,70 +1893,86 @@ class CppHeaderGenerator
     }
 
     // The data members the type being written declares, in the order it declares them: the order C++ initializes them in.
+    // A `[Union]` type's fields are one member ahead of them.
     private List<ISymbol> _layout = [];
+    private HashSet<ISymbol> _united = new(SymbolEqualityComparer.Default);
 
+    // The in-class order moves only nested types, so the lists as written are the order of the data.
     private static List<ISymbol> Layout(IEnumerable<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)> written,
         IEnumerable<(PropertyDeclarationSyntax p, SemanticModel model)> backed)
-        => written.SelectMany(x => x.m is FieldDeclarationSyntax field && !MemberMarkers.IsNativeStub(field, x.model)
+        => written.SelectMany(x => x.m is BaseFieldDeclarationSyntax field && !MemberMarkers.IsNativeStub(field, x.model)
                 ? field.Declaration.Variables.Select(v => x.model.GetDeclaredSymbol(v)) : [])
             .Concat(backed.Select(b => (ISymbol?)b.model.GetDeclaredSymbol(b.p)))
             .Where(m => m is { IsStatic: false } and not IFieldSymbol { IsConst: true }).Select(m => m!).ToList();
 
-    // C# starts a member at its zero; one with a value of its own, a `ref`, a slot, an inline object or a gated member is not C++'s to start so.
+    private int Laid(ISymbol? member) => _layout.FindIndex(m => SymbolEqualityComparer.Default.Equals(m, member));
+
+    // A member with a value of its own, a `ref`, a slot, an inline object or a gated field is not C++'s to start empty.
     private bool StartsEmpty(ISymbol member) => member.DeclaringSyntaxReferences is [var at] && at.GetSyntax() switch
     {
-        VariableDeclaratorSyntax { Initializer: null, Parent.Parent: FieldDeclarationSyntax declared } when member is IFieldSymbol field
-            => field.RefKind == RefKind.None && !MemberMarkers.IsSlot(field) && InlineMembers.CreatedType(field) == null
+        VariableDeclaratorSyntax { Initializer: null, Parent.Parent: BaseFieldDeclarationSyntax declared }
+            => member is not IFieldSymbol field || field.RefKind == RefKind.None && !MemberMarkers.IsSlot(field) && InlineMembers.CreatedType(field) == null
                 && MemberMarkers.IfDefined(declared, ModelFor(at.SyntaxTree)) == null,
-        PropertyDeclarationSyntax { Initializer: null } declared => MemberMarkers.IfDefined(declared, ModelFor(at.SyntaxTree)) == null,
+        PropertyDeclarationSyntax { Initializer: null } => true,
         _ => false,
     };
 
+    // C++17 wants every member of a constexpr constructor initialized ahead of its body, and initializes them in the order the class
+    // declares them. The constructor's leading stores are the initializers while that is the order they run in - only the leading run, as
+    // an initializer is evaluated before the body - and a member they do not reach starts empty, which the body may then store to.
+    // Nothing stands beside a delegation: the constructor it names initializes.
     private void EmitConstexprConstructor(string sig, string baseInit, ConstructorDeclarationSyntax ctor)
     {
         var inits = new List<string>();
         if (!string.IsNullOrEmpty(baseInit))
             inits.Add(baseInit[(baseInit.IndexOf(':') + 1)..].Trim());   // " : Base(x)" -> "Base(x)"
 
-        // C++17 wants every member of a constexpr constructor initialized ahead of its body, and initializes them in the order the class
-        // declares them. The leading stores that follow that order are the initializers - only the leading run, as an initializer is
-        // evaluated before the body and a later store would move past the statements it followed - and a member they do not reach
-        // starts empty, as C#'s does. Nothing stands beside a delegation: the constructor it names initializes.
         var hoisted = new HashSet<SyntaxNode>();
         if (ctor.Initializer?.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword) != true)
         {
-            var of = _model.GetDeclaredSymbol(ctor)!.ContainingType;
             var values = new Dictionary<int, string>();
-            // a `[Union]` type's fields are one member ahead of the others, which its first store initializes: -1
+            // the union is initialized by its first store, ahead of the first member: -1
             var turn = -2;
-            foreach (var stmt in ctor.Body!.Statements)
+            IEnumerable<(SyntaxNode At, ExpressionSyntax? Done)> statements = ctor.Body != null
+                ? ctor.Body.Statements.Select(s => ((SyntaxNode)s, (s as ExpressionStatementSyntax)?.Expression)) : [(ctor.ExpressionBody!, ctor.ExpressionBody!.Expression)];
+            foreach (var stmt in statements)
             {
-                if (stmt is not ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
+                if (stmt.Done is not AssignmentExpressionSyntax asg
                     || !asg.OperatorToken.IsKind(SyntaxKind.EqualsToken)
                     || (asg.Left is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } own ? own.Name : asg.Left as SimpleNameSyntax)
                         is not { } name)
                     break;
                 var member = _model.GetSymbolInfo(name).Symbol;
-                var at = _layout.FindIndex(m => SymbolEqualityComparer.Default.Equals(m, member));
-                if (at <= turn || member is IPropertySymbol property && GetOnlyBacking(property) == null
-                    || at < 0 && !(member is IFieldSymbol { IsStatic: false, IsConst: false } && SymbolEqualityComparer.Default.Equals(member.ContainingType, of)))
-                    break;
+                var at = Laid(member);
                 // the one place a `ref` field can be bound: a reference member is initialized, never assigned
-                var value = TranslateExpression(asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right);
-                if (at < 0) inits.Add($"{member!.Name}({value})");
-                else values[at] = value;
+                var stored = asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right;
+                // when its initializer runs, a member has only those declared ahead of it: a store that names the object for anything
+                // else - a later member, a call - would find it, or leave it, other than C# does
+                if (at <= turn || at < 0 && !_united.Contains(member!) || member is IPropertySymbol property && GetOnlyBacking(property) == null
+                    || _model.GetOperation(stored) is not { } value || !value.DescendantsAndSelf().OfType<IInstanceReferenceOperation>()
+                        .All(self => self.Parent is IMemberReferenceOperation named && named.Instance == self && Laid(named.Member) is >= 0 and var ahead && ahead < at))
+                    break;
+                if (at < 0) inits.Add($"{member!.Name}({TranslateExpression(stored)})");
+                else values[at] = TranslateExpression(stored);
                 turn = at;
-                hoisted.Add(stmt);
+                hoisted.Add(stmt.At);
             }
             for (int at = 0; at < _layout.Count; at++)
             {
                 var name = _layout[at] is IPropertySymbol backed ? AutoPropBackingName(backed.Name) : _layout[at].Name;
                 if (values.TryGetValue(at, out var value)) inits.Add($"{name}({value})");
                 else if (StartsEmpty(_layout[at])) inits.Add($"{name}()");
+                else if (_layout[at] is IFieldSymbol { RefKind: not RefKind.None })
+                    throw new TranspileException(
+                        $"`ref` field `{name}` is not bound by the leading stores of the [Constexpr] constructor at {ctor.Identifier.GetLocation().GetLineSpan()}: "
+                        + "C++ binds a reference where the constructor begins - bind it ahead of any store to a member declared after it, "
+                        + "and to nothing the constructor has yet to store (docs/dialect.md)");
             }
         }
 
-        EmitInlineBody(inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig, ctor, hoisted);
+        var head = inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig;
+        if (ctor.Body is { Statements.Count: > 0 }) EmitInlineBody(head, ctor, hoisted);
+        else WriteLine($"{head} {{ {(ctor.ExpressionBody != null && hoisted.Count == 0 ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "")} }}");
     }
 
     // An [Operator("...")] method is a namespace-scope friend function, found by ADL and granted the class's private members.

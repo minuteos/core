@@ -51,16 +51,25 @@ Absent → the heuristic above applies.
 
 Marked members are rendered with their full body in the header via the shared
 `CppCodeGenerator`, and skipped by the `.cpp` collector. A `constexpr`
-**constructor** is special-cased for C++17: body assignments `field = expr;` are
-hoisted into the member-initializer list (`: field(expr)`), since a C++17
-constexpr ctor may not assign members in its body. Only the leading run of
-such statements hoists, and C++ initializes members in declaration order,
-whatever order the list is in. A get-only auto-property's store hoists to
-its backing field, declared after every field in its property's order: a
-store that would run out of turn - a field after a property, a property
-declared before the last one - ends the run, and what stays in the body is
-the C++ compiler's complaint. Field stores are not held to that yet: two
-written against their declaration order still hoist, a debt.
+**constructor** is special-cased for C++17, which wants every member
+initialized ahead of the body and initializes them in the order the class
+declares them, whatever order the list is written in. The header's own order
+- a class's public members, its private ones, then the backing fields of its
+auto-properties; a `[Union]` type's fields, one member, ahead of all - is
+the order of the list:
+
+- The constructor's leading stores `member = expr;` are the initializers
+  (`: member(expr)`) while C++ would run them as C# does: each to a member
+  declared behind the last, and naming the object for nothing but members
+  declared ahead of its own. The first that is not - a second store to a
+  member, one out of turn, a base's member, a right side that calls a method
+  of the object or stores to another member - ends the run, and it and what
+  follows are the body.
+- A member no initializer reaches starts empty (`member()`), unless it has a
+  value of its own, is a slot, an inline object or a gated field. A `ref`
+  field no initializer binds is refused.
+- A constructor that delegates (`: this(...)`) lists nothing: the one it
+  names initializes, and its stores are its body.
 
 ## Always header, regardless
 

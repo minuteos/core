@@ -36,7 +36,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   method of a number or an enum (`HasFlag`) changes nothing.
 - **A `ref` local is a C++ reference**: it names one thing for good, so
   `r = ref other` is refused. A `ref` field is bound once, by
-  `f = ref x` in a `[Constexpr]` constructor, which initializes it.
+  `f = ref x` among the leading stores of a `[Constexpr]` constructor,
+  which initialize.
 - **`T?` of a value type is refused**, wherever it is written, a native
   stub included, or an expression has it or is taken as it
   (`ObjectModel.Validate`): a struct, a scalar or an enum is emitted as its
@@ -333,7 +334,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   is written from its value (`10000000f` is `10000000.0f`). `%` is for
   integers: the remainder of a real is refused.
 - **Fields are uninitialized unless explicitly initialized** (C++ semantics;
-  C#'s zero-init does not apply - port initializers literally). And until
+  C#'s zero-init does not apply - port initializers literally; a
+  `[Constexpr]` constructor, which C++17 lets leave nothing out, starts
+  empty what it does not store first). And until
   they are: an object is built in C++'s order - the base's constructor,
   then the field initializers as declared, then the constructor's
   statements - where C# runs the initializers first. An inline member
@@ -449,7 +452,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 | attribute | meaning |
 |---|---|
-| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor initializes every member the class declares, in the order the header declares them, as C++17 wants: its leading stores are the initializers while they follow that order - from the first that does not, a second store to a member or a store to a base's, the body - and a member they do not reach starts empty, as C#'s does, unless it has a value of its own. A `ref` field is bound there or refused. A constructor that delegates (`: this(...)`) keeps its stores in the body |
+| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor initializes its class's members in the order the header declares them, as C++17 wants (`emit-policy.md`): its leading stores are the initializers while C++ runs them as C# does, the rest is its body, and a member no initializer reaches starts empty. A `ref` field is bound by one of them or refused |
 | `[Friend(typeof(X))]` | friend declaration |
 | `[Operator("||")]` | static method emits as an operator C# cannot overload (incl. `+=`) |
 | `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches gives there what its C++ gives |

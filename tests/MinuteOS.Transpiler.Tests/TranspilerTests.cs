@@ -872,6 +872,9 @@ public class TranspilerTests
     // the constructor C# makes for a class that declares none has no call written to refuse
     [InlineData("[ByVal] public class B { public int w; public B(params int[] a) { w = 1; } } [ByVal] public class D : B { }", "`D` at W.cs: (0,", "declares no constructor, and the one C# makes for it constructs `B` with nothing")]
     [InlineData("[ByVal] public class B { public int w; B(int x = 0) { w = x; } public B(params int[] a) { w = 1; } } [ByVal] public class D : B { }", "`D` at W.cs: (0,", "declares no constructor, and the one C# makes for it constructs `B` with nothing")]
+    // C++ binds a reference where the constructor begins
+    [InlineData("public ref struct R { public ref int r; public int k; [Constexpr] public R(ref int a) { k = 1; r = ref a; } }", "`ref` field `r` is not bound by the leading stores of the [Constexpr] constructor at W.cs: (0,", "C++ binds a reference where the constructor begins")]
+    [InlineData("public ref struct R { public ref int r; public int k; [Constexpr] public R(ref int a) { k = 1; } }", "`ref` field `r` is not bound by the leading stores of the [Constexpr] constructor at W.cs: (0,", "C++ binds a reference where the constructor begins")]
     // `%` is for integers
     [InlineData("static double F(int n) { return n % 2d; }", "`n % 2d` at W.cs: (0,", "takes the remainder of a real")]
     [InlineData("static float F(float x) { x %= 2.5f; return x; }", "`x %= 2.5f` at W.cs: (0,", "takes the remainder of a real")]
@@ -938,6 +941,12 @@ public class TranspilerTests
     [InlineData("public struct Q { public int x = 5; public int y; public int Z { get; set; } [Constexpr] public Q(int a) { y = a; } }", "constexpr explicit Q(int a) : y(a), _prop_Z()\n", "    {\n    }\n")]
     [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = a; y = 2; } [Constexpr] public Q() : this(7) { y = 3; } }", "constexpr Q() : Q(7)\n", "        y = 3;\n")]
     [InlineData("[Union] [ByVal] public class Q { public int raw; public byte b; public int N { get; } [Constexpr] public Q(int a) { raw = a; } }", "constexpr explicit Q(int a) : raw(a), _prop_N()\n", "    {\n    }\n")]
+    // an initializer names the object only for members declared ahead of its own
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = a; y = x + 1; } }", "constexpr explicit Q(int a) : x(a), y(x + 1)\n", "    {\n    }\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = y = a; } }", "constexpr explicit Q(int a) : x(), y()\n", "        x = y = a;\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public int G() { return 1; } [Constexpr] public Q(int a) { x = G(); y = a; } }", "constexpr explicit Q(int a) : x(), y()\n", "        y = a;\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { } }", "constexpr explicit Q(int a) : x(), y() {  }\n", "")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) => y = a; }", "constexpr explicit Q(int a) : x(), y(a) {  }\n", "")]
     public void Transpile_ConstexprConstructor_InitializesEveryMemberInOrder(string source, string initializers, string body)
     {
         var h = _transpiler.Transpile("using MinuteOS.Attributes; " + source, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
