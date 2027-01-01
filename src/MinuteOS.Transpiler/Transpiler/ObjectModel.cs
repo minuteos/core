@@ -132,6 +132,28 @@ static class ObjectModel
             }
         }
 
+        // an interface is an abstract class in C++, which nothing holds: what is declared of one is a pointer to it. A native member's
+        // types are its header's; a type argument is the pointer wherever a template says `T?`, which none of the library does.
+        foreach (var named in root.DescendantNodes().OfType<TypeSyntax>())
+        {
+            bool holds = named.Parent switch
+            {
+                ParameterSyntax or FunctionPointerParameterSyntax or VariableDeclarationSyntax or ArrayTypeSyntax or RefTypeSyntax => true,
+                TypeArgumentListSyntax { Parent: GenericNameSyntax of } => model.GetSymbolInfo(of).Symbol is INamedTypeSymbol { DeclaringSyntaxReferences.IsEmpty: true },
+                MethodDeclarationSyntax m => m.ReturnType == named,
+                OperatorDeclarationSyntax o => o.ReturnType == named,
+                ConversionOperatorDeclarationSyntax c => c.Type == named,
+                BasePropertyDeclarationSyntax p => p.Type == named,
+                _ => false,
+            };
+            if (holds && named is not NullableTypeSyntax && !named.IsVar
+                && model.GetTypeInfo(named).Type is INamedTypeSymbol { TypeKind: TypeKind.Interface, DeclaringSyntaxReferences.IsEmpty: false } held
+                && !Native(held) && !held.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute")
+                && !(named.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } member && MemberMarkers.IsNativeStub(member, model)))
+                throw new TranspileException(
+                    $"`{named}` at {named.GetLocation().GetLineSpan()} is an interface, which nothing holds by value: write `{named}?` (docs/byref.md)");
+        }
+
         // a `string` pinned to a C++ type is a C string, which an argument is told to be (CppCodeGenerator.Given) and nothing that reads it here can take
         foreach (var pinned in root.DescendantNodes().OfType<ParameterSyntax>())
             if (model.GetDeclaredSymbol(pinned) is { Type: { SpecialType: SpecialType.System_String } or IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_String } } taken
