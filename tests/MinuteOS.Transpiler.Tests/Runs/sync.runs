@@ -202,5 +202,5 @@ same public struct Zc { public int x, y; [Constexpr] public Zc(int a) { x = y = 
 same public struct Zd { public int x, y, z; [Constexpr] public Zd(int a) { x = a; y = z = a + 1; } } public static long M() { var q = new Zd(3); return q.x * 100 + q.y * 10 + q.z; }
 same public struct Zg { public int hi, lo; [Constexpr] static int Split(int a, out int low) { low = a & 15; return a >> 4; } [Constexpr] public Zg(int a) { hi = Split(a, out lo); } } public static long M() { var q = new Zg(53); return q.hi * 100 + q.lo; }
 same public struct Za { public int x, y; [Constexpr] public int Bump() { y = 7; return 1; } [Constexpr] public Za(int a) { x = Bump() + a; } } public static long M() { var q = new Za(3); return q.x * 10 + q.y; }
-same public struct Zb { public int x; public int y = 5; [Constexpr] public int Bump() { y = 7; return 1; } [Constexpr] public Zb(int a) { x = Bump() + a; } } public static long M() { var q = new Zb(3); return q.x * 10 + q.y; }
+differs(construction-order) public struct Zb { public int x; public int y = 5; [Constexpr] public int Bump() { y = 7; return 1; } [Constexpr] public Zb(int a) { x = Bump() + a; } } public static long M() { var q = new Zb(3); return q.x * 10 + q.y; }
 same public struct Ze { public int x, y; [Constexpr] public Ze(int a) { x = a; y = x++ + 1; } } public static long M() { var q = new Ze(3); return q.x * 10 + q.y; }

@@ -1930,9 +1930,9 @@ class CppHeaderGenerator
         var hoisted = new HashSet<SyntaxNode>();
         if (ctor.Initializer?.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword) != true)
         {
-            var values = new Dictionary<int, string>();
+            var of = _model.GetDeclaredSymbol(ctor)!.ContainingType;
             // the union is initialized by its first store, ahead of the first member: -1
-            var turn = -2;
+            var run = new List<(SyntaxNode At, ISymbol Member, int Turn, ExpressionSyntax Stored, bool Wide)>();
             IEnumerable<(SyntaxNode At, ExpressionSyntax? Done)> statements = ctor.Body != null
                 ? ctor.Body.Statements.Select(s => ((SyntaxNode)s, (s as ExpressionStatementSyntax)?.Expression)) : [(ctor.ExpressionBody!, ctor.ExpressionBody!.Expression)];
             foreach (var stmt in statements)
@@ -1944,34 +1944,42 @@ class CppHeaderGenerator
                     break;
                 var member = _model.GetSymbolInfo(name).Symbol;
                 var at = Laid(member);
+                if (at <= (run.Count > 0 ? run[^1].Turn : -2) || at < 0 && !_united.Contains(member!) || member is IPropertySymbol property && GetOnlyBacking(property) == null)
+                    break;
                 // the one place a `ref` field can be bound: a reference member is initialized, never assigned
                 var stored = asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right;
-                // when its initializer runs, a member has only those declared ahead of it: a store that names the object for anything
-                // else - a later member, a call - would find it, or leave it, other than C# does
-                if (at <= turn || at < 0 && !_united.Contains(member!) || member is IPropertySymbol property && GetOnlyBacking(property) == null
-                    || _model.GetOperation(stored) is not { } value || !value.DescendantsAndSelf().OfType<IInstanceReferenceOperation>()
-                        .All(self => self.Parent is IMemberReferenceOperation named && named.Instance == self && Laid(named.Member) is >= 0 and var ahead && ahead < at))
-                    break;
-                if (at < 0) inits.Add($"{member!.Name}({TranslateExpression(stored)})");
-                else values[at] = TranslateExpression(stored);
-                turn = at;
-                hoisted.Add(stmt.At);
+                // what the base built and the members declared ahead are there when an initializer runs; one that names the object for
+                // more - a later member, a call - may reach a member declared behind its own
+                var wide = _model.GetOperation(stored) is not { } value || !value.DescendantsAndSelf().OfType<IInstanceReferenceOperation>()
+                    .All(self => self.Parent is IMemberReferenceOperation named && named.Instance == self
+                        && (!SymbolEqualityComparer.Default.Equals(named.Member.ContainingType, of) || Laid(named.Member) is >= 0 and var ahead && ahead < at));
+                run.Add((stmt.At, member!, at, stored, wide));
+            }
+            // a member that starts empty does so in its turn, after such an initializer has run: what it found there, or left, would not
+            // be what C# has, so it is no initializer, nor is what follows it
+            while (run.FindIndex(store => store.Wide && Enumerable.Range(store.Turn + 1, _layout.Count - store.Turn - 1)
+                    .Any(behind => run.All(later => later.Turn != behind) && StartsEmpty(_layout[behind]))) is >= 0 and var first)
+                run.RemoveRange(first, run.Count - first);
+
+            foreach (var store in run)
+            {
+                if (store.Turn < 0) inits.Add($"{store.Member.Name}({TranslateExpression(store.Stored)})");
+                hoisted.Add(store.At);
             }
             for (int at = 0; at < _layout.Count; at++)
             {
                 var name = _layout[at] is IPropertySymbol backed ? AutoPropBackingName(backed.Name) : _layout[at].Name;
-                if (values.TryGetValue(at, out var value)) inits.Add($"{name}({value})");
+                if (run.FindIndex(store => store.Turn == at) is >= 0 and var given) inits.Add($"{name}({TranslateExpression(run[given].Stored)})");
                 else if (StartsEmpty(_layout[at])) inits.Add($"{name}()");
                 else if (_layout[at] is IFieldSymbol { RefKind: not RefKind.None })
                     throw new TranspileException(
                         $"`ref` field `{name}` is not bound by the leading stores of the [Constexpr] constructor at {ctor.Identifier.GetLocation().GetLineSpan()}: "
-                        + "C++ binds a reference where the constructor begins - bind it ahead of any store to a member declared after it, "
-                        + "and to nothing the constructor has yet to store (docs/dialect.md)");
+                        + "C++ binds a reference where the constructor begins - bind it ahead of any store to a member declared after it (docs/dialect.md)");
             }
         }
 
         var head = inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig;
-        if (ctor.Body is { Statements.Count: > 0 }) EmitInlineBody(head, ctor, hoisted);
+        if (ctor.ExpressionBody == null && !MemberMarkers.IsEmptyBody(ctor, _model)) EmitInlineBody(head, ctor, hoisted);
         else WriteLine($"{head} {{ {(ctor.ExpressionBody != null && hoisted.Count == 0 ? TranslateExpression(ctor.ExpressionBody.Expression) + ";" : "")} }}");
     }
 

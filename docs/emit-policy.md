@@ -59,15 +59,16 @@ auto-properties; a `[Union]` type's fields, one member, ahead of all - is
 the order of the list:
 
 - The constructor's leading stores `member = expr;` are the initializers
-  (`: member(expr)`) while C++ would run them as C# does: each to a member
-  declared behind the last, and naming the object for nothing but members
-  declared ahead of its own. The first that is not - a second store to a
-  member, one out of turn, a base's member, a right side that calls a method
-  of the object or stores to another member - ends the run, and it and what
-  follows are the body.
-- A member no initializer reaches starts empty (`member()`), unless it has a
-  value of its own, is a slot, an inline object or a gated field. A `ref`
-  field no initializer binds is refused.
+  (`: member(expr)`) while each is to a member declared behind the last: a
+  second store to a member, one out of turn, a base's member end the run,
+  and what follows is the body.
+- A member no initializer reaches starts empty (`member()`) in its turn -
+  after the initializers ahead of it have run. One of those that names the
+  object for more than the base and the members declared ahead of its own -
+  a later member, a call - could find such a member, or leave it, other than
+  C# does: it ends the run as well.
+- What has a value of its own, a slot, an inline object or a gated field does
+  not start empty. A `ref` field no initializer binds is refused.
 - A constructor that delegates (`: this(...)`) lists nothing: the one it
   names initializes, and its stores are its body.
 

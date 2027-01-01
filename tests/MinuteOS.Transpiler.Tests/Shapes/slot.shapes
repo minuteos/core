@@ -42,3 +42,4 @@ refused public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new
 refused public class In { public async Task Wait() { await Task.Yield(); } } public class W { [Owned] In? held; public async Task Go() { await held.Wait(); } }
 refused public class W { [Owned] volatile Seg cur; public W() { cur = new Seg(1); } public uint N() => cur.n; }
 refused [ByVal] public class BV { public uint n; } public class W { [Owned] volatile BV? cur; public W() { cur = new BV(); } }
+gap(constexpr-call) public class Eat { public uint n = 1; [Constexpr] public Eat([Owned] Seg s) { } }

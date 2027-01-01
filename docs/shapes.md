@@ -66,8 +66,8 @@ whoever filed the row; the gate checks only that this table names it:
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
-| `constexpr-call` | a `[Constexpr]` body that calls what is not constexpr: a method not marked so, or an auto-property's accessor, which the mark does not reach | owed a refusal for the first, the mark for the second |
-| `constexpr-member` | a member a `[Constexpr]` constructor cannot start empty and does not reach in turn: a by-value class with no constructor without arguments, stored after a member declared behind it; a `[Union]` type's fields, when no leading store is to one | owed a refusal |
+| `constexpr-call` | a `[Constexpr]` body that calls what is not constexpr: a method not marked so, an auto-property's accessor, which the mark does not reach, the release of an `[Owned]` parameter | owed a refusal, and the mark for the accessor |
+| `constexpr-member` | a member a `[Constexpr]` constructor cannot start empty and does not initialize: a by-value class with no constructor without arguments, stored after a member declared behind it; an inline object born there; a `[Union]` type's fields, when no leading store is to one, or a second is where a constant is made | owed a refusal |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
 | `extension-property` | an extension property is not judged as the handoff its accessor call is: a pointer where the block takes an object is emitted as it stands, where a method call there is refused | |
 | `interface-value` | an interface given for a type parameter that its template holds by value is a value of the abstract class; held as `T[]` it compiles, as a span of them | |
