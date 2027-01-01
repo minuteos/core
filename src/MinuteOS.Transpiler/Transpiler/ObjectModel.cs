@@ -128,6 +128,12 @@ static class ObjectModel
                 throw new TranspileException(
                     $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
 
+            // C++ has `%` for integers alone, and the core brings no library to take a real's remainder with
+            if (op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Remainder, OperatorMethod: null, Type.SpecialType: SpecialType.System_Single or SpecialType.System_Double }
+                or ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Remainder, OperatorMethod: null, Type.SpecialType: SpecialType.System_Single or SpecialType.System_Double })
+                throw new TranspileException(
+                    $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} takes the remainder of a real, which C++ has no operator for: write it out with `/` and a cast (docs/dialect.md)");
+
             // What meets a native is its header's to say: a value handed to one (an argument, as it stands: CppCodeGenerator.Given;
             // a store to its member) and a value one gives.
             static bool ToNative(IOperation value) => value.Parent switch

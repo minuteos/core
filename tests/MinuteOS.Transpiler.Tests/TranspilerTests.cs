@@ -863,6 +863,9 @@ public class TranspilerTests
     [InlineData("static int[] all; static void F() { all = null; }", "`null` at W.cs: (0,", "is given for an array, which is a span and never null")]
     [InlineData("static int F(int[] a, int[] b) { return (a ?? b).Length; }", "`a ?? b` at W.cs: (0,", "asks whether an array is `null`")]
     [InlineData("static int F(int[]? a) { return 0; }", "`int[]?` at W.cs: (0,", "is an array that may be `null`")]
+    // `%` is for integers
+    [InlineData("static double F(int n) { return n % 2d; }", "`n % 2d` at W.cs: (0,", "takes the remainder of a real")]
+    [InlineData("static float F(float x) { x %= 2.5f; return x; }", "`x %= 2.5f` at W.cs: (0,", "takes the remainder of a real")]
     // a value has no object to point at
     [InlineData("static object F(uint x) { return x; }", "`x` at W.cs: (0,", "is a value taken as an `object`")]
     [InlineData("static int G(object o) { return 1; } static int F(string s) { return G(s); }", "`s` at W.cs: (0,", "is a value taken as an `object`")]

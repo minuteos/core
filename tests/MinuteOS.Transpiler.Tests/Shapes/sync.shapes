@@ -605,3 +605,6 @@ refused static int M(object o) { return (int)o; }
 ok static int M(object o) { var p = (Item?)o; return p.v; }
 ok static int M() { return Native.Use(1, 2); }
 ok static float M(float x) { return x * 2f - 1F / 3f + 1e3f + .5f; }
+refused static double M(int x) { return x % 2d; }
+refused static float M(float x) { return x % 2.5f; }
+ok static int M(int x) { return x % 2; }
