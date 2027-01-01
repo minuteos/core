@@ -91,14 +91,16 @@ class CppTypeMapper
     public bool Maps(INamedTypeSymbol named)
         => named.TypeArguments.Length > 0 ? _map.FindGenericCsToCpp(named.Name) != null || named.Name is "Action" or "Func" : _map.FindNamedCsToCpp(named.Name) != null;
 
-    /// <summary>A type of the .NET library, among what a type is made of, that neither the dialect nor the type map gives a C++ type.</summary>
+    /// <summary>A type of the .NET library, among what a type is made of, that neither the dialect nor the type map gives a C++ type.
+    /// A task is the dialect's: what returns one is a resumable function, and the type is not written.</summary>
     public INamedTypeSymbol? Unmapped(ITypeSymbol? type) => type switch
     {
         IArrayTypeSymbol array => Unmapped(array.ElementType),
         IPointerTypeSymbol pointer => Unmapped(pointer.PointedAtType),
         IFunctionPointerTypeSymbol { Signature: var taken } => taken.Parameters.Select(p => p.Type).Append(taken.ReturnType).Select(Unmapped).FirstOrDefault(u => u != null),
         INamedTypeSymbol named => ObjectModel.Library(named) && MemberMarkers.CppName(named) == null && !s_specialKeywords.ContainsKey(named.SpecialType)
-            && named.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T && !Maps(named) ? named : named.TypeArguments.Select(Unmapped).FirstOrDefault(u => u != null),
+            && named.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T && !AsyncClassifier.IsTask(named) && !Maps(named)
+                ? named : named.TypeArguments.Select(Unmapped).FirstOrDefault(u => u != null),
         _ => null,
     };
 

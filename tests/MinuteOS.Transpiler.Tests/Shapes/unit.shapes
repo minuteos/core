@@ -352,3 +352,4 @@ ok public class K : System.IEquatable<K> { public int v; public bool Equals(K? o
 ok [Structural] public interface IP { int V { get; } } public class B : IP { public virtual int V => 1; } public class D : B { public override int V => 2; } public class W { static int G<T>(T? t) where T : class, IP { return t.V; } static int F(D? d) { return G(d); } }
 refused public class K : System.Attribute { public int v; }
 ok public struct S2 : System.IEquatable<S2> { public int v; public bool Equals(S2 o) { return o.v == v; } } public class W { static bool F(S2 a, S2 b) { return a.Equals(b); } }
+ok [CppName("Item")] public class Nat { public static int G() => System.Runtime.CompilerServices.Unsafe.SizeOf<System.Guid>(); public System.IDisposable? next; public int v; } public class W { static bool F(Nat? n, bool b) { var a = b ? n.next : null; var c = n.next ?? n.next; return a != null && c != null; } }

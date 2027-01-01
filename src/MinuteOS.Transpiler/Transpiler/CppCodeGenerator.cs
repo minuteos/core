@@ -761,8 +761,8 @@ class CppCodeGenerator
     // pointer, same rule as MapType(TypeSyntax).
     private string ExprCppType(ExpressionSyntax e)
         // a target-typed conditional has no type of its own, only the one it converts to
-        => _typeMapper.MapType(_typeMapper.Written(e, Held.Type(e, _model) ?? _model.GetTypeInfo(e).ConvertedType
-            ?? throw new TranspileException($"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}")));
+        => _typeMapper.MapType(Held.Type(e, _model) ?? _model.GetTypeInfo(e).ConvertedType
+            ?? throw new TranspileException($"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}"));
 
     // Emits a line verbatim (no structural indent) - used for TAC primitives whose
     // leading whitespace encodes the C# source column. The async lowering redirects

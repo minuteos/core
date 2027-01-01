@@ -145,7 +145,7 @@ class CppHeaderGenerator
         // type arguments written into a call are named in the C++, as the types they map to
         foreach (var written in root.DescendantNodes().OfType<GenericNameSyntax>().Where(g => _model.GetSymbolInfo(g).Symbol is IMethodSymbol))
             foreach (var argument in written.TypeArgumentList.Arguments)
-                MapType(argument);
+                if (_model.GetTypeInfo(argument).Type is { } named) _typeMapper.MapType(named, _includes);
         // Members merged in from other-file partials emit into this header, so a
         // cross-file type they reference (e.g. a merged CH() returning TimChannel)
         // needs its header included here, not just in the file it was written in.
@@ -1096,7 +1096,7 @@ class CppHeaderGenerator
     private string BaseClause(BaseListSyntax? listed)
     {
         var bases = listed?.Types.Select(t => (written: t.Type, of: _model.GetTypeInfo(t.Type).Type!))
-            .Where(b => b.of.TypeKind != TypeKind.Interface || !MemberMarkers.IsStructural(b.of) && !b.of.DeclaringSyntaxReferences.IsEmpty)
+            .Where(b => b.of.TypeKind != TypeKind.Interface || !MemberMarkers.IsStructural(b.of) && !ObjectModel.Library(b.of))
             .Select(b => $"public {_typeMapper.MapObject(_typeMapper.Written(b.written, b.of))}").ToList() ?? [];
         return bases.Count > 0 ? " : " + string.Join(", ", bases) : "";
     }
