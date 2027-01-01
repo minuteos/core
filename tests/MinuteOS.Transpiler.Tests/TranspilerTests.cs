@@ -851,6 +851,23 @@ public class TranspilerTests
             + "public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]
+    public void Transpile_ParenthesizedTarget_IsTheTarget()
+    {
+        var cpp = string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; [ByVal] public class It { public int v; public int P { get { return v; } set { v = value; } } } "
+            + "public class W { static int n; static void F(It? p, int x) { (p.P) = x; ((p.P)) += 2; (n)++; } }", "W.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("p->P(x);", cpp);
+        Assert.Contains("p->P(p->P() + 2);", cpp);
+        Assert.Contains("n++;", cpp);
+        // C# judges the source as written
+        Assert.Contains("CS1026", Assert.Throws<TranspileException>(() => _transpiler.Transpile("public class W { static int M(int x) { ++(x; return x; } }", "W.cs")).Message);
+        Assert.Contains("CS0103", Assert.Throws<TranspileException>(() => _transpiler.Transpile("public class W { static int F() { return 1; } static void M() { (_) = F(); } }", "W.cs")).Message);
+        // the parentheses leave spaces, so a location after them is the source's
+        Assert.Contains("W.cs: (0,174)", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "using MinuteOS.Attributes; [ByVal] public class It { public int v; public int P { get { return v; } set { v = value; } } } "
+            + "public class W { static void F(It? p) { (p.P) = 1; decimal d = 0; } }", "W.cs")).Message);
+    }
+
+    [Fact]
     public void Transpile_ClassThatListsWhatIsNoClassInCpp_DerivesFromTheRest()
         => Assert.Contains("class K : public IA\n", _transpiler.Transpile("using MinuteOS.Attributes; [Structural] public interface IS { } public interface IA { } "
             + "public class K : IS, IA, System.IDisposable, System.IEquatable<K> { public void Dispose() { } public bool Equals(K? o) { return true; } }", "W.cs")

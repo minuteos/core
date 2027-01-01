@@ -468,9 +468,9 @@ ok static unsafe int M(Item? p, Item? r, int x, bool c) { return (p ?? r).next.v
 ok bool Same(W? p) { return p == this; }
 refused static int M(int x) { Item? e = new Item(x)!; return e.v; }
 
-gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) = 1; }
-gap(property-place) static unsafe void M(Item? p, int x, bool c) { (p.P) += 1; }
-gap(property-place) static unsafe int M(Item? p, int x, bool c, int* q) { (self.Q) = (x); (SQ) = (x); (self).Q += (x); return 0; }
+ok static unsafe void M(Item? p, int x, bool c) { (p.P) = 1; }
+ok static unsafe void M(Item? p, int x, bool c) { (p.P) += 1; }
+ok static unsafe int M(Item? p, int x, bool c, int* q) { (self.Q) = (x); (SQ) = (x); (self).Q += (x); return 0; }
 
 gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { head = p.next ??= p.next ??= head; }
 gap(sequence-warning) static unsafe void M(Item? p, int x, bool c) { Item? q = p ?? (head = p); head = q ?? (c ? p : (head = q)); }
@@ -582,3 +582,5 @@ refused static int M(bool b) { var d = b ? System.DayOfWeek.Friday : System.DayO
 ok static int M() { return (int)default(System.DayOfWeek); }
 refused static int M() { var g = new System.Guid(); return 0; }
 refused static object M(System.IDisposable[] all) { return all; }
+refused static unsafe int M(Item? p, int x, bool c) { (p.P)++; ++(p.P); ((p.P)) -= 2; (p).P = ((x)); return (p.P); }
+ok static unsafe int M(Item? p, int x, bool c) { int y = 0; (y) = x; ((y))++; (p.v) += (y); return y; }

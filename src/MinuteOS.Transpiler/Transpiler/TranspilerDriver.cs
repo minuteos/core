@@ -342,6 +342,14 @@ public partial class TranspilerDriver
         if (errors.Count > 0)
             throw new TranspileException(FormatDiagnostics(
                 "C# did not compile - cannot transpile without full semantic resolution", errors));
+        // once C# has judged the source as written: from here on a parenthesized target is the target
+        for (int i = 0; i < trees.Count; i++)
+        {
+            if (new Targets().Visit(trees[i].GetRoot()) is not { } bare || bare == trees[i].GetRoot()) continue;
+            var tree = trees[i].WithRootAndOptions(bare, trees[i].Options);
+            compilation = compilation.ReplaceSyntaxTree(trees[i], tree);
+            trees[i] = tree;
+        }
         return (compilation, trees);
     }
 

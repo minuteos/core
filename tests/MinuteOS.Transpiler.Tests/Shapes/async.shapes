@@ -98,7 +98,7 @@ ok public async Task M() { var t = tim; t.R.Lo = (uint)await Leaf(1); at.v = awa
 ok public async Task M() { mine.P = await Leaf(1); }
 ok public async Task M() { var m = mine; m.P = await Leaf(1); m.P += await Leaf(2); }
 ok static int SP { get; set; } [Worker] public async Task W1() { SP = 5; SP += 2; await Task.Yield(); }
-gap(property-place) public async Task M(Node? p) { (p.P) = await Leaf(1); }
+ok public async Task M(Node? p) { (p.P) = await Leaf(1); }
 refused public async Task M() => fld = await Leaf(1);
 ok public async Task<Node?> M(Node? p) { p ??= await Get(); return p; }
 
