@@ -170,7 +170,7 @@ public class SlotTests
     [InlineData("static uint M() { Seg? s = ring.Cur(); Seg? o = ring.Take(); return s.n; }", "`s` at", "is used after `ring.Take()`")]
     [InlineData("static void M() { ref uint r = ref ring.Cur().n; ring.Clear(); r = 1; }", "`r` at", "is used after")]
     [InlineData("static byte M(Source src) { Span<byte> v = src.Get(); src.Step(); return v[0]; }", "`v` at", "is used after `src.Step()`")]
-    [InlineData("static byte M(IFeed f) { Span<byte> v = f.Peek(); f.Pull(); return v[0]; }", "`v` at", "is used after `f.Pull()`")]
+    [InlineData("static byte M(IFeed? f) { Span<byte> v = f.Peek(); f.Pull(); return v[0]; }", "`v` at", "is used after `f.Pull()`")]
     [InlineData("static bool M() { Seg? s = ring.Cur(); return s != null && Eat() > 0 && s.n > 0; }", "`s` at", "is used after `Eat()`")]
     [InlineData("static uint M() { void L() { ring.Clear(); } Seg? s = ring.Cur(); L(); return s.n; }", "`s` at", "is used after `L()`")]
     [InlineData("static uint M() { Seg? s = ring.Cur(); ring.Level = 0; return s.n; }", "`s` at", "is used after `ring.Level = 0`")]
@@ -208,7 +208,7 @@ public class SlotTests
     [InlineData("static uint M() { Seg? s = ring.Cur() ?? ring.Keep(); ring.Clear(); return s.n; }", "`s` at", "is used after")]
     [InlineData("static async Task<uint> M() { Seg? s = ring.Cur(); GcNode? g = new GcNode(s.n); return g.v; }", "`s` at", "suspends")]
     [InlineData("static async Task<uint> M() { Seg? s = ring.Cur(); s.n = await Num(); return 0; }", "`s` at", "suspends")]
-    [InlineData("static byte M(IPeek f) { Span<byte> v; f.Peek(out v); f.Pull(); return v[0]; }", "`v` at", "is used after `f.Pull()`")]
+    [InlineData("static byte M(IPeek? f) { Span<byte> v; f.Peek(out v); f.Pull(); return v[0]; }", "`v` at", "is used after `f.Pull()`")]
     [InlineData("static unsafe byte M(delegate*<out Span<byte>, void> g) { Span<byte> v; g(out v); ring.Clear(); return v[0]; }", "`v` at", "is used after")]
     [InlineData("static byte M() { Open o = default; (o).at = ring.View(); ring.Clear(); return o.at[0]; }", "`o` at", "is used after")]
     [InlineData("static byte M() { Open o = default; ref Open ro = ref o; ro.at = ring.View(); ring.Clear(); return o.at[0]; }", "`o` at", "is used after")]
@@ -547,7 +547,7 @@ public class SlotTests
     public void A_program_without_a_slot_is_not_asked()
     {
         var cpp = string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; public class Seg { public uint n; } public interface IMake { [Owned] Seg Make(); } "
-            + "public class W { static uint M(IMake m) { Seg s = m.Make(); return s.n; } }", "W.cs").OutputFiles.Select(f => f.Content));
+            + "public class W { static uint M(IMake? m) { Seg s = m.Make(); return s.n; } }", "W.cs").OutputFiles.Select(f => f.Content));
         Assert.Contains("::MemPoolGet<Seg>()->Free(s);", cpp);
         Assert.DoesNotContain("__held", cpp);
 

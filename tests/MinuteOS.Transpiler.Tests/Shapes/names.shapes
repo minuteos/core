@@ -80,9 +80,9 @@ gap(generic-nested) namespace N1 { public class Box<T> { public class In { publi
 ok public struct Pt { public int v; } public class W { static int F(Pt Pt) { Pt q = Pt; return q.v; } }
 
 ok public interface ISink { uint Put(uint s); } public class W { static uint M(ISink? k) { return k.Put(1); } }
-gap(interface-value) public interface ISink { uint Put(uint s); } public class W { static uint M(ISink k) { return k.Put(1); } }
+refused public interface ISink { uint Put(uint s); } public class W { static uint M(ISink k) { return k.Put(1); } }
 ok public class W { public interface IN { uint F(); } static uint G(IN? i) { return i.F(); } }
-gap(interface-value) public interface ISink { uint Put(uint s); } public class W { ISink sink; public W(ISink s) { sink = s; } public uint Go() { return sink.Put(1); } }
+refused public interface ISink { uint Put(uint s); } public class W { ISink sink; public W(ISink s) { sink = s; } public uint Go() { return sink.Put(1); } }
 refused public interface ISink { uint Put(uint s); } public class K : ISink { public uint Put(uint s) { return s; } } public class W { static readonly K k = new K(); static ISink Get() { return k; } }
 refused public interface ISink { uint Put(uint s); } public class K : ISink { public uint Put(uint s) { return s; } } public class W { static readonly K k = new K(); static uint N() { ISink s = k; return s.Put(1); } }
 ok public interface IP { int V { get; set; } } public class K : IP { public int V { get; set; } } public class W { static int F(IP? p) { p.V = 2; return p.V; } }
