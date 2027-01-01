@@ -730,7 +730,7 @@ accepted.
    - *a `[Collected]` class* is a reference class but must still be spelled
      `C?` (`gc.md` fences the bare spelling as "by value");
    - *interfaces and delegates* keep the value model's spelling (`I?`); an
-     interface declared without the `?` is refused;
+     interface declared without the `?` is refused, a type argument aside;
    - *a type argument* (`Box<C>`, `C[]`) is the pointer `C*`, which a
      template written for `T?` would point at again.
 5. **Dogfood.** `KernelTest` as a reference class, then one 1.x module

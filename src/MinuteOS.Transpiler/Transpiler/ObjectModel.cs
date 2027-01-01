@@ -132,12 +132,13 @@ static class ObjectModel
             }
         }
 
-        // an interface is an abstract class in C++, which nothing holds: what is declared of one is a pointer to it
+        // an interface is an abstract class in C++, which nothing holds: what is declared of one is a pointer to it. Not a type
+        // argument, which is the pointer wherever its template says `T?`.
         foreach (var named in root.DescendantNodes().OfType<TypeSyntax>())
         {
             bool holds = named.Parent switch
             {
-                ParameterSyntax or FunctionPointerParameterSyntax or VariableDeclarationSyntax or ArrayTypeSyntax or TypeArgumentListSyntax or CastExpressionSyntax
+                ParameterSyntax or FunctionPointerParameterSyntax or VariableDeclarationSyntax or ArrayTypeSyntax or CastExpressionSyntax
                     or RefTypeSyntax or DeclarationExpressionSyntax or ForEachStatementSyntax or DefaultExpressionSyntax => true,
                 MethodDeclarationSyntax m => m.ReturnType == named,
                 OperatorDeclarationSyntax o => o.ReturnType == named,

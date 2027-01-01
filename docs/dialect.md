@@ -45,7 +45,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
   = by value, which an interface is never held by: declared without `?`
-  it is refused. Declared types decide, not flow state (`Held`): Roslyn's
+  it is refused, a type argument aside, which is the pointer wherever its
+  template says `T?`. Declared types decide, not flow state (`Held`): Roslyn's
   annotation of an expression, or of a `var`, says what is known at that
   spot, not what the C++ holds. One answer is read by everything that asks -
   `->` or `.`, a frame slot's or a temp's type, a copy or a binding in a
