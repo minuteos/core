@@ -1345,6 +1345,10 @@ class CppHeaderGenerator
             throw new TranspileException(
                 $"`{prop.Identifier.Text}` at {prop.Identifier.GetLocation().GetLineSpan()} has the name of `{apart.ToDisplayString()}`, which C# keeps apart from it "
                 + "and C++ would take it to replace: give one of them another name (docs/dialect.md)");
+        // an accessor replaced alone would hide the other, which bears its name in C++: what the base has of the name is brought along
+        if (replaces && _model.GetDeclaredSymbol(prop) is { ContainingType.BaseType: { } above } replacing
+            && Overridden(replacing).Any(up => replacing.GetMethod == null && up.GetMethod != null || replacing.SetMethod == null && up.SetMethod != null))
+            WriteLine($"using {_typeMapper.MapObject(above)}::{prop.Identifier.Text};");
         var staticKw = isStatic ? "static " : Virtual(prop) && !replaces ? "virtual " : "";
         var constKw = isStatic ? "" : " const";
         var overrideKw = replaces ? " override" : "";
@@ -1383,9 +1387,6 @@ class CppHeaderGenerator
 
         bool hasGetter = prop.AccessorList.Accessors.Any(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
         bool hasSetter = prop.AccessorList.Accessors.Any(a => a.Kind() is SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration);
-        // an accessor replaced alone would hide the other, which bears its name in C++
-        if (replaces && hasGetter != hasSetter && _model.GetDeclaredSymbol(prop) is { OverriddenProperty: { GetMethod: not null, SetMethod: not null } both })
-            WriteLine($"using {_typeMapper.MapObject(both.ContainingType)}::{prop.Identifier.Text};");
 
         // Auto-property: accessors over a private backing field (declared in GenerateClass).
         if (IsAutoProperty(prop))
@@ -1451,15 +1452,10 @@ class CppHeaderGenerator
     // implements for the class that lists the interface.
     private static bool Replaces(IPropertySymbol declared, IPropertySymbol other)
     {
-        bool Is(ISymbol? target) => target != null && !declared.IsStatic && Overrides(declared).Prepend(declared)
+        bool Is(ISymbol? target) => target != null && !declared.IsStatic && Overridden(declared).Prepend(declared)
             .Any(up => SymbolEqualityComparer.Default.Equals(up.OriginalDefinition, target.OriginalDefinition));
         return Is(other) || other.ContainingType.TypeKind == TypeKind.Interface
             && Bases(declared.ContainingType).Prepend(declared.ContainingType).Any(lists => Is(lists.FindImplementationForInterfaceMember(other)));
-
-        static IEnumerable<IPropertySymbol> Overrides(IPropertySymbol from)
-        {
-            for (var up = from.OverriddenProperty; up != null; up = up.OverriddenProperty) yield return up;
-        }
     }
 
     private void GenerateMethodDeclaration(MethodDeclarationSyntax method, string className)
@@ -2028,7 +2024,13 @@ class CppHeaderGenerator
     /// one only for a get-only auto-property, in its own constructor.</summary>
     internal static string? GetOnlyBacking(IPropertySymbol property)
         => property is { SetMethod: null, RefKind: RefKind.None, IsIndexer: false } && MemberMarkers.CppName(property) == null
-            ? AutoPropBackingName(property.Name) : null;
+            && !Overridden(property).Any(up => up.SetMethod != null) ? AutoPropBackingName(property.Name) : null;
+
+    /// <summary>What a property replaces, nearest first: an accessor it does not declare is the nearest one's that does.</summary>
+    internal static IEnumerable<IPropertySymbol> Overridden(IPropertySymbol from)
+    {
+        for (var up = from.OverriddenProperty; up != null; up = up.OverriddenProperty) yield return up;
+    }
 
     // The private backing field an auto-property's accessors read/write. A static
     // one uses `static inline` so its definition (and initializer) stays in-class -

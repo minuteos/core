@@ -108,13 +108,14 @@ static class ObjectModel
         {
             if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol t || Native(t)) continue;
             // a `[Packed]` class is handed over as the words it is made of, and one that dispatches is more than its words: it has a vtable
-            if (MemberMarkers.PackedWords(t) != null && (Chain(t).SelectMany(c => c.GetMembers()).FirstOrDefault(m => m.IsVirtual || m.IsAbstract || m.IsOverride)
-                    ?? (ISymbol?)t.AllInterfaces.FirstOrDefault(i => Derived(i).Any())) is { } dispatched)
+            static bool Dispatched(ISymbol m) => !m.IsStatic && m is IMethodSymbol or IPropertySymbol && (m.IsVirtual || m.IsAbstract || m.IsOverride);
+            if (MemberMarkers.PackedWords(t) != null && !IsReferenceClass(t) && (Chain(t).SelectMany(c => c.GetMembers()).FirstOrDefault(Dispatched)
+                    ?? t.AllInterfaces.SelectMany(Derived).SelectMany(i => i.GetMembers()).FirstOrDefault(Dispatched)) is { } dispatched)
                 throw new TranspileException(
                     $"`{t.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} is `[Packed]` and dispatches (`{dispatched.ToDisplayString()}`): "
                     + "C++ copies a class with a vtable by its constructors, not as words - drop one of the two (docs/dialect.md)");
             // what replaces a native's member is found by the native's name for it, which is the only one its header has
-            if (t.GetMembers().Select(m => (m, over: (m as IMethodSymbol)?.OverriddenMethod ?? (ISymbol?)(m as IPropertySymbol)?.OverriddenProperty))
+            if (t.GetMembers().Select(m => (m, over: (m as IMethodSymbol is { MethodKind: MethodKind.Ordinary } method ? method.OverriddenMethod : null) ?? (ISymbol?)(m as IPropertySymbol)?.OverriddenProperty))
                     .FirstOrDefault(x => x.over != null && NativeMember(x.over) && MemberMarkers.CppName(x.over) is { } named && named != x.m.Name) is { m: { } replaces, over: { } natives })
                 throw new TranspileException(
                     $"`{replaces.ToDisplayString()}` at {replaces.Locations[0].GetLineSpan()} replaces `{natives.ToDisplayString()}`, which the native calls "
@@ -262,7 +263,7 @@ static class ObjectModel
             if (holds && named is not NullableTypeSyntax && !named.IsVar
                 && model.GetTypeInfo(named).Type is INamedTypeSymbol { DeclaringSyntaxReferences.IsEmpty: false } held
                 && (held.TypeKind == TypeKind.Interface || held is { TypeKind: TypeKind.Class, IsAbstract: true, IsStatic: false } && !IsReferenceClass(held))
-                && !Native(held) && !MemberMarkers.IsStructural(held)
+                && !Native(held) && !MemberMarkers.IsStructural(held) && !(named.Parent is ParameterSyntax pinned && MemberMarkers.CppTypeOf(pinned, model) != null)
                 && !(named.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } member && MemberMarkers.IsNativeStub(member, model)))
                 throw new TranspileException(
                     $"`{named}` at {named.GetLocation().GetLineSpan()} is {(held.TypeKind == TypeKind.Interface ? "an interface" : "an abstract class")}, "

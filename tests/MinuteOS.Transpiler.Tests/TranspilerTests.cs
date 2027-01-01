@@ -896,6 +896,10 @@ public class TranspilerTests
     [InlineData("[CppName(\"g_tab\")] static int[] Tab => null; static bool F() { return Tab == null; }", "g_tab == NULL")]
     // an operator of the program is a call, whatever it takes
     [InlineData("public struct V { public int n; public static bool operator ==(V a, int[] b) { return a.n == b.Length; } public static bool operator !=(V a, int[] b) { return a.n != b.Length; } } static bool F(V v, int[] a) { return v == a; }", "op_Equality")]
+    // a `[Packed]` class that only holds a type that dispatches, or is a reference, is not one that dispatches by value
+    [InlineData("[Packed] [ByVal] public unsafe class Hd { internal byte* p; public interface IK { int F(); } } static Hd Get() { Hd h = default; return h; }", "Hd")]
+    // a type the parameter is pinned to is what C++ holds
+    [InlineData("[ByVal] public abstract class Sh { public abstract int Area(); } static int F([CppType(\"Sh&\")] Sh s) { return s.Area(); }", "Sh& s")]
     // a static or a constant of an interface is not called through it
     [InlineData("public interface IP { [CppName(\"native_use\")] static int Use(int a) => 0; int M(); } static int F(IP? p) { return p.M() + IP.Use(1); }", "native_use(1)")]
     [InlineData("static int[] all; static void F() { all = default; }", "all = {}")]
@@ -911,6 +915,13 @@ public class TranspilerTests
             .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.True(header.IndexOf("class E : public B\n") < header.IndexOf("class D : public B\n"), header);
         Assert.Contains("using B::Q;", header);
+        // the accessor a replacement does not declare is the nearest one's up the chain, for a store as for the name
+        var chain = string.Concat(_transpiler.Transpile("public class B { public virtual int Q { get; set; } } public class M : B { public override int Q => 5; } "
+            + "public class D : M { public override int Q { set { } } } public class W { static void F(M? m, D? d) { m.Q = 3; d.Q = 4; } }", "W.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("using B::Q;", chain);
+        Assert.Contains("using M::Q;", chain);
+        Assert.Contains("m->Q(3);", chain);
+        Assert.Contains("d->Q(4);", chain);
     }
 
     [Fact]
