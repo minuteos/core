@@ -572,7 +572,7 @@ refused static int M() { char c = 'é'; return c; }
 ok static int M() { char c = '~'; char d = (char)233; char e = '\xE9'; return c + d + e; }
 refused static int M() { char c = (char)300; return c; }
 refused static int M(char c) { switch (c) { case 'é': return 1; default: return 0; } }
-gap(float-literal) static float M() { return 10000000f; }
+ok static float M() { return 10000000f; }
 ok static int M(Pt a, ref Pt b) { return a.Bump() + b.Bump() + holder.At(0).Bump() + Holder.pts[1].Bump(); }
 ok static unsafe int M(Pt* p) { return p->Bump() + (*p).Bump() + p[1].Bump(); }
 refused static int M() { var d = System.DayOfWeek.Friday; return (int)d; }
@@ -604,3 +604,7 @@ refused static int Tk(object o) { return 1; } static int M(Pt s) { return Tk(s);
 refused static int M(object o) { return (int)o; }
 ok static int M(object o) { var p = (Item?)o; return p.v; }
 ok static int M() { return Native.Use(1, 2); }
+ok static float M(float x) { return x * 2f - 1F / 3f + 1e3f + .5f; }
+refused static double M(int x) { return x % 2d; }
+refused static float M(float x) { return x % 2.5f; }
+ok static int M(int x) { return x % 2; }

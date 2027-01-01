@@ -325,7 +325,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   (`byref.md`, "Views"). C# keeps it out of fields, statics and anything
   live across an `await`.
 - `unsafe` pointers = native pointers; `nint`/`nuint` = `intptr_t`/`size_t`;
-  C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`.
+  C# `long`/`ulong` literals widen suffixes to `LL`/`ULL`; a real literal
+  is written from its value (`10000000f` is `10000000.0f`). `%` is for
+  integers: the remainder of a real is refused.
 - **Fields are uninitialized unless explicitly initialized** (C++ semantics;
   C#'s zero-init does not apply - port initializers literally). And until
   they are: an object is built in C++'s order - the base's constructor,

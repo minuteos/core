@@ -851,11 +851,21 @@ public class TranspilerTests
             + "public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Theory]
+    [InlineData("static float F() { return 10000000f; }", "return 10000000.0f;")]
+    [InlineData("static float F(float x) { return x * 2F + 1e3f + .5f; }", "x * 2.0f + 1000.0f + 0.5f")]
+    [InlineData("static double F(double x) { return x * 1_000.5 + 1d + 1e20; }", "x * 1000.5 + 1.0 + 1E+20")]
+    public void Transpile_RealLiteral_IsWrittenFromItsValue(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Theory]
     // an array is a span: never null, and no two are told apart
     [InlineData("static int[] all; static int F() { return all == null ? 1 : 2; }", "`all == null` at W.cs: (0,", "asks whether an array is `null` or the same as another")]
     [InlineData("static int[] all; static void F() { all = null; }", "`null` at W.cs: (0,", "is given for an array, which is a span and never null")]
     [InlineData("static int F(int[] a, int[] b) { return (a ?? b).Length; }", "`a ?? b` at W.cs: (0,", "asks whether an array is `null`")]
     [InlineData("static int F(int[]? a) { return 0; }", "`int[]?` at W.cs: (0,", "is an array that may be `null`")]
+    // `%` is for integers
+    [InlineData("static double F(int n) { return n % 2d; }", "`n % 2d` at W.cs: (0,", "takes the remainder of a real")]
+    [InlineData("static float F(float x) { x %= 2.5f; return x; }", "`x %= 2.5f` at W.cs: (0,", "takes the remainder of a real")]
     // a value has no object to point at
     [InlineData("static object F(uint x) { return x; }", "`x` at W.cs: (0,", "is a value taken as an `object`")]
     [InlineData("static int G(object o) { return 1; } static int F(string s) { return G(s); }", "`s` at W.cs: (0,", "is a value taken as an `object`")]
