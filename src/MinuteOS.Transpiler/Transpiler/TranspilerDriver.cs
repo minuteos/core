@@ -313,6 +313,7 @@ public partial class TranspilerDriver
             preprocessorSymbols: _options.PreprocessorSymbols);
         var trees = files
             .Select(f => CSharpSyntaxTree.ParseText(f.Source, parseOptions, path: f.RelativePath))
+            .Select(parsed => parsed.WithRootAndOptions(new Targets().Visit(parsed.GetRoot()), parsed.Options))
             .ToList();
 
         var parseErrors = trees
