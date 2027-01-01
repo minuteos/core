@@ -941,11 +941,11 @@ public class TranspilerTests
     [InlineData("public struct Q { public int x = 5; public int y; public int Z { get; set; } [Constexpr] public Q(int a) { y = a; } }", "constexpr explicit Q(int a) : y(a), _prop_Z()\n", "    {\n    }\n")]
     [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = a; y = 2; } [Constexpr] public Q() : this(7) { y = 3; } }", "constexpr Q() : Q(7)\n", "        y = 3;\n")]
     [InlineData("[Union] [ByVal] public class Q { public int raw; public byte b; public int N { get; } [Constexpr] public Q(int a) { raw = a; } }", "constexpr explicit Q(int a) : raw(a), _prop_N()\n", "    {\n    }\n")]
-    // an initializer that names the object for more than the members ahead of its own is none where a member behind it starts empty
+    // a member behind an initializer that names the object for more than the members ahead of its own is not started empty
     [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = a; y = x + 1; } }", "constexpr explicit Q(int a) : x(a), y(x + 1)\n", "    {\n    }\n")]
-    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = y = a; } }", "constexpr explicit Q(int a) : x(), y()\n", "        x = y = a;\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = y = a; } }", "constexpr explicit Q(int a) : x(y = a)\n", "    {\n    }\n")]
     [InlineData("public struct Q { public int x, y; [Constexpr] public int G() { return 1; } [Constexpr] public Q(int a) { x = G(); y = a; } }", "constexpr explicit Q(int a) : x(G()), y(a)\n", "    {\n    }\n")]
-    [InlineData("public struct Q { public int x, y; [Constexpr] public int G() { return 1; } [Constexpr] public Q(int a) { x = G(); } }", "constexpr explicit Q(int a) : x(), y()\n", "        x = G();\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public int G() { return 1; } [Constexpr] public Q(int a) { y = G(); } }", "constexpr explicit Q(int a) : x(), y(G())\n", "    {\n    }\n")]
     [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { } }", "constexpr explicit Q(int a) : x(), y() {  }\n", "")]
     [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) => y = a; }", "constexpr explicit Q(int a) : x(), y(a) {  }\n", "")]
     public void Transpile_ConstexprConstructor_InitializesEveryMemberInOrder(string source, string initializers, string body)

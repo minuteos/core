@@ -1919,7 +1919,8 @@ class CppHeaderGenerator
 
     // C++17 wants every member of a constexpr constructor initialized ahead of its body, and initializes them in the order the class
     // declares them. The constructor's leading stores are the initializers while that is the order they run in - only the leading run, as
-    // an initializer is evaluated before the body - and a member they do not reach starts empty, which the body may then store to.
+    // an initializer is evaluated before the body - and a member they do not reach starts empty, which the body may then store to:
+    // unless an initializer ahead of it may have reached it, when it is left as C++ leaves it.
     // Nothing stands beside a delegation: the constructor it names initializes.
     private void EmitConstexprConstructor(string sig, string baseInit, ConstructorDeclarationSyntax ctor)
     {
@@ -1948,18 +1949,16 @@ class CppHeaderGenerator
                     break;
                 // the one place a `ref` field can be bound: a reference member is initialized, never assigned
                 var stored = asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right;
-                // what the base built and the members declared ahead are there when an initializer runs; one that names the object for
+                // the base's fields and the members declared ahead are there when an initializer runs; one that names the object for
                 // more - a later member, a call - may reach a member declared behind its own
                 var wide = _model.GetOperation(stored) is not { } value || !value.DescendantsAndSelf().OfType<IInstanceReferenceOperation>()
                     .All(self => self.Parent is IMemberReferenceOperation named && named.Instance == self
-                        && (!SymbolEqualityComparer.Default.Equals(named.Member.ContainingType, of) || Laid(named.Member) is >= 0 and var ahead && ahead < at));
+                        && (named is IFieldReferenceOperation && !SymbolEqualityComparer.Default.Equals(named.Member.ContainingType, of)
+                            || Laid(named.Member) is >= 0 and var ahead && ahead < at));
                 run.Add((stmt.At, member!, at, stored, wide));
             }
-            // a member that starts empty does so in its turn, after such an initializer has run: what it found there, or left, would not
-            // be what C# has, so it is no initializer, nor is what follows it
-            while (run.FindIndex(store => store.Wide && Enumerable.Range(store.Turn + 1, _layout.Count - store.Turn - 1)
-                    .Any(behind => run.All(later => later.Turn != behind) && StartsEmpty(_layout[behind]))) is >= 0 and var first)
-                run.RemoveRange(first, run.Count - first);
+            // a member starts empty in its turn, which is after such an initializer has run: emptied there, it would lose what that one left
+            var reached = run.Where(store => store.Wide).Select(store => store.Turn).DefaultIfEmpty(_layout.Count).Min();
 
             foreach (var store in run)
             {
@@ -1970,7 +1969,7 @@ class CppHeaderGenerator
             {
                 var name = _layout[at] is IPropertySymbol backed ? AutoPropBackingName(backed.Name) : _layout[at].Name;
                 if (run.FindIndex(store => store.Turn == at) is >= 0 and var given) inits.Add($"{name}({TranslateExpression(run[given].Stored)})");
-                else if (StartsEmpty(_layout[at])) inits.Add($"{name}()");
+                else if (at < reached && StartsEmpty(_layout[at])) inits.Add($"{name}()");
                 else if (_layout[at] is IFieldSymbol { RefKind: not RefKind.None })
                     throw new TranspileException(
                         $"`ref` field `{name}` is not bound by the leading stores of the [Constexpr] constructor at {ctor.Identifier.GetLocation().GetLineSpan()}: "

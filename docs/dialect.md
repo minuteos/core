@@ -452,7 +452,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 | attribute | meaning |
 |---|---|
-| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor initializes its class's members in the order the header declares them, as C++17 wants (`emit-policy.md`): its leading stores are the initializers while C++ runs them as C# does, the rest is its body, and a member no initializer reaches starts empty. A `ref` field is bound by one of them or refused |
+| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor initializes its class's members in the order the header declares them, as C++17 wants (`emit-policy.md`): its leading stores are the initializers while they follow that order, the rest is its body, and a member no initializer reaches, or may have reached, starts empty. A `ref` field is bound by one of them or refused |
 | `[Friend(typeof(X))]` | friend declaration |
 | `[Operator("||")]` | static method emits as an operator C# cannot overload (incl. `+=`) |
 | `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches gives there what its C++ gives |

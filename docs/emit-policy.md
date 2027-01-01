@@ -62,11 +62,12 @@ the order of the list:
   (`: member(expr)`) while each is to a member declared behind the last: a
   second store to a member, one out of turn, a base's member end the run,
   and what follows is the body.
-- A member no initializer reaches starts empty (`member()`) in its turn -
-  after the initializers ahead of it have run. One of those that names the
-  object for more than the base and the members declared ahead of its own -
-  a later member, a call - could find such a member, or leave it, other than
-  C# does: it ends the run as well.
+- A member no initializer reaches starts empty (`member()`) in its turn,
+  which is after the initializers ahead of it have run. So not behind one
+  that names the object for more than the base's fields and the members
+  declared ahead of its own - a later member, a call: that one may have
+  reached the member, which is left as C++ leaves it, and where C++17 will
+  not have that, it says so (`shapes.md`, `constexpr-member`).
 - What has a value of its own, a slot, an inline object or a gated field does
   not start empty. A `ref` field no initializer binds is refused.
 - A constructor that delegates (`: this(...)`) lists nothing: the one it
