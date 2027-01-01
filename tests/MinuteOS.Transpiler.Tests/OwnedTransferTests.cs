@@ -875,6 +875,14 @@ public class OwnedTransferTests
     }
 
     [Fact]
+    public void OwnedField_Volatile_FailsLoud()
+    {
+        var ex = Assert.Throws<TranspileException>(() => Cpp(Makers + "public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }"));
+        Assert.Contains("[Owned] field `cur` at W.cs: ", ex.Message);
+        Assert.Contains("is `volatile` - an owner is filled and released through a reference to it, which C++ does not take of a volatile", ex.Message);
+    }
+
+    [Fact]
     public void OwnedField_ReturnBeforeItsAssignment_FailsLoud()
     {
         // the teardown frees unconditionally: a path that leaves the

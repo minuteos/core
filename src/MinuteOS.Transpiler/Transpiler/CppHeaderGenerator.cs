@@ -1891,10 +1891,11 @@ class CppHeaderGenerator
         // statements it followed. The remainder prints from the built IR like
         // any other inline body; a member the remainder leaves uninitialized is
         // the C++ compiler's constexpr complaint, at the mapped source line.
-        // A backing field is declared after every field, in its property's order, and C++
-        // initializes in declaration order: a store that would run out of turn ends the run.
+        // C++ initializes a class's own members in the order it declares them, every field and then every backing field,
+        // each once: a store out of that order ends the run.
         var hoisted = new HashSet<SyntaxNode>();
-        IPropertySymbol? last = null;
+        var of = _model.GetDeclaredSymbol(ctor)!.ContainingType;
+        var turn = (0, -1);
         foreach (var stmt in ctor.Body!.Statements)
         {
             if (stmt is not ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax asg }
@@ -1903,25 +1904,22 @@ class CppHeaderGenerator
                     is not { } name)
                 break;
             var member = _model.GetSymbolInfo(name).Symbol;
-            // the one place a `ref` field can be bound: a reference member is initialized, never assigned
-            if (member is IFieldSymbol { IsStatic: false } && last == null)
-                inits.Add($"{member.Name}({TranslateExpression(asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right)})");
-            else if (member is IPropertySymbol property && GetOnlyBacking(property) is { } backing
-                && (last == null || DeclaredAfter(property, last)))
+            var initialized = member switch
             {
-                inits.Add($"{backing}({TranslateExpression(asg.Right)})");
-                last = property;
-            }
-            else break;
+                IFieldSymbol { IsStatic: false } => member.Name,
+                IPropertySymbol property => GetOnlyBacking(property),
+                _ => null,
+            };
+            var next = (member is IPropertySymbol ? 1 : 0, of.GetMembers().IndexOf(member!));
+            if (initialized == null || next.Item2 < 0 || next.CompareTo(turn) <= 0) break;
+            turn = next;
+            // the one place a `ref` field can be bound: a reference member is initialized, never assigned
+            inits.Add($"{initialized}({TranslateExpression(asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right)})");
             hoisted.Add(stmt);
         }
 
         EmitInlineBody(inits.Count > 0 ? $"{sig} : {string.Join(", ", inits)}" : sig, ctor, hoisted);
     }
-
-    private static bool DeclaredAfter(ISymbol member, ISymbol other)
-        => member.DeclaringSyntaxReferences is [var m] && other.DeclaringSyntaxReferences is [var o]
-            && m.SyntaxTree == o.SyntaxTree && m.Span.Start > o.Span.Start;
 
     // An [Operator("...")] method is a namespace-scope friend function, found by ADL and granted the class's private members.
     private void EmitFriendOperator(MethodDeclarationSyntax method, string opToken)

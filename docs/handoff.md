@@ -50,6 +50,7 @@ written once":
 | `void Put([Owned] Seg s) { cur = s; }` | written outside its one constructor assignment |
 | `Box([Owned] Seg s) { cur = s; }` | the source must be a fresh `new` or an owned call |
 | `class Node { [Owned] Node next; }` | closes an ownership cycle |
+| `[Owned] volatile Seg? cur;` | an owner is filled and released through a reference to it, which C++ does not take of a volatile |
 | a native queue stub with `Push([Owned] Seg)` | an owned parameter needs a block body |
 
 ### 3. What already carries

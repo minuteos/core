@@ -869,6 +869,10 @@ public class TranspilerTests
     [InlineData("[CppName(\"Box\")] public class NB { [CppName(\"Size\")] public virtual extern int Sz(); } public class D : NB { public override int Sz() { return 3; } }", "`W.D.Sz()` at W.cs: (0,", "replaces `W.NB.Sz()`, which the native calls `Size`")]
     // an abstract class by value is no more than an interface by value
     [InlineData("[ByVal] public abstract class Sh { public abstract int Area(); } static int F(Sh s) { return s.Area(); }", "`Sh` at W.cs: (0,", "is an abstract class, which nothing holds by value: write `Sh?`")]
+    // the constructor C# makes for a class that declares none has no call written to refuse
+    [InlineData("[ByVal] public class B { public int w; public B(params int[] a) { w = 1; } } [ByVal] public class D : B { }", "`D` at W.cs: (0,", "declares no constructor, and the one C# makes for it constructs `B` with nothing")]
+    // a conversion a native declares is C++'s own, and C++ has none into a value of the program
+    [InlineData("[CppName(\"uint32_t\")] public struct N { public static implicit operator K(N n) => default; } [ByVal] public class K { public uint v; public K() { } } static K F(N n) { K k = n; return k; }", "`n` at W.cs: (0,", "is converted by `W.N.implicit operator W.K(W.N)`, which a native declares into `K`")]
     // `%` is for integers
     [InlineData("static double F(int n) { return n % 2d; }", "`n % 2d` at W.cs: (0,", "takes the remainder of a real")]
     [InlineData("static float F(float x) { x %= 2.5f; return x; }", "`x %= 2.5f` at W.cs: (0,", "takes the remainder of a real")]
@@ -922,6 +926,19 @@ public class TranspilerTests
         Assert.Contains("using M::Q;", chain);
         Assert.Contains("m->Q(3);", chain);
         Assert.Contains("d->Q(4);", chain);
+    }
+
+    // C++ initializes in the order it declares, each member once, and only a class's own
+    [Theory]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = a; y = 2; y = a + 1; } }", "constexpr explicit Q(int a) : x(a), y(2)\n", "        y = __t0;\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { y = a; x = 1; } }", "constexpr explicit Q(int a) : y(a)\n", "        x = 1;\n")]
+    [InlineData("public struct Q { public int X { get; } public int y; [Constexpr] public Q(int a) { X = a; y = 1; } }", "constexpr explicit Q(int a) : _prop_X(a)\n", "        y = 1;\n")]
+    [InlineData("[ByVal] public class B { public int x; } [ByVal] public class Q : B { public int y; [Constexpr] public Q(int a) { y = a; x = 1; } }", "constexpr explicit Q(int a) : y(a)\n", "        x = 1;\n")]
+    public void Transpile_ConstexprConstructor_InitializesInDeclarationOrder(string source, string initializers, string body)
+    {
+        var h = _transpiler.Transpile("using MinuteOS.Attributes; " + source, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains(initializers, h);
+        Assert.Contains(body, h);
     }
 
     [Fact]
