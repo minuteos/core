@@ -310,7 +310,7 @@ class CppHeaderGenerator
     private List<(string Namespace, BaseTypeDeclarationSyntax Type)> Ordered(List<(string Namespace, BaseTypeDeclarationSyntax Type)> units)
     {
         var same = SymbolEqualityComparer.Default;
-        // a type is ordered by its first unit: each part of a partial struct is still written as a struct of its own (docs/shapes.md, `partial-struct`)
+        // a type written in parts is ordered by its primary part, which defines it
         var here = new Dictionary<ISymbol, int>(same);
         for (int at = 0; at < units.Count; at++)
             if (DefinedHere(units[at].Type)) here.TryAdd(_model.GetDeclaredSymbol(units[at].Type)!, at);
@@ -682,6 +682,7 @@ class CppHeaderGenerator
 
     private void GenerateClass(ClassDeclarationSyntax cls)
     {
+        var entered = _model;   // a type nested in a part from another file is written with that file's model, and hands it back
         // A [CppName] type is a native stub - referenced, never emitted.
         if (MemberMarkers.IsNativeStub(cls, _model)) return;
 
@@ -719,7 +720,7 @@ class CppHeaderGenerator
 
         // Base names go through the type mapper - a raw C# name would leak dotted
         // namespaces, generic arguments, and [CppName] remaps into the base clause.
-        var baseClause = BaseClause(cls.BaseList);
+        var baseClause = BaseClause(cls);
 
         // A class template: all members are defined inline in the header (a template
         // member cannot be split to the .cpp without explicit instantiation).
@@ -796,7 +797,7 @@ class CppHeaderGenerator
             _indent++;
             InOrder(publicMembers, x => { UseModel(x.model); _extensionReceiver = x.recv; GenerateClassMember(x.m, qualifiedName); });
             _extensionReceiver = null;
-            UseModel(_fileModel);
+            UseModel(entered);
             _indent--;
         }
 
@@ -842,7 +843,7 @@ class CppHeaderGenerator
                 UseModel(model);
                 EmitAutoPropBackingField(prop);
             }
-            UseModel(_fileModel);
+            UseModel(entered);
             _indent--;
         }
 
@@ -860,7 +861,7 @@ class CppHeaderGenerator
         DeclareExternC();
 
         foreach (var (decl, model) in memberSets) { UseModel(model); EmitTypeMacros(decl); }
-        UseModel(_fileModel);
+        UseModel(entered);
         _body.AppendLine();
         _inGenericType = outerGeneric;
         _outerClasses = outerSaved;
@@ -870,13 +871,14 @@ class CppHeaderGenerator
     private void DeclareExternC()
     {
         if (_externC.Count == 0) return;
+        var entered = _model;
         _body.AppendLine();
         foreach (var (m, model) in _externC)
         {
             UseModel(model);
             WriteLine($"extern \"C\" {MapType(m.ReturnType)} {m.Identifier.Text}({GenerateParameterList(m.ParameterList)});");
         }
-        UseModel(_fileModel);
+        UseModel(entered);
         _externC.Clear();
     }
 
@@ -1009,6 +1011,7 @@ class CppHeaderGenerator
 
     private void GenerateStruct(StructDeclarationSyntax str)
     {
+        var entered = _model;   // a type nested in a part from another file is written with that file's model, and hands it back
         // A [CppName] type is a native stub - referenced, never emitted.
         if (MemberMarkers.IsNativeStub(str, _model)) return;
 
@@ -1059,7 +1062,7 @@ class CppHeaderGenerator
             UseModel(model);
             if (member is PropertyDeclarationSyntax prop && IsAutoProperty(prop) && !MemberMarkers.IsNativeStub(prop, _model)) EmitAutoPropBackingField(prop);
         }
-        UseModel(_fileModel);
+        UseModel(entered);
 
         _indent--;
         WriteLine("};");
@@ -1110,23 +1113,28 @@ class CppHeaderGenerator
 
     // What a C++ class derives from: a `[Structural]` interface and one of the library are no class there. Base names go through the
     // type mapper - a raw C# name would leak dotted namespaces, generic arguments, and [CppName] remaps into the base clause.
-    private string BaseClause(BaseListSyntax? listed)
+    // Every part's list counts, the primary's first: C# has a type derive from what any of its parts lists.
+    private string BaseClause(TypeDeclarationSyntax type)
     {
-        var bases = listed?.Types.Select(t => (written: t.Type, of: _model.GetTypeInfo(t.Type).Type!))
+        var parts = _model.GetDeclaredSymbol(type)?.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().ToList() ?? [type];
+        var bases = parts.OrderBy(p => p == type ? 0 : 1)
+            .SelectMany(p => p.BaseList?.Types.Select(t => (written: t.Type, of: ModelFor(p.SyntaxTree).GetTypeInfo(t.Type).Type!)) ?? [])
             .Where(b => b.of.TypeKind != TypeKind.Interface || !MemberMarkers.IsStructural(b.of) && !ObjectModel.Library(b.of))
-            .Select(b => $"public {_typeMapper.MapObject(_typeMapper.Written(b.written, b.of))}").ToList() ?? [];
+            .DistinctBy<(TypeSyntax written, ITypeSymbol of), ISymbol>(b => b.of, SymbolEqualityComparer.Default)
+            .Select(b => $"public {_typeMapper.MapObject(_typeMapper.Written(b.written, b.of))}").ToList();
         return bases.Count > 0 ? " : " + string.Join(", ", bases) : "";
     }
 
     private void GenerateInterface(InterfaceDeclarationSyntax iface)
     {
+        var entered = _model;   // a type nested in a part from another file is written with that file's model, and hands it back
         // A [Structural] interface only exists to give the C# compiler the member
         // surface a C++ template duck-types.
-        if (MemberMarkers.IsStructural(iface, _model) || iface != Primary(iface)) return;
+        if (iface != Primary(iface) || _model.GetDeclaredSymbol(iface) is { } shape && MemberMarkers.IsStructural(shape)) return;
         var members = Members(iface);
 
         WriteXmlDocComment(iface);
-        WriteLine($"class {iface.Identifier.Text}{BaseClause(iface.BaseList)}");
+        WriteLine($"class {iface.Identifier.Text}{BaseClause(iface)}");
         WriteLine("{");
         WriteLine("public:");
         _indent++;
@@ -1150,7 +1158,7 @@ class CppHeaderGenerator
         }
         var name = _outerClasses + iface.Identifier.Text;
         InOrder(members.Where(x => OfInterface(x.m)).ToList(), x => { UseModel(x.model); GenerateClassMember(x.m, name); });
-        UseModel(_fileModel);
+        UseModel(entered);
 
         _indent--;
         WriteLine("};");
