@@ -505,8 +505,8 @@ class CppHeaderGenerator
             UseModel(ModelFor(declared.SyntaxTree));
             // an exception is declared by a macro and a `[Structural]` interface not at all; a class derives from what its primary part lists
             if (MemberMarkers.IsException(declared, _model) || declared is InterfaceDeclarationSyntax shape && MemberMarkers.IsStructural(shape, _model)) continue;
-            if (declared is ClassDeclarationSyntax { BaseList.Types: var bases } derived && Primary(derived) == derived)
-                foreach (var @base in bases) Laid(_model.GetTypeInfo(@base.Type).Type as INamedTypeSymbol);
+            if (declared is InterfaceDeclarationSyntax || declared is ClassDeclarationSyntax derived && Primary(derived) == derived)
+                foreach (var @base in declared.BaseList?.Types ?? default) Laid(_model.GetTypeInfo(@base.Type).Type as INamedTypeSymbol);
             bool holder = declared is ClassDeclarationSyntax cls && HasModifier(cls, SyntaxKind.StaticKeyword) && MemberMarkers.Peripherals(cls, _model).Any();
             // a body that is written in the class and cannot be placed below
             bool Stays(MemberDeclarationSyntax member) => member switch
@@ -572,6 +572,7 @@ class CppHeaderGenerator
                             if (nested is ExtensionBlockDeclarationSyntax { ParameterList.Parameters: [{ Type: { } receiver } self] } && MemberMarkers.CppTypeOf(self, _model) == null
                                 && nested.Members.Any(m => MemberMarkers.IfDefined(m, _model) == null))
                                 Declared(_model.GetTypeInfo(receiver).Type);
+                            foreach (var @base in nested.BaseList?.Types ?? default) Laid(_model.GetTypeInfo(@base.Type).Type as INamedTypeSymbol);
                             Members(nested.Members, template || nested.TypeParameterList != null);
                             break;
                         case EnumDeclarationSyntax values:
@@ -1100,7 +1101,10 @@ class CppHeaderGenerator
         if (MemberMarkers.IsStructural(iface, _model)) return;
 
         WriteXmlDocComment(iface);
-        WriteLine($"class {iface.Identifier.Text}");
+        // a `[Structural]` interface and one of the library are no class to derive from
+        var bases = iface.BaseList?.Types.Select(t => _model.GetTypeInfo(t.Type).Type!)
+            .Where(t => !MemberMarkers.IsStructural(t) && !t.DeclaringSyntaxReferences.IsEmpty).Select(t => $"public {_typeMapper.MapObject(t)}").ToList() ?? [];
+        WriteLine($"class {iface.Identifier.Text}{(bases.Count > 0 ? " : " + string.Join(", ", bases) : "")}");
         WriteLine("{");
         WriteLine("public:");
         _indent++;

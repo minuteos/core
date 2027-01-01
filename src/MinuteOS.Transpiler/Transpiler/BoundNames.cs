@@ -21,8 +21,14 @@ static class BoundNames
         foreach (var t in types)
         {
             var seen = new List<IPropertySymbol>();
-            for (INamedTypeSymbol? at = t; at is { SpecialType: SpecialType.None } && !ObjectModel.Native(at); at = at.BaseType)
+            // what an interface sees are those of the interfaces its C++ class derives from
+            var along = t.TypeKind == TypeKind.Interface ? ObjectModel.Derived(t) : Chain(t);
+            foreach (var at in along)
                 seen.AddRange(at.GetMembers().OfType<IPropertySymbol>().Where(p => p is { IsIndexer: true, OverriddenProperty: null }).Select(p => p.OriginalDefinition));
+            static IEnumerable<INamedTypeSymbol> Chain(INamedTypeSymbol from)
+            {
+                for (INamedTypeSymbol? at = from; at is { SpecialType: SpecialType.None } && !ObjectModel.Native(at); at = at.BaseType) yield return at;
+            }
             if (seen.Count > 1) indexers.UnionWith(seen);
         }
         // an indexer and what it overrides or implements are one function in C++: named together
