@@ -1894,6 +1894,8 @@ class CppHeaderGenerator
         // A backing field is declared after every field, in its property's order, and C++
         // initializes in declaration order: a store that would run out of turn ends the run.
         var hoisted = new HashSet<SyntaxNode>();
+        var initialized = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var of = _model.GetDeclaredSymbol(ctor)!.ContainingType;
         IPropertySymbol? last = null;
         foreach (var stmt in ctor.Body!.Statements)
         {
@@ -1903,6 +1905,8 @@ class CppHeaderGenerator
                     is not { } name)
                 break;
             var member = _model.GetSymbolInfo(name).Symbol;
+            // C++ initializes a class's own members, each once: a store to a base's, or a second to one, is an assignment and ends the run
+            if (member == null || !SymbolEqualityComparer.Default.Equals(member.ContainingType, of) || !initialized.Add(member)) break;
             // the one place a `ref` field can be bound: a reference member is initialized, never assigned
             if (member is IFieldSymbol { IsStatic: false } && last == null)
                 inits.Add($"{member.Name}({TranslateExpression(asg.Right is RefExpressionSyntax bound ? bound.Expression : asg.Right)})");

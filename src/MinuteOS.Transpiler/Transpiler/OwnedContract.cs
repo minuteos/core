@@ -164,6 +164,9 @@ static class OwnedContract
                 if (f.IsStatic)
                     throw new TranspileException(
                         $"[Owned] static field `{f.Name}` {at} - static ownership is not yet supported (docs/memory.md)");
+                if (f.IsVolatile)
+                    throw new TranspileException(
+                        $"[Owned] field `{f.Name}` {at} is `volatile` - an owner is filled and released through a reference to it, which C++ does not take of a volatile (docs/handoff.md)");
                 if (MemberMarkers.IsUnion(cls, model))
                     throw new TranspileException(
                         $"[Owned] field `{f.Name}` {at} in a [Union] - it shares its storage, which teardown would free whatever was last written there (docs/memory.md)");

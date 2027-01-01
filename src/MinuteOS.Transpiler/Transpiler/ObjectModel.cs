@@ -114,6 +114,14 @@ static class ObjectModel
                 throw new TranspileException(
                     $"`{t.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} is `[Packed]` and dispatches (`{dispatched.ToDisplayString()}`): "
                     + "C++ copies a class with a vtable by its constructors, not as words - drop one of the two (docs/dialect.md)");
+            // the constructor C# makes for a class that declares none calls the base's with nothing, and C# takes one of `params` alone
+            // for that: C++ has none to call without arguments, and here no call is written for Lists to refuse
+            if (t.InstanceConstructors.Any(c => c.IsImplicitlyDeclared) && t.BaseType is { DeclaringSyntaxReferences.IsEmpty: false } from && !Native(from)
+                && from.InstanceConstructors.Where(c => !c.IsImplicitlyDeclared && model.Compilation.IsSymbolAccessibleWithin(c, t)).ToList() is { Count: > 0 } bases
+                && !bases.Any(c => c.Parameters.All(p => p.HasExplicitDefaultValue)))
+                throw new TranspileException(
+                    $"`{t.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} declares no constructor, and the one C# makes for it constructs `{from.Name}` with nothing, "
+                    + $"which only a `params` constructor of `{from.Name}` takes: C++ has none to call without arguments - declare one that names the base's (`: base(...)`) (docs/dialect.md)");
             // what replaces a native's member is found by the native's name for it, which is the only one its header has
             if (t.GetMembers().Select(m => (m, over: (m as IMethodSymbol is { MethodKind: MethodKind.Ordinary } method ? method.OverriddenMethod : null) ?? (ISymbol?)(m as IPropertySymbol)?.OverriddenProperty))
                     .FirstOrDefault(x => x.over != null && NativeMember(x.over) && MemberMarkers.CppName(x.over) is { } named && named != x.m.Name) is { m: { } replaces, over: { } natives })
