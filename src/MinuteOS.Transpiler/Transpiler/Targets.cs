@@ -6,7 +6,7 @@ namespace MinuteOS.Transpiler;
 
 /// <summary>
 /// A parenthesized target is the target: `(p.P) = v` stores to `p.P`, and whatever reads a store's left side reads that.
-/// The parentheses become spaces, so every location stays the source's.
+/// The parentheses become spaces, so what follows keeps its place; the store itself begins at its target.
 /// </summary>
 sealed class Targets : CSharpSyntaxRewriter
 {

@@ -858,6 +858,9 @@ public class TranspilerTests
         Assert.Contains("p->P(x);", cpp);
         Assert.Contains("p->P(p->P() + 2);", cpp);
         Assert.Contains("n++;", cpp);
+        // C# judges the source as written
+        Assert.Contains("CS1026", Assert.Throws<TranspileException>(() => _transpiler.Transpile("public class W { static int M(int x) { ++(x; return x; } }", "W.cs")).Message);
+        Assert.Contains("CS0103", Assert.Throws<TranspileException>(() => _transpiler.Transpile("public class W { static int F() { return 1; } static void M() { (_) = F(); } }", "W.cs")).Message);
         // the parentheses leave spaces, so a location after them is the source's
         Assert.Contains("W.cs: (0,174)", Assert.Throws<TranspileException>(() => _transpiler.Transpile(
             "using MinuteOS.Attributes; [ByVal] public class It { public int v; public int P { get { return v; } set { v = value; } } } "
