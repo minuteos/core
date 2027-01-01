@@ -63,7 +63,6 @@ whoever filed the row; the gate checks only that this table names it:
 | `library-type` | a member of a library interface is written for whatever is bound to a type parameter held to it, a number included, which has none | |
 | `default-struct` | `default` of a struct that declares a constructor and initializes a field where it is declared is `{}`, which C++ gives no constructor to: one it could have would run the initializers, where C# has zeros | |
 | `await-null` | a `null` evaluated ahead of an `await` in its expression waits in a frame slot declared `bool`, which an array or an `object` is not made from | |
-| `partial-struct` | each part of a `partial struct` or a `partial interface` is emitted as a type of its own | |
 | `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |

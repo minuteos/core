@@ -201,7 +201,7 @@ ok [ByVal] public class C { public static unsafe int M(void* p) { var s = (Syste
 refused public struct Qs { public int v; public async System.Threading.Tasks.Task<int> Go() { await MinuteOS.Async.Yield(); return v; } }
 ok public struct Qs { public int v; public static async System.Threading.Tasks.Task<int> Go(Qs q) { await MinuteOS.Async.Yield(); return q.v; } }
 ok public struct S1 { public int v; [Constexpr] public S1(int v) { this.v = v; } public static S1 zero; }
-gap(partial-struct) public partial struct S3 { public int a; } public partial struct S3 { public int b; }
+ok public partial struct S3 { public int a; } public partial struct S3 { public int b; }
 ok public struct Early { public const int Z = sizeof(char) + Late.K; public static int M() => Z; } public class Late { public const int K = 3; }
 ok public struct Early { public const int A = Late.W; } public class Late { public const int W = sizeof(char) * 2; }
 refused public struct Early { public const int A = Late.W; } public struct Late { public Early e; public const int W = sizeof(char) * 2; }
@@ -297,7 +297,7 @@ refused public class B { public virtual T Get<T>(T a) { return a; } } public cla
 refused public interface IZ { static abstract int Zero { get; } static virtual int Dv(int v) { return v; } } public struct V2 : IZ { public static int Zero => 0; } public class W { static int Get<T>() where T : IZ { return T.Zero + T.Dv(1); } static int F() { return Get<V2>(); } }
 ok public interface IZ { static abstract int Zero { get; } static abstract int Make(int v); } public struct V2 : IZ { public static int Zero => 0; public static int Make(int v) { return v; } } public class W { static int Get<T>() where T : IZ { return T.Zero + T.Make(1); } static int F() { return Get<V2>(); } }
 ok public class B { public virtual int Q { get; set; } } public class D : B { public override int Q { set { } } } public class W { static int F(D? d) { d.Q = 3; return d.Q; } }
-gap(partial-struct) public partial interface IP { int A(); } public partial interface IP { int B(); } public class W { static int F(IP? p) { return p.A() + p.B(); } }
+ok public partial interface IP { int A(); } public partial interface IP { int B(); } public class W { static int F(IP? p) { return p.A() + p.B(); } }
 refused public interface IP { [CppName("vee")] int V(); int M(); } public class K : IP { [CppName("vee")] public int V() { return 1; } public int M() { return 2; } } public class W { static readonly K k = new K(); static int F(IP? p) { return p.V() + p.M(); } }
 gap(declaration-order) public class W { interface IA { IB? Other(); } interface IB { IA? Other(); } static int G(IA? a) { return a.Other() == null ? 0 : 1; } }
 gap(declaration-order) public class K : W.IN { public uint F() { return 1; } } public class W { public interface IN { uint F(); } static readonly K k = new K(); static uint G(IN? i) { return i.F(); } }
@@ -370,3 +370,12 @@ ok public interface IZ { static abstract int Zero { get; } } [Packed] [ByVal] pu
 ok [Packed] public unsafe class Handle { internal byte* p; internal byte* q; public virtual int P => 1; } public class W { static int F(Handle? h) { return h.P; } }
 ok [ByVal] public abstract class Sh { public abstract int Area(); } [ByVal] public class Sq : Sh { public override int Area() { return 4; } } public class W { static int F([CppType("Sh&")] Sh s) { return s.Area(); } static int G() { Sq q = new Sq(); return F(q); } }
 ok public class B { public virtual int Q { get; set; } } public class D : B { public override int Q { get { return base.Q + 1; } } } public class E : D { public override int Q { set { base.Q = value * 2; } } } public class W { static int F(E? e) { e.Q = 3; e.Q += 1; return e.Q; } }
+ok public partial struct S3 { public int a; } public partial struct S3 { public int b; } public class W { static int F(S3 s) { return s.a + s.b; } }
+ok public partial struct S3 { public int a; public int Sum() { int t = a; t += b; return t; } } public partial struct S3 { public int b; public S3(int x) { a = x; b = x + 1; } public int P { get; set; } } public class W { static int F() { S3 s = new S3(1); s.P = 4; return s.Sum() + s.P; } }
+ok public interface IA { int G(); } public partial interface IP { int A(); } public partial interface IP : IA { int B() => A() + 1; } public class K : IP { public int A() { return 1; } public int G() { return 2; } } public class W { static readonly K k = new K(); static int F(IP? p) { IA? a = p; return p.B() + a.G(); } }
+ok public partial struct G3<T> { public T a; } public partial struct G3<T> { public T b; public T First() { return a; } } public class W { static int F(G3<int> g) { return g.First() + g.b; } }
+ok public interface IA { int G(); } public interface IB { int H(); } public partial interface IP : IA { int A(); } public partial interface IP : IB { int B(); } public class K : IP { public int A() { return 1; } public int B() { return 2; } public int G() { return 3; } public int H() { return 4; } } public class W { static readonly K k = new K(); static int F(IP? p) { IB? b = p; return p.H() + b.H() + p.G(); } }
+ok public interface IA { int G(); } [Structural] public partial interface IP { static virtual int Dv() => 1; int A(); } public partial interface IP : IA { int B(); }
+ok public interface IA { int G(); } public class B2 { public int v; } public partial class C2 : B2 { } public partial class C2 : IA { public int G() { return v; } } public class W { static readonly C2 c = new C2(); static int F(IA? a) { return a.G(); } static int H() { return F(c); } }
+gap(declaration-order) public class W { static int F(IQ? q) { return q.A() + q.B(); } partial interface IQ { int A(); } partial interface IQ { int B(); } }
+gap(declaration-order) public struct Out { public In i; public partial struct In { public int a; } public partial struct In { public int b; } }
