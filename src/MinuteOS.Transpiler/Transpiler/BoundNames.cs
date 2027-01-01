@@ -186,9 +186,12 @@ static class BoundNames
             for (var holder = around as INamedTypeSymbol ?? around?.ContainingType; holder != null; holder = holder.ContainingType)
             {
                 bool dependent = false;
-                for (var at = holder; at != null; dependent |= at.BaseType is { } b && Dependent(b), at = at.BaseType)
+                // an interface's bases are the interfaces it lists
+                var listed = holder.TypeKind == TypeKind.Interface
+                    ? holder.AllInterfaces.FirstOrDefault(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, bound.ContainingType.OriginalDefinition)) : null;
+                for (var at = listed ?? holder; at != null; dependent |= at.BaseType is { } b && Dependent(b), at = at.BaseType)
                     if (SymbolEqualityComparer.Default.Equals(at.OriginalDefinition, bound.ContainingType.OriginalDefinition))
-                        return !dependent ? visited
+                        return !(dependent || listed != null && Dependent(listed)) ? visited
                             // a type is named in more places than a rewrite of expressions reaches
                             : bound is INamedTypeSymbol ? throw new TranspileException($"`{name}` at {name.GetLocation().GetLineSpan()} is a type nested in "
                                 + $"`{at.ToDisplayString()}`, a base that depends on a type parameter, where C++ does not look for it (docs/dialect.md)")

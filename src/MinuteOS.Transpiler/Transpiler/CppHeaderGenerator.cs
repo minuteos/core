@@ -674,7 +674,7 @@ class CppHeaderGenerator
                 Open(ns);
             }
             // an interface is written as a plain class, whatever type parameters it has
-            var template = type is InterfaceDeclarationSyntax ? "" : TemplatePrefix(((TypeDeclarationSyntax)type).TypeParameterList);
+            var template = TemplatePrefix(((TypeDeclarationSyntax)type).TypeParameterList);
             WriteLine($"{template}{(type is StructDeclarationSyntax ? "struct" : "class")} {type.Identifier.Text};");
         }
         _body.AppendLine();
@@ -1136,7 +1136,7 @@ class CppHeaderGenerator
         var members = Members(iface);
 
         WriteXmlDocComment(iface);
-        WriteLine($"class {iface.Identifier.Text}{BaseClause(iface)}");
+        WriteLine($"{TemplatePrefix(iface.TypeParameterList)}class {iface.Identifier.Text}{BaseClause(iface)}");
         WriteLine("{");
         WriteLine("public:");
         _indent++;
@@ -1792,7 +1792,8 @@ class CppHeaderGenerator
         }
         if (MemberMarkers.NeedsDrop(type.BaseType))
             frees.Add($"{_typeMapper.MapObject(type.BaseType!)}::__drop(p);");
-        Below($"inline void {qualifiedName}::__drop({name}* p) {{ {string.Join(" ", frees)} }}");
+        var (templates, named) = Outside(type);
+        Below($"{templates}inline void {named}::__drop({name}* p) {{ {string.Join(" ", frees)} }}");
     }
 
     private void FlushDeferredInline()

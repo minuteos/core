@@ -52,7 +52,7 @@ ok public struct X { public int v; public X(int a) { v = a; } } [ByVal] public c
 ok public interface I { uint this[int i] { get; } } public class D : I { public uint this[int i] => 3; public uint this[uint i] => 2; } [ByVal] public class B { public uint n; public virtual uint this[int i] => 1; public ref uint this[uint i] => ref n; } [ByVal] public class E : B { public override uint this[int i] => 3; } public class R { public uint this[int i] => 1; } public class F : R, I { public new uint this[int i] => 2; } public class W { public static uint A(D d, F f, E e) { return d[0] + d[1u] + f[0] + e[0] + e[1u]; } }
 ok public struct V : System.Numerics.IIncrementOperators<V>, System.Numerics.IAdditionOperators<V, V, V> { public uint v; public static V operator ++(V a) { a.v++; return a; } static V System.Numerics.IAdditionOperators<V, V, V>.operator +(V a, V b) => a; } public class W { static T Step<T>(T t) where T : System.Numerics.IIncrementOperators<T>, System.Numerics.IAdditionOperators<T, T, T> { ++t; t++; return t + t; } public static uint F(V v) { v++; return Step(v).v + Step(1u); } }
 ok public class H { } public static class X { public static uint Size<U>(this H h, U u) { return 1; } } public class W { public static uint F(H h) { return h.Size<long>(5); } }
-gap(generic-extension) public static class X { extension<T>(T t) { public uint M<U>(U u) { return 1; } } } public class W { public static uint F(uint x) { return x.M<uint, long>(5); } }
+refused public static class X { extension<T>(T t) { public uint M<U>(U u) { return 1; } } } public class W { public static uint F(uint x) { return x.M<uint, long>(5); } }
 refused [ByVal] public class B { public int w; public B(int[] a) { w = 1; } public B(int a, int b, int c) { w = 3; } } [ByVal] public class D : B { public D() : base([1, 2, 3]) { } }
 ok public class C { public static int One<U>(U x) { return 1; } } public class W { static int[] arr = { 1, 2, 3 }; public static int T() { return C.One<string>("abc") + C.One<int[]>(arr); } }
 ok [ByVal] public class G<T> { public uint n; public uint Level { get { return n; } set { n = value; } } } public class Outer { static uint Level { get; set; } [ByVal] public class D<T> : G<T> { public uint F() { Level = 5; return Level; } } }
@@ -76,7 +76,7 @@ ok namespace N1 { public enum E { A, B } } public class W { static N1.E F() { re
 ok namespace N1 { public class C { public static int F() { return 1; } } } public class W { static int G() { return N1.C.F(); } }
 ok namespace N1 { public class Box<T> { public enum M { A, B } public M Get() { return M.B; } } }
 ok public class Box<T> { public enum M { A, B } public M Get() { return M.B; } } public class W { int Box; }
-gap(generic-nested) namespace N1 { public class Box<T> { public class In { public static int K() { return 1; } } } } public class W { static int F() { return N1.Box<int>.In.K(); } }
+ok namespace N1 { public class Box<T> { public class In { public static int K() { return 1; } } } } public class W { static int F() { return N1.Box<int>.In.K(); } }
 ok public struct Pt { public int v; } public class W { static int F(Pt Pt) { Pt q = Pt; return q.v; } }
 
 ok public interface ISink { uint Put(uint s); } public class W { static uint M(ISink? k) { return k.Put(1); } }
@@ -189,3 +189,12 @@ gap(constexpr-member) public struct Q { public int x; [Constexpr] public Q(int a
 gap(constexpr-member) [ByVal] public class B7 { public int x; [Constexpr] public B7() { x = 0; } } [ByVal] public class Q7b : B7 { public int y; [Constexpr] public Q7b(int a) { x = 1; y = a; } } public class W { public static int F() { var q = new Q7b(1); return q.x + q.y; } }
 gap(constexpr-call) public struct Q8 { public int x; public int G() => x; [Constexpr] public Q8(int a) { x = a; x = G() + 1; } } public class W { public static int F() { var q = new Q8(1); return q.x; } }
 gap(constexpr-call) public struct Q8 { [Constexpr] public int X { get; } public int y; [Constexpr] public Q8(int a) { X = a; y = X + 1; } } public class W { public static int F() { var q = new Q8(1); return q.X + q.y; } }
+ok public class Outer<T> { public interface IIn { T Get(); } } public class K : Outer<int>.IIn { public int Get() { return 1; } } public class W { public static int F(Outer<int>.IIn? i) { return i.Get(); } }
+ok public class G<T> { public struct Pair { public T a, b; } public Pair Make(T x) { Pair p; p.a = x; p.b = x; return p; } } public class W { public static int F(G<int> g) { G<int>.Pair p = g.Make(1); return p.a + p.b; } }
+refused public class G<T> { public class Node { public T v; public Node? next; } public Node? head; } public class H<U> { public G<U>.Node? at; public U Get() { return at.v; } } public class W { public static int F(H<int> h) { return h.Get(); } }
+ok public class G<T> { public enum Kind { A, B } public Kind k; } public class W { public static int F(G<int> g) { return g.k == G<int>.Kind.B ? 1 : 0; } }
+ok public class G<T> { public class In<U> { public T t; public U u; } } public class W { public static int F(G<int>.In<long> x) { return x.t + (int)x.u; } }
+ok public class G<T> { public class In { public T t; public static int K() { return 1; } } public In? own; public int Use() { return In.K() + G<T>.In.K(); } } public class W { public static int F(G<int> g) { return g.Use(); } }
+refused public class G<T> { public class In { public T t; } } public class W { public static T F<T>(G<T>.In x) { return x.t; } public static int H(G<int>.In x) { return F(x); } }
+refused public static class X { extension<T>(T t) { public T Same() { return t; } } } public class W { public static uint F(uint x) { return x.Same(); } }
+ok public static class X { public static T Same<T>(this T t) { return t; } public static uint M<T, U>(this T t, U u) { return 1; } } public class W { public static uint F(uint x) { return x.Same() + x.M(5L) + x.M<uint, long>(5); } }

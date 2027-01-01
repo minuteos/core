@@ -110,7 +110,31 @@ class CppTypeMapper
         => Unmapped(type) is { } library
             ? throw new TranspileException($"`{written}` at {written.GetLocation().GetLineSpan()} is of `{library.ToDisplayString()}`, a type of the .NET library, "
                 + "which is not there when the program runs, and the type map gives it no C++ type (docs/dialect.md)")
+            : Through(type) is { } nested
+            ? throw new TranspileException($"`{written}` at {written.GetLocation().GetLineSpan()} names `{nested.Name}` through `{nested.ContainingType.ToDisplayString()}`, "
+                + "whose arguments are type parameters here: C++ cannot tell that it is a type, nor find a type argument through it - "
+                + $"declare `{nested.Name}` outside, or name it through types (docs/dialect.md)")
             : type;
+
+    /// <summary>A type, among what a type is made of, nested in a class template that is given a type parameter of where it is written.</summary>
+    private static INamedTypeSymbol? Through(ITypeSymbol? type) => type switch
+    {
+        IArrayTypeSymbol array => Through(array.ElementType),
+        IPointerTypeSymbol pointer => Through(pointer.PointedAtType),
+        IFunctionPointerTypeSymbol { Signature: var taken } => taken.Parameters.Select(p => p.Type).Append(taken.ReturnType).Select(Through).FirstOrDefault(t => t != null),
+        INamedTypeSymbol { ContainingType: { } holder } named when !SymbolEqualityComparer.Default.Equals(holder, holder.OriginalDefinition) && Open(holder) => named,
+        INamedTypeSymbol named => named.TypeArguments.Append(named.ContainingType).Select(Through).FirstOrDefault(t => t != null),
+        _ => null,
+    };
+
+    private static bool Open(ITypeSymbol? type) => type switch
+    {
+        ITypeParameterSymbol => true,
+        IArrayTypeSymbol array => Open(array.ElementType),
+        IPointerTypeSymbol pointer => Open(pointer.PointedAtType),
+        INamedTypeSymbol named => named.TypeArguments.Any(Open) || Open(named.ContainingType),
+        _ => false,
+    };
 
     private string Mapped(string cpp, ISet<string>? headers)
     {
@@ -137,8 +161,8 @@ class CppTypeMapper
         // type is never rewritten to the mapping target that shares its spelling.
         if (named.OriginalDefinition.DeclaringSyntaxReferences.Length > 0)
             return named.TypeArguments.Length > 0
-                ? $"{Qualify(named, named.Name)}<{string.Join(", ", named.TypeArguments.Select(t => MapType(t, headers)))}>"
-                : Qualify(named, named.Name);
+                ? $"{Qualify(named, named.Name, headers)}<{string.Join(", ", named.TypeArguments.Select(t => MapType(t, headers)))}>"
+                : Qualify(named, named.Name, headers);
 
         if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
             throw new TranspileException($"`{named}` is a nullable value type - the dialect has none (docs/dialect.md)");
@@ -166,7 +190,7 @@ class CppTypeMapper
                 "Action" => Mapped($"Delegate<void, {string.Join(", ", args)}>", headers),
                 "Func" => Mapped($"Delegate<{args.Last()}{(args.Length > 1 ? ", " + string.Join(", ", args.Take(args.Length - 1)) : "")}>", headers),
                 // qualify a nested generic with its containers, like the non-generic path
-                _ => $"{Qualify(named, name)}<{string.Join(", ", args)}>",
+                _ => $"{Qualify(named, name, headers)}<{string.Join(", ", args)}>",
             };
         }
 
@@ -177,7 +201,7 @@ class CppTypeMapper
 
         // A nested type is qualified with its containers so references from
         // outside (frame structs at namespace scope) resolve.
-        return Qualify(named, named.Name);
+        return Qualify(named, named.Name, headers);
     }
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IAssemblySymbol, HashSet<string>> s_namesInScope = new();
@@ -211,13 +235,18 @@ class CppTypeMapper
     }
 
     // Prepends the enclosing-type chain (Outer::Inner) to a mapped type name.
-    private static string Qualify(INamedTypeSymbol named, string name)
+    private string Qualify(INamedTypeSymbol named, string name, ISet<string>? headers)
     {
         var top = named;
         var inTemplate = false;
         for (var c = named.ContainingType; c != null; c = c.ContainingType)
-            (name, top, inTemplate) = ($"{c.Name}::{name}", c, inTemplate || c.Arity > 0);
-        // inside a template its own name stands for it with its arguments, which a rooted name would have to spell
+        {
+            // inside a template its own name stands for it with its own parameters; given other arguments, it is named with them
+            var given = c.Arity > 0 && !SymbolEqualityComparer.Default.Equals(c, c.OriginalDefinition);
+            name = $"{c.Name}{(given ? $"<{string.Join(", ", c.TypeArguments.Select(t => MapType(t, headers)))}>" : "")}::{name}";
+            (top, inTemplate) = (c, inTemplate || c.Arity > 0 && !given);
+        }
+        // which a rooted name would have to spell
         if (inTemplate) return name;
         // rooted, so that nothing the name is written in can offer another of that name: a namespace, or a class with such a member
         return top.ContainingNamespace is { IsGlobalNamespace: false } ns ? $"::{ns.ToDisplayString().Replace(".", "::")}::{name}"

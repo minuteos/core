@@ -145,9 +145,11 @@ drove every rule, and `ports/README.md` for validation workflow).
   member, parameter or local of the program bears the same name
   (`Engine Engine`): where that name is in scope the bare name is not the
   type, so the type is `::Engine`. A name that runs through a generic class
-  is not rooted: inside the class C++ needs the short form. Named from
-  outside, a type nested in a generic class still lacks the class's type
-  arguments (`shapes.md`, `generic-nested`).
+  is not rooted inside the class, where C++ needs the short form; from
+  outside it runs through the class with its type arguments
+  (`G<int>::In`). Where those are type parameters of what names it
+  (`G<U>.In` in `H<U>`), C++ cannot tell that `In` is a type, nor find
+  `U` through it: refused.
 - **An enum is an `enum class`, and its arithmetic is written out.** C++
   gives an `enum class` no operators but comparison with itself, so `a | b`
   is `(E)((U)a | (U)b)` on the underlying type `U`, `e |= x` and `e++` are
@@ -356,7 +358,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   C# says `virtual` or `abstract`, pure where it is `abstract`,
   `override` where it replaces one. An interface declares its members the
   same way - each a virtual function, pure where it has no body, so a
-  default body is what a class that gives none inherits - and its
+  default body is what a class that gives none inherits; a generic one
+  is a class template, as a generic class is - and its
   constants, nested enums and nested interfaces as a class does; a
   `static abstract` member is a constraint on a type argument and
   declares nothing, and a `static virtual` one, whose default a type that

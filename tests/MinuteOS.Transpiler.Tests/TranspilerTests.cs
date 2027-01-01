@@ -872,6 +872,9 @@ public class TranspilerTests
     // the constructor C# makes for a class that declares none has no call written to refuse
     [InlineData("[ByVal] public class B { public int w; public B(params int[] a) { w = 1; } } [ByVal] public class D : B { }", "`D` at W.cs: (0,", "declares no constructor, and the one C# makes for it constructs `B` with nothing")]
     [InlineData("[ByVal] public class B { public int w; B(int x = 0) { w = x; } public B(params int[] a) { w = 1; } } [ByVal] public class D : B { }", "`D` at W.cs: (0,", "declares no constructor, and the one C# makes for it constructs `B` with nothing")]
+    // a type named through a class template given a type parameter
+    [InlineData("public class G<T> { public class Node { public T v; } } public class H<U> { public G<U>.Node? at; }", "`G<U>.Node` at W.cs: (0,", "names `Node` through `W.G<U>`, whose arguments are type parameters here")]
+    [InlineData("public class G<T> { public class In { public T t; } } public static T F<T>(G<T>.In x) { return x.t; }", "`G<T>.In` at W.cs: (0,", "names `In` through `W.G<T>`, whose arguments are type parameters here")]
     // `%` is for integers
     [InlineData("static double F(int n) { return n % 2d; }", "`n % 2d` at W.cs: (0,", "takes the remainder of a real")]
     [InlineData("static float F(float x) { x %= 2.5f; return x; }", "`x %= 2.5f` at W.cs: (0,", "takes the remainder of a real")]
@@ -3114,6 +3117,45 @@ public class TranspilerTests
         Assert.Contains("template<typename T, typename U> U Pick(T cond, U a, U b)", header);
         // It is header-only - no .cpp definition is produced.
         Assert.DoesNotContain(files, f => f.RelativePath.EndsWith(".cpp"));
+    }
+
+    [Fact]
+    public void Transpile_GenericInterface_IsAClassTemplate()
+    {
+        var header = _transpiler.Transpile("""
+            public interface IA<T> { T A(); }
+            public interface IB<T> : IA<T> { T B(); T C() { return A(); } }
+            public class K : IB<int> { public int A() { return 1; } public int B() { return 2; } }
+            public class W { public static int U(IB<int>? d) { return d.C(); } }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("template<typename T> class IA;\ntemplate<typename T> class IB;\n", header);
+        Assert.Contains("template<typename T> class IB : public IA<T>\n", header);
+        // a base that depends on a type parameter is not where C++ looks a name up
+        Assert.Contains("        return this->A();\n", header);
+        Assert.Contains("class K : public IB<int>\n", header);
+        Assert.Contains("static int U(IB<int>* d)", header);
+    }
+
+    [Fact]
+    public void Transpile_TypeNestedInAGenericClass_IsNamedThroughItsArguments()
+    {
+        var header = _transpiler.Transpile("""
+            namespace N1 { public class Box<T> { public class In { public T v; public static int K() { return 1; } } } }
+            public class G<T> { public interface IN { T Get(); } public static T Use(IN? i) { return i.Get(); } }
+            public class W { static int F(G<int>.IN? i, N1.Box<long>.In? b) { return G<int>.Use(i) + N1.Box<int>.In.K(); } }
+            """, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("static T Use(G::IN* i)", header);
+        Assert.Contains("static int F(G<int>::IN* i, ::N1::Box<int64_t>::In* b)\n", header);
+        Assert.Contains(" = ::N1::Box<int>::In::K();\n", header);
+        Assert.Contains("G<int>::Use(i)", header);
+    }
+
+    [Fact]
+    public void Transpile_ExtensionBlockWithTypeParameters_IsRefused()
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile(
+            "public static class X { extension<T>(T t) { public T Same() { return t; } } } public class W { public static uint F(uint x) { return x.Same(); } }", "W.cs")).Message;
+        Assert.Contains("`extension<T>` at W.cs: (0,24)-(0,33) is an extension block with type parameters, which the C++ functions of its members do not declare", message);
     }
 
     [Fact]

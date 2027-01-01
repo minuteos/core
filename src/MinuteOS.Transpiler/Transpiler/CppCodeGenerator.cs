@@ -1320,12 +1320,13 @@ class CppCodeGenerator
     private string Named(SimpleNameSyntax name)
         => _model.GetSymbolInfo(name).Symbol is IMethodSymbol m ? CppNames.Of(m, _model.Compilation) : name.Identifier.Text;
 
-    // A type of the program that no template stands around: inside a template its name depends on where it is written.
+    // A type of the program that stands in no template of its own: inside one its name depends on where it is written. Given its arguments,
+    // a template is a type like any other.
     private static INamedTypeSymbol? FullyNamed(ISymbol? symbol)
     {
         if (symbol is not INamedTypeSymbol { DeclaringSyntaxReferences.Length: > 0 } type) return null;
         for (var t = type; t != null; t = t.ContainingType)
-            if (t.Arity > 0) return null;
+            if (t.Arity > 0 && SymbolEqualityComparer.Default.Equals(t, t.OriginalDefinition)) return null;
         return type;
     }
 
