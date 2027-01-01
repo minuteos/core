@@ -54,7 +54,6 @@ whoever filed the row; the gate checks only that this table names it:
 
 | Key | Root cause | Owed by |
 |---|---|---|
-| `property-place` | a parenthesized property is not seen as the target it is | |
 | `value-init` | `{}` where nothing says its type: a `new()` taken into a temp ahead of the call it is an argument of | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
 | `array-null` | an array is a `Span`, which C++ neither compares with `NULL` or a pointer nor takes `NULL` into | |
