@@ -1012,15 +1012,14 @@ class CppCodeGenerator
         if (!IsValue(expr)) return null;
         var (value, type) = (_model.GetConstantValue(expr).Value!, _model.GetTypeInfo(expr).Type!);
         var inv = System.Globalization.CultureInfo.InvariantCulture;
-        static string Real(string digits) => digits.Contains('.') || digits.Contains('E') ? digits : digits + ".0";
         return new CppText(value switch
         {
             bool b => b ? "true" : "false",
             string s when s.Where((c, i) => char.IsHighSurrogate(c) ? !(i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) : char.IsLowSurrogate(c) && !(i > 0 && char.IsHighSurrogate(s[i - 1]))).Any()
                 => throw new TranspileException($"`{expr}` at {expr.GetLocation().GetLineSpan()} has half of a surrogate pair, which is no character UTF-8 can write"),
             string => "\"" + Spelled(expr, _model) + "\"",
-            float f when float.IsFinite(f) => Real(f.ToString("R", inv)) + "f",
-            double d when double.IsFinite(d) => Real(d.ToString("R", inv)),
+            float f when float.IsFinite(f) => Real(f),
+            double d when double.IsFinite(d) => Real(d),
             float or double => throw new TranspileException(
                 $"`{expr}` at {expr.GetLocation().GetLineSpan()} is not a finite number, and C++ cannot name it where it is read: write its value where it is used"),
             int.MinValue when type.SpecialType == SpecialType.System_Int32 => "(-2147483647 - 1)",
@@ -1032,6 +1031,13 @@ class CppCodeGenerator
             ulong u => $"({_typeMapper.MapType(_typeMapper.Written(expr, type))}){u.ToString(inv)}ULL",
             _ => $"({_typeMapper.MapType(_typeMapper.Written(expr, type))}){(value is char c ? (int)c : Convert.ToString(value, inv))}",
         }, CppPrec.Unary);
+    }
+
+    // A real as C++ reads one: with a point or an exponent, for `10000000f` is an integer with a suffix there.
+    private static string Real(object value)
+    {
+        var digits = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)!;
+        return (digits.Contains('.') || digits.Contains('E') ? digits : digits + ".0") + (value is float ? "f" : "");
     }
 
     private bool StringIsView => _typeMapper.StringIsView(_model.Compilation);
@@ -1238,13 +1244,11 @@ class CppCodeGenerator
     // and the d/m real suffixes have no C++ spelling.
     private static string TranslateNumericLiteral(SyntaxToken token)
     {
-        var text = token.Text.Replace("_", "");   // 1_000 / 0b1111_0000 -> C++ has no separators
-        // C#-only real suffixes: decimal has no C++ type; double is the default, so
-        // its suffix is simply dropped (an `f` float suffix is valid C++, kept).
-        if (text.EndsWith("m", StringComparison.OrdinalIgnoreCase))
+        // a real is written from its value, as a constant is: C#'s suffixes and a missing point are not C++'s
+        if (token.Value is float or double) return Real(token.Value);
+        if (token.Value is decimal)
             throw new TranspileException($"decimal literal '{token.Text}' has no C++ equivalent");
-        if (text.EndsWith("d", StringComparison.OrdinalIgnoreCase) && !text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-            text = text[..^1];
+        var text = token.Text.Replace("_", "");   // 1_000 / 0b1111_0000 -> C++ has no separators
         if (text.EndsWith("UL", StringComparison.OrdinalIgnoreCase)
             && !text.EndsWith("LU", StringComparison.OrdinalIgnoreCase))
             return text[..^2] + "ULL";
