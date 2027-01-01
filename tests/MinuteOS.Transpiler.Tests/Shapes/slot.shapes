@@ -16,7 +16,7 @@ ok public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(
 gap(const-getter) public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
 gap(generic-owner) public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
 gap(owned-conditional) public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
-gap(volatile-slot) public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
+refused public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
 
 refused public class W { static uint F() { Seg? s = Rings.ring.Cur(); Rings.ring.Clear(); return s.n; } }
 refused public class W { static byte F() { Span<byte> v = Rings.ring.View(); Rings.ring.Fill(1); return v[0]; } }
@@ -40,3 +40,5 @@ refused public class B0 { Seg? kept; public B0(Seg? s) { kept = s; } } public cl
 ok public class W { static async Task<uint> N() { await Task.Yield(); return 3; } static uint Two(uint a, uint b) { return a + b; } public static async Task<uint> A([Owned] Seg s) { return (await N()); } public static async Task<uint> B() { Seg? x = Ring.Make(1); return Two(await N(), x.n); } public static async Task<bool> D([Owned] Seg s) { return await N() > 2; } }
 refused public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } } public class W { [Owned] In? held; public void Go() { held.Fill(1); } }
 refused public class In { public async Task Wait() { await Task.Yield(); } } public class W { [Owned] In? held; public async Task Go() { await held.Wait(); } }
+refused public class W { [Owned] volatile Seg cur; public W() { cur = new Seg(1); } public uint N() => cur.n; }
+refused [ByVal] public class BV { public uint n; } public class W { [Owned] volatile BV? cur; public W() { cur = new BV(); } }
