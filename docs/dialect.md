@@ -46,9 +46,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   and `a ?? b` are refused - test its `Length`.
 - **There is no boxing.** `object` is a pointer to anything, and a value
   - a scalar, an enum, a struct, a string, an array - has no object to
-  point at: taken as an `object`, or taken out of one, it is refused. A
-  native that takes `object` gets the argument as it stands, which is
-  its header's to say (`Given`).
+  point at: taken as an `object`, or taken out of one, it is refused.
+- What meets a native is its header's to say, in both of these: a value
+  handed to one (an argument, as it stands: `Given`; a store to its
+  member), a value one gives, and the types of its own declaration.
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable

@@ -353,3 +353,8 @@ ok [Structural] public interface IP { int V { get; } } public class B : IP { pub
 refused public class K : System.Attribute { public int v; }
 ok public struct S2 : System.IEquatable<S2> { public int v; public bool Equals(S2 o) { return o.v == v; } } public class W { static bool F(S2 a, S2 b) { return a.Equals(b); } }
 ok [CppName("Item")] public class Nat { public static int G() => System.Runtime.CompilerServices.Unsafe.SizeOf<System.Guid>(); public System.IDisposable? next; public int v; } public class W { static bool F(Nat? n, bool b) { var a = b ? n.next : null; var c = n.next ?? n.next; return a != null && c != null; } }
+ok public class W { [CppName("native_table"), Include("natives.h")] static int Nu(int[]? a, int n) => 0; static readonly int[] tbl = { 1, 2 }; static int M(bool c) { return Nu(null, 0) + Nu(c ? tbl : null, 2); } }
+ok public struct V { public int n; public static bool operator ==(V a, int[] b) { return a.n == b.Length; } public static bool operator !=(V a, int[] b) { return a.n != b.Length; } } public class W { static bool M(V v, int[] a) { return v == a || v != a; } }
+ok public interface IP { [CppName("native_use"), Include("natives.h")] static int Use(int a, int b) => 0; int M(); } public class W { static int F(IP? p) { return p.M() + IP.Use(1, 2); } }
+ok [Structural] public interface IS { int F(int[]? a); } public class W { static int M() { return 1; } }
+refused public class W { static object M(int x) { object o = 0; return o; } }

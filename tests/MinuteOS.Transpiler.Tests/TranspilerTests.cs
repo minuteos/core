@@ -874,6 +874,14 @@ public class TranspilerTests
     // what a native takes as `object` is the argument as it stands; a pointer is an `object` anywhere
     [InlineData("[CppName(\"native_print\")] static int P([CppType(\"const char*\")] string f, params object[] a) => 0; static int F(uint x) { return P(\"%u %s\", x, \"y\"); }", "native_print(\"%u %s\", x, \"y\")")]
     [InlineData("public class K { } static object F(K? k) { return k; }", "return k;")]
+    // what meets a native is its header's to say: a null for its array, a value into or out of its `object`, its array tested
+    [InlineData("[CppName(\"native_table\")] static int Nu(int[]? a, int n) => 0; static int[] all; static int F(bool c) { return Nu(null, 0) + Nu(c ? all : null, 1); }", "native_table(c ? all : NULL, 1)")]
+    [InlineData("[CppName(\"g_mode\")] static object Mode; static uint F(uint x) { Mode = x; return (uint)Mode; }", "g_mode = x;")]
+    [InlineData("[CppName(\"g_tab\")] static int[] Tab => null; static bool F() { return Tab == null; }", "g_tab == NULL")]
+    // an operator of the program is a call, whatever it takes
+    [InlineData("public struct V { public int n; public static bool operator ==(V a, int[] b) { return a.n == b.Length; } public static bool operator !=(V a, int[] b) { return a.n != b.Length; } } static bool F(V v, int[] a) { return v == a; }", "op_Equality")]
+    // a static or a constant of an interface is not called through it
+    [InlineData("public interface IP { [CppName(\"native_use\")] static int Use(int a) => 0; int M(); } static int F(IP? p) { return p.M() + IP.Use(1); }", "native_use(1)")]
     [InlineData("static int[] all; static void F() { all = default; }", "all = {}")]
     public void Transpile_WhatIsNoBoxAndNoNull_IsLeftAlone(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
