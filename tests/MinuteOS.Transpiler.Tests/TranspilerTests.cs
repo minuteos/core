@@ -863,6 +863,12 @@ public class TranspilerTests
     [InlineData("static int[] all; static void F() { all = null; }", "`null` at W.cs: (0,", "is given for an array, which is a span and never null")]
     [InlineData("static int F(int[] a, int[] b) { return (a ?? b).Length; }", "`a ?? b` at W.cs: (0,", "asks whether an array is `null`")]
     [InlineData("static int F(int[]? a) { return 0; }", "`int[]?` at W.cs: (0,", "is an array that may be `null`")]
+    // a class handed over as words has no vtable
+    [InlineData("[Packed] [ByVal] public unsafe class Hd { internal byte* p; public virtual int M() { return 1; } }", "`Hd` at W.cs: (0,", "is `[Packed]` and dispatches (`W.Hd.M()`)")]
+    // what replaces a native's member goes by the native's name for it
+    [InlineData("[CppName(\"Box\")] public class NB { [CppName(\"Size\")] public virtual extern int Sz(); } public class D : NB { public override int Sz() { return 3; } }", "`W.D.Sz()` at W.cs: (0,", "replaces `W.NB.Sz()`, which the native calls `Size`")]
+    // an abstract class by value is no more than an interface by value
+    [InlineData("[ByVal] public abstract class Sh { public abstract int Area(); } static int F(Sh s) { return s.Area(); }", "`Sh` at W.cs: (0,", "is an abstract class, which nothing holds by value: write `Sh?`")]
     // `%` is for integers
     [InlineData("static double F(int n) { return n % 2d; }", "`n % 2d` at W.cs: (0,", "takes the remainder of a real")]
     [InlineData("static float F(float x) { x %= 2.5f; return x; }", "`x %= 2.5f` at W.cs: (0,", "takes the remainder of a real")]
@@ -890,11 +896,33 @@ public class TranspilerTests
     [InlineData("[CppName(\"g_tab\")] static int[] Tab => null; static bool F() { return Tab == null; }", "g_tab == NULL")]
     // an operator of the program is a call, whatever it takes
     [InlineData("public struct V { public int n; public static bool operator ==(V a, int[] b) { return a.n == b.Length; } public static bool operator !=(V a, int[] b) { return a.n != b.Length; } } static bool F(V v, int[] a) { return v == a; }", "op_Equality")]
+    // a `[Packed]` class that only holds a type that dispatches, or is a reference, is not one that dispatches by value
+    [InlineData("[Packed] [ByVal] public unsafe class Hd { internal byte* p; public interface IK { int F(); } } static Hd Get() { Hd h = default; return h; }", "Hd")]
+    // a type the parameter is pinned to is what C++ holds
+    [InlineData("[ByVal] public abstract class Sh { public abstract int Area(); } static int F([CppType(\"Sh&\")] Sh s) { return s.Area(); }", "Sh& s")]
     // a static or a constant of an interface is not called through it
     [InlineData("public interface IP { [CppName(\"native_use\")] static int Use(int a) => 0; int M(); } static int F(IP? p) { return p.M() + IP.Use(1); }", "native_use(1)")]
     [InlineData("static int[] all; static void F() { all = default; }", "all = {}")]
     public void Transpile_WhatIsNoBoxAndNoNull_IsLeftAlone(string member, string emitted)
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
+    [Fact]
+    public void Transpile_ReplacementCppChecksAgainstWhatItReplaces_IsWrittenSoThatItHolds()
+    {
+        // a narrower return needs its class defined first; an accessor replaced alone brings the other along
+        var header = _transpiler.Transpile("public class B { public virtual B? Other => null; public virtual int Q { get; set; } } "
+            + "public class D : B { E? e; public override E? Other => e; public override int Q { set { } } } public class E : B { }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.True(header.IndexOf("class E : public B\n") < header.IndexOf("class D : public B\n"), header);
+        Assert.Contains("using B::Q;", header);
+        // the accessor a replacement does not declare is the nearest one's up the chain, for a store as for the name
+        var chain = string.Concat(_transpiler.Transpile("public class B { public virtual int Q { get; set; } } public class M : B { public override int Q => 5; } "
+            + "public class D : M { public override int Q { set { } } } public class W { static void F(M? m, D? d) { m.Q = 3; d.Q = 4; } }", "W.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("using B::Q;", chain);
+        Assert.Contains("using M::Q;", chain);
+        Assert.Contains("m->Q(3);", chain);
+        Assert.Contains("d->Q(4);", chain);
+    }
 
     [Fact]
     public void Transpile_ParenthesizedTarget_IsTheTarget()
@@ -7380,7 +7408,7 @@ public class TranspilerTests
             }
             [ByVal] public class W
             {
-                public async Task M(Dev d) { int v = await d.Read(); Use(v); }
+                public async Task M(Dev? d) { int v = await d.Read(); Use(v); }
                 static void Use(int v) { }
             }
             """, "W.cs");

@@ -372,6 +372,13 @@ drove every rule, and `ports/README.md` for validation workflow).
   `[Structural]` one or one of the library. A `[CppName]` member is a
   native's stand-in, which is not declared: in an interface the program
   declares it is refused.
+  What C++ checks a replacement against is written so that it holds: a
+  class a narrower return names is defined first, and an accessor
+  replaced alone brings the other along (`using B::P;`). What cannot
+  hold is refused: a `[Packed]` class that dispatches (it is copied as
+  words), a replacement of a native's member under another name than
+  the native's (`[CppName]`), and an abstract `[ByVal]` class held by
+  value.
   A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs
