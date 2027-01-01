@@ -483,8 +483,8 @@ ok static unsafe void M(Item? p, int x, bool c) { x = (p.P += n) * 2; }
 refused static unsafe int M2(Item? p, int x) => p.P = 5;
 ok static unsafe void M(Item? p, int x, bool c) { probe.A = x = 1; x = probe.A = 2; }
 
-gap(array-null) static int M() { return cells == null ? 1 : 2; }
-gap(array-null) static int M() { return cells == default ? 1 : 2; }
+refused static int M() { return cells == null ? 1 : 2; }
+refused static int M() { return cells == default ? 1 : 2; }
 
 gap(value-init) static int M(int x) { return Weigh(new(), Next()); }
 ok static T Any<T>(T a, int b) { return a; } static int M(int x) { return Any(default(int), x); }
@@ -512,7 +512,7 @@ ok static int Len(string s) { return s.Length; } static int M() { return Len("??
 ok [CppName("native_print")] static int Print([CppType("const char*")] string f, params object[] a) => 0; const string K = "k"; static int M(bool c, int x) { return Print("%s %d", "y", x) + Print(K) + Print(c ? K : (string)null) + Print(c ? "x" : default); }
 ok [CppName("native_print")] static int Print([CppType("const char*")] string f, [CppType("const char*")] params string[] a) => 0; static int M() { return Print("%s%s", "y", "z"); }
 refused [CppName("native_print")] static int Print([CppType("const char*")] string f, params object[] a) => 0; static int M(string s) { return Print("%s", s); }
-gap(boxing) static bool M(string a, object o) { return (object)a == o; }
+refused static bool M(string a, object o) { return (object)a == o; }
 ok static int M() { Pt s = default(Pt); return s.Plus(s.Bump()); }
 ok static int M(int i) { return Holder.pts[i].Plus(Next()); }
 ok static int M() { Pt s = default(Pt); return s.Plus(Next()) + 1; }
@@ -558,7 +558,7 @@ ok [CppName("native_nest")] static int Nest(byte[][] r) => 0; static int M() { r
 ok [CppName("native_print")] static int Print([CppType("const char*")] string f, params int[] v) => 0; static int M(int x) { return Print("x", 1, x) + Print("y"); }
 ok static uint Pv(params uint[] a) { return a[0]; }
 refused static uint Pv(params uint[] a) { return a[0]; } static uint M() { return Pv(1, 2); }
-gap(boxing) static bool M(uint x) { object o = x; return o != null; }
+refused static bool M(uint x) { object o = x; return o != null; }
 ok static int M() { _ = Next(); return 1; }
 ok static uint M(float f) { return System.BitConverter.SingleToUInt32Bits(f); }
 ok static int M() { var f = () => n; return f(); }
@@ -584,3 +584,23 @@ refused static int M() { var g = new System.Guid(); return 0; }
 refused static object M(System.IDisposable[] all) { return all; }
 refused static unsafe int M(Item? p, int x, bool c) { (p.P)++; ++(p.P); ((p.P)) -= 2; (p).P = ((x)); return (p.P); }
 ok static unsafe int M(Item? p, int x, bool c) { int y = 0; (y) = x; ((y))++; (p.v) += (y); return y; }
+refused static int M() { int[] a = null; return a.Length; }
+ok static int M() { int[] a = default; return a.Length; }
+refused static int M() { int[]? a = null; return a == null ? 0 : a.Length; }
+refused static int Tk(int[]? a) { return a.Length; } static int M() { return Tk(null) + Tk(default); }
+refused static int M() { cells = null; return 0; }
+ok static int M() { cells = default; return cells.Length; }
+refused static int M() { return cells is null ? 1 : 2; }
+refused static int M() { return cells != null && cells.Length > 0 ? 1 : 2; }
+refused static int[] G() { return null; } static int M() { return G().Length; }
+refused static int M(bool c) { int[] a = c ? cells : null; return a.Length; }
+refused static int M() { int[] a = cells ?? cells; return a.Length; }
+ok static bool M(Item? p) { object o = p; return o != null; }
+ok static object M(Item? p) { return p; }
+ok static bool M(object a, object b) { return a == b; }
+refused static int Tk(object o) { return 1; } static int M(int x) { return Tk(x); }
+refused static int Tk(object o) { return 1; } static int M(string s) { return Tk(s); }
+refused static int Tk(object o) { return 1; } static int M(Pt s) { return Tk(s); }
+refused static int M(object o) { return (int)o; }
+ok static int M(object o) { var p = (Item?)o; return p.v; }
+ok static int M() { return Native.Use(1, 2); }

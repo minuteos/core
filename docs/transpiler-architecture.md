@@ -471,7 +471,7 @@ the operator is built in), not rediscovered from the syntax per site.
   initializer's; the native side takes the array itself (`Lists.Native`).
   Integers wrap as C#'s do: a shift's count is masked to the width of
   what it shifts (`Count`), and the build passes `-fwrapv`.
-  Not covered: a table compared with `null` (`array-null`).
+  A table compared with `null` is refused, as any array is.
 
 - Choices (`?:`, `??`, `&&`, `||`) - an arm runs only where it is chosen.
   The translator prints C++'s own operator (GNU `?:` for `??`), the
