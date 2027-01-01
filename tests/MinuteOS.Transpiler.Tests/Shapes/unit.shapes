@@ -334,6 +334,16 @@ refused public interface IA { int M(); } public interface IB : IA { int X(); } p
 ok public interface IA { int M() => 1; } public interface IB : IA { int X() => M() + 1; } public class K : IB { } public class W { static readonly K k = new K(); static int F(IB? b) { return b.X(); } }
 ok public interface IA { int M(); } public interface IB : IA { int IA.M() => 2; } public class K : IB { } public class W { static int F(IA? a) { return a.M(); } }
 ok [Structural] public interface IS { int M(); } public interface IB : IS { int X(); } public class K : IB { public int M() { return 1; } public int X() { return 2; } } public class W { static int F(IB? b) { return b.X(); } }
-ok public interface IA { int M(); } public interface IB : IA { new int M(); } public class K : IB { public int M() { return 3; } } public class W { static int F(IA? a, IB? b) { return a.M() + b.M(); } }
-ok public interface IA { int M(); } public interface IB : IA { new int M(); } public class K : IB { int IA.M() { return 1; } public int M() { return 3; } } public class W { static int F(IA? a, IB? b) { return a.M() + b.M(); } }
+refused public interface IA { int M(); } public interface IB : IA { new int M(); } public class K : IB { public int M() { return 3; } } public class W { static int F(IA? a, IB? b) { return a.M() + b.M(); } }
+refused public interface IA { int M(); } public interface IB : IA { new int M(); } public class K : IB { int IA.M() { return 1; } public int M() { return 3; } } public class W { static int F(IA? a, IB? b) { return a.M() + b.M(); } }
 ok public class W { public interface IA { int M(); } public interface IB : IA { int X(); } static int F(IB? b) { return b.M() + b.X(); } }
+ok public interface IE : System.IComparable<IE> { int X(); } public class K : IE { public int X() { return 1; } public int CompareTo(IE? o) { return 0; } } public class W { static int G<T>(T? t) where T : class, System.IComparable<IE> { return 0; } static int F(IE? b) { return b.X(); } }
+ok public interface IB : System.IDisposable { int X(); } public class W { static int F(IB? b) { return b.X(); } }
+ok public class W2 { public interface IB : IA { int X(); } static int F(IB? b) { return b.X() + b.G(); } } public interface IA { int G(); }
+ok public class W2 { public interface IB : O.IA { int X(); } } public class O { public interface IA { int G(); } } public class W { static int F(W2.IB? b) { return b.X() + b.G(); } }
+ok public interface ISa { int this[int i] => 1; } public interface ISb : ISa { int this[uint i] => 2; } public class Ks : ISb { } public class W { static int F(ISb? b, int i) { return b[i] + b[1u]; } }
+ok public interface IA { int G(int a); } public interface IB : IA { int G(uint a); } public class K : IB { public int G(int a) { return 1; } public int G(uint a) { return 2; } } public class W { static int F(IB? b, int i) { return b.G(i) + b.G(1u); } }
+refused public interface IA { int P => 1; } public interface IB : IA { new int P => 2; }
+refused public interface IA { int this[int i] => 1; } public interface IB : IA { new int this[int i] => 2; }
+refused public interface IA { int G(); } public interface IB : IA { new int G(); }
+ok public interface IA { int G(); } [Structural] public interface IS : IA { } public interface IB : IS { int X(); } public interface IC : IA, IB { }

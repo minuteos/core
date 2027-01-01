@@ -572,6 +572,7 @@ class CppHeaderGenerator
                             if (nested is ExtensionBlockDeclarationSyntax { ParameterList.Parameters: [{ Type: { } receiver } self] } && MemberMarkers.CppTypeOf(self, _model) == null
                                 && nested.Members.Any(m => MemberMarkers.IfDefined(m, _model) == null))
                                 Declared(_model.GetTypeInfo(receiver).Type);
+                            foreach (var @base in nested.BaseList?.Types ?? default) Laid(_model.GetTypeInfo(@base.Type).Type as INamedTypeSymbol);
                             Members(nested.Members, template || nested.TypeParameterList != null);
                             break;
                         case EnumDeclarationSyntax values:
@@ -1100,8 +1101,9 @@ class CppHeaderGenerator
         if (MemberMarkers.IsStructural(iface, _model)) return;
 
         WriteXmlDocComment(iface);
+        // a `[Structural]` interface and one of the library are no class to derive from
         var bases = iface.BaseList?.Types.Select(t => _model.GetTypeInfo(t.Type).Type!)
-            .Where(t => !MemberMarkers.IsStructural(t)).Select(t => $"public {_typeMapper.MapObject(t)}").ToList() ?? [];
+            .Where(t => !MemberMarkers.IsStructural(t) && !t.DeclaringSyntaxReferences.IsEmpty).Select(t => $"public {_typeMapper.MapObject(t)}").ToList() ?? [];
         WriteLine($"class {iface.Identifier.Text}{(bases.Count > 0 ? " : " + string.Join(", ", bases) : "")}");
         WriteLine("{");
         WriteLine("public:");
