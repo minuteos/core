@@ -178,12 +178,13 @@ ok static int[] cells; static int Bump(ref int a) { return ++a; } static Node? S
 ok static int[] arr; public async Task<int> M(Node? p, Node? r, int x, bool c) { arr[(int)2L] = await Leaf(1); int i = Next(); arr[i] = await Leaf(i); p.next.next.v = await Leaf(1); return 0; }
 ok static Node?[] arr; static int Bump(ref int a) { return ++a; } static Node? Swap(ref Node? a) { a = head; return a; } async Task<Node?> Sel(Node? n) { await Task.Yield(); return n; } public async Task<int> M(Node? p, Node? r, int x, bool c) { p.next ??= await Sel(Swap(ref p)); arr[x] ??= await Sel(arr[Bump(ref x)]); return 0; }
 refused static int Tk(int? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : default, await Leaf(x)); }
-gap(array-null) static int Tk(int[]? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : null, await Leaf(x)); }
+refused static int Tk(int[]? a, int b) { return b; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Tk(c ? null : null, await Leaf(x)); }
 ok public async Task<int> M(Node? p, Node? r, int x, bool c) { x <<= await Leaf(x); fld >>= await Leaf(1); p.v <<= await Leaf(2); return x << await Leaf(x); }
 ok [CppName("native_print"), Include("natives.h")] static int Print([CppType("const char*")] string f, params object[] a) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { return Print("v %d", await Leaf(x)); }
 refused [CppName("native_print"), Include("natives.h")] static int Print([CppType("const char*")] string f, params object[] a) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { return Print(c ? "v %d" : "w %d", await Leaf(x)); }
 ok [CppName("native_print"), Include("natives.h")] static int Print([CppType("const char*")] string f, params object[] a) => 0; public async Task<int> M(Node? p, Node? r, int x, bool c) { var v = await Leaf(x); return Print(c ? "v %d" : "w %d", v) + await Leaf(Print("x")); }
 ok static int Len(string s) { return s.Length; } public async Task<int> M(Node? p, Node? r, int x, bool c) { const string L = "loc"; await Leaf(x); return Len(L) + (L).Length + nameof(L).Length; }
 ok static int Len2(string s, int k) { return (s == null ? 0 : s.Length) + k; } public async Task<int> M(Node? p, Node? r, int x, bool c) { const string L = "loc"; return Len2(L, await Leaf(x)) + Len2(null, await Leaf(x)) + Len2(nameof(L), await Leaf(x)); }
-gap(await-null) static int Nn(int[]? a, int k) { return k; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Nn(null, await Leaf(x)); }
+refused static int Nn(int[]? a, int k) { return k; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Nn(null, await Leaf(x)); }
+gap(await-null) static int Nn(object? a, int k) { return k; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Nn(null, await Leaf(x)); }
 ok [CppName("native_gen"), Include("natives.h")] static Task<int> Ng<T>(T a) => null; public async Task<int> M(Node? p, Node? r, int x, bool c) { return await Leaf(x); }

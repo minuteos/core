@@ -850,6 +850,34 @@ public class TranspilerTests
         => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; "
             + "public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
+    [Theory]
+    // an array is a span: never null, and no two are told apart
+    [InlineData("static int[] all; static int F() { return all == null ? 1 : 2; }", "`all == null` at W.cs: (0,", "asks whether an array is `null` or the same as another")]
+    [InlineData("static int[] all; static void F() { all = null; }", "`null` at W.cs: (0,", "is given for an array, which is a span and never null")]
+    [InlineData("static int F(int[] a, int[] b) { return (a ?? b).Length; }", "`a ?? b` at W.cs: (0,", "asks whether an array is `null`")]
+    [InlineData("static int F(int[]? a) { return 0; }", "`int[]?` at W.cs: (0,", "is an array that may be `null`")]
+    // a value has no object to point at
+    [InlineData("static object F(uint x) { return x; }", "`x` at W.cs: (0,", "is a value taken as an `object`")]
+    [InlineData("static int G(object o) { return 1; } static int F(string s) { return G(s); }", "`s` at W.cs: (0,", "is a value taken as an `object`")]
+    [InlineData("[CppName(\"native_print\")] static int P([CppType(\"const char*\")] string f, params object[] a) => 0; static int F() { return P(\"%s\", (object)\"y\"); }", "`\"y\"` at W.cs: (0,", "is a value taken as an `object`")]
+    [InlineData("static int F(object o) { return (int)o; }", "`(int)o` at W.cs: (0,", "takes a value out of an `object`")]
+    // a native's stand-in is not declared, so an interface of the program has nothing to call through it
+    [InlineData("public interface IP { [CppName(\"vee\")] int V(); }", "`W.IP.V()` at W.cs: (0,", "is a native's stand-in (`[CppName]`) in an interface the program declares")]
+    public void Transpile_WhatCppHasNoFormOf_IsRefused(string member, string at, string what)
+    {
+        var message = Assert.Throws<TranspileException>(() => _transpiler.Transpile("using MinuteOS.Attributes; public class W { " + member + " }", "W.cs")).Message;
+        Assert.StartsWith(at, message);
+        Assert.Contains(what, message);
+    }
+
+    [Theory]
+    // what a native takes as `object` is the argument as it stands; a pointer is an `object` anywhere
+    [InlineData("[CppName(\"native_print\")] static int P([CppType(\"const char*\")] string f, params object[] a) => 0; static int F(uint x) { return P(\"%u %s\", x, \"y\"); }", "native_print(\"%u %s\", x, \"y\")")]
+    [InlineData("public class K { } static object F(K? k) { return k; }", "return k;")]
+    [InlineData("static int[] all; static void F() { all = default; }", "all = {}")]
+    public void Transpile_WhatIsNoBoxAndNoNull_IsLeftAlone(string member, string emitted)
+        => Assert.Contains(emitted, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
+
     [Fact]
     public void Transpile_ParenthesizedTarget_IsTheTarget()
     {
@@ -2013,7 +2041,7 @@ public class TranspilerTests
     [InlineData("static bool F() { return Task.CompletedTask.IsCompleted; }", "Task.CompletedTask", "Task.CompletedTask")]
     [InlineData("static T Id<T>(T x) { return x; } static void F() { Id<Task?>(null); }", "Id<Task?>(null)", "Id<Task?>(null)")]
     [InlineData("static T Id<T>(T x) { return x; } static Task F() { return Id<Task>(null!); }", "Id<Task>(null!)", "Id<Task>(null!)")]
-    [InlineData("static Task[]? All() { return null; }", "All", "static Task[]? All() { return null; }")]
+    [InlineData("static Task[] All() { return default; }", "All", "static Task[] All() { return default; }")]
     [InlineData("static unsafe void P(Task* p) { }", "p", "Task* p")]
     [InlineData("static Task<int>? kept;", "kept", "kept")]
     [InlineData("static Task[] all = new Task[2];", "all", "all = new Task[2]")]
@@ -2261,7 +2289,6 @@ public class TranspilerTests
     [InlineData("static void M() { n = new W([1, 2]).v; }", "`[1, 2]`")]
     [InlineData("static void M() { n = Kept([0, 2], 3); }", "`[0, 2]`")]
     [InlineData("static void M() { n = Spanned([0, 2]); }", "`[0, 2]`")]
-    [InlineData("static int[]? maybe = [0];", "`[0]`")]
     [InlineData("static readonly int[][] jagged = { new[] { 1 } };", "`{ new[] { 1 } }`")]
     [InlineData("static readonly int[,] grid = { { 1, 2 } };", "`{ { 1, 2 } }`")]
     public void Transpile_ListOfValues_FailsLoudWhereNothingStoresIt(string member, string list)
@@ -4464,7 +4491,7 @@ public class TranspilerTests
     [InlineData("async Task<Pair> Wide() { await Async.DelayTicks(1); return default; }", "`Pair`")]
     [InlineData("async Task<Base> Wide() { await Async.DelayTicks(1); return new Base(); }", "`Base`")]
     [InlineData("async Task<Big> Wide() { await Async.DelayTicks(1); return Big.A; }", "`Big`")]
-    [InlineData("async Task<uint[]?> Wide() { await Async.DelayTicks(1); return null; }", "`uint[]?`")]
+    [InlineData("async Task<uint[]> Wide() { await Async.DelayTicks(1); return default; }", "`uint[]`")]
     [InlineData("async Task<string?> Wide() { await Async.DelayTicks(1); return null; }", "`string?`")]
     [InlineData("public class H<T> { public async Task<T> Wide(T a) { await Async.DelayTicks(1); return a; } }", "`T`")]
     [InlineData("public class H<T> { public async Task<T?> Wide(T? a) { await Async.DelayTicks(1); return a; } }", "`T?`")]
@@ -5064,7 +5091,7 @@ public class TranspilerTests
     [InlineData("static void F() { var x = (uint?)1; }", "`(uint?)1`")]
     [InlineData("static void F() { System.Nullable<int> x = 1; }", "`System.Nullable<int>`")]
     [InlineData("static T Id<T>(T x) { return x; } static void F() { Id<int?>(1); }", "`Id<int?>(1)`")]
-    [InlineData("static int F(St[]? all) { return all?.Length ?? 0; }", "`all?.Length`")]
+    [InlineData("static int F(St[] all) { return all?.Length ?? 0; }", "`all?.Length`")]
     [InlineData("[MinuteOS.Attributes.CppName(\"nat_f\")] static extern int Nat(int? c = null);", "`int?`")]
     public void Transpile_NullableValueType_IsRefused(string member, string named)
     {
@@ -5540,7 +5567,6 @@ public class TranspilerTests
     [Theory]
     // a type parameter written as `T?` takes a pointer, and what the call returns is what C++ deduces
     [InlineData("static T? Id<T>(T? a) where T : class { return a; } static async Task<int> F(Box? p) { var x = Id(p); await Task.Yield(); return x == null ? 0 : x.v; }", "Box* x;")]
-    [InlineData("public struct St { public int v; public object? Me() { v++; return this; } }", "return this;")]
     [InlineData("public class H { public string? fs; } static int F(H h) { ref string? x = ref h.fs; return x!.Length; }", "x.Length()")]
     [InlineData("static int F(Func<Box> a, Func<Box> z) { var f = a ?? z; return f().v; }", "auto f = a ?: z;")]
     [InlineData("[ByVal] public class Engine { public int rpm = 0; } [ByVal] public class Van { readonly Engine? fitted = new Engine(); public Engine? Motor => fitted; } static Engine? kept; static void F(Span<Van> all) { foreach (ref Van v in all) { kept = v.Motor; } }", "kept = v.Motor();")]

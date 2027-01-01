@@ -41,6 +41,14 @@ drove every rule, and `ports/README.md` for validation workflow).
   stub included, or an expression has it or is taken as it
   (`ObjectModel.Validate`): a struct, a scalar or an enum is emitted as its
   value, which has no room for `null`.
+- **An array is a span, and is never `null`.** It is a value, empty by
+  `default`: `T[]?`, a `null` given for an array, `a == null`, `a == b`
+  and `a ?? b` are refused - test its `Length`.
+- **There is no boxing.** `object` is a pointer to anything, and a value
+  - a scalar, an enum, a struct, a string, an array - has no object to
+  point at: taken as an `object`, or taken out of one, it is refused. A
+  native that takes `object` gets the argument as it stands, which is
+  its header's to say (`Given`).
 - **`T?` = `T*`** for a `[ByVal]` class: a nullable class type is a pointer (fields, params, locals);
   member access emits `->`, an indexer access derefs (`(*p)[i]` - the class
   `operator[]`, not C++ pointer subscript), `== null` compares NULL. Non-nullable
@@ -358,7 +366,9 @@ drove every rule, and `ports/README.md` for validation workflow).
   that C# keeps apart from it: C++ would take either to replace the
   other one. An indexer is replaced the same way. An interface derives
   in C++ from the interfaces of the program it lists, not from a
-  `[Structural]` one or one of the library.
+  `[Structural]` one or one of the library. A `[CppName]` member is a
+  native's stand-in, which is not declared: in an interface the program
+  declares it is refused.
   A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs
