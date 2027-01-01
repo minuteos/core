@@ -927,12 +927,18 @@ public class TranspilerTests
         Assert.Contains("d->Q(4);", chain);
     }
 
-    // C++ initializes a class's own members, each once
+    // C++17 wants every member initialized ahead of the body, in the order the header declares them
     [Theory]
     [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = a; y = 2; y = a + 1; } }", "constexpr explicit Q(int a) : x(a), y(2)\n", "        y = __t0;\n")]
     [InlineData("[ByVal] public class B { public int x; } [ByVal] public class Q : B { public int y; [Constexpr] public Q(int a) { y = a; x = 1; } }", "constexpr explicit Q(int a) : y(a)\n", "        x = 1;\n")]
     [InlineData("[ByVal] public class Q { int a; public int b; [Constexpr] public Q(int x) { b = x; a = x + 1; } }", "constexpr explicit Q(int x) : b(x), a(x + 1)\n", "    {\n    }\n")]
-    public void Transpile_ConstexprConstructor_InitializesItsOwnMembersOnce(string source, string initializers, string body)
+    [InlineData("[ByVal] public class Q { int a; public int b; [Constexpr] public Q(int x) { a = x; b = 2; } }", "constexpr explicit Q(int x) : b(), a(x)\n", "        b = 2;\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { y = a; x = 1; } }", "constexpr explicit Q(int a) : x(), y(a)\n", "        x = 1;\n")]
+    [InlineData("public struct Q { public int X { get; } public int y; [Constexpr] public Q(int a) { X = a; y = 1; } }", "constexpr explicit Q(int a) : y(), _prop_X(a)\n", "        y = 1;\n")]
+    [InlineData("public struct Q { public int x = 5; public int y; public int Z { get; set; } [Constexpr] public Q(int a) { y = a; } }", "constexpr explicit Q(int a) : y(a), _prop_Z()\n", "    {\n    }\n")]
+    [InlineData("public struct Q { public int x, y; [Constexpr] public Q(int a) { x = a; y = 2; } [Constexpr] public Q() : this(7) { y = 3; } }", "constexpr Q() : Q(7)\n", "        y = 3;\n")]
+    [InlineData("[Union] [ByVal] public class Q { public int raw; public byte b; public int N { get; } [Constexpr] public Q(int a) { raw = a; } }", "constexpr explicit Q(int a) : raw(a), _prop_N()\n", "    {\n    }\n")]
+    public void Transpile_ConstexprConstructor_InitializesEveryMemberInOrder(string source, string initializers, string body)
     {
         var h = _transpiler.Transpile("using MinuteOS.Attributes; " + source, "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains(initializers, h);
@@ -1956,9 +1962,9 @@ public class TranspilerTests
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("constexpr explicit K(int v) : raw(v), _prop_Value(v)", header);
         // the backing field is declared after `raw`: hoisted, `raw(v)` would run first
-        Assert.Matches(@"constexpr explicit Early\(int v\) : _prop_Value\(v\)\s*\{[^}]*raw = v;", header);
+        Assert.Matches(@"constexpr explicit Early\(int v\) : raw\(\), _prop_Value\(v\)\s*\{[^}]*raw = v;", header);
         // and `_prop_A` before `_prop_B`, whatever order the statements are in
-        Assert.Matches(@"constexpr explicit Swapped\(int v\) : _prop_B\(v\)\s*\{[^}]*_prop_A = ", header);
+        Assert.Matches(@"constexpr explicit Swapped\(int v\) : _prop_A\(\), _prop_B\(v\)\s*\{[^}]*_prop_A = ", header);
     }
 
     [Fact]
@@ -5415,6 +5421,8 @@ public class TranspilerTests
         Assert.Contains("uint8_t index : 4;", header);
         // the union block precedes the accessor, which is not itself a data field
         Assert.True(header.IndexOf("union") < header.IndexOf("int Port()"));
+        // and is read from outside the class
+        Assert.Contains("{\npublic:\n    union\n", header);
     }
 
     [Fact]

@@ -66,7 +66,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
-| `constexpr-member` | a `[Constexpr]` constructor whose leading stores are not every member in the order C++ declares them - one never stored, stored first past the run, or out of turn: C++17 wants each initialized ahead of the body, in that order | owed one order, the emitter's, and an empty initializer for what is left |
+| `constexpr-call` | a `[Constexpr]` body that calls what is not constexpr: a method not marked so, or an auto-property's accessor, which the mark does not reach | owed a refusal for the first, the mark for the second |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
 | `extension-property` | an extension property is not judged as the handoff its accessor call is: a pointer where the block takes an object is emitted as it stands, where a method call there is refused | |
 | `interface-value` | an interface given for a type parameter that its template holds by value is a value of the abstract class; held as `T[]` it compiles, as a span of them | |

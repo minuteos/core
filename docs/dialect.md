@@ -449,7 +449,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 
 | attribute | meaning |
 |---|---|
-| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor's leading stores to its class's own members are its initializers, each member once: from a second store to one, or a store to a base's, on, the body |
+| `[Constexpr] [Inline] [Const]` | emit constexpr / ALWAYS_INLINE / const. A `[Constexpr]` constructor initializes every member the class declares, in the order the header declares them, as C++17 wants: its leading stores are the initializers while they follow that order - from the first that does not, a second store to a member or a store to a base's, the body - and a member they do not reach starts empty, as C#'s does, unless it has a value of its own. A `ref` field is bound there or refused. A constructor that delegates (`: this(...)`) keeps its stores in the body |
 | `[Friend(typeof(X))]` | friend declaration |
 | `[Operator("||")]` | static method emits as an operator C# cannot overload (incl. `+=`) |
 | `[CppName("x")]` | native stub: referenced by that exact name, never emitted; on instance members = duck-typed field access. Its C# body runs in the run gate alone (`runs.md`): a stub a row reaches gives there what its C++ gives |
@@ -466,7 +466,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `[Structural]` | C#-only constraint interface: gives the compiler the members a C++ template duck-types; never emitted |
 | `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
 | `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)`. `NAME` may be function-like (`"GPIO_P(n)"`) for a family at a computed base. On a **static class of extension methods** on a (generated) `X_TypeDef` register block, it instead synthesizes one `_X : X_TypeDef` subclass-view from the extensions (receiver → `this`) and emits one accessor; **repeat it** (`[Peripheral("I2C1","I2C1_BASE")] [Peripheral("I2C2",…)] …`) for an indexed peripheral — one type, one accessor per numbered instance, with a base-derived `Index()` that folds to a constant for a constant accessor (see docs/hardware-support.md) |
-| `[Union]` / `[Bitfield(n)]` | bit-packed value type: data fields emit inside an anonymous union; a contiguous `[Bitfield]` run packs into an anonymous struct (`type name : n`) |
+| `[Union]` / `[Bitfield(n)]` | bit-packed value type: data fields emit inside an anonymous union, public whatever access each is written with; a contiguous `[Bitfield]` run packs into an anonymous struct (`type name : n`) |
 | `[IfDefined("MACRO")]` | member emitted inside `#if MACRO` / `#endif` (present only when a native macro, e.g. `GPIOx_BASE`, is defined for the part) |
 | `[CppMacro("NAME","BODY",ifDef?)]` | emits `#define NAME BODY` after the type, optionally `#if`-gated (accessor aliases like `PA`/`pA(...)`); repeatable |
 | `[DeferInline]` | ALWAYS_INLINE method declared in-class but defined after every type in the file, where a sibling it dereferences (`port->…`) is complete. A header body that names a later type is placed there without it |
