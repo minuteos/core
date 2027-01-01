@@ -127,7 +127,60 @@ static class ObjectModel
             if (op is ICoalesceOperation { Value.Type.SpecialType: SpecialType.System_String } or ICoalesceAssignmentOperation { Target.Type.SpecialType: SpecialType.System_String })
                 throw new TranspileException(
                     $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} picks by whether a string is `null`, and nothing tests a view in place: compare it with `== null` (docs/dialect.md)");
+
+            // What meets a native is its header's to say: a value handed to one (an argument, as it stands: CppCodeGenerator.Given;
+            // a store to its member) and a value one gives.
+            static bool ToNative(IOperation value) => value.Parent switch
+            {
+                IArgumentOperation { Parameter.ContainingSymbol: var taker } => NativeMember(taker),
+                ISimpleAssignmentOperation stored => stored.Value == value && FromNative(stored.Target),
+                // one of a native's `params`, or what a choice or a conversion hands on
+                IArrayInitializerOperation { Parent: IArrayCreationOperation { IsImplicit: true } listed } => ToNative(listed),
+                IConditionalOperation chosen => chosen.Condition != value && ToNative(chosen),
+                IConversionOperation { IsImplicit: true } or IParenthesizedOperation => ToNative(value.Parent),
+                _ => false,
+            };
+            static bool FromNative(IOperation? value) => value switch
+            {
+                IConversionOperation made => FromNative(made.Operand),
+                IMemberReferenceOperation read => NativeMember(read.Member),
+                IInvocationOperation called => NativeMember(called.TargetMethod),
+                _ => false,
+            };
+
+            // an array is a span: a value, empty by `default`, with nothing to be null or to tell two apart by
+            static bool Array(IOperation? of) => (of is IConversionOperation { IsImplicit: true, Conversion.IsUserDefined: false } made ? made.Operand : of)?.Type is IArrayTypeSymbol;
+            if (op is IConversionOperation { Type: IArrayTypeSymbol, Operand: ILiteralOperation { ConstantValue: { HasValue: true, Value: null } } none, Parent: not IPatternOperation } given
+                && !ToNative(given))
+                throw new TranspileException(
+                    $"`null` at {none.Syntax.GetLocation().GetLineSpan()} is given for an array, which is a span and never null: write `default` for the empty one (docs/dialect.md)");
+            if (op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals, OperatorMethod: null } same
+                    && (Array(same.LeftOperand) || Array(same.RightOperand)) && !FromNative(same.LeftOperand) && !FromNative(same.RightOperand)
+                || op is ICoalesceOperation { Value: var picked } && Array(picked) && !FromNative(picked)
+                || op is ICoalesceAssignmentOperation { Target: var filled } && Array(filled) && !FromNative(filled))
+                throw new TranspileException(
+                    $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} asks whether an array is `null` or the same as another, and an array is a span, "
+                    + "a value that is neither: test its `Length` (docs/dialect.md)");
+
+            // `object` is a pointer to anything: a value has no object to point at, and C++ makes none (no boxing). What a join of
+            // strings takes is the join's to refuse.
+            static bool Value(ITypeSymbol? of) => of is { IsValueType: true } or { SpecialType: SpecialType.System_String } or IArrayTypeSymbol;
+            if (op is IConversionOperation { Type.SpecialType: SpecialType.System_Object, Operand.Type: var boxed } box && Value(boxed) && !(box.IsImplicit && ToNative(box)) && !FromNative(box.Operand)
+                && box.Parent is not (IBinaryOperation { Type.SpecialType: SpecialType.System_String } or ICompoundAssignmentOperation { Type.SpecialType: SpecialType.System_String }
+                    or IInterpolationOperation))
+                throw new TranspileException(
+                    $"`{box.Operand.Syntax}` at {box.Operand.Syntax.GetLocation().GetLineSpan()} is a value taken as an `object`, which is a pointer here: "
+                    + "there is no boxing - hand over a class, or the value as its own type (docs/dialect.md)");
+            if (op is IConversionOperation { Operand: { Type.SpecialType: SpecialType.System_Object } held, Type: var unboxed } && Value(unboxed) && !FromNative(held))
+                throw new TranspileException(
+                    $"`{op.Syntax}` at {op.Syntax.GetLocation().GetLineSpan()} takes a value out of an `object`, which is a pointer here: there is no boxing (docs/dialect.md)");
         }
+
+        // an array is never null, so nothing the program emits is declared as one that may be
+        foreach (var maybe in root.DescendantNodes().OfType<NullableTypeSyntax>().Where(n => n.ElementType is ArrayTypeSyntax))
+            if (!maybe.Ancestors().OfType<MemberDeclarationSyntax>().Any(m => MemberMarkers.IsNativeStub(m, model) || m is InterfaceDeclarationSyntax shape && MemberMarkers.IsStructural(shape, model)))
+                throw new TranspileException(
+                    $"`{maybe}` at {maybe.GetLocation().GetLineSpan()} is an array that may be `null`, and an array is a span, which never is: write `{maybe.ElementType}` (docs/dialect.md)");
 
         // C++ has C#'s mapping of an interface's members only where the class that lists the interface declares what implements them, and
         // derives from it once: a member a base class brings is no override of the interface's, a second way to an interface is a second
@@ -135,6 +188,12 @@ static class ObjectModel
         foreach (var decl in root.DescendantNodes().OfType<TypeDeclarationSyntax>().Where(d => d is ClassDeclarationSyntax or InterfaceDeclarationSyntax))
         {
             if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol lists || Native(lists)) continue;
+            // a `[CppName]` member is a native's stand-in and is not declared: of an interface the program emits there would be nothing to call
+            if (lists.TypeKind == TypeKind.Interface && !MemberMarkers.IsStructural(lists)
+                && lists.GetMembers().FirstOrDefault(m => !m.IsStatic && m is IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol && MemberMarkers.CppName(m) != null) is { } stub)
+                throw new TranspileException(
+                    $"`{stub.ToDisplayString()}` at {stub.Locations[0].GetLineSpan()} is a native's stand-in (`[CppName]`) in an interface the program declares: "
+                    + "C++ would have no such member to call through it - drop the name, or mark the interface `[Structural]` (docs/dialect.md)");
             var through = new Dictionary<INamedTypeSymbol, INamedTypeSymbol>(SymbolEqualityComparer.Default);
             for (var above = lists.BaseType; above != null; above = above.BaseType)
                 foreach (var brought in above.Interfaces.SelectMany(Derived)) through.TryAdd(brought, lists.BaseType!);
