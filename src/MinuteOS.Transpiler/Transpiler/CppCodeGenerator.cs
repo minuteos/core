@@ -122,10 +122,10 @@ class CppCodeGenerator
         if (symbol == null || symbol is IErrorTypeSymbol)
             throw new TranspileException(
                 $"Could not resolve type '{syntax}' at {syntax.GetLocation().GetLineSpan()}");
-        return _typeMapper.MapType(symbol);
+        return _typeMapper.MapType(_typeMapper.Written(syntax, symbol));
     }
 
-    protected string MapObject(TypeSyntax syntax) => _typeMapper.MapObject(_model.GetTypeInfo(syntax).Type!);
+    protected string MapObject(TypeSyntax syntax) => _typeMapper.MapObject(_typeMapper.Written(syntax, _model.GetTypeInfo(syntax).Type!));
 
     // ===== statements =====
 
@@ -761,8 +761,8 @@ class CppCodeGenerator
     // pointer, same rule as MapType(TypeSyntax).
     private string ExprCppType(ExpressionSyntax e)
         // a target-typed conditional has no type of its own, only the one it converts to
-        => _typeMapper.MapType(Held.Type(e, _model) ?? _model.GetTypeInfo(e).ConvertedType
-            ?? throw new TranspileException($"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}"));
+        => _typeMapper.MapType(_typeMapper.Written(e, Held.Type(e, _model) ?? _model.GetTypeInfo(e).ConvertedType
+            ?? throw new TranspileException($"Could not resolve type of '{e}' at {e.GetLocation().GetLineSpan()}")));
 
     // Emits a line verbatim (no structural indent) - used for TAC primitives whose
     // leading whitespace encodes the C# source column. The async lowering redirects
@@ -795,7 +795,7 @@ class CppCodeGenerator
             _ => false,
         };
         // null or an empty object: the declared target decides (Held)
-        return initializes ? new CppBraces() : Atom($"({_typeMapper.MapType(Held.Type(value, _model)!)}){{}}");
+        return initializes ? new CppBraces() : Atom($"({_typeMapper.MapType(_typeMapper.Written(value, Held.Type(value, _model)!))}){{}}");
     }
 
     // The type C# converts both arms of a conditional to where the target names one: told to the first arm (Widened).
@@ -1027,10 +1027,10 @@ class CppCodeGenerator
             int i when type.SpecialType == SpecialType.System_Int32 => i.ToString(inv),
             uint u when type.SpecialType == SpecialType.System_UInt32 => u.ToString(inv) + "u",
             // C++ has no literal of the type: `long long` is not what C#'s `long` maps to everywhere, and a narrower integer, a `char` and an enum have none
-            long.MinValue => $"({_typeMapper.MapType(type)})(-9223372036854775807LL - 1)",
-            long l => $"({_typeMapper.MapType(type)}){l.ToString(inv)}LL",
-            ulong u => $"({_typeMapper.MapType(type)}){u.ToString(inv)}ULL",
-            _ => $"({_typeMapper.MapType(type)}){(value is char c ? (int)c : Convert.ToString(value, inv))}",
+            long.MinValue => $"({_typeMapper.MapType(_typeMapper.Written(expr, type))})(-9223372036854775807LL - 1)",
+            long l => $"({_typeMapper.MapType(_typeMapper.Written(expr, type))}){l.ToString(inv)}LL",
+            ulong u => $"({_typeMapper.MapType(_typeMapper.Written(expr, type))}){u.ToString(inv)}ULL",
+            _ => $"({_typeMapper.MapType(_typeMapper.Written(expr, type))}){(value is char c ? (int)c : Convert.ToString(value, inv))}",
         }, CppPrec.Unary);
     }
 
@@ -2046,7 +2046,7 @@ class CppCodeGenerator
         if (born.Initializer != null)
             throw new TranspileException(
                 $"Object initializer at {born.GetLocation().GetLineSpan()} is not supported - assign the members after construction");
-        var type = _typeMapper.MapObject(_model.GetTypeInfo(born).Type!);
+        var type = _typeMapper.MapObject(_typeMapper.Written(born, _model.GetTypeInfo(born).Type!));
         // a type parameter may be a pointer where it is instantiated, and `T()` of one is null: `_made` has C++ refuse it there
         return _model.GetTypeInfo(born).Type is ITypeParameterSymbol ? new CppCall(Atom(type), [new CppCall(Atom($"::_made<{type}>"), [])])
             : new CppCall(Atom(type), Constructing(born, type, CreationArguments(born.ArgumentList)));
@@ -2070,7 +2070,7 @@ class CppCodeGenerator
     private CppExpr PoolNew(BaseObjectCreationExpressionSyntax creation)
     {
         RejectKeptThis(creation);
-        return new CppNew(Atom($"::MemPoolGet<{_typeMapper.MapObject(_model.GetTypeInfo(creation).Type!)}>()->Alloc()"),
+        return new CppNew(Atom($"::MemPoolGet<{_typeMapper.MapObject(_typeMapper.Written(creation, _model.GetTypeInfo(creation).Type!))}>()->Alloc()"),
             Constructed(creation));
     }
 

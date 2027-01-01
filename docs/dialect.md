@@ -480,8 +480,12 @@ for it, or where the map gives its type a C++ type whose member it then is
 it; a constant is the value C# gives it (`int.MaxValue`,
 `Math.PI`), held to what a constant here can be (`char.MaxValue` is no
 byte, `float.NaN` no finite number); any other is refused where it is
-emitted (a library type with no mapping is not yet: `shapes.md`,
-`library-type`). The map's functions
+emitted. So is a type of the library the map gives no C++ type, where a
+type is written for it: a declaration, a cast, a `new`, a constant of
+it (`decimal`, `System.DayOfWeek.Friday`). A class or an interface
+derives in C++ from what is a class there: a library interface it lists
+(`IDisposable`, `IEquatable<T>`) and a `[Structural]` one are not, and
+what implements them is found by name. The map's functions
 (`TypeMap.cs`) live in `base/Math.h`, which needs no C or C++ library, and
 behave as C# defines them: `Math.Min/Max/Abs/Clamp` =
 `::_min<T>` and the rest, `T` being the overload C# chose (a NaN is handed
