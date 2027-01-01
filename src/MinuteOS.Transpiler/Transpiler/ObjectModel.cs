@@ -33,6 +33,11 @@ static class ObjectModel
             && mine.Zip(theirs).All(x => x.First.RefKind == x.Second.RefKind && SymbolEqualityComparer.Default.Equals(x.First.Type, x.Second.Type));
     }
 
+    private static IEnumerable<INamedTypeSymbol> Chain(INamedTypeSymbol from)
+    {
+        for (INamedTypeSymbol? at = from; at is { SpecialType: SpecialType.None }; at = at.BaseType) yield return at;
+    }
+
     internal static bool Native(INamedTypeSymbol? c) => c != null && (MemberMarkers.CppName(c) != null || Native(c.ContainingType));
 
     /// <summary>A member the native side declares: a `[CppName]`, a member of a native type or of a `[Structural]` shape, one a reference brings. Never emitted.</summary>
@@ -101,7 +106,21 @@ static class ObjectModel
     {
         foreach (var decl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
         {
-            if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol t || Native(t) || MemberMarkers.IsCollected(t)) continue;
+            if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol t || Native(t)) continue;
+            // a `[Packed]` class is handed over as the words it is made of, and one that dispatches is more than its words: it has a vtable
+            static bool Dispatched(ISymbol m) => !m.IsStatic && m is IMethodSymbol or IPropertySymbol && (m.IsVirtual || m.IsAbstract || m.IsOverride);
+            if (MemberMarkers.PackedWords(t) != null && !IsReferenceClass(t) && (Chain(t).SelectMany(c => c.GetMembers()).FirstOrDefault(Dispatched)
+                    ?? t.AllInterfaces.SelectMany(Derived).SelectMany(i => i.GetMembers()).FirstOrDefault(Dispatched)) is { } dispatched)
+                throw new TranspileException(
+                    $"`{t.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} is `[Packed]` and dispatches (`{dispatched.ToDisplayString()}`): "
+                    + "C++ copies a class with a vtable by its constructors, not as words - drop one of the two (docs/dialect.md)");
+            // what replaces a native's member is found by the native's name for it, which is the only one its header has
+            if (t.GetMembers().Select(m => (m, over: (m as IMethodSymbol is { MethodKind: MethodKind.Ordinary } method ? method.OverriddenMethod : null) ?? (ISymbol?)(m as IPropertySymbol)?.OverriddenProperty))
+                    .FirstOrDefault(x => x.over != null && NativeMember(x.over) && MemberMarkers.CppName(x.over) is { } named && named != x.m.Name) is { m: { } replaces, over: { } natives })
+                throw new TranspileException(
+                    $"`{replaces.ToDisplayString()}` at {replaces.Locations[0].GetLineSpan()} replaces `{natives.ToDisplayString()}`, which the native calls "
+                    + $"`{MemberMarkers.CppName(natives)}`: C++ would not take it for that one - name both `{MemberMarkers.CppName(natives)}` (docs/dialect.md)");
+            if (MemberMarkers.IsCollected(t)) continue;
             // the nearest base that has a model of its own; the collected domain closes its hierarchy in its own words
             var b = t.BaseType;
             while (b != null && Native(b)) b = b.BaseType;
@@ -225,7 +244,7 @@ static class ObjectModel
                 }
         }
 
-        // an interface is an abstract class in C++, which nothing holds: what is declared of one is a pointer to it. A native member's
+        // an interface is an abstract class in C++, and so is an abstract `[ByVal]` class, which nothing holds: what is declared of one is a pointer to it. A native member's
         // types are its header's; a type argument is the pointer wherever a template says `T?`, which none of the library does - one
         // that is itself a base or a constraint is no class at all.
         foreach (var named in root.DescendantNodes().OfType<TypeSyntax>())
@@ -242,11 +261,13 @@ static class ObjectModel
                 _ => false,
             };
             if (holds && named is not NullableTypeSyntax && !named.IsVar
-                && model.GetTypeInfo(named).Type is INamedTypeSymbol { TypeKind: TypeKind.Interface, DeclaringSyntaxReferences.IsEmpty: false } held
-                && !Native(held) && !MemberMarkers.IsStructural(held)
+                && model.GetTypeInfo(named).Type is INamedTypeSymbol { DeclaringSyntaxReferences.IsEmpty: false } held
+                && (held.TypeKind == TypeKind.Interface || held is { TypeKind: TypeKind.Class, IsAbstract: true, IsStatic: false } && !IsReferenceClass(held))
+                && !Native(held) && !MemberMarkers.IsStructural(held) && !(named.Parent is ParameterSyntax pinned && MemberMarkers.CppTypeOf(pinned, model) != null)
                 && !(named.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } member && MemberMarkers.IsNativeStub(member, model)))
                 throw new TranspileException(
-                    $"`{named}` at {named.GetLocation().GetLineSpan()} is an interface, which nothing holds by value: write `{named}?` (docs/byref.md)");
+                    $"`{named}` at {named.GetLocation().GetLineSpan()} is {(held.TypeKind == TypeKind.Interface ? "an interface" : "an abstract class")}, "
+                    + $"which nothing holds by value: write `{named}?` (docs/byref.md)");
         }
 
         // a `string` pinned to a C++ type is a C string, which an argument is told to be (CppCodeGenerator.Given) and nothing that reads it here can take
