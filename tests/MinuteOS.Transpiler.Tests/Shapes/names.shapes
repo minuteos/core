@@ -182,3 +182,10 @@ ok [CppName("uint32_t")] public struct N { public static explicit operator PE(N 
 ok [ByVal] public class Q { int a; public int b; [Constexpr] public Q(int x) { b = x; a = x + 1; } public int S() => a + b; } public class W { public static int F() { var q = new Q(1); return q.S(); } }
 refused [ByVal] public class B { public int w; B(int x = 0) { w = x; } public B(params int[] a) { w = 1; } } [ByVal] public class D : B { }
 ok [ByVal] public class B { public int w; protected B(int x = 0) { w = x; } public B(params int[] a) { w = 1; } } [ByVal] public class D : B { } public class W { public static int F() { var d = new D(); return d.w; } }
+ok [Union] public class U { public int raw; public byte b; } public class W { public static int F(U u) { return u.raw; } }
+ok [Union] [ByVal] public class U { public int raw; public byte b; [Constexpr] public U(int a) { raw = a; } [Constexpr, Const] public int Raw() { return raw; } } public class W { public static int F() { var u = new U(1); return u.Raw(); } }
+gap(constexpr-member) public struct Q11 { public int x, y; [Constexpr] public Q11(int a) { x = a; y = 2; } [Constexpr] public Q11() : this(7) { y = 3; } } public class W { public static int F() { var q = new Q11(); return q.x + q.y; } }
+gap(constexpr-member) public struct Q { public int x; [Constexpr] public Q(int a) { } } public class W { public static int F() { var q = new Q(3); return q.x; } }
+gap(constexpr-member) [ByVal] public class B7 { public int x; [Constexpr] public B7() { x = 0; } } [ByVal] public class Q7b : B7 { public int y; [Constexpr] public Q7b(int a) { x = 1; y = a; } } public class W { public static int F() { var q = new Q7b(1); return q.x + q.y; } }
+gap(constexpr-call) public struct Q8 { public int x; public int G() => x; [Constexpr] public Q8(int a) { x = a; x = G() + 1; } } public class W { public static int F() { var q = new Q8(1); return q.x; } }
+gap(constexpr-call) public struct Q8 { [Constexpr] public int X { get; } public int y; [Constexpr] public Q8(int a) { X = a; y = X + 1; } } public class W { public static int F() { var q = new Q8(1); return q.X + q.y; } }
