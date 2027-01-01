@@ -348,18 +348,17 @@ class CppImplementationGenerator : CppCodeGenerator
             exceptions.Add((ns, cls.Identifier.Text));
             return;
         }
-        // A partial class is declared in full only in its primary header (the half
-        // with the base clause). If this file is a different half, its .cpp must
-        // include that primary header or the emitted definitions see no declaration.
-        if (SourceHeaders != null && _model.GetDeclaredSymbol(cls) is { } sym
-            && sym.DeclaringSyntaxReferences.Length > 1)
-        {
-            var decls = sym.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<ClassDeclarationSyntax>().ToList();
-            var primary = decls.FirstOrDefault(d => d.BaseList != null) ?? decls[0];
-            if (primary != cls && SourceHeaders.TryGetValue(primary.SyntaxTree.FilePath, out var ph))
-                _extraIncludes.Add(ph);
-        }
+        IncludePrimary(cls);
         CollectMembers(cls.Members, ns, prefix + cls.Identifier.Text, methods, ctors, properties, fields, exceptions);
+    }
+
+    // A type written in parts is declared in full only in its primary part's header: the .cpp of another part's file
+    // includes that header, or the definitions it emits see no declaration.
+    private void IncludePrimary(TypeDeclarationSyntax part)
+    {
+        if (SourceHeaders != null && MemberMarkers.Primary(_model.GetDeclaredSymbol(part)) is { } primary && primary != part
+            && SourceHeaders.TryGetValue(primary.SyntaxTree.FilePath, out var header))
+            _extraIncludes.Add(header);
     }
 
     // What of a type's members is defined out of line; a struct's as a class's.
@@ -453,6 +452,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         // an [Exception] struct is a macro's to define
         if (MemberMarkers.IsNativeStub(str, _model) || MemberMarkers.IsException(str, _model) || str.TypeParameterList != null) return;
+        IncludePrimary(str);
         CollectMembers(str.Members, ns, prefix + str.Identifier.Text, methods, ctors, properties, fields, exceptions);
     }
 

@@ -7570,6 +7570,30 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_StructAndInterfaceInParts_AreDefinedOnceAtThePrimaryPart()
+    {
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("Shape.cs", "public interface IA { int G(); } public partial struct Pt { public int a; } public partial interface IP : IA { int A(); }"),
+            new SourceFile("Shape.More.cs", "public partial struct Pt { public int b; public int Sum() { int t = a; t += b; return t; } } public partial interface IP { int B() => A() + 1; }"),
+        });
+        var files = results.SelectMany(r => r.OutputFiles).ToList();
+        var first = files.First(f => f.RelativePath.EndsWith("Shape.h")).Content;
+        var second = files.First(f => f.RelativePath.EndsWith("Shape.More.h")).Content;
+        Assert.Contains("int a;", first);
+        Assert.Contains("int b;", first);
+        Assert.Contains("int Sum();", first);
+        Assert.Contains("class IP : public IA", first);
+        Assert.Contains("virtual int B()", first);
+        Assert.DoesNotContain("int b;", second);
+        Assert.DoesNotContain("virtual int B()", second);
+        // the part's definitions see the declaration
+        var body = files.First(f => f.RelativePath.EndsWith("Shape.More.cpp")).Content;
+        Assert.Contains("Shape.h>", body);
+        Assert.Contains("int Pt::Sum()", body);
+    }
+
+    [Fact]
     public void Transpile_Dictionary_Throws()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
