@@ -351,10 +351,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   class or struct. C++ has C#'s mapping of an interface's members only in
   the plain case, and the rest is refused: a class that leaves a member
   to one a base class brings (C++ would take the default body, or none),
-  a class that lists an interface its base implements (two bases), and a
-  property of the name of a virtual one - a base's or an interface's -
-  that C# keeps apart from it, where C++ would take it to replace that
-  one. An indexer is replaced the same way.
+  a class or an interface that reaches an interface two ways (two
+  bases), and a property of the name of a virtual one - a base's or an
+  interface's - that C# keeps apart from it, where C++ would take it to
+  replace that one. An indexer is replaced the same way.
   A getter is a const member function, so a
   field it hands out by `ref` - or one held by value that it reaches
   through - is declared `mutable`; a `ref` through a pointer it holds needs

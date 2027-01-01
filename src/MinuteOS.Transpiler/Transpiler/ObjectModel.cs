@@ -112,23 +112,30 @@ static class ObjectModel
         }
 
         // C++ has C#'s mapping of an interface's members only where the class that lists the interface declares what implements them, and
-        // lists it once: a member a base class brings is no override of the interface's, and an interface listed again is a second base
-        foreach (var decl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        // derives from it once: a member a base class brings is no override of the interface's, and a second way to an interface is a second base
+        foreach (var decl in root.DescendantNodes().OfType<TypeDeclarationSyntax>().Where(d => d is ClassDeclarationSyntax or InterfaceDeclarationSyntax))
         {
             if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol lists || Native(lists)) continue;
-            foreach (var listed in lists.Interfaces.Where(i => !i.DeclaringSyntaxReferences.IsEmpty && !Native(i)
-                         && !i.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute")))
+            static bool Emitted(INamedTypeSymbol i) => !i.DeclaringSyntaxReferences.IsEmpty && !Native(i) && !MemberMarkers.IsStructural(i);
+            var through = new Dictionary<INamedTypeSymbol, INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            if (lists is { TypeKind: TypeKind.Class, BaseType: { } above })
+                foreach (var brought in above.AllInterfaces) through[brought] = above;
+            foreach (var listed in lists.Interfaces.Where(Emitted))
             {
-                if (lists.BaseType is { } above && above.AllInterfaces.Contains(listed, SymbolEqualityComparer.Default))
-                    throw new TranspileException(
-                        $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} lists `{listed.Name}` again, which `{above.Name}` implements: "
-                        + "C++ would have two of it - list it once, and replace the members through `virtual` and `override` (docs/dialect.md)");
-                foreach (var member in listed.GetMembers().Where(m => !m.IsStatic && m is IPropertySymbol or IMethodSymbol { MethodKind: MethodKind.Ordinary }))
-                    if (lists.FindImplementationForInterfaceMember(member) is { ContainingType: { TypeKind: TypeKind.Class } from } brought
-                        && !SymbolEqualityComparer.Default.Equals(from, lists))
+                foreach (var reached in listed.AllInterfaces.Prepend(listed).Where(Emitted))
+                {
+                    if (!through.TryAdd(reached, listed))
                         throw new TranspileException(
-                            $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} leaves `{listed.Name}.{member.Name}` to `{brought.ToDisplayString()}`, which it inherits: "
-                            + $"C++ takes a member for an interface's only in the class that lists the interface - declare it in `{lists.Name}` (docs/dialect.md)");
+                            $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} derives from `{reached.Name}` twice, through `{through[reached].Name}` and `{listed.Name}`: "
+                            + "C++ would have two of it - derive from it once, and replace its members through `virtual` and `override` (docs/dialect.md)");
+                    if (lists.TypeKind != TypeKind.Class) continue;
+                    foreach (var member in reached.GetMembers().Where(m => !m.IsStatic && m is IPropertySymbol or IMethodSymbol { MethodKind: MethodKind.Ordinary }))
+                        if (lists.FindImplementationForInterfaceMember(member) is { ContainingType: { TypeKind: TypeKind.Class } from } inherited
+                            && !SymbolEqualityComparer.Default.Equals(from, lists))
+                            throw new TranspileException(
+                                $"`{lists.Name}` at {decl.Identifier.GetLocation().GetLineSpan()} leaves `{reached.Name}.{member.Name}` to `{inherited.ToDisplayString()}`, which it inherits: "
+                                + $"C++ takes a member for an interface's only in the class that lists the interface - declare it in `{lists.Name}` (docs/dialect.md)");
+                }
             }
         }
 
@@ -148,7 +155,7 @@ static class ObjectModel
             };
             if (holds && named is not NullableTypeSyntax && !named.IsVar
                 && model.GetTypeInfo(named).Type is INamedTypeSymbol { TypeKind: TypeKind.Interface, DeclaringSyntaxReferences.IsEmpty: false } held
-                && !Native(held) && !held.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute")
+                && !Native(held) && !MemberMarkers.IsStructural(held)
                 && !(named.FirstAncestorOrSelf<MemberDeclarationSyntax>() is { } member && MemberMarkers.IsNativeStub(member, model)))
                 throw new TranspileException(
                     $"`{named}` at {named.GetLocation().GetLineSpan()} is an interface, which nothing holds by value: write `{named}?` (docs/byref.md)");

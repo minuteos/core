@@ -851,6 +851,12 @@ public class TranspilerTests
             + "public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]
+    public void Transpile_InterfaceThatDerives_DerivesInCpp()
+        => Assert.Contains("class IB : public IA", _transpiler.Transpile(
+            "using MinuteOS.Attributes; [Structural] public interface IS { } public interface IA { int M(); } public interface IB : IS, IA { int X(); }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content);
+
+    [Fact]
     public void Transpile_IndexerThatIsReplaced_IsVirtual()
     {
         var header = System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
@@ -867,7 +873,11 @@ public class TranspilerTests
     [InlineData("public interface IX { int F() => 2; } public class Bx { public int F() { return 1; } } public class Dx : Bx, IX { }", "`Dx` at W.cs: (0,", "leaves `IX.F` to `Bx.F()`")]
     [InlineData("public interface IX { int P { get; } } public class Bx { public int P => 1; } public class Dx : Bx, IX { }", "`Dx` at W.cs: (0,", "leaves `IX.P` to `Bx.P`")]
     // an interface a base implements is a base of the C++ class already
-    [InlineData("public interface IE { int V { get; } } public class E1 : IE { public int V => 2; } public class E2 : E1, IE { }", "`E2` at W.cs: (0,", "lists `IE` again")]
+    [InlineData("public interface IE { int V { get; } } public class E1 : IE { public int V => 2; } public class E2 : E1, IE { }", "`E2` at W.cs: (0,", "derives from `IE` twice, through `E1` and `IE`")]
+    [InlineData("public interface IA { int M(); } public interface IB : IA { } public class K : IA, IB { public int M() { return 3; } }", "`K` at W.cs: (0,", "derives from `IA` twice, through `IA` and `IB`")]
+    [InlineData("public interface IA { int M(); } public interface IB : IA { } public interface IC : IA { } public interface ID : IB, IC { }", "`ID` at W.cs: (0,", "derives from `IA` twice, through `IB` and `IC`")]
+    // what an interface derives from is the listing class's to implement as well
+    [InlineData("public interface IA { int M(); } public interface IB : IA { } public class B { public int M() { return 1; } } public class D : B, IB { }", "`D` at W.cs: (0,", "leaves `IA.M` to `B.M()`")]
     // C++ has no virtual template, and finds a static of a type argument by name alone
     [InlineData("public interface IP { T Get<T>(T a); }", "`Get` at W.cs: (0,", "C++ has no virtual template")]
     [InlineData("public class B { public virtual T Get<T>(T a) { return a; } }", "`Get` at W.cs: (0,", "C++ has no virtual template")]

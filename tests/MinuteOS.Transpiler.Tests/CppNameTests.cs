@@ -410,7 +410,7 @@ public class CppNameTests
 
     [Theory]
     [InlineData("public interface I { uint M(); } public class A : I { public uint M() { return 1; } } public class B : A, I { public new uint M() { return 2; } }",
-        "lists `I` again, which `A` implements")]
+        "derives from `I` twice, through `A` and `I`")]
     [InlineData("public class A { [CppName(\"f\")] public virtual uint M() { return 1; } } public class B : A { [CppName(\"f\")] public new uint M() { return 2; } }",
         "the one that hides would override the other")]
     // `C` makes one function of `I.M` and `J.M`, so what `L` gives `J` would override what `K` gave `I`
@@ -420,7 +420,7 @@ public class CppNameTests
         + "public class L : Base, J { uint J.M() { return 3; } }", "the derived one would override or hide the other")]
     [InlineData("public interface I { uint M(); } public interface J { uint M(); } public class C : I, J { public uint M() { return 1; } } "
         + "public class P : I { uint I.M() { return 2; } } public class Q : P, J { public uint M() { return 3; } }", "the derived one would override or hide the other")]
-    [InlineData("public interface I { uint P { get; } } public class A : I { uint I.P => 1; } public class B : A, I { public uint P => 2; }", "lists `I` again, which `A` implements")]
+    [InlineData("public interface I { uint P { get; } } public class A : I { uint I.P => 1; } public class B : A, I { public uint P => 2; }", "derives from `I` twice, through `A` and `I`")]
     [InlineData("using System; public class A : IEquatable<A> { public bool Equals(A? o) => true; } public class B : A, IEquatable<B> { public bool Equals(B? o) => false; }",
         "the derived one would override or hide the other")]
     [InlineData("using System; public struct A : IEquatable<ushort>, IEquatable<int> { public bool Equals(ushort x) => true; public bool Equals(int x) => false; }",
