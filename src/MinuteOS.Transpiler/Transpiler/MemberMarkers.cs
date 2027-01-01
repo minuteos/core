@@ -238,6 +238,13 @@ static class MemberMarkers
     public static bool IsStructural(InterfaceDeclarationSyntax iface, SemanticModel model)
         => HasAttribute(iface, model, "MinuteOS.Attributes.StructuralAttribute");
 
+    /// <summary>The part of a type written in parts whose header defines it: the one with the base clause, else the first.</summary>
+    public static TypeDeclarationSyntax? Primary(INamedTypeSymbol? type)
+    {
+        var parts = type?.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().ToList();
+        return parts is { Count: > 0 } ? parts.FirstOrDefault(d => d.BaseList != null) ?? parts[0] : null;
+    }
+
     public static bool IsStructural(ITypeSymbol type)
         => type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute");
 

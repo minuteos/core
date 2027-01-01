@@ -7570,6 +7570,35 @@ public class TranspilerTests
     }
 
     [Fact]
+    public void Transpile_StructAndInterfaceInParts_AreDefinedOnceAtThePrimaryPart()
+    {
+        var results = _transpiler.Transpile(new[]
+        {
+            new SourceFile("Shape.cs", "using MinuteOS.Attributes; public interface IA { int G(); } public partial struct Pt { public int a; } "
+                + "public partial interface IP : IA { int A(); } [ByVal] public class B0 { } [ByVal] public partial class C : B0 { }"),
+            new SourceFile("Shape.More.cs", "using MinuteOS.Attributes; public interface IB { int H(); } "
+                + "public partial struct Pt { public int b; public int Sum() { int t = a; t += b; return t; } } public partial interface IP : IB { int B() => A() + 1; } "
+                // a type nested in a part of another file is written with that file's model, and what follows it with the one before
+                + "[ByVal] public partial class C { public struct N { public int v; } public interface IN { int Q(); } public N n; public int After() { return n.v; } }"),
+        });
+        var files = results.SelectMany(r => r.OutputFiles).ToList();
+        var first = files.First(f => f.RelativePath.EndsWith("Shape.h")).Content;
+        var second = files.First(f => f.RelativePath.EndsWith("Shape.More.h")).Content;
+        Assert.True(first.IndexOf("int a;") is > 0 and var a && a < first.IndexOf("int b;"), first);
+        Assert.Contains("int Sum();", first);
+        Assert.Contains("class IP : public IA, public IB", first);
+        Assert.Contains("virtual int B()", first);
+        Assert.Contains("struct N", first);
+        Assert.Contains("class IN", first);
+        Assert.DoesNotContain("int b;", second);
+        Assert.DoesNotContain("virtual int B()", second);
+        // the part's definitions see the declaration
+        var body = files.First(f => f.RelativePath.EndsWith("Shape.More.cpp")).Content;
+        Assert.Contains("Shape.h>", body);
+        Assert.Contains("int Pt::Sum()", body);
+    }
+
+    [Fact]
     public void Transpile_Dictionary_Throws()
     {
         var ex = Assert.Throws<TranspileException>(() => _transpiler.Transpile("""
