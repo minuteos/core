@@ -56,27 +56,24 @@ whoever filed the row; the gate checks only that this table names it:
 |---|---|---|
 | `value-init` | `{}` where nothing says its type: a `new()` taken into a temp ahead of the call it is an argument of | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header | |
-| `params` | a class with no constructor of its own, derived from one whose constructor takes only `params`: C# calls it with nothing, where no call is written to refuse, and C++ has no default constructor | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `declaration-order` | what the header's order (`docs/transpiler-architecture.md`, "Where a header's text stands") leaves: two types, or two types nested in a class, that each name the other; a type, or a type nested in a class, that would have to pass something it names, though by a pointer, or something that brings a macro, such as a `[Peripheral]` holder; a nested type that names, outside a function body, a constant or a static it would pass; a public nested type that holds a private one; a nested type written in parts, the receiver of an extension block or a member of a `[Union]` class, declared below what uses it; a `[Constexpr]` member's value that names a `[Constexpr]` method of its class, a type nested further down or a `[Constexpr]` member that comes later; an enum member whose value is a later member of its enum | |
 | `const-getter` | a getter is a `const` member function, whatever its body does | |
 | `library-type` | a member of a library interface is written for whatever is bound to a type parameter held to it, a number included, which has none | |
 | `default-struct` | `default` of a struct that declares a constructor and initializes a field where it is declared is `{}`, which C++ gives no constructor to: one it could have would run the initializers, where C# has zeros | |
 | `await-null` | a `null` evaluated ahead of an `await` in its expression waits in a frame slot declared `bool`, which an array or an `object` is not made from | |
-| `constexpr-twice` | a `[Constexpr]` constructor that writes a field again lists it twice among its initializers | |
 | `generic-nested` | a type nested in a generic class is named from outside it without the class's type arguments | |
 | `native-enum` | a native enum is left to its header: arithmetic on a plain C `enum`, and a constant 0 for an `enum class`, are what the header does not give | |
 | `generic-extension` | a member of a generic extension block names the block's type parameter, which its C++ function does not declare | |
 | `generic-owner` | the teardown of a generic class that owns is defined without its template header | |
+| `constexpr-member` | a `[Constexpr]` constructor whose leading stores are not every member in the order C++ declares them - one never stored, stored first past the run, or out of turn: C++17 wants each initialized ahead of the body, in that order | owed one order, the emitter's, and an empty initializer for what is left |
 | `owned-conditional` | the teardown names an `[IfDefined]` owned field whether or not it is there | |
-| `volatile-slot` | a `volatile` slot is no reference the slot floor takes | `handoff.md` |
 | `extension-property` | an extension property is not judged as the handoff its accessor call is: a pointer where the block takes an object is emitted as it stands, where a method call there is refused | |
 | `interface-value` | an interface given for a type parameter that its template holds by value is a value of the abstract class; held as `T[]` it compiles, as a span of them | |
 | `exception` | `[Exception]` includes `kernel/kernel.h` for its declaration macro, and this tree has no such header | kernel exception types |
 | `packed-default` | the register-return wrapper of a `[Packed]` class declares one with no arguments, which a declared constructor takes away; its definition below the class repeats a default argument | |
 | `generic-held` | a type parameter's value, an object or a pointer to C++, is printed as it stands where it is handed to what is declared a pointer or tested for `null`: that compiles where the argument is a pointer, and for an object C++ has neither a conversion nor a null. And a type that is written out for a value C++ deduced - a frame slot, a temporary's - still carries the type arguments Roslyn inferred (`Gw<Box>` for a `Gw<Box*>`) | the dialect takes no address behind the program's back, and an object is never null: `_at` there would compile both into something else. Owed a refusal C++ words itself, as `_made` does; the written type is owed the model's (`Held.Declared`) |
 | `generic-new` | a type parameter `new T()` creates is given a pointer - a reference class, a `T?`: there is no object to make where it stands, and `T()` would be the null pointer, so `_made` has C++ refuse the instantiation | which members of a generic are instantiated is C++'s to know, so the refusal is its own: a check here either refuses what C++ never instantiates or misses what it reaches through another member |
-| `native-conversion` | a conversion a native stub declares into an emitted class is written as nothing, C++'s own: but C++ has none to an emitted class, whose constructors are `explicit` | owed a refusal at the declaration |
 | `generic-interface` | a generic interface is declared as a class without its template header | |
 | `lambda-frame` | in a framed `async` method a lambda's own parameter is printed as a slot of the frame | |
 | `stackalloc-span` | a `stackalloc` taken as a `Span` is a local array, which has no `Length` | |
