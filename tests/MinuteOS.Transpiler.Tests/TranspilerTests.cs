@@ -851,6 +851,12 @@ public class TranspilerTests
             + "public interface IFoo { int M(); } public class Ref : IFoo { public int M() { return 1; } } public class W { " + member + " }", "W.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]
+    public void Transpile_ClassThatListsWhatIsNoClassInCpp_DerivesFromTheRest()
+        => Assert.Contains("class K : public IA\n", _transpiler.Transpile("using MinuteOS.Attributes; [Structural] public interface IS { } public interface IA { } "
+            + "public class K : IS, IA, System.IDisposable, System.IEquatable<K> { public void Dispose() { } public bool Equals(K? o) { return true; } }", "W.cs")
+            .OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content.Replace("\r", ""));
+
+    [Fact]
     public void Transpile_InterfaceThatDerives_DerivesInCppFromWhatIsAClassThere()
         => Assert.Contains("class IB : public IA\n", _transpiler.Transpile("using MinuteOS.Attributes; [Structural] public interface IS { } "
             + "public interface IA { int M(); } public interface IB : IS, IA, System.IDisposable, System.IComparable<IB> { int X(); }", "W.cs")
@@ -3548,8 +3554,13 @@ public class TranspilerTests
     [InlineData("static bool M(float x) { return float.IsNaN(x); }", "uses `float.IsNaN`, which is the .NET library's")]
     [InlineData("static string M() { return string.Empty; }", "uses `string.Empty`, which is the .NET library's")]
     [InlineData("static unsafe delegate*<int, int> M() { return &System.Math.Abs; }", "uses `System.Math.Abs`, which is the .NET library's")]
-    [InlineData("static int M(System.Tuple<System.Func<int>> t) { return t.Item1(); }", "uses `System.Tuple<System.Func<int>>.Item1`, which is the .NET library's")]
+    [InlineData("static int M(System.Tuple<System.Func<int>> t) { return t.Item1(); }", "is of `System.Tuple<System.Func<int>>`, a type of the .NET library")]
     [InlineData("static int M() { return char.MaxValue; }", "`char.MaxValue` at W.cs: (0,48)-(0,61) is no single byte")]
+    // a type the map gives no C++ type, wherever one would be written for it
+    [InlineData("static decimal M(decimal a) { return a; }", "`decimal` at W.cs: (0,31)-(0,38) is of `decimal`, a type of the .NET library")]
+    [InlineData("static void M(System.IDisposable[] all) { }", "`System.IDisposable[]` at W.cs: (0,38)-(0,58) is of `System.IDisposable`, a type of the .NET library")]
+    [InlineData("static int M() { return (int)System.DayOfWeek.Friday; }", "`System.DayOfWeek.Friday` at W.cs: (0,53)-(0,76) is of `System.DayOfWeek`, a type of the .NET library")]
+    [InlineData("static int M() { var g = new System.Guid(); return 0; }", "`new System.Guid()` at W.cs: (0,49)-(0,66) is of `System.Guid`, a type of the .NET library")]
     public void Transpile_LibraryMemberNothingStandsFor_IsRefused(string member, string refusal)
         => Assert.Contains(refusal, Assert.Throws<TranspileException>(() => _transpiler.Transpile("public static class W { " + member + " }", "W.cs")).Message);
 

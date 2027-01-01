@@ -91,6 +91,27 @@ class CppTypeMapper
     public bool Maps(INamedTypeSymbol named)
         => named.TypeArguments.Length > 0 ? _map.FindGenericCsToCpp(named.Name) != null || named.Name is "Action" or "Func" : _map.FindNamedCsToCpp(named.Name) != null;
 
+    /// <summary>A type of the .NET library, among what a type is made of, that neither the dialect nor the type map gives a C++ type.
+    /// A task is the dialect's: what returns one is a resumable function, and the type is not written.</summary>
+    public INamedTypeSymbol? Unmapped(ITypeSymbol? type) => type switch
+    {
+        IArrayTypeSymbol array => Unmapped(array.ElementType),
+        IPointerTypeSymbol pointer => Unmapped(pointer.PointedAtType),
+        IFunctionPointerTypeSymbol { Signature: var taken } => taken.Parameters.Select(p => p.Type).Append(taken.ReturnType).Select(Unmapped).FirstOrDefault(u => u != null),
+        INamedTypeSymbol named => ObjectModel.Library(named) && MemberMarkers.CppName(named) == null && !s_specialKeywords.ContainsKey(named.SpecialType)
+            && named.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T && !AsyncClassifier.IsTask(named) && !Maps(named)
+                ? named : named.TypeArguments.Select(Unmapped).FirstOrDefault(u => u != null),
+        _ => null,
+    };
+
+    /// <summary>Refuses what is written with a type the library alone has: its C# name would be all there is to write. The map itself
+    /// answers for any type, as more than what emits asks it.</summary>
+    public ITypeSymbol Written(SyntaxNode written, ITypeSymbol type)
+        => Unmapped(type) is { } library
+            ? throw new TranspileException($"`{written}` at {written.GetLocation().GetLineSpan()} is of `{library.ToDisplayString()}`, a type of the .NET library, "
+                + "which is not there when the program runs, and the type map gives it no C++ type (docs/dialect.md)")
+            : type;
+
     private string Mapped(string cpp, ISet<string>? headers)
     {
         if (headers != null && _map.GetInclude(cpp.Split('<')[0].Trim()) is { } header) headers.Add(header);

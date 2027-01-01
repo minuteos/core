@@ -534,9 +534,9 @@ ok const int TopOf = int.MaxValue; static int Low(int a = int.MinValue) { return
 refused static int M() { return char.MaxValue; }
 refused static float M() { return float.NaN; }
 refused static string M() { return string.Empty; }
-gap(library-type) static int M() { return (int)System.DayOfWeek.Friday; }
-gap(library-type) static decimal M(decimal a) { return a + 1; }
-gap(library-type) static void M(System.IDisposable d) { d.Dispose(); }
+refused static int M() { return (int)System.DayOfWeek.Friday; }
+refused static decimal M(decimal a) { return a + 1; }
+refused static void M(System.IDisposable d) { d.Dispose(); }
 gap(library-type) static int Cmp<T>(T a, T b) where T : System.IComparable<T> { return a.CompareTo(b); } static int M() { return Cmp(1, 2); }
 refused static uint M(uint x) { return System.Numerics.BitOperations.RotateLeft(x, 3); }
 refused static string M(string a) { return a + "x"; }
@@ -575,3 +575,10 @@ refused static int M(char c) { switch (c) { case 'é': return 1; default: return
 gap(float-literal) static float M() { return 10000000f; }
 ok static int M(Pt a, ref Pt b) { return a.Bump() + b.Bump() + holder.At(0).Bump() + Holder.pts[1].Bump(); }
 ok static unsafe int M(Pt* p) { return p->Bump() + (*p).Bump() + p[1].Bump(); }
+refused static int M() { var d = System.DayOfWeek.Friday; return (int)d; }
+refused static int M(System.DayOfWeek d) { return d == System.DayOfWeek.Friday ? 1 : 0; }
+refused static int M() { return sizeof(decimal); }
+refused static int M(bool b) { var d = b ? System.DayOfWeek.Friday : System.DayOfWeek.Monday; return d == System.DayOfWeek.Monday ? 1 : 0; }
+ok static int M() { return (int)default(System.DayOfWeek); }
+refused static int M() { var g = new System.Guid(); return 0; }
+refused static object M(System.IDisposable[] all) { return all; }
