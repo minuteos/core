@@ -477,7 +477,7 @@ public class CppNameTests
     [InlineData("public class W { static uint M(string? s) { return 1; } static uint M(uint x) { return 2; } }", "M__string(")]
     [InlineData("public class Stream { } public class Deco : Stream { public Deco(Stream? s) { } public static Deco Wrap(Deco? d) { return new Deco(d); } }", "Deco(d)")]
     [InlineData("[ByVal] public class S { } [ByVal] public class D : S { public D(S? s) { } public static D Wrap(D? d) { return new D(d); } }", "D(D::ctor__S(), d)")]
-    [InlineData("public class W { static uint M(System.Array a) { return 1; } static uint M(uint x) { return 2; } }", "M__Array(")]
+    [InlineData("public class W { static uint M(System.TimeSpan a) { return 1; } static uint M(uint x) { return 2; } }", "M__TimeSpan(")]
     public void Ordinary_code_is_not_caught_by_the_refusals(string src, string emitted) => Assert.Contains(emitted, Cpp(src));
 
     [Fact]

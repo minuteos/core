@@ -145,7 +145,7 @@ class CppHeaderGenerator
         // type arguments written into a call are named in the C++, as the types they map to
         foreach (var written in root.DescendantNodes().OfType<GenericNameSyntax>().Where(g => _model.GetSymbolInfo(g).Symbol is IMethodSymbol))
             foreach (var argument in written.TypeArgumentList.Arguments)
-                MapType(argument);
+                if (_model.GetTypeInfo(argument).Type is { } named) _typeMapper.MapType(named, _includes);
         // Members merged in from other-file partials emit into this header, so a
         // cross-file type they reference (e.g. a merged CH() returning TimChannel)
         // needs its header included here, not just in the file it was written in.
@@ -206,7 +206,7 @@ class CppHeaderGenerator
         if (symbol == null || symbol is IErrorTypeSymbol)
             throw new TranspileException(
                 $"Could not resolve type '{syntax}' at {syntax.GetLocation().GetLineSpan()}");
-        return _typeMapper.MapType(symbol, _includes);
+        return _typeMapper.MapType(_typeMapper.Written(syntax, symbol), _includes);
     }
 
     public string Generate(CompilationUnitSyntax root, string baseName)
@@ -707,10 +707,7 @@ class CppHeaderGenerator
 
         // Base names go through the type mapper - a raw C# name would leak dotted
         // namespaces, generic arguments, and [CppName] remaps into the base clause.
-        var baseTypes = cls.BaseList?.Types.Select(t => _typeMapper.MapObject(_model.GetTypeInfo(t.Type).Type!)).ToList() ?? new();
-        var baseClause = baseTypes.Count > 0
-            ? " : " + string.Join(", ", baseTypes.Select(b => $"public {b}"))
-            : "";
+        var baseClause = BaseClause(cls.BaseList);
 
         // A class template: all members are defined inline in the header (a template
         // member cannot be split to the .cpp without explicit instantiation).
@@ -1094,6 +1091,16 @@ class CppHeaderGenerator
         _body.AppendLine();
     }
 
+    // What a C++ class derives from: a `[Structural]` interface and one of the library are no class there. Base names go through the
+    // type mapper - a raw C# name would leak dotted namespaces, generic arguments, and [CppName] remaps into the base clause.
+    private string BaseClause(BaseListSyntax? listed)
+    {
+        var bases = listed?.Types.Select(t => (written: t.Type, of: _model.GetTypeInfo(t.Type).Type!))
+            .Where(b => b.of.TypeKind != TypeKind.Interface || !MemberMarkers.IsStructural(b.of) && !ObjectModel.Library(b.of))
+            .Select(b => $"public {_typeMapper.MapObject(_typeMapper.Written(b.written, b.of))}").ToList() ?? [];
+        return bases.Count > 0 ? " : " + string.Join(", ", bases) : "";
+    }
+
     private void GenerateInterface(InterfaceDeclarationSyntax iface)
     {
         // A [Structural] interface only exists to give the C# compiler the member
@@ -1101,10 +1108,7 @@ class CppHeaderGenerator
         if (MemberMarkers.IsStructural(iface, _model)) return;
 
         WriteXmlDocComment(iface);
-        // a `[Structural]` interface and one of the library are no class to derive from
-        var bases = iface.BaseList?.Types.Select(t => _model.GetTypeInfo(t.Type).Type!)
-            .Where(t => !MemberMarkers.IsStructural(t) && !t.DeclaringSyntaxReferences.IsEmpty).Select(t => $"public {_typeMapper.MapObject(t)}").ToList() ?? [];
-        WriteLine($"class {iface.Identifier.Text}{(bases.Count > 0 ? " : " + string.Join(", ", bases) : "")}");
+        WriteLine($"class {iface.Identifier.Text}{BaseClause(iface.BaseList)}");
         WriteLine("{");
         WriteLine("public:");
         _indent++;
