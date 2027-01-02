@@ -700,7 +700,6 @@ public class TranspilerTests
     [Fact]
     public void Transpile_NativeEnum_IsWrittenAsTheProgramsOwn()
     {
-        // the casts hold whether it is an enum there or an integer, and ask for no operator of its header
         var cpp = string.Concat(_transpiler.Transpile("""
             using MinuteOS.Attributes;
             [CppName("NE")] public enum NE : byte { A = 1, B = 2 }
@@ -5157,7 +5156,7 @@ public class TranspilerTests
     [InlineData("public unsafe fixed byte b[K * 2]; public const int K = 3;", "uint8_t b[6];")]
     // a type written ahead stays unfinished to what it passed: a move reorders text and rewrites none
     [InlineData("public const int A = In.K + 1; public In i; public struct In { public const int K = 3; }", "static constexpr int A = 4; struct In { static constexpr int K = 3; }; Early::In i;")]
-    [InlineData("public enum E { A = 1, B = A + K, C = B | A } public const int K = 2;", "A = 1, B = 3, C = B | A,")]
+    [InlineData("public enum E { A = 1, B = A + K, C = B | A } public const int K = 2;", "A = 1, B = 3, C = 3,")]
     public void Transpile_MembersOfAClass_FollowWhatCppReadsInOrder(string members, string emitted)
         => Assert.Contains(emitted, System.Text.RegularExpressions.Regex.Replace(_transpiler.Transpile(
             "using MinuteOS.Attributes;\npublic struct Early { " + members + " }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content, @"\s+", " "));

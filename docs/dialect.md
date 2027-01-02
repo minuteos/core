@@ -173,10 +173,13 @@ drove every rule, and `ports/README.md` for validation workflow).
   through a target that cannot be evaluated twice where no temporary can
   stand. An enum the native side declares (`[CppName]`) is written the same
   way: the casts hold for a plain `enum`, an `enum class` and an integer
-  type alike, and ask the header for no operator. A register field declared
-  as an enum is that enum where it is read - the field's bits converted to
-  it, so no wider than its underlying type - and bits of the register's
-  word where it is stored, where it goes as its underlying type.
+  type alike, and ask the header for no operator. One nested in a native
+  type without a `[CppName]` of its own may group macros that have no such
+  type there, so its values are cast to the underlying type instead. A
+  register field declared as an enum is that enum where it is read - the
+  field's bits converted to it, so no wider than its underlying type - and
+  bits of the register's word where it is stored, where it goes as its
+  underlying type.
 - **A number is computed in the type C# gave it.** C++ converts a
   printed operand as C# does wherever the two promote alike, and nothing
   is written. Where they do not - an `int` beside a `uint`, which C#
@@ -535,10 +538,12 @@ suspends; array fields with initializers = C arrays (`.Length` = the
 initializer's count; taken as a value, the span of its elements - a
 `[Constexpr]` one only as a `ReadOnlySpan`; the native side takes the array
 itself); any other array = a `Span` (`.Length` = `(int)Length()`);
-`fixed T x[n]` = embedded arrays; `stackalloc` = a local array, and the view
-of it where a `Span` takes it (declared without elements: an initializer is
-refused; it ends with its block, so a view of it kept longer is refused, and
-what it holds at first is undefined);
+`fixed T x[n]` = embedded arrays, whose size is written as the count C#
+gives it, a character in it too, unless it names what is the native side's;
+`stackalloc` = a local array, and the view of it where a `Span` takes it
+(declared without elements: an initializer is refused; it ends with its
+block, so a view of it kept longer is refused, and what it holds at first
+is undefined);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text, wherever it is read: in
 what this side emits and in a native stub alike. Only a literal makes one,

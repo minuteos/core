@@ -849,7 +849,7 @@ class CppCodeGenerator
         }
         var (operands, result) = Signature(_model, at);
         var arithmetic = token is not ("==" or "!=" or "<" or "<=" or ">" or ">=");
-        var through = operands.Select(t => arithmetic && AsEnum(t) is { } en ? _typeMapper.MapType(en.EnumUnderlyingType!) : null).ToList();
+        var through = operands.Select(t => arithmetic && t is INamedTypeSymbol { EnumUnderlyingType: { } under } ? _typeMapper.MapType(under) : null).ToList();
         var taken = values.Select((v, i) => i < through.Count && through[i] is { } under ? new CppCast(under, v) : v).ToList();
         // C# folds a negated literal one past the largest `int` or `long` to the smallest, which C++ has no literal for
         if (at.IsKind(SyntaxKind.UnaryMinusExpression) && _model.GetConstantValue(at) is { HasValue: true, Value: int.MinValue or long.MinValue } least)
@@ -866,7 +866,7 @@ class CppCodeGenerator
             return new CppCast(folded.Value is long ? "int64_t" : "int", new CppBinary(new CppCast(folded.Value is long ? "uint64_t" : "unsigned", taken[0]), token, taken[1]));
         }
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
-        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(result!), value) : value;
+        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Typed(result!)), value) : value;
     }
 
     // C# takes a shift's count modulo the width of what it shifts, where C++ leaves one at or past the width undefined.
@@ -904,13 +904,14 @@ class CppCodeGenerator
         _ => ([], null),
     };
 
-    // One the native side declares is no different: a cast to its name and one to the type C# counts it in hold whether it is an enum there or an integer.
-    private static INamedTypeSymbol? AsEnum(ITypeSymbol? t) => t is INamedTypeSymbol { TypeKind: TypeKind.Enum } en ? en : null;
+    // An enum nested in a native type without a name of its own may be this side's grouping of the header's macros: its values are integers there.
+    private static ITypeSymbol Typed(ITypeSymbol t)
+        => t is INamedTypeSymbol { EnumUnderlyingType: { } under } en && ObjectModel.Native(en) && MemberMarkers.CppName(en) == null ? under : t;
 
     /// <summary>Whether `at` stores or steps by a built-in operator that C++ lacks for an `enum class`.</summary>
     internal static bool IsEnumArithmetic(SemanticModel model, ExpressionSyntax at)
         => model.GetOperation(at) is ICompoundAssignmentOperation or IIncrementOrDecrementOperation
-            && Signature(model, at).Operands.Any(t => AsEnum(t) != null);
+            && Signature(model, at).Operands.Any(t => t?.TypeKind == TypeKind.Enum);
 
     // The C++ expression for a C# one: a node, or the text a translator still renders whole.
     protected CppExpr Expr(ExpressionSyntax expr)
@@ -946,7 +947,7 @@ class CppCodeGenerator
 
     // The enum a constant 0 becomes by itself, which C++ wants told.
     internal static ITypeSymbol? ZeroAsEnum(SemanticModel model, ExpressionSyntax zero)
-        => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en ? en : null;
+        => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en ? Typed(en) : null;
 
     /// <summary>Whether a header cannot name what an expression names where it stands: a constant is then
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
@@ -1667,7 +1668,7 @@ class CppCodeGenerator
         {
             var f = $"{rpfx}_{access.Name.Identifier.Text}";
             var bits = new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
-            return AsEnum((symbol as IPropertySymbol)?.Type) is { } read ? new CppCast(_typeMapper.MapType(read), bits) : bits;
+            return symbol is IPropertySymbol { Type: { TypeKind: TypeKind.Enum } read } ? new CppCast(_typeMapper.MapType(Typed(read)), bits) : bits;
         }
 
         // a table's length is its initializer's (the C array is declared without a bound); any other array, and a string, is a span,
@@ -2220,11 +2221,11 @@ class CppCodeGenerator
 
     private static CppExpr Or(IEnumerable<CppExpr> values) => values.Aggregate((l, r) => new CppBinary(l, "|", r));
 
-    // A field declared as an enum of the program is that enum in C# and bits of the register's word in C++, which no `enum class` shifts
+    // A field declared as an enum is that enum in C# and bits of the register's word in C++, which no `enum class` shifts
     // into: it goes there as its underlying type, as it does to any arithmetic (Operate).
     private CppExpr Positioned(CppExpr value, string field, SimpleNameSyntax named)
-        => new CppBinary(new CppBinary(AsEnum((_model.GetSymbolInfo(named).Symbol as IPropertySymbol)?.Type) is { } stored
-            ? new CppCast(_typeMapper.MapType(stored.EnumUnderlyingType!), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
+        => new CppBinary(new CppBinary(_model.GetSymbolInfo(named).Symbol is IPropertySymbol { Type: INamedTypeSymbol { EnumUnderlyingType: { } stored } }
+            ? new CppCast(_typeMapper.MapType(stored), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
 
     /// <summary>`v with { F = x, ... }` as a value: masked merge over v.</summary>
     private CppExpr RegisterWith(WithExpressionSyntax w, string pfx)

@@ -382,7 +382,7 @@ static class Held
             case MemberAccessExpressionSyntax access when access.Expression == e:
                 if (access.Parent is InvocationExpressionSyntax on && Given(on, e, model) is { Parameter: { } receiver } handed)
                     return Parameter(handed, receiver.RefKind == RefKind.None, model);
-                return (access.Parent is InvocationExpressionSyntax ? model.GetOperation(access.Parent) : model.GetOperation(access)) switch
+                return (model.GetOperation(access) as IPropertyReferenceOperation ?? model.GetOperation(access.Parent!)) switch
                 {
                     IInvocationOperation { TargetMethod.ContainingType.ExtensionParameter: { } self, Instance.Syntax: var reached } => (self, reached),
                     IPropertyReferenceOperation { Property.ContainingType.ExtensionParameter: { } self, Instance.Syntax: var reached } => (self, reached),
