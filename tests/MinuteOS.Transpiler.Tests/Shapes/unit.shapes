@@ -36,6 +36,7 @@ ok [ByVal] public class Early { public int x = N.Late.G(); } namespace N { [ByVa
 ok namespace N { public struct Early { public static int F() => Late.G(); } } [ByVal] public class Late { public static int G() { return 1; } }
 refused public unsafe struct Early { public fixed byte c[byte.MaxValue]; }
 ok public struct Early { public const LateE K = LateE.B; public LateE e = LateE.B; public Early() { } public static int F(int x = Late.N) { return x; } public static int G(LateE e = LateE.B) { return (int)e; } } public class Late { public const int N = 4; } public enum LateE { A, B }
+ok [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o = 0) { Handle h = default; h.p = data + o; return h; } }
 ok public struct Early { public Late.E e; } public class Late { public enum E { A, B } }
 ok public struct Early { public const char C = Late.C; } public class Late { public const char C = 'x'; }
 ok public struct Early { public const float F = Late.F; } public class Late { public const float F = 1.5f; }
@@ -389,4 +390,3 @@ ok public interface IG<T> { static abstract T Make(); } public struct S : IG<S> 
 refused public interface IG<T> { int M(T a); } public class K : IG<int>, IG<long> { public int M(int a) { return 1; } public int M(long a) { return 2; } } public class W { public static int F(IG<int>? g, IG<long>? h) { return g.M(1) + h.M(2); } }
 ok public interface IG<T> { T Get(); } public struct S : IG<int> { public int Get() { return 1; } } public class W { public static int F<U>(U u) where U : IG<int> { return u.Get(); } public static int H() { return F(new S()); } }
 ok public interface IG<T> { event System.Action? E; T Get(); }
-ok [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o = 0) { Handle h = default; h.p = data + o; return h; } }

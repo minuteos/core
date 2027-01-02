@@ -358,13 +358,10 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_Tac_SwitchSectionDeclaration_StaysFoldedAndVisible()
+    public void Transpile_Tac_SwitchSectionThatDeclares_IsABlock()
     {
-        // C# switch sections share one declaration scope: braces around a section
-        // declaration would hide it from the statements that follow, so it keeps
-        // its initializer folded and unwrapped (the deliberate remainder of
-        // residue item 4) - while a later non-declaration statement in the same
-        // section splits inside its own braces.
+        // the sections share one C# scope, but a local only its own section names
+        // is a block's: the braces are what lets the next case label pass over it
         var result = _transpiler.Transpile("""
             [ByVal] public class W
             {
@@ -385,10 +382,7 @@ public class TranspilerTests
             }
             """, "W.cs");
         var cpp = result.OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content;
-        // declaration folded, at section scope (no brace opens before it)
-        Assert.Matches(@"case 1:\s*(?:#line[^\n]*\n)?\s*int y = a \* b;", cpp);
-        // the later statement sees y and splits wrapped
-        Assert.Matches(@"int y = a \* b;\s*(?:#line[^\n]*\n)?\s*\{[\s\S]*?auto&& __t\d+ = F\(a\);[\s\S]*?x = __t\d+;\s*\}", cpp);
+        Assert.Matches(@"case 1:\s*\{[\s\S]*?auto&& (__t\d+) = a \* b;[\s\S]*?int y = \1;[\s\S]*?auto&& __t\d+ = F\(a\);[\s\S]*?break;\s*\}", cpp);
     }
 
     [Fact]
@@ -4071,8 +4065,8 @@ public class TranspilerTests
         Assert.Contains("va_arg(va, uint8_t)", cpp);
         Assert.Contains("va_arg(va, uint8_t*)", cpp);
         // goto case emits a real label at the target
-        Assert.Contains("goto __case_0_b;", cpp);
-        Assert.Contains("__case_0_b:;", cpp);
+        Assert.Contains("goto __case_0_98;", cpp);
+        Assert.Contains("__case_0_98:;", cpp);
         // C# long/ulong literal suffixes widen (C++ long can be 32-bit)
         Assert.Contains("1LL", cpp);
         Assert.Contains("1ULL", cpp);

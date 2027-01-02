@@ -669,7 +669,7 @@ public class BorrowFlowTests
                 }
             }
             """);
-        Assert.Contains("inside a loop while a borrow local may still name", msg);
+        Assert.Contains("where it can run again while a borrow local may still name", msg);
     }
 
     [Fact]

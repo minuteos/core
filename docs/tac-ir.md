@@ -213,14 +213,15 @@ expression as the statement it is.
    so a case label or goto passes over a complete block instead of crossing
    an `auto&&` initialization (the loop-condition rewrites already confine
    their temps inside the `for (;;)` block they open). The honest remainder:
-   a *local declaration* in these scopes keeps its initializer folded —
-   braces would hide the declaration from the statements that follow (switch
-   sections share one C# declaration scope, goto-body locals stay visible
-   past the label). This is a permanent C++ printing constraint, not a
-   coverage debt: a jump may not cross an initialized declaration, so the
-   declaration cannot split in place and cannot be braced. (A declaration
-   inside a *nested* block is not in the jump scope — the block's braces
-   already stop the jump — so it splits normally.)
+   a *local declaration* in a goto-carrying body keeps its initializer
+   folded — braces would hide the declaration from the statements that
+   follow, as its locals stay visible past the label. This is a permanent
+   C++ printing constraint, not a coverage debt: a jump may not cross an
+   initialized declaration, so the declaration cannot split in place and
+   cannot be braced. (A declaration inside a *nested* block is not in the
+   jump scope — the block's braces already stop the jump — so it splits
+   normally; a switch section that declares locals no other section names, and
+   has no `goto` or label of its own, is such a block.)
 5. **By-ref locals never cross a suspension** — a frame slot is plain
    storage, not a re-seatable C++ reference, so framing a `ref` local would
    silently demote it to a value copy (writes through it after the resume
@@ -394,8 +395,9 @@ expression as the statement it is.
   over-approximate like the loop ones), printed as a real C++ switch with
   goto-case targets keeping their `__case_*` labels; section statements
   dissolve under the jump-scope disciplines, since case labels jump over
-  them. A BARE block statement — the last deferred block-scope construct —
-  dissolves into its own sub-state the printer braces: its locals keep their
+  them, unless the section is a block (residue item 4). A BARE block
+  statement — the last deferred block-scope construct — dissolves into its
+  own sub-state the printer braces: its locals keep their
   C# block scope instead of colliding with a sibling block's same-named local
   in the flattened function scope (the collision that kept it deferred), and
   the analyses see the body's statements rather than one atomic instruction.

@@ -195,4 +195,6 @@ ok static int Nb(bool a, int k) { return a ? k : 0; } public async Task<int> M(N
 ok public async Task<int> M(int q) { await Task.Yield(); var g = (int q2) => q2 + 1; int y = g(q); await Task.Yield(); return y + q; }
 gap(delegate) public async Task<int> M(int a) { var g = (int q) => q + 1; await Task.Yield(); return g(a); }
 ok public Task<int> M(Node? p, Node? r, int x, bool c) { return Task.FromResult<int>(default); }
+ok public int[] buf; public async Task<int> M(int c) { System.Span<int> s = buf; System.Span<int> t = s.Slice(1); if (c == 1) { await Task.Yield(); return 1; } return t[0]; }
 ok [IfDefined("NOPE")] public async Task<int> A(int a) { await Task.Yield(); return a; } public int M(int a) { return a; }
+gap(goto-local) public async Task<int> M(int a) { int r = 0; unsafe { if (a > 2) goto end; int s = 3; r = s; end: r++; } await Task.Yield(); return r; }
