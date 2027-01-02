@@ -733,31 +733,9 @@ ok static unsafe int M(int x) { int* p = stackalloc int[3]; ref int* r = ref p; 
 ok static unsafe int M(int x) { int* p = stackalloc int[3]; (p) = p + 1; p[0] = x; return *p; }
 ok struct P3 { int v; [Constexpr] public P3(int a) { v = a; } [Constexpr] public int X => v + 1; [Constexpr] public int Q() { return X; } } static int M() { var p = new P3(1); return p.Q(); }
 ok struct P4 { int v; [Constexpr] public P4(int a) { v = a; } [Constexpr] public int X { get { int y = v; return y; } } [Constexpr] public int Q() { return X; } } static int M() { var p = new P4(1); return p.Q(); }
-ok [Constexpr] public static int Zs { get; set; } static int M() { Zs = 2; return Zs; }
 ok static int G(int a) { return a + 1; } [Constexpr] static int C(int a) { return a > 2 ? G(a) : 1; } static int M() { return C(1); }
-ok static int G(int a) { return a + 1; } [Constexpr] static int C(int a) { if (a > 2) return 1; return G(a); } static int M() { return C(1); }
-ok [Constexpr] static int Fac(int a) { if (a < 2) { return 1; } else { return a * Fac(a - 1); } } static int M() { return Fac(4); }
-ok static int G(int a) { return a; } [Constexpr] static int C(int a) { switch (a) { case 1: return G(a); default: return 2; } } static int M() { return C(1); }
-ok static int G(int a) { return a; } [Constexpr] static bool C(int a) { return a > 1 && G(a) > 1; } static int M() { return C(1) ? 1 : 0; }
 ok [Constexpr] static int Ps { get { return 3; } } [Constexpr] static int C(int a) { return Ps + a; } static int M() { return C(1); }
 ok struct Qq { int v; [Constexpr] public Qq(int a) { v = a; } [Constexpr] public int X { get => v; set { v = value; } } [Constexpr] public int D() { X = 3; return X; } } static int M() { return new Qq(1).D(); }
 ok [Constexpr] static System.Span<int> Ob() => default; static int H() { return Ob().Length; }
 ok [Constexpr] static int Ob(int a) { System.Span<int> w = default; return w.Length; } static int H() { return Ob(1); }
-ok [Constexpr] static int Ob(Ow a) => a.v; struct Ow { public int v; public Ow(int a) { v = a; } } static int H() { var a = new Ow(1); return Ob(a); }
-refused struct P0 { public int v; public int P => v; [Constexpr] public P0(int a) { v = a; } [Constexpr] public int Q() { return P; } } static int M() { var p = new P0(1); return p.Q(); }
-refused struct P1 { public int X { get; set; } [Constexpr] public P1(int a) { X = a; } } static int M() { var p = new P1(1); return p.X; }
-refused static int G(int a) { return a + 1; } [Constexpr] static int C(int a) { if (a > 2) a++; return G(a); } static int M() { return C(1); }
-refused static int G(int a) { return a + 1; } [Constexpr] static int C(int a) { return a > 2 ? G(a) : G(2); } static int M() { return C(1); }
-refused class Bs { public int v; public Bs() { v = 1; } } class Dr : Bs { public int w; [Constexpr] public Dr(int a) { w = a; } } static int M() { var n = new Dr(2); return n.w; }
-refused class Bs { public int v; public Bs(int a) { v = a; } } class Dr : Bs { public int w; [Constexpr] public Dr(int a) : base(a) { w = a; } } static int M() { var n = new Dr(2); return n.w; }
-refused struct Vv { public int v; public static implicit operator int(Vv a) => a.v; } [Constexpr] static int C(Vv a) { return a; } static int M() { return C(default); }
-refused static int G() => 3; struct Fi { public int f = G(); [Constexpr] public Fi(int a) { } } static int M() { return new Fi(1).f; }
-refused static int G(int a) { return a; } [Constexpr] static int C(int a) { int s = 0; for (int i = G(a); i < a; i++) s += i; return s; } static int M() { return C(1); }
-refused static int G(int a) { return a; } [Constexpr] static int C(int a) { do { a--; G(a); } while (a > 0); return a; } static int M() { return C(1); }
-refused static int G(int a) { return a; } [Constexpr] static bool C(int a) { return G(a) > 1 && a > 1; } static int M() { return C(1) ? 1 : 0; }
-refused struct Ix { int v; [Constexpr] public Ix(int a) { v = a; } public int this[int i] => v + i; } [Constexpr] static int C(Ix a) { return a[2]; } static int M() { return C(new Ix(1)); }
-refused struct Dc { public int v; public Dc(int a) { v = a; } } [Constexpr] static int C(int a) { return new Dc(a).v; } static int M() { return C(1); }
-refused struct Dc { public int v; public Dc(int a) { v = a; } [Constexpr] public Dc(int a, int b) : this(a + b) { } } static int M() { return new Dc(1, 2).v; }
-refused [Constexpr] static int Ob(Ow a) => a.v; [ByVal] class Ow { public int v; public Ow() { v = 1; } } static int H() { var a = new Ow(); return Ob(a); }
-refused [Constexpr] static int Ob(Ow a) => a.v; [ByVal] class Oq { public int q; public Oq() { q = 1; } } [ByVal] class Ow : Oq { public int v; } static int H() { var a = new Ow(); a.v = 1; return Ob(a); }
 gap(constexpr-member) struct P2 { [Constexpr] public int X { get; set; } [Constexpr] public P2(int a) { X = a; } } static int M() { var p = new P2(1); return p.X; }

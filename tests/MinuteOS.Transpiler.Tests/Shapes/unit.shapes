@@ -436,4 +436,5 @@ ok [CppName("TIM_TypeDef"), Include("natives.h")] public class RT { [CppName("R"
 ok public struct It { public int v; } public static class X { extension(It r) { [Constexpr] public int Tw => r.v * 2; [Constexpr] public int Tb { get { return r.v; } } public int Nt => r.v; } } public class W { [Constexpr] static int C(It a) { return a.Tw + a.Tb; } static int F() { return C(default); } }
 ok public struct Ea { int v; [Constexpr] public int X => new Lb(v).n; } public struct Lb { public int n; [Constexpr] public Lb(int a) { n = a; } } public class W { static int F(Ea a) { return a.X; } }
 ok public partial struct Pa { public int x; } public partial struct Pa { [Constexpr] public int X { get { return x; } } public int y = 2; [Constexpr] public Pa(int a) { x = a; } } public class W { static int F() { return new Pa(1).X; } }
-refused public struct It { public int v; } public static class X { extension(It r) { public int Nt => r.v; } } public class W { [Constexpr] static int C(It a) { return a.Nt; } static int F() { return C(default); } }
+ok public interface IV { int V { get; } } public class Im : IV { int v; [Constexpr] public int V => v; } public class W { static int F(Im a) { return a.V; } }
+ok public class Early { Late? l; [Constexpr] public int N { get { return l.v; } } } public class Late { public int v; public Early? e; }

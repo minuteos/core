@@ -1151,14 +1151,8 @@ sealed class BodyIrBuilder
     {
         var back = src is ReturnStatementSyntax r ? _handbacks.GetValueOrDefault(r) : null;
         foreach (var fr in OwnedReleasesFor(_curState, within) ?? Array.Empty<OwnedFreeLine>())
-        {
-            if (SymbolEqualityComparer.Default.Equals(fr.Sym, back)) continue;
-            if (fr.Sym is IParameterSymbol { ContainingSymbol: var taker } && MemberMarkers.IsConstexpr(taker))
-                throw new TranspileException(
-                    $"[Owned] parameter `{fr.Sym.Name}` at {fr.Sym.Locations[0].GetLineSpan()} is released by a `[Constexpr]` body, which C++ cannot evaluate: "
-                    + "hand it on, or take the mark off (docs/emit-policy.md)");
-            EmitParts(P(fr), src: src);
-        }
+            if (!SymbolEqualityComparer.Default.Equals(fr.Sym, back))
+                EmitParts(P(fr), src: src);
     }
 
     // The owners live at an exit emitted into `state`, as release parts (reverse

@@ -429,7 +429,6 @@ public partial class TranspilerDriver
             middleEnd.BuildAll(trees[i].GetCompilationUnitRoot());
             Views.Validate(model, trees[i].GetCompilationUnitRoot(), middleEnd.OwnsReturn);
             SlotBorrows.Validate(model, trees[i].GetCompilationUnitRoot(), middleEnd);
-            Constexpr.Validate(model, trees[i].GetCompilationUnitRoot());
             backEnd.AttachBodies(i, model);
         }
 

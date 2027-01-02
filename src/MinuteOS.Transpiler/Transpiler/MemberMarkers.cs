@@ -18,6 +18,13 @@ static class MemberMarkers
 
     public static bool IsConstexpr(ISymbol member) => member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == Constexpr);
 
+    /// <summary>Whether a property's accessors are written `constexpr`: it is marked so, and is neither virtual to C++ - replaceable, or an interface's
+    /// under any name - nor a static's storage.</summary>
+    public static bool EvaluatesAccessors(IPropertySymbol property)
+        => IsConstexpr(property) && !(property.IsVirtual || property.IsAbstract || property.IsOverride || property.ContainingType.TypeKind == TypeKind.Interface)
+            && !property.ContainingType.AllInterfaces.SelectMany(i => i.GetMembers(property.Name)).Any()
+            && !(property.IsStatic && property.ContainingType.GetMembers().OfType<IFieldSymbol>().Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, property)));
+
     private const string Constexpr = "MinuteOS.Attributes.ConstexprAttribute";
 
     public static bool IsInline(MemberDeclarationSyntax member, SemanticModel model)
