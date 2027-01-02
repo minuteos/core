@@ -42,7 +42,7 @@ refused public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new
 refused public class In { public async Task Wait() { await Task.Yield(); } } public class W { [Owned] In? held; public async Task Go() { await held.Wait(); } }
 refused public class W { [Owned] volatile Seg cur; public W() { cur = new Seg(1); } public uint N() => cur.n; }
 refused [ByVal] public class BV { public uint n; } public class W { [Owned] volatile BV? cur; public W() { cur = new BV(); } }
-gap(constexpr-call) public class Eat { public uint n = 1; [Constexpr] public Eat([Owned] Seg s) { } }
+refused public class Eat { public uint n = 1; [Constexpr] public Eat([Owned] Seg s) { } }
 ok public class Cell<T> { [Owned] Seg cur; public T v; public Cell(uint n) { cur = new Seg(n); } public uint N() { return cur.n; } } public class W { [Owned] Cell<uint> c; public W() { c = new Cell<uint>(1); } public uint N() { return c.N(); } }
 ok public class Out { public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } } public class W { static void F(Out.Cell<uint> c) { c.Fill(1); } }
 ok public class Cell<T, U> { [Owned] Seg? cur; public T v; public U u; public void Fill(uint n) { cur = new Seg(n); } } public class Sub : Cell<uint, byte> { [Owned] Seg? more; public void Two(uint n) { more = new Seg(n); } } public class W { static void F(Sub c) { c.Fill(1); c.Two(2); } }

@@ -25,7 +25,12 @@ Absent → the heuristic above applies.
 - `[Inline]` (or the built-in `[MethodImpl(MethodImplOptions.AggressiveInlining)]`)
   → emit in the **header** with **`ALWAYS_INLINE`**, regardless of body shape.
 - `[Constexpr]` → emit in the **header** as **`constexpr`** (definition must be
-  visible to be usable in constant expressions), regardless of body shape.
+  visible to be usable in constant expressions), regardless of body shape. On a
+  property it is both accessors' mark, unless the property can be replaced or is
+  a static's storage. What C++ could never evaluate is refused: a body that
+  always calls a function of the program not marked too, or releases an
+  `[Owned]` parameter, and a by-value class with no marked constructor taken or
+  given. A call some evaluation goes without is left, and so is a template.
 - `[Const]` (or a C# `readonly` method on a struct) → emit a **`const`** member
   function (instance only), so it is callable on a const/constexpr object.
 - `[Friend(typeof(X))]` on a type → `friend class X;`.

@@ -1944,7 +1944,7 @@ public class TranspilerTests
             using MinuteOS.Attributes;
             [ByVal] public class K { public int raw; public int Value { get; } [Constexpr] public K(int v) { raw = v; Value = v; } }
             [ByVal] public class Early { public int raw; public int Value { get; } [Constexpr] public Early(int v) { Value = v; raw = v; } }
-            [ByVal] public class Swapped { public int A { get; } public int B { get; } [Constexpr] public Swapped(int v) { B = v; A = B + 1; } }
+            [ByVal] public class Swapped { public int A { get; } [Constexpr] public int B { get; } [Constexpr] public Swapped(int v) { B = v; A = B + 1; } }
             """, "K.cs");
         var header = result.OutputFiles.First(f => f.RelativePath.EndsWith(".h")).Content;
         Assert.Contains("constexpr explicit K(int v) : raw(v), _prop_Value(v)", header);
@@ -2145,6 +2145,14 @@ public class TranspilerTests
         "using System.Threading.Tasks; using MinuteOS; public class W { static readonly W kept = new W(); async Task Root() { await Task.Yield(); } "
         + "W? peer; static W Pick() { return kept; } static async Task Any() { await Task.Yield(); } "
         + "static void F(W a) { KernelTask.Run(kept, kept.Root); KernelTask.Run(W.kept, W.kept.Root); KernelTask.Run(a.peer, a.peer!.Root); KernelTask.Run(Pick(), Any); } }", "G.cs");
+
+    [Theory]
+    [InlineData("public struct Q { int v; [Constexpr] public int X => v; }", "constexpr int X() const { return v; }")]
+    [InlineData("public class Q { [Constexpr] public int X { get; set; } }", "constexpr void X(int value) { _prop_X = value; }")]
+    [InlineData("public class Q { [Constexpr] public virtual int X { get; set; } }", "    virtual int X() const { return _prop_X; }")]
+    [InlineData("public class Q { [Constexpr] public static int X { get; set; } }", "    static int X() { return _prop_X; }")]
+    public void Transpile_ConstexprProperty_MarksItsAccessors(string source, string expected)
+        => Assert.Contains(expected, string.Concat(_transpiler.Transpile("using MinuteOS.Attributes; " + source, "Q.cs").OutputFiles.Select(f => f.Content)));
 
     [Fact]
     public void Transpile_RefField_IsBoundInAConstexprConstructor() => Assert.Contains("constexpr explicit RS(int& x) : f(x)", string.Concat(_transpiler.Transpile(

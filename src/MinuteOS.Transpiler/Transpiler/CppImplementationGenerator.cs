@@ -411,7 +411,7 @@ class CppImplementationGenerator : CppCodeGenerator
                                 ctors.Add((ns, className, ctor));
                                 break;
 
-                            case PropertyDeclarationSyntax prop when HasNonTrivialAccessor(prop):
+                            case PropertyDeclarationSyntax prop when HasNonTrivialAccessor(prop) && !Constexpr.Marked(_model.GetDeclaredSymbol(prop)!):
                                 properties.Add((ns, className, prop));
                                 break;
 

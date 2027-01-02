@@ -519,6 +519,7 @@ class CppHeaderGenerator
                 MethodDeclarationSyntax method => !MemberMarkers.IsDeferInline(method, _model) && (holder || MemberMarkers.IsConstexpr(method, _model)
                     || MemberMarkers.OperatorToken(method, _model) != null && (method.ExpressionBody != null || method.Ancestors().OfType<TypeDeclarationSyntax>().Any(t => t.TypeParameterList != null))),
                 ConstructorDeclarationSyntax or IndexerDeclarationSyntax => MemberMarkers.IsConstexpr(member, _model),
+                PropertyDeclarationSyntax property => _model.GetDeclaredSymbol(property) is { } read && Constexpr.Marked(read),
                 _ => false,
             };
             // a class written `T?`, or a reference class: a struct written `T?` is still a value
@@ -1392,7 +1393,8 @@ class CppHeaderGenerator
         if (replaces && _model.GetDeclaredSymbol(prop) is { ContainingType.BaseType: { } above } replacing
             && Overridden(replacing).Any(up => replacing.GetMethod == null && up.GetMethod != null || replacing.SetMethod == null && up.SetMethod != null))
             WriteLine($"using {_typeMapper.MapObject(above)}::{prop.Identifier.Text};");
-        var staticKw = isStatic ? "static " : Virtual(prop) && !replaces ? "virtual " : "";
+        bool evaluated = Constexpr.Marked(_model.GetDeclaredSymbol(prop)!);
+        var staticKw = (isStatic ? "static " : Virtual(prop) && !replaces ? "virtual " : "") + (evaluated ? "constexpr " : "");
         var constKw = isStatic ? "" : " const";
         var overrideKw = replaces ? " override" : "";
         // The receiver, as a leading getter parameter / a setter parameter before value.
@@ -1402,7 +1404,7 @@ class CppHeaderGenerator
         var getParms = recvParm;
         var setParms = recvParm.Length > 0 ? $"{recvParm}, {type} value" : $"{type} value";
 
-        bool below = !IsAutoProperty(prop) && NamesLater(prop);
+        bool below = !evaluated && !IsAutoProperty(prop) && NamesLater(prop);
         if (below) _unnameable = null;
         if (prop.ExpressionBody != null)
         {
@@ -1470,7 +1472,7 @@ class CppHeaderGenerator
                     // except in a class template or an extension block, where it must be
                     // inline in the header (the definition can never be emitted out of
                     // line). The setter declaration also keeps `static` (H4).
-                    if (!_inGenericType && prop.Parent is not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)) WriteLine($"{head};");
+                    if (!evaluated && !_inGenericType && prop.Parent is not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)) WriteLine($"{head};");
                     else if (outside == null) EmitInlineBody(head, accessor);
                     else
                     {

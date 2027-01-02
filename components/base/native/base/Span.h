@@ -47,12 +47,12 @@ template<typename T> struct ReadOnlySpan
 
 template<typename T> struct Span : ReadOnlySpan<T>
 {
-    Span() {}
+    constexpr Span() {}
     Span(void* p, size_t n) : ReadOnlySpan<T>(p, n) {}
 
     static Span Empty() { return {}; }
 
-    T& operator[](size_t i) const { return this->_ptr[i]; }
+    constexpr T& operator[](size_t i) const { return this->_ptr[i]; }
     T* begin() const { return this->_ptr; }
     T* end() const { return this->_ptr + this->_len; }
 
