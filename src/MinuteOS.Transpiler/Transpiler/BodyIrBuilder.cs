@@ -138,7 +138,11 @@ sealed class BodyIrBuilder
             // shape since C# 13 ref-in-async, so the lowering rejects it here;
             // a ref local confined to one state keeps reference semantics.
             foreach (var sym in _frameLocals)
-                if (sym is ILocalSymbol { IsRef: true } rl)
+                if (sym is ILocalSymbol view && Views.Stacked(view, _model, _middleEnd.OwnsReturn) is { } stacked)
+                    throw new TranspileException(
+                        $"`{view.Name}` leads to `{stacked}` at {stacked.GetLocation().GetLineSpan()}, which ends with its part of the async method, and is used on "
+                        + "past a branch that awaits: use it ahead of the branch, or keep the array in the object (docs/byref.md, views)");
+                else if (sym is ILocalSymbol { IsRef: true } rl)
                     throw new TranspileException(
                         $"by-ref local `{rl.Name}` at "
                         + $"{rl.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax().GetLocation().GetLineSpan()} "
@@ -839,8 +843,7 @@ sealed class BodyIrBuilder
                         $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
                         + "elements: store them after it (docs/dialect.md)");
                 EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text, new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain),
-                    _model.GetDeclaredSymbol(v) is ILocalSymbol { Type: var held } viewed && ObjectModel.IsView(held)
-                        ? new LocalDeclPart(viewed, ld.Declaration.Type, v.Identifier.Text, Declare: true) : null)), src: ld);
+                    _model.GetDeclaredSymbol(v) is ILocalSymbol { Type: var held } && ObjectModel.IsView(held) ? ld.Declaration.Type : null)), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
