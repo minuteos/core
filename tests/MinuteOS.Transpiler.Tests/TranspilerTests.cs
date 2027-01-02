@@ -4066,8 +4066,8 @@ public class TranspilerTests
         // C# long/ulong literal suffixes widen (C++ long can be 32-bit)
         Assert.Contains("1LL", cpp);
         Assert.Contains("1ULL", cpp);
-        // stackalloc is a local array
-        Assert.Contains("uint8_t buf[16];", cpp);
+        // stackalloc is a local array, and the pointer a variable beside it where it is written to
+        Assert.Contains("uint8_t __at_buf[16]; uint8_t* buf = __at_buf;", cpp);
     }
 
     [Fact]
@@ -4948,6 +4948,12 @@ public class TranspilerTests
     [InlineData("System.ReadOnlySpan<byte> s = stackalloc byte[4]; return s.Length;", "uint8_t __at_s[4]; ReadOnlySpan<uint8_t> s = { __at_s, sizeof(__at_s) / sizeof(uint8_t) };")]
     public void Transpile_StackAllocTakenAsASpan_IsAnArrayAndTheViewOfIt(string body, string emitted)
         => Assert.Contains(emitted, _transpiler.Transpile("public class W { static int M(int n) { " + body + " } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
+
+    [Theory]
+    [InlineData("int* p = stackalloc int[2]; p[0] = n; return p[0];", "int p[2];")]
+    [InlineData("int* p = stackalloc int[2]; p[1] = n; p++; return p[0];", "int __at_p[2]; int* p = __at_p;")]
+    public void Transpile_StackAllocTakenAsAPointer_StandsBesideTheArrayWhereItIsWrittenTo(string body, string emitted)
+        => Assert.Contains(emitted, _transpiler.Transpile("public unsafe class W { static int M(int n) { " + body + " } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
 
     [Fact]
     public void Transpile_IfDefined_GatesTheDefinitionAndTheTeardown()

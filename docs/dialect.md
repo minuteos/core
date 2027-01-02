@@ -541,10 +541,10 @@ initializer's count; taken as a value, the span of its elements - a
 itself); any other array = a `Span` (`.Length` = `(int)Length()`);
 `fixed T x[n]` = embedded arrays, whose size is written as the count C#
 gives it, a character in it too, unless it names what is the native side's;
-`stackalloc` = a local array, and the view of it where a `Span` takes it
-(declared without elements: an initializer is refused; it ends with its
-block, so a view of it kept longer is refused, and what it holds at first
-is undefined);
+`stackalloc` = a local array, and beside it the view of it where a `Span`
+takes it, or the pointer where that is written to (declared without
+elements: an initializer is refused; it ends with its block, so a view of
+it kept longer is refused, and what it holds at first is undefined);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text, wherever it is read: in
 what this side emits and in a native stub alike. Only a literal makes one,
