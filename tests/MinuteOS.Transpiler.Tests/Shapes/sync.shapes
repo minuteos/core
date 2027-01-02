@@ -486,7 +486,7 @@ ok static unsafe void M(Item? p, int x, bool c) { probe.A = x = 1; x = probe.A =
 refused static int M() { return cells == null ? 1 : 2; }
 refused static int M() { return cells == default ? 1 : 2; }
 
-gap(value-init) static int M(int x) { return Weigh(new(), Next()); }
+ok static int M(int x) { return Weigh(new(), Next()); }
 ok static T Any<T>(T a, int b) { return a; } static int M(int x) { return Any(default(int), x); }
 ok static int Over(int a) { return a; } static int Over(Item? a) { return 1; } static int M(int x) { return Over(default(int)); }
 
@@ -608,3 +608,34 @@ ok static float M(float x) { return x * 2f - 1F / 3f + 1e3f + .5f; }
 refused static double M(int x) { return x % 2d; }
 refused static float M(float x) { return x % 2.5f; }
 ok static int M(int x) { return x % 2; }
+ok static int M(int x) { return Weigh(default, Next()); }
+ok static int M(Item? p, int x) { return UseItem(null, Next()); } static int UseItem(Item? i, int b) { return b; }
+ok static int M(int x) { return Weigh(new Pt(), Next()) + Weigh(default(Pt), Next()); }
+ok static T Id<T>(T a, int b) { return a; } static int M(int x) { Pt p = Id<Pt>(new(), Next()); return p.v; }
+ok static T Id<T>(T a, int b) { return a; } static int M(int x) { Pt p = Id<Pt>(default, Next()); return p.v; }
+ok static int M(int a) { var g = (ref int q) => q++; int y = a; g(ref y); return y; }
+ok static int M(int a) { var g = (out int q) => q = 5; int y; g(out y); return y; }
+ok static long M(int a) { var g = long (int q) => q; return g(a) * 4; }
+ok static int M(int a) { var g = ref int (ref int q) => ref q; int y = a; g(ref y) = 7; return y; }
+ok static int M(int a) { var g = void (ref int q) => q = 2; int y = a; g(ref y); return y; }
+ok static unsafe int M(int a) { var g = (delegate*<int, int> f, int k) => f(k); return g(&Dq, a); } static int Dq(int v) { return v * 2; }
+ok [Constexpr] static readonly int[] ct = { 1, 2 }; static int M(int a) { var g = (ref readonly int q) => q; return g(in ct[a]); }
+ok [Constexpr] static readonly int[] ct = { 1, 2 }; static int M(int a) { var g = ref readonly int (int i) => ref ct[i]; int y = g(a); return y; }
+ok static int M(byte b) { var g = (ref readonly int q) => q; int k = b; return g(in k); }
+ok static int M(int a) { var g = Probe? () => default; Probe? p = g(); return p == null ? 1 : 0; }
+ok static int M(int a) { var g = Pt () => new(); return g().v; }
+ok static int M(int a) { var g = Pt () => default; return g().v; }
+gap(ref-storage) static volatile int vq; static int M(int a) { var g = (ref int q) => q; return g(ref vq); }
+gap(ref-storage) static volatile int vq; static int G(ref int q) { return q; } static int M(int a) { return G(ref vq); }
+gap(ref-storage) static uint M(int a) { var g = (ref uint q) => q; return g(ref tim.R_raw); }
+gap(ref-storage) [Constexpr] static readonly int[] ct = { 1, 2 }; static int G(ref readonly int q) { return q; } static int M(int a) { return G(in ct[a]); }
+gap(ref-storage) int fq; int Pq { get { var g = (ref int q) => q; return g(ref fq); } }
+refused class Rc { public int a; } static int M(int x) { var g = Rc? () => new(); return g() == null ? 1 : 0; }
+refused class Rc { public int a; } static int M(int x) { var g = Rc? () => new Rc(); return g() == null ? 1 : 0; }
+refused static int M(int x) { var g = Probe? () => new(); return g() == null ? 1 : 0; }
+ok static int M(int x) { var g = Probe () => new(); return g().A; }
+refused static int M(int x) { var g = Item? () => new Item(3); return g() == null ? 1 : 0; }
+ok static int M(int x) { var g = Probe? () => null; return g() == null ? 1 : 0; }
+ok static Probe? sp; static int M(int x) { var g = Probe? () => sp; return g() == null ? 1 : 0; }
+ok class Rc { public int a; } static Rc? sr; static int M(int x) { var g = Rc () => sr; return g().a; }
+refused static Probe? sp; static int M(int x) { var g = Probe () => sp; return g().A; }

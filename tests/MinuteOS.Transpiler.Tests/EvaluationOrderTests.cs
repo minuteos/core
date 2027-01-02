@@ -109,6 +109,8 @@ public class EvaluationOrderTests
     [InlineData("int r = Use(x, Raise(ref x)); n = r;", "auto __t0 = x; auto&& __t1 = Raise(x); int r = Use(__t0, __t1); n = r;")]
     [InlineData("Pt s = default(Pt); int r = Weigh(s, s.Bump()); n = r;",
         "Pt s = {}; auto __t0 = s; auto&& __t1 = s.Bump(); int r = Weigh(__t0, __t1); n = r;")]
+    // an empty value taken says its type: the temp has none to give
+    [InlineData("int r = Weigh(new(), Next()); n = r;", "auto __t0 = (Pt){}; auto&& __t1 = Next(); int r = Weigh(__t0, __t1); n = r;")]
     // or reached by a second name: a `ref`, an address
     [InlineData("ref int same = ref x; int r = Use(x, same = 5); n = r;", "int& same = x; auto __t0 = x; int r = Use(__t0, same = 5); n = r;")]
     [InlineData("int* q = &x; int r = Use(x, Poke(q)); n = r;", "int* q = &x; auto __t0 = x; auto&& __t1 = Poke(q); int r = Use(__t0, __t1); n = r;")]
@@ -336,6 +338,34 @@ public class EvaluationOrderTests
         // a local lives in the task's own frame
         Assert.Contains("f.mine += ", cpp);
     }
+
+    [Fact]
+    public void Null_HeldAheadOfAnAwait_WaitsAsWhatTakesIt()
+    {
+        var cpp = Async("static uint Nn(object? a, uint k) { return k; } public async Task<uint> M() { return Nn(null, await R()); }");
+        Assert.Matches(@"_DrLink __dr; C\* __self;[^\n]* void\* (__x\d+);", cpp);
+    }
+
+    [Fact]
+    public void Lambda_InAFramedBody_KeepsItsOwnParameter()
+    {
+        var cpp = Async("public async Task<uint> M(uint a) { await R(); var g = (uint q) => q + 1; uint y = g(a); await R(); return y; }");
+        Assert.Contains("auto g = [](unsigned q) { return q + 1; };", cpp);
+    }
+
+    [Theory]
+    [InlineData("var g = (ref int q) => q++; n = g(ref x);", "auto g = [](int& q) { return q++; };")]
+    [InlineData("var g = (out int q) => q = 5; n = g(out x);", "auto g = [](int& q) { return q = 5; };")]
+    [InlineData("var g = long (int q) => q; n = (int)g(x);", "auto g = [](int q) -> int64_t { return q; };")]
+    [InlineData("var g = ref int (ref int q) => ref q; n = g(ref x);", "auto g = [](int& q) -> int& { return q; };")]
+    [InlineData("var g = ref readonly int (ref readonly int q) => ref q; n = g(in x);", "auto g = [](int q) -> int { return q; };")]
+    [InlineData("var g = Item? () => default; Item? i = g();", "auto g = []() -> Item* { return (Item*){}; };")]
+    public void Lambda_IsWrittenWithTheSignatureItDeclares(string statements, string emitted)
+        => Assert.StartsWith(emitted, Body(statements));
+
+    [Fact]
+    public void CompletedTask_OfAnEmptyValue_SaysItsType()
+        => Assert.Contains("return _ASYNC_RES((intptr_t)((unsigned){}), AsyncResult::Complete);", Async("public Task<uint> M() { return Task.FromResult<uint>(default); }"));
 
     [Fact]
     public void AwaitedCompoundStore_ThatCannotBeOrdered_FailsLoud()
