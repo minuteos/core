@@ -580,9 +580,25 @@ sealed class BodyIrBuilder
     private static bool IsLoop(SyntaxNode n)
         => n is ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax;
 
-    private static bool JumpsToCases(SyntaxNode n)
-        => n is SwitchStatementSyntax && n.DescendantNodes().Any(g => g.Kind() is SyntaxKind.GotoCaseStatement or SyntaxKind.GotoDefaultStatement);
+    // The cases what is in `scope` jumps to, of the switch `sw`.
+    private IEnumerable<string> CaseJumps(SyntaxNode scope, SyntaxNode sw)
+        => scope.DescendantNodes().OfType<GotoStatementSyntax>()
+            .Where(g => !g.IsKind(SyntaxKind.GotoStatement) && g.FirstAncestorOrSelf<SwitchStatementSyntax>() == sw)
+            .Select(g => g.Expression != null ? CaseKey(g.Expression, _model) : DefaultCaseKey);
 
+    private bool ReachesItself(SwitchSectionSyntax section)
+    {
+        var sw = (SwitchStatementSyntax)section.Parent!;
+        var reached = new List<SwitchSectionSyntax> { section };
+        for (int i = 0; i < reached.Count; i++)
+            foreach (var to in CaseJumps(reached[i], sw))
+            {
+                var next = sw.Sections.First(s => s.Labels.Any(l => (l is CaseSwitchLabelSyntax c ? CaseKey(c.Value, _model) : DefaultCaseKey) == to));
+                if (next == section) return true;
+                if (!reached.Contains(next)) reached.Add(next);
+            }
+        return false;
+    }
     private void EmitStatement(StatementSyntax stmt)
     {
         // The synthetic marker for an expression body.
@@ -962,7 +978,7 @@ sealed class BodyIrBuilder
                     $"`{site}` at {site.GetLocation().GetLineSpan()} awaits while constructing - not yet supported "
                     + "(docs/memory.md)");
             // a site that runs again rebuilds its storage under a borrow local, where C# keeps the old object
-            if (names.Count > 1 && site.Ancestors().TakeWhile(a => a != ld.Parent).Any(a => IsLoop(a) || JumpsToCases(a)))
+            if (names.Count > 1 && site.Ancestors().TakeWhile(a => a != ld.Parent).Any(a => IsLoop(a) || a is SwitchSectionSyntax section && ReachesItself(section)))
                 throw new TranspileException(
                     $"`{site}` at {site.GetLocation().GetLineSpan()} rebuilds local {at} where it can run again while a "
                     + "borrow local may still name the object it replaces - not yet supported (docs/byref.md)");
@@ -1003,7 +1019,8 @@ sealed class BodyIrBuilder
             throw new TranspileException(
                 $"owned call `{inv}` {at} received in a goto-carrying body - a jump can bypass or re-run the "
                 + "placed release, not yet supported (docs/memory.md)");
-        if (ld.Ancestors().Any(JumpsToCases))
+        if (ld.Ancestors().OfType<SwitchStatementSyntax>().Any(sw => sw.DescendantNodes().OfType<GotoStatementSyntax>()
+                .Any(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))))
             throw new TranspileException(
                 $"owned call `{inv}` {at} received inside a switch that jumps between its sections - a "
                 + "`goto case` leaves the owner's block past the placed release, not yet supported (docs/memory.md)");
@@ -1496,11 +1513,7 @@ sealed class BodyIrBuilder
         // sections; DescendantNodes would also pick up a nested switch's
         // goto-cases and mark this switch's like-valued section (a spurious,
         // colliding __case_* label once both dissolve into one function).
-        var gotoTargets = sw.DescendantNodes().OfType<GotoStatementSyntax>()
-            .Where(g => (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
-                && g.FirstAncestorOrSelf<SwitchStatementSyntax>() == sw)
-            .Select(g => g.Expression != null ? CaseKey(g.Expression, _model) : DefaultCaseKey)
-            .ToHashSet();
+        var gotoTargets = CaseJumps(sw, sw).ToHashSet();
 
         RecordRefs(sw.Expression, _curState);
         CloseTerm(new DrDispatch(P(new ExprPart(sw.Expression, PartMode.Plain)),
