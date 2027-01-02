@@ -28,6 +28,11 @@ static class MemberMarkers
     public static bool ForcesHeaderBody(MemberDeclarationSyntax member, SemanticModel model)
         => IsConstexpr(member, model) || IsInline(member, model);
 
+    /// <summary>A method whose body stays in the header: marked so, of an interface, which has no implementation file, or part of a template.</summary>
+    public static bool HeaderOnly(MethodDeclarationSyntax method, SemanticModel model)
+        => ForcesHeaderBody(method, model) || IsDeferInline(method, model) || method.Parent is InterfaceDeclarationSyntax
+        || method.TypeParameterList != null || method.Ancestors().OfType<TypeDeclarationSyntax>().Any(type => type.TypeParameterList != null);
+
     /// <summary>An instance method that does not mutate the object: [Const] or a C#
     /// `readonly` method (struct). Emitted as a C++ const member function.</summary>
     public static bool IsConst(MethodDeclarationSyntax method, SemanticModel model)
@@ -248,6 +253,10 @@ static class MemberMarkers
     public static bool IsStructural(ITypeSymbol type)
         => type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute");
 
+    /// <summary>The macro a field's emission is gated with, and so whatever names the field.</summary>
+    public static string? IfDefined(IFieldSymbol field) => field.GetAttributes()
+        .FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")?.ConstructorArguments[0].Value as string;
+
     /// <summary>[IfDefined(macro)] on a member: the macro to gate its emission with
     /// `#if macro` / `#endif`, or null.</summary>
     public static string? IfDefined(MemberDeclarationSyntax member, SemanticModel model)
@@ -364,7 +373,7 @@ static class MemberMarkers
          : null;
 
     /// <summary>The validated [Packed] word count of a method's by-value return:
-    /// null when the return is not packed (a nullable/pointer return needs none),
+    /// null when the return is not packed (a nullable/pointer return needs none, nor a body its caller sees),
     /// the word count when supported, and a fail-loud throw WITH the source
     /// location on an unsupported width (only 2 words are emittable). The one
     /// place the width is validated - three emission sites share it.</summary>
@@ -375,7 +384,7 @@ static class MemberMarkers
         if (words is int and not 2)
             throw new TranspileException(
                 $"[Packed({words})]: only 2-word packed returns are supported at {method.ReturnType.GetLocation().GetLineSpan()}");
-        return words;
+        return HeaderOnly(method, model) ? null : words;
     }
 
     /// <summary>[ConstPointer] on a parameter: C# cannot express pointer-to-const.</summary>

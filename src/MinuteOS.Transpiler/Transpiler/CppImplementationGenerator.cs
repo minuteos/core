@@ -238,6 +238,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 }
                 var ftype = MapType(fieldType);
                 if (HasModifier(field, SyntaxKind.VolatileKeyword)) ftype = "volatile " + ftype;
+                var gate = MemberMarkers.IfDefined(field, _model);
+                if (gate != null) _sb.AppendLine($"#if {gate}");
                 var pp = MemberMarkers.PlacementParts(field, _model);
                 var placement = _options.Backend.Placement(pp.Used, pp.Weak, pp.Section);
                 foreach (var v in field.Declaration.Variables)
@@ -247,13 +249,14 @@ class CppImplementationGenerator : CppCodeGenerator
                     {
                         var obj = _typeMapper.MapObject(created);
                         _sb.AppendLine($"{placement}alignas({obj}) char {className}::{v.Identifier.Text}[sizeof({obj})];");
-                        cctors.Add((className, new CppNew(Atom(v.Identifier.Text),
-                            Constructed((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)).Print() + ";"));
+                        var construct = $"    {new CppNew(Atom(v.Identifier.Text), Constructed((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)).Print()};";
+                        cctors.Add((className, gate != null ? $"#if {gate}\n{construct}\n#endif" : construct));
                         continue;
                     }
                     var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
                     _sb.AppendLine($"{placement}{ftype} {className}::{v.Identifier.Text}{suffix}{init};");
                 }
+                if (gate != null) _sb.AppendLine("#endif");
                 _sb.AppendLine();
             }
 
@@ -263,7 +266,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 _sb.AppendLine($"void {cls.Key}::__cctor()");
                 _sb.AppendLine("{");
                 foreach (var (_, construct) in cls)
-                    _sb.AppendLine($"    {construct}");
+                    _sb.AppendLine(construct);
                 _sb.AppendLine("}");
                 _sb.AppendLine();
             }
@@ -271,9 +274,9 @@ class CppImplementationGenerator : CppCodeGenerator
             foreach (var (_, className, ctor) in ctors.Where(c => c.Ns == nsName))
                 GenerateConstructorImpl(className, ctor);
             foreach (var (_, className, method) in methods.Where(m => m.Ns == nsName))
-                GenerateMethodImpl(className, method);
+                Gated(method, () => GenerateMethodImpl(className, method));
             foreach (var (_, className, prop) in properties.Where(p => p.Ns == nsName))
-                GeneratePropertyImpl(className, prop);
+                Gated(prop, () => GeneratePropertyImpl(className, prop));
 
             if (wrapped) { _sb.AppendLine("}"); _sb.AppendLine(); }
         }
@@ -284,6 +287,15 @@ class CppImplementationGenerator : CppCodeGenerator
         if (UsesEither(_sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt)))
             _sb.Insert(poolIncludeAt, $"#include <{EitherInclude}>\n");
         return _sb.ToString();
+    }
+
+    // A member the header declares under a macro is defined under it.
+    private void Gated(MemberDeclarationSyntax member, Action define)
+    {
+        var gate = MemberMarkers.IfDefined(member, _model);
+        if (gate != null) _sb.AppendLine($"#if {gate}");
+        define();
+        if (gate != null) _sb.AppendLine("#endif");
     }
 
     private void CollectImplementations(
@@ -1079,7 +1091,10 @@ class CppImplementationGenerator : CppCodeGenerator
         StmtLine sl => P(sl.Value, ";"),
         AssignLine al => P(al.Target, $" {al.Op} ", al.Value, ";", al.CloseBrace ? " }" : null),
         DeclInitLine di => P(ExpandDecl(di.Decl), " = ", di.Init, ";"),
-        StackAllocLine sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
+        StackAllocLine { View: null } sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
+        // a span is a view: the array is its storage, and ends with the block (Views), so neither is ever framed; its size is written, and so evaluated, once
+        StackAllocLine sa => P($"{MapType(sa.Element)} __at_{sa.Name}[", sa.Size, "]; ",
+            $"{MapType(sa.View)} {sa.Name} = {{ __at_{sa.Name}, sizeof(__at_{sa.Name}) / sizeof({MapType(sa.Element)}) }};"),
         // A frame-resident owned backing stores into its frame slot; a plain one
         // declares a local (docs/memory.md).
         OwnedBackingLine o => _framedOwned.Contains(o.Name)

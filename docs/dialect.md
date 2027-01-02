@@ -475,7 +475,7 @@ GC. What it may not do yet, and what it is still owed, is `byref.md`
 | `[Exception]` | kernel exception type (DECLARE/DEFINE_EXCEPTION) |
 | `[Peripheral("NAME","BASE")]` | memory-mapped peripheral: after the value class, emits `#undef NAME` / `#define NAME CM_PERIPHERAL(Class, BASE)`. `NAME` may be function-like (`"GPIO_P(n)"`) for a family at a computed base. On a **static class of extension methods** on a (generated) `X_TypeDef` register block, it instead synthesizes one `_X : X_TypeDef` subclass-view from the extensions (receiver → `this`) and emits one accessor; **repeat it** (`[Peripheral("I2C1","I2C1_BASE")] [Peripheral("I2C2",…)] …`) for an indexed peripheral — one type, one accessor per numbered instance, with a base-derived `Index()` that folds to a constant for a constant accessor (see docs/hardware-support.md) |
 | `[Union]` / `[Bitfield(n)]` | bit-packed value type: data fields emit inside an anonymous union, public whatever access each is written with; a contiguous `[Bitfield]` run packs into an anonymous struct (`type name : n`) |
-| `[IfDefined("MACRO")]` | member emitted inside `#if MACRO` / `#endif` (present only when a native macro, e.g. `GPIOx_BASE`, is defined for the part) |
+| `[IfDefined("MACRO")]` | member emitted inside `#if MACRO` / `#endif` (present only when a native macro, e.g. `GPIOx_BASE`, is defined for the part), its definition and its teardown too. What uses it is under the macro only where it says so itself |
 | `[CppMacro("NAME","BODY",ifDef?)]` | emits `#define NAME BODY` after the type, optionally `#if`-gated (accessor aliases like `PA`/`pA(...)`); repeatable |
 | `[DeferInline]` | ALWAYS_INLINE method declared in-class but defined after every type in the file, where a sibling it dereferences (`port->…`) is complete. A header body that names a later type is placed there without it |
 | `[Handler(slot)]` | whole-program vector registration: every `[Handler]` public static parameterless method is collected at transpile time — slot 1 (reset) mandatory, duplicates fail hard, sized to the highest registered slot. What gets generated is a per-image **policy**: a direct-entry flash table (`__vectors.g.cpp` — bootloaders and static images; registering only reset yields the 8-byte 1.x table), or (with the kernel) RAM-table initialization — pre-placed static entries + trampoline defaults, VTOR→RAM — which is the 1.x scheme and **required** whenever interrupts must survive flash erases. Runtime-claimed IRQs always go through 1.x's delegate table + 5-instruction IPSR trampoline (its `ldmia {r0, pc}` is unwritable in C++); critical ISRs place their code in RAM with `[Section(".ramfunc")]`. In a program with `[Collected]` types, code reachable from a handler (every slot but reset) may read collected objects but never store a collected pointer or allocate one, and every call in it must be statically followable — collections run with interrupts enabled (docs/gc.md, the interrupt fence) |
@@ -535,8 +535,10 @@ suspends; array fields with initializers = C arrays (`.Length` = the
 initializer's count; taken as a value, the span of its elements - a
 `[Constexpr]` one only as a `ReadOnlySpan`; the native side takes the array
 itself); any other array = a `Span` (`.Length` = `(int)Length()`);
-`fixed T x[n]` = embedded arrays; `stackalloc` = local arrays (declared
-without elements: an initializer is refused);
+`fixed T x[n]` = embedded arrays; `stackalloc` = a local array, and the view
+of it where a `Span` takes it (declared without elements: an initializer is
+refused; it ends with its block, so a view of it kept longer is refused, and
+what it holds at first is undefined);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text, wherever it is read: in
 what this side emits and in a native stub alike. Only a literal makes one,

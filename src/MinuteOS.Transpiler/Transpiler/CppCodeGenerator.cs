@@ -116,6 +116,7 @@ class CppCodeGenerator
         // representation (void*/Span), so the annotation adds no extra pointer.
         if (syntax is NullableTypeSyntax n && _model.GetTypeInfo(n.ElementType).Type is { IsReferenceType: true, SpecialType: SpecialType.None } pointee)
             return ObjectModel.IsPointer(pointee) ? MapType(n.ElementType) : MapType(n.ElementType) + "*";
+        if (syntax is ScopedTypeSyntax scoped) return MapType(scoped.Type);
         if (syntax is RefTypeSyntax r)
             return MapType(r.Type) + "&";
         var symbol = _model.GetTypeInfo(syntax).Type;

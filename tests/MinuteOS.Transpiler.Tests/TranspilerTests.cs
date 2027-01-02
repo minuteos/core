@@ -3497,7 +3497,7 @@ public class TranspilerTests
         Assert.Contains("__attribute__((always_inline, artificial)) inline ::ported::Handle Get(size_t offset);", header);
         Assert.Contains("__minute_packed2 _Get_impl(size_t offset);", header);
         Assert.Contains("__attribute__((always_inline, artificial)) inline ::ported::Handle Pool::Get(size_t offset) "
-            + "{ auto __p = _Get_impl(offset); ::ported::Handle __v; __builtin_memcpy(&__v, &__p, sizeof __v); return __v; }", header);
+            + "{ union { __minute_packed2 w; ::ported::Handle v; } __u = { _Get_impl(offset) }; return __u.v; }", header);
         // the self-contained register-return helpers ride in the header - no
         // support-header include
         Assert.Contains("#ifndef MINUTE_PACKED2", header);
@@ -4952,6 +4952,34 @@ public class TranspilerTests
         Assert.Contains("#undef GPIO_P", header);   // bare name, not GPIO_P(n)
         Assert.Contains("#define GPIO_P(n)\tCM_PERIPHERAL(GPIOPort, GPIOA_BASE + (GPIOB_BASE - GPIOA_BASE) * (n))", header);
     }
+
+    [Fact]
+    public void Transpile_IfDefined_GatesTheDefinitionAndTheTeardown()
+    {
+        var files = _transpiler.Transpile("""
+            using MinuteOS.Attributes;
+            public class Seg { public uint n; public Seg(uint a) { n = a; } }
+            public class W {
+                [IfDefined("X")] [Owned] Seg? cur;
+                [Owned] Seg? two;
+                [IfDefined("X")] static int count = 3;
+                [IfDefined("X")] static readonly Seg first = new Seg(1);
+                [IfDefined("X")] public void Fill(uint n) { uint m = n + 1; cur = new Seg(m); }
+            }
+            """, "W.cs").OutputFiles;
+        var header = files.First(f => f.RelativePath.EndsWith(".h")).Content;
+        Assert.Contains("inline void W::__drop(W* p) { \n#if X\nif (p->cur) ::MemPoolGet<Seg>()->Free(p->cur);\n#endif\n if (p->two) ::MemPoolGet<Seg>()->Free(p->two); }", header);
+        var cpp = System.Text.RegularExpressions.Regex.Replace(files.First(f => f.RelativePath.EndsWith("W.cpp")).Content, @"#line.*\n", "");
+        Assert.Contains("#if X\nint W::count = 3;\n#endif\n", cpp);
+        Assert.Contains("void W::__cctor()\n{\n#if X\n    new (first) Seg(1);\n#endif\n}\n", cpp);
+        Assert.Matches(@"#if X\nvoid W::Fill\(unsigned n\)\n\{[^#]*\}\n\s*#endif", cpp);
+    }
+
+    [Theory]
+    [InlineData("System.Span<int> s = stackalloc int[n + 1]; return s.Length;", "int __at_s[n + 1]; Span<int> s = { __at_s, sizeof(__at_s) / sizeof(int) };")]
+    [InlineData("System.ReadOnlySpan<byte> s = stackalloc byte[4]; return s.Length;", "uint8_t __at_s[4]; ReadOnlySpan<uint8_t> s = { __at_s, sizeof(__at_s) / sizeof(uint8_t) };")]
+    public void Transpile_StackAllocTakenAsASpan_IsAnArrayAndTheViewOfIt(string body, string emitted)
+        => Assert.Contains(emitted, _transpiler.Transpile("public class W { static int M(int n) { " + body + " } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
 
     [Fact]
     public void Transpile_IfDefinedMacroDeferInline_EmitGpioAccessorShape()

@@ -126,7 +126,7 @@ refused [System.Flags] public enum F0 { X = 1, Y = 2 } public class W { static i
 gap(exception) [Exception] [ByVal] public class Fault : System.Exception { public Fault(int code) { } }
 
 ok [Packed] [ByVal] public unsafe class Handle { internal byte* p; internal byte* q; } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint o) { Handle h = default; h.p = data + o; return h; } }
-gap(packed-default) [Packed] [ByVal] public unsafe class Handle { internal Pool? pool; internal byte* p; [Constexpr] internal Handle(Pool? pool, byte* p) { this.pool = pool; this.p = p; } } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint offset) { return new Handle(this, data + offset); } }
+ok [Packed] [ByVal] public unsafe class Handle { internal Pool? pool; internal byte* p; [Constexpr] internal Handle(Pool? pool, byte* p) { this.pool = pool; this.p = p; } } [ByVal] public unsafe class Pool { internal byte* data; internal Handle Get(nuint offset) { return new Handle(this, data + offset); } }
 
 refused public class P(uint v) { public uint V => v; }
 refused public struct P(uint v) { public uint V => v; }
@@ -210,3 +210,4 @@ ok public class NBox<T> { public enum Kind { A, B } } public class Outer { [CppN
 ok public class NB9 { public enum Kind { A, B } } public class G<T> { [CppName("NB9")] public class Nat { public enum Kind { A, B } } public static int F() { return 1; } } public class W { public static int F() { return (int)G<int>.Nat.Kind.B + G<long>.F(); } }
 ok public class G<T> { [CppName("int")] public struct In { } } public class W { public static int F(G<System.Text.StringBuilder>.In x) { return 1; } }
 refused public class NB9 { public enum Kind { A, B } } public class G<T> { [CppName("NB9")] public class Nat { public enum Kind { A, B } } } public class H<U> { public static int F(G<U>.Nat.Kind q) { return (int)q; } } public class W { public static int F(G<int>.Nat.Kind q) { return H<int>.F(q); } }
+ok [Packed] [ByVal] public unsafe class H2 { public byte* p; public byte* q; public H2(byte* a) { p = a; q = a; } } [ByVal] public unsafe class P2 { public byte* d; public H2 Get(nuint o, int k = 3) { byte* x = d + o; return new H2(x + k); } } public unsafe class W { public static byte* F(P2 p) { H2 h = p.Get(1); return h.q; } }
