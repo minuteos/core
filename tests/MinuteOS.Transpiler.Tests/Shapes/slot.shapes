@@ -59,3 +59,8 @@ ok public class W { uint M(uint x) { switch (x) { case 1: Seg? s = null; if (x >
 ok public class W { async Task<uint> M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); x = s.n; break; case 2: x = 1; break; } await Task.Yield(); return x; } }
 ok public class W { uint M(uint x) { for (uint i = 0; i < 3; i++) { switch (x) { case 1: Seg? s = Ring.Make(3); if (i > 1) continue; x = s.n; break; case 2: return 1; } } return x; } }
 refused public class W { uint M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); if (s.n > 2) goto case 2; break; case 2: return 1; } return x; } }
+refused public class W { uint M(uint x) { switch (x) { case 1: Seg? s = null; uint k = 0; again: Seg? p = s; s = new Seg(k + 5); k++; if (k < 2) goto again; return p.n * 10 + s.n; case 2: return 1; } return 0; } }
+refused public class W { uint M(uint x) { uint r = 0; switch (x) { case 1: Seg? s = Ring.Make(3); if (s.n > 2) goto done; r = s.n; break; case 2: r = 4; break; } done: return r; } }
+refused public class W { uint M(uint x) { switch (x) { case 1: again: Seg? s = Ring.Make(3); if (s.n > x) goto again; return s.n; case 2: return 1; } return x; } }
+refused public class W { async Task<uint> M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); if (s.n > 2) goto done; x = s.n; break; case 2: x = 1; break; } done: x++; await Task.Yield(); return x; } }
+ok public class W { uint M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); return s.n; case 2: if (x > 1) goto done; break; } done: return x; } }

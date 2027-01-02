@@ -4969,12 +4969,6 @@ public class TranspilerTests
         Assert.Matches(@"#if X\nvoid W::Fill\(unsigned n\)\n\{[^#]*\}\n\s*#endif", cpp);
     }
 
-    [Theory]
-    [InlineData("System.Span<int> s = stackalloc int[n + 1]; return s.Length;", "int __at_s[n + 1]; Span<int> s = { __at_s, sizeof(__at_s) / sizeof(int) };")]
-    [InlineData("System.ReadOnlySpan<byte> s = stackalloc byte[4]; return s.Length;", "uint8_t __at_s[4]; ReadOnlySpan<uint8_t> s = { __at_s, sizeof(__at_s) / sizeof(uint8_t) };")]
-    public void Transpile_StackAllocTakenAsASpan_IsAnArrayAndTheViewOfIt(string body, string emitted)
-        => Assert.Contains(emitted, _transpiler.Transpile("public class W { static int M(int n) { " + body + " } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
-
     [Fact]
     public void Transpile_IfDefinedMacroDeferInline_EmitGpioAccessorShape()
     {

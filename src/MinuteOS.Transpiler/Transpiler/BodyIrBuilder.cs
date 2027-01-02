@@ -138,9 +138,6 @@ sealed class BodyIrBuilder
             // shape since C# 13 ref-in-async, so the lowering rejects it here;
             // a ref local confined to one state keeps reference semantics.
             foreach (var sym in _frameLocals)
-                if (sym is ILocalSymbol { Type: var type } && sym.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var made })
-                    RequireNotStacked(sym.Name, made, type);
-            foreach (var sym in _frameLocals)
                 if (sym is ILocalSymbol { IsRef: true } rl)
                     throw new TranspileException(
                         $"by-ref local `{rl.Name}` at "
@@ -211,17 +208,29 @@ sealed class BodyIrBuilder
     // (the lowering keeps declarations foldable there - docs/tac-ir.md).
     private void ResetBody(SyntaxNode? body)
     {
-        _jumpScope = body != null && body.DescendantNodes().Any(n =>
-            (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
+        _jumpScope = body != null && Jumps(body);
         if (!_jumpScope || ContainsSuspension(body!, _model)) return;
         foreach (var jump in body!.DescendantNodes().OfType<GotoStatementSyntax>())
-            if (jump.Expression is { } to && _model.GetSymbolInfo(to).Symbol is ILabelSymbol { DeclaringSyntaxReferences: [var at] } && at.GetSyntax() is var label
-                && label.Parent!.ChildNodes().OfType<LocalDeclarationStatementSyntax>().Where(d => d.SpanStart > jump.SpanStart && d.SpanStart < label.SpanStart)
-                    .SelectMany(d => d.Declaration.Variables).FirstOrDefault(v => v.Initializer != null) is { } passed)
+            if (jump.Expression is { } to && _model.GetSymbolInfo(to).Symbol is ILabelSymbol { DeclaringSyntaxReferences: [var at] } && at.GetSyntax() is StatementSyntax label
+                && Given(Marked(label).Parent!.ChildNodes()).FirstOrDefault(v => v.SpanStart > jump.SpanStart && v.SpanStart < label.SpanStart) is { } passed)
                 throw new TranspileException(
                     $"`{jump}` at {jump.GetLocation().GetLineSpan()} jumps past `{passed}`, which gives a local its value, and C++ does not: "
                     + "declare the local ahead of the jump (docs/dialect.md)");
     }
+
+    private static bool Jumps(SyntaxNode scope)
+        => scope.DescendantNodes().Any(n => n.IsKind(SyntaxKind.GotoStatement) || n is LabeledStatementSyntax);
+
+    // A statement with the labels ahead of it.
+    private static StatementSyntax Marked(StatementSyntax s) => s.Parent is LabeledStatementSyntax mark ? Marked(mark) : s;
+
+    private static IEnumerable<VariableDeclaratorSyntax> Locals(IEnumerable<SyntaxNode> statements)
+        => statements.Select(s => { while (s is LabeledStatementSyntax marked) s = marked.Statement; return s; }).OfType<LocalDeclarationStatementSyntax>()
+            .SelectMany(d => d.Declaration.Variables);
+
+    // The locals C++ does not jump past: a `stackalloc` is declared as an array, which has no value.
+    private static IEnumerable<VariableDeclaratorSyntax> Given(IEnumerable<SyntaxNode> statements)
+        => Locals(statements).Where(v => v.Initializer is { Value: not StackAllocArrayCreationExpressionSyntax });
 
     // An await-free loop/goto lowered inside the current state: its backedge
     // re-executes earlier instructions, so ordered def/use reasoning is
@@ -854,15 +863,8 @@ sealed class BodyIrBuilder
                     throw new TranspileException(
                         $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
                         + "elements: store them after it (docs/dialect.md)");
-                bool view = _model.GetDeclaredSymbol(v) is ILocalSymbol { Type: var held } && ObjectModel.IsView(held);
-                // no check follows a raw pointer, so nothing may suspend while there is one
-                if (!view && !_syncBody && !_worker
-                    && ld.Parent!.ChildNodes().FirstOrDefault(s => s.SpanStart > ld.SpanStart && ContainsSuspension(s, _model)) is { } suspends)
-                    throw new TranspileException(
-                        $"`{v}` at {v.GetLocation().GetLineSpan()} is an array that ends with its part of the async method, and `{suspends}` suspends the method "
-                        + "in the block of its pointer: give the pointer a block of its own (docs/byref.md, views)");
-                EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text, new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain),
-                    view ? ld.Declaration.Type : null)), src: ld);
+                EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text,
+                    new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain))), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
@@ -1454,7 +1456,8 @@ sealed class BodyIrBuilder
     // its breaks and goto-cases ride the CFG as scanned edges). Sections share
     // one C# declaration scope and their case labels jump over statements, so
     // section lowering runs under the jump-scope disciplines (declarations keep
-    // the fold, splitting statements wrap).
+    // the fold, splitting statements wrap), unless the section is a block
+    // (KeepsItsLocals) with no jump of its own.
     private void EmitInlineSwitch(SwitchStatementSyntax sw)
     {
         var sections = new List<(ExpressionSyntax?[] Labels, int Target)>();
@@ -1507,7 +1510,7 @@ sealed class BodyIrBuilder
             _blockSwitches.Push((after, cases));
             var jump = _jumpScope;
             _jumpScope = true;
-            if (KeepsItsLocals(sw.Sections[si])) EmitBraced(() => EmitScope(sw.Sections[si], sw.Sections[si].Statements));
+            if (KeepsItsLocals(sw.Sections[si])) EmitBraced(() => EmitScope(sw.Sections[si], sw.Sections[si].Statements), jumps: Jumps(sw.Sections[si]));
             else EmitStmts(sw.Sections[si].Statements);
             _jumpScope = jump;
             _blockSwitches.Pop();
@@ -1521,17 +1524,16 @@ sealed class BodyIrBuilder
     // Whether a section is printed as a block, which the next case label passes over: it declares locals, and another names none of them, nor a label of it.
     private bool KeepsItsLocals(SwitchSectionSyntax section)
     {
-        var declared = section.Statements.Select(s => { while (s is LabeledStatementSyntax marked) s = marked.Statement; return s; })
-            .OfType<LocalDeclarationStatementSyntax>().SelectMany(s => s.Declaration.Variables).ToList();
-        if (declared.Count == 0) return false;
-        var shared = section.Parent!.ChildNodes().OfType<SwitchSectionSyntax>().Where(other => other != section)
-            .SelectMany(other => other.DescendantNodes()).OfType<IdentifierNameSyntax>().Select(name => _model.GetSymbolInfo(name).Symbol)
-            .FirstOrDefault(named => named is ILocalSymbol or ILabelSymbol && named.DeclaringSyntaxReferences.Any(at => section.Contains(at.GetSyntax())));
-        if (shared != null && declared.FirstOrDefault(v => v.Initializer != null) is { } given)
+        if (!Locals(section.Statements).Any()) return false;
+        var sections = ((SwitchStatementSyntax)section.Parent!).Sections;
+        var shared = sections.Where(other => other != section).SelectMany(other => other.DescendantNodes()).OfType<IdentifierNameSyntax>()
+            .Select(name => _model.GetSymbolInfo(name).Symbol).Where(named => named is ILocalSymbol or ILabelSymbol)
+            .SelectMany(named => named!.DeclaringSyntaxReferences).Where(at => section.Contains(at.GetSyntax())).ToList();
+        if (shared.Count > 0 && Given(section.Statements).FirstOrDefault(v => section != sections.Last() || shared.Any(at => at.Span.Start > v.SpanStart)) is { } given)
             throw new TranspileException(
-                $"`{given}` at {given.GetLocation().GetLineSpan()} gives a local its value in a `switch` section that shares `{shared.Name}` with another one, "
+                $"`{given}` at {given.GetLocation().GetLineSpan()} gives a local its value in a `switch` section that shares a local or a label with another one, "
                 + "and C++ does not jump past that: declare the local ahead of the `switch` (docs/dialect.md)");
-        return shared == null;
+        return shared.Count == 0;
     }
 
     // An arm's own block dissolves into its block state - the printer braces the
@@ -1550,17 +1552,17 @@ sealed class BodyIrBuilder
     // The braces introduce a fresh scope no outer case label or goto can jump
     // into (C# forbids a goto entering a block), so the body is not itself
     // jump-scoped - its declarations split like any state-scope declaration.
-    private void EmitInlineBlock(BlockSyntax b) => EmitBraced(() => EmitScope(b));
+    private void EmitInlineBlock(BlockSyntax b) => EmitBraced(() => EmitScope(b), jumps: false);
 
-    private void EmitBraced(Action emit)
+    private void EmitBraced(Action emit, bool jumps)
     {
         int body = NewBlock(), after = NewBlock();
-        _ir.BlockOf[body] = after;
+        _ir.BlockOf[body] = (after, jumps);
         Goto(body);
 
         SwitchTo(body);
         var jump = _jumpScope;
-        _jumpScope = false;
+        _jumpScope = jumps;
         emit();
         _jumpScope = jump;
         if (!_closed) Goto(after);
@@ -1899,17 +1901,8 @@ sealed class BodyIrBuilder
                 $"`{held}` at {held.GetLocation().GetLineSpan()} leads into `{into.Name}`, which this body holds by value, and is evaluated ahead of an await: "
                 + "await into a local first (docs/async-lowering/README.md)");
     }
-    // Whatever the frame keeps is asked here: a local, and a value taken into a temp.
-    private void RequireNotStacked(string kept, ExpressionSyntax value, ITypeSymbol? type)
-    {
-        if (Views.Stacked(value, type, _model, _middleEnd.OwnsReturn) is { } stacked)
-            throw new TranspileException(
-                $"`{kept}` at {value.GetLocation().GetLineSpan()} leads to `{stacked}`, which ends with its part of the async method, and is kept "
-                + "past an await: use it ahead of the await, or keep the array in an object (docs/byref.md, views)");
-    }
     private string NewExprTemp(ExpressionSyntax e)
     {
-        RequireNotStacked(e.ToString(), e, Held.Type(e, _model));
         var name = $"__x{_exprTempN++}";
         if (_exprTempDecls.Count < _exprTempN)
         {

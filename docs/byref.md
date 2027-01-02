@@ -437,10 +437,9 @@ from rare to every other line. Each is a row of measurement 3:
   gone: later exits owe it nothing. A loop body is a block like any other,
   so an owner received per iteration is released per iteration, and so is a
   `switch` section that shares its locals with no other. Still refused: an
-  owner anywhere in a switch that uses `goto case`; a
-  goto-carrying body; and handing a nested owner to an
-  `[Owned]` parameter - the sanctioned handoff reasons about a top-level
-  statement only.
+  owner anywhere in a switch that uses `goto case`; a goto-carrying body or
+  section; and handing a nested owner to an `[Owned]` parameter - the
+  sanctioned handoff reasons about a top-level statement only.
 - **Virtual calls.** A call's escape summary is the join over every
   override in the program - the fan-out `InterruptContract` already
   computes - instead of "escapes". *Shipped* (`MiddleEnd.Escapes`): the
@@ -542,13 +541,10 @@ from it, and of no use on a temporary. Awaited, every local that lies in
 is a local of the frame (`async-lowering/README.md`). The frame takes
 those locals from this check (`Views.Kept`), so what the check lets
 through is what the frame holds; what lies in no local - a `stackalloc` -
-is refused there, as is a view of one that the frame would have to hold, in
-a local or a temp: the array ends with its part of the method. A raw
-pointer to one is followed by no check, so nothing in its block may
-suspend. A pointer the call is given lends the by-value locals it points
-into - an inline member of one - as a place does, and a temporary the call
-is made on is refused; an object the body owns is the owner rules' to
-follow, not this check's.
+is refused there. A pointer the call is given lends the by-value locals
+it points into - an inline member of one - as a place does, and a
+temporary the call is made on is refused; an object the body owns is the
+owner rules' to follow, not this check's.
 
 **Not delivered:**
 

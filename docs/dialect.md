@@ -163,11 +163,11 @@ drove every rule, and `ports/README.md` for validation workflow).
   of two enums is their underlying type. A `switch` on an enum switches on
   `(U)e` with `(U)` labels: C# takes any constant for a case and owes no
   member one, where C++ would warn. A `switch` section that declares locals
-  is a block of its own; one that gives a local its value and shares a local
-  or a label with another section is refused, and so is a `goto` ahead past
-  such a local, as C++ does not jump past one. A `[Flags]` enum is no different, and
-  neither is an operand that is awaited: the rule is one
-  (`transpiler-architecture.md`, "One rule per construct"). Refused: a
+  is a block of its own; one that gives a local its value and shares a
+  local or a label with another section is refused, and so is a `goto`
+  ahead past such a local, as C++ does not jump past one. A `[Flags]` enum
+  is no different, and neither is an operand that is awaited: the rule is
+  one (`transpiler-architecture.md`, "One rule per construct"). Refused: a
   postfix step whose old value is used, a step through a property (but for
   a native instance property, which is a field), and a compound store
   through a target that cannot be evaluated twice where no temporary can
@@ -538,10 +538,8 @@ suspends; array fields with initializers = C arrays (`.Length` = the
 initializer's count; taken as a value, the span of its elements - a
 `[Constexpr]` one only as a `ReadOnlySpan`; the native side takes the array
 itself); any other array = a `Span` (`.Length` = `(int)Length()`);
-`fixed T x[n]` = embedded arrays; `stackalloc` = a local array, and the view
-of it where a `Span` takes it (declared without elements: an initializer is
-refused; it ends with its block, so a view of it kept longer is refused, and
-what it holds at first is undefined);
+`fixed T x[n]` = embedded arrays; `stackalloc` = local arrays (declared
+without elements: an initializer is refused);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text, wherever it is read: in
 what this side emits and in a native stub alike. Only a literal makes one,

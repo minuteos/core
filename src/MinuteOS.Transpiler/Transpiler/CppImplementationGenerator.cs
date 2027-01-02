@@ -1091,10 +1091,7 @@ class CppImplementationGenerator : CppCodeGenerator
         StmtLine sl => P(sl.Value, ";"),
         AssignLine al => P(al.Target, $" {al.Op} ", al.Value, ";", al.CloseBrace ? " }" : null),
         DeclInitLine di => P(ExpandDecl(di.Decl), " = ", di.Init, ";"),
-        StackAllocLine { View: null } sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
-        // the size is written, and so evaluated, once
-        StackAllocLine sa => P($"{MapType(sa.Element)} __at_{sa.Name}[", sa.Size, "]; ",
-            $"{MapType(sa.View)} {sa.Name} = {{ __at_{sa.Name}, sizeof(__at_{sa.Name}) / sizeof({MapType(sa.Element)}) }};"),
+        StackAllocLine sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
         // A frame-resident owned backing stores into its frame slot; a plain one
         // declares a local (docs/memory.md).
         OwnedBackingLine o => _framedOwned.Contains(o.Name)
@@ -1464,7 +1461,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     if (j.Target == stop) return;
                     if (_ir.ForOf.TryGetValue(j.Target, out var ff)) { s = PrintFoldedFor(j.Target, ff); goto next; }
                     if (_ir.DoOf.TryGetValue(j.Target, out var dd)) { s = PrintFoldedDo(j.Target, dd); goto next; }
-                    if (_ir.BlockOf.TryGetValue(j.Target, out var ba)) { s = PrintFoldedBlock(j.Target, ba); goto next; }
+                    if (_ir.BlockOf.TryGetValue(j.Target, out var ba)) { s = PrintFoldedBlock(j.Target, ba.After, ba.Jumps); goto next; }
                     // the unique fallthrough entry of a label block prints the label
                     if (_ir.LabelOf.TryGetValue(j.Target, out var ln)) WriteLine($"{ln}:;");
                     s = j.Target;
@@ -1686,10 +1683,10 @@ class CppImplementationGenerator : CppCodeGenerator
     // keeping the block's locals in their own C++ scope. The braces are also a
     // fresh scope no enclosing case label or goto can jump into, so the body
     // prints without the jump-scope disciplines. Returns the after block.
-    private int PrintFoldedBlock(int body, int after)
+    private int PrintFoldedBlock(int body, int after, bool jumps)
     {
         var jump = _jumpScope;
-        _jumpScope = false;
+        _jumpScope = jumps;
         WriteLine("{");
         _indent++;
         PrintChain(body, stop: after);

@@ -60,9 +60,9 @@ readonly record struct StmtLine(List<object> Value);
 readonly record struct AssignLine(List<object> Target, string Op, List<object> Value, bool CloseBrace = false);
 /// <summary>A declaration with initializer: `&lt;decl&gt; = &lt;init&gt;;`.</summary>
 readonly record struct DeclInitLine(LocalDeclPart Decl, List<object> Init);
-/// <summary>A stackalloc-backed local array: `T name[&lt;size&gt;];` where the C#
-/// variable is the decayed pointer; with a `View`, the variable is that view of it.</summary>
-readonly record struct StackAllocLine(TypeSyntax Element, string Name, ExprPart Size, TypeSyntax? View);
+/// <summary>A stackalloc-backed local array: `T name[&lt;size&gt;];` (the C#
+/// variable is the decayed pointer).</summary>
+readonly record struct StackAllocLine(TypeSyntax Element, string Name, ExprPart Size);
 /// <summary>The address of a materialized owned `new`'s backing store: `&amp;name`
 /// as a plain local, or `&amp;f.name` when the store is frame-resident (the pointer
 /// outlives a suspension) - resolved at print from the framing decision.</summary>
@@ -196,7 +196,7 @@ sealed class BodyIr
     public readonly Dictionary<int, (int Header, int Inc, bool HasCond)> ForOf = new();   // init block -> for shape
     public readonly Dictionary<int, (int Footer, int After, bool Rewrite)> DoOf = new();  // body block -> do shape
     public readonly Dictionary<int, string> ForeachOf = new();   // header block -> iteration variable declaration
-    public readonly Dictionary<int, int> BlockOf = new();    // bare-block body entry -> after block (braced print)
+    public readonly Dictionary<int, (int After, bool Jumps)> BlockOf = new();    // braced body entry -> after block, and whether the body is a jump scope
     public readonly Dictionary<ISymbol, int> LabelBlocks = new(SymbolEqualityComparer.Default);  // label symbol -> its block
     public readonly Dictionary<int, string> LabelOf = new();     // label block -> printed label name
     /// <summary>States with an await-free loop/goto (intra-state backedge): ordered
