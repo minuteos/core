@@ -1659,7 +1659,7 @@ class CppCodeGenerator
             return Atom(flat);
 
         // A C# 14 extension property read `recv.P` lowers to the holder's static
-        // getter `Holder::P(recv)` (the receiver is the getter's parameter).
+        // getter `Holder::P(recv)` (an instance one's receiver is the getter's parameter).
         if (symbol is IPropertySymbol { ContainingType: { TypeKind: TypeKind.Extension } extProp, IsStatic: var onType })
             return new CppCall(Atom($"{extProp.ContainingType.ToDisplayString().Replace(".", "::")}::{access.Name.Identifier.Text}"),
                 onType ? [] : [Expr(access.Expression)]);

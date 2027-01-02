@@ -435,13 +435,13 @@ class CppImplementationGenerator : CppCodeGenerator
                                 break;
 
                             // A C# 14 extension block: its statement-bodied methods are
-                            // out-of-line holder methods with the receiver prepended.
+                            // out-of-line holder methods, an instance one's with the receiver prepended.
                             case ExtensionBlockDeclarationSyntax ext:
                                 var recv = ext.ParameterList?.Parameters.FirstOrDefault();
                                 foreach (var em in ext.Members.OfType<MethodDeclarationSyntax>())
-                                    if (em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && !MemberMarkers.HeaderOnly(em, _model)
-                                        && !AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
-                                        && !MemberMarkers.IsInlinableBody(em, _model))
+                                    if (!AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
+                                        && (AsyncClassifier.IsAsync(em, _model) ? em.Body != null || em.ExpressionBody != null
+                                            : em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && !MemberMarkers.HeaderOnly(em, _model) && !MemberMarkers.IsInlinableBody(em, _model)))
                                     {
                                         if (recv != null && !HasModifier(em, SyntaxKind.StaticKeyword)) _extReceiverOf[em] = recv;
                                         methods.Add((ns, className, em));

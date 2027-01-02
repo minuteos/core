@@ -726,3 +726,8 @@ ok static unsafe int M(int x) { int* p = stackalloc int[3]; int** q = &p; (*q)[0
 ok static unsafe int M(int x) { byte* p = stackalloc byte[3]; p[1] = 2; return p[1]++ + p[1]; }
 ok static unsafe int M(int x) { int* p = stackalloc int[3], q = stackalloc int[2]; p = q; p[0] = 4; return q[0]; }
 ok static unsafe int M(int x) { switch (x) { case 1: int* s = stackalloc int[2]; s[0] = x; s++; return s[-1]; default: return 0; } }
+ok static unsafe int Rn(in int* q) { return *q; } static unsafe int M(int x) { if (x > 1) goto end; int* p = stackalloc int[3]; p[0] = x; return Rn(in p); end: return 1; }
+ok static unsafe int M(int x) { if (x > 1) goto end; int* p = stackalloc int[3]; p![0] = x; return p[0]; end: return 1; }
+ok static unsafe int M(int x) { int* p = stackalloc int[3]; p[0] = 5; void* v = &(p); return **(int**)v; }
+ok static unsafe int M(int x) { int* p = stackalloc int[3]; ref int* r = ref p; r++; r[0] = x; return p[0]; }
+ok static unsafe int M(int x) { int* p = stackalloc int[3]; (p) = p + 1; p[0] = x; return *p; }

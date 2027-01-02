@@ -406,8 +406,6 @@ ok [System.Flags] public enum Mode : byte { A = 1, B = 2 } public enum Pe : byte
 ok [System.Flags] public enum Mode : byte { A = 1, B = 2, C = A | B }
 ok [System.Flags] public enum Mode : byte { A = 1, B = 2 } public unsafe struct S { public fixed byte b[(int)(Mode.B | Mode.A)]; }
 ok [System.Flags] public enum Mode : byte { A = 1, B = 2 } public struct S { public const int K = (int)(Mode.B | Mode.A); }
-ok [ByVal] public class It { public int v; } public static class X { extension(It) { public static int SP { get { return 3; } } } } public class W { static int F() { return It.SP; } }
-ok [ByVal] public class It { public int v; } public static class X { extension(It) { public static int SM() { return 3; } } } public class W { static int F() { return It.SM(); } }
 ok namespace A.B { public static class C { public const int M = 4; } } public unsafe struct S { public fixed byte b[A.B.C.M]; }
 ok public unsafe struct S { [IfDefined("NOPE")] public const int G = 2; public fixed byte b[G + 1]; }
 ok public enum E : ulong { A = 0xFFFFFFFFFFFFFFFF, B = A - 1, C }

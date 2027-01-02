@@ -1931,17 +1931,16 @@ sealed class BodyIrBuilder
                 + "past an await: use it ahead of the await, or keep the array in an object (docs/byref.md, views)");
     }
 
-    // Whether a local given a `stackalloc` is a variable beside the array: a view of it, or a pointer that is led elsewhere, which an array's name cannot be.
+    // Whether a local given a `stackalloc` is a variable beside the array: a view of it, or a pointer that is written to, which an array's name cannot be.
     private bool StandsBeside(VariableDeclaratorSyntax v)
         => v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax && _model.GetDeclaredSymbol(v) is ILocalSymbol local
-            && (ObjectModel.IsView(local.Type) || v.FirstAncestorOrSelf<MemberDeclarationSyntax>()!.DescendantNodes().Any(n => n switch
+            && (ObjectModel.IsView(local.Type) || v.FirstAncestorOrSelf<MemberDeclarationSyntax>()!.DescendantNodes().Any(n => (MiddleEnd.Stored(n) ?? n switch
             {
-                AssignmentExpressionSyntax store => store.Left,
-                PostfixUnaryExpressionSyntax step => step.Operand,
-                PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.PreIncrementExpression or (int)SyntaxKind.PreDecrementExpression or (int)SyntaxKind.AddressOfExpression } at => at.Operand,
-                ArgumentSyntax { RefKindKeyword.RawKind: not 0 } handed => handed.Expression,
+                PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.AddressOfExpression } at => at.Operand,
+                ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.RefKeyword or (int)SyntaxKind.OutKeyword } handed => handed.Expression,
+                RefExpressionSyntax bound => bound.Expression,
                 _ => null,
-            } is IdentifierNameSyntax named && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(named).Symbol, local)));
+            }) is { } written && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(Held.Peeled(written)).Symbol, local)));
 
     private string NewExprTemp(ExpressionSyntax e)
     {
@@ -2090,7 +2089,7 @@ sealed class BodyIrBuilder
                     && _model.GetSymbolInfo(call).Symbol is IMethodSymbol called)
                 {
                     // an extension that takes its receiver by value copies it where it stands
-                    bool copied = (called.ReducedFrom?.Parameters[0] ?? called.ContainingType.ExtensionParameter) is { RefKind: RefKind.None };
+                    bool copied = !called.IsStatic && (called.ReducedFrom?.Parameters[0] ?? called.ContainingType.ExtensionParameter) is { RefKind: RefKind.None };
                     bool pointer = Held.IsPointer(receiver, _model);
                     if (copied && !pointer || receiver is not BaseExpressionSyntax && !Own(receiver))
                     {

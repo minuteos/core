@@ -4949,6 +4949,31 @@ public class TranspilerTests
     public void Transpile_StackAllocTakenAsASpan_IsAnArrayAndTheViewOfIt(string body, string emitted)
         => Assert.Contains(emitted, _transpiler.Transpile("public class W { static int M(int n) { " + body + " } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
 
+    [Theory]
+    [InlineData("int* p = stackalloc int[2]; p[0] = n; return p[0];", "int p[2];")]
+    [InlineData("int* p = stackalloc int[2]; p[1] = n; p++; return p[0];", "int __at_p[2]; int* p = __at_p;")]
+    public void Transpile_StackAllocTakenAsAPointer_StandsBesideTheArrayWhereItIsWrittenTo(string body, string emitted)
+        => Assert.Contains(emitted, _transpiler.Transpile("public unsafe class W { static int M(int n) { " + body + " } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
+
+    [Fact]
+    public void Transpile_StaticMemberOfAnExtensionBlock_HasNoReceiver()
+    {
+        var cpp = string.Concat(_transpiler.Transpile("""
+            [ByVal] public class It { public int v; }
+            public static class X
+            {
+                static int held;
+                extension(It) { public static int Twice(int a) { int b = a; return b + b; } public static int Held { get => held; set => held = value; } }
+            }
+            public class W { static int F() { It.Held = 3; return It.Twice(4) + It.Held; } }
+            """, "W.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("static int Twice(int a);", cpp);
+        Assert.Contains("int X::Twice(int a)", cpp);
+        Assert.Contains("X::Held(3);", cpp);
+        Assert.Contains("X::Twice(4)", cpp);
+        Assert.Contains("X::Held()", cpp);
+    }
+
     [Fact]
     public void Transpile_IfDefined_GatesTheDefinitionAndTheTeardown()
     {

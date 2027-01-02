@@ -761,8 +761,8 @@ class CppHeaderGenerator
         }
 
         // Group members by access, across all partials (each carries its own model).
-        // A C# 14 extension block contributes its members as static holder members
-        // with the block's receiver prepended (recv) - see GenerateParameterList.
+        // A C# 14 extension block contributes its members as static holder members,
+        // an instance one with the block's receiver prepended (recv) - see GenerateParameterList.
         var publicMembers = new List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)>();
         var privateMembers = new List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)>();
 
@@ -785,7 +785,6 @@ class CppHeaderGenerator
                 if (m is ExtensionBlockDeclarationSyntax ext)
                 {
                     var recv = ext.ParameterList?.Parameters.FirstOrDefault();
-                    // a static member of the block is the holder's as it stands: it is called on the type
                     foreach (var em in ext.Members) Classify(em, model, HasModifier(em, SyntaxKind.StaticKeyword) ? null : recv);
                     continue;
                 }
@@ -1372,6 +1371,12 @@ class CppHeaderGenerator
         // block's receiver; like any static member function it cannot be const.
         var recv = _extensionReceiver;
         bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword) || recv != null;
+        if (_model.GetDeclaredSymbol(prop) is { IsStatic: true, SetMethod: not null } set && (set.ContainingType.TypeKind == TypeKind.Extension ? set.ContainingType.ContainingType : set.ContainingType) is { } holder
+            && holder.GetTypeMembers().Where(t => t.TypeKind == TypeKind.Extension).Append(holder).SelectMany(t => t.GetMembers(set.Name))
+                .FirstOrDefault(other => !SymbolEqualityComparer.Default.Equals(other, set)) is { } beside)
+            throw new TranspileException(
+                $"`{set.Name}` at {prop.Identifier.GetLocation().GetLineSpan()} is stored through a function of `{holder.Name}` that C++ would choose between with "
+                + $"`{beside.ToDisplayString()}`: give one of them another name (docs/dialect.md)");
         // a property is replaced as a method is: `virtual` where the base says so, which C++ needs told to dispatch to what replaces it
         bool replaces = HasModifier(prop, SyntaxKind.OverrideKeyword);
         if (_model.GetDeclaredSymbol(prop) is { ContainingType: { TypeKind: TypeKind.Class } own } declared
