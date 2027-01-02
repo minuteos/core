@@ -416,8 +416,8 @@ expression as the statement it is.
   but the -Os output is size-neutral (boot image `.text` unchanged, the
   optimizer folds the reshaping back). Every sync form builds the IR - no
   base-emitter fallback: a `[Packed]` return prints its pack2/memcpy shape as
-  a terminator's verbatim parts, and a `stackalloc` local its array, with the view
-  or the pointer that stands beside it. The
+  a terminator's verbatim parts, and a `stackalloc` local its array,
+  with the view or the pointer that stands beside it. The
   WORKER lowering builds it too: a stackful worker runs linearly, so it takes
   the same framing-off walk with its awaits left INLINE (the `_wkYield`
   statement expression, never a state cut) and its terminators packing the

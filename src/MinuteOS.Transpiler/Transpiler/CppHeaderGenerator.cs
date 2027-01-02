@@ -1371,9 +1371,10 @@ class CppHeaderGenerator
         // block's receiver; like any static member function it cannot be const.
         var recv = _extensionReceiver;
         bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword) || recv != null;
+        // one function stores the value, and another with its name takes a receiver the value converts to: C++ would choose by the value
         if (_model.GetDeclaredSymbol(prop) is { IsStatic: true, SetMethod: not null } set && (set.ContainingType.TypeKind == TypeKind.Extension ? set.ContainingType.ContainingType : set.ContainingType) is { } holder
-            && holder.GetTypeMembers().Where(t => t.TypeKind == TypeKind.Extension).Append(holder).SelectMany(t => t.GetMembers(set.Name))
-                .FirstOrDefault(other => !SymbolEqualityComparer.Default.Equals(other, set)) is { } beside)
+            && holder.GetTypeMembers().Where(t => t.ExtensionParameter is { } on && _model.Compilation.ClassifyConversion(set.Type, on.Type).Exists)
+                .SelectMany(t => t.GetMembers(set.Name)).FirstOrDefault(other => other is IPropertySymbol { IsStatic: false }) is { } beside)
             throw new TranspileException(
                 $"`{set.Name}` at {prop.Identifier.GetLocation().GetLineSpan()} is stored through a function of `{holder.Name}` that C++ would choose between with "
                 + $"`{beside.ToDisplayString()}`: give one of them another name (docs/dialect.md)");

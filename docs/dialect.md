@@ -36,9 +36,10 @@ drove every rule, and `ports/README.md` for validation workflow).
   block with type parameters (`extension<T>(T t)`) is refused as well:
   its members are functions of the holder, which declare only their own. A
   static member of a block is such a function too, called on the type; a
-  static property with a setter shares its name with no other there, as C++
-  would choose between them by the value stored. A
-  method of a number or an enum (`HasFlag`) changes nothing.
+  static property with a setter is refused beside one of its name that is
+  called on what the stored value converts to, as C++ would choose between
+  them by the value. A method of a number or an enum (`HasFlag`) changes
+  nothing.
 - **A `ref` local is a C++ reference**: it names one thing for good, so
   `r = ref other` is refused. A `ref` field is bound once, by
   `f = ref x` in a `[Constexpr]` constructor, which initializes it.
@@ -545,9 +546,9 @@ itself); any other array = a `Span` (`.Length` = `(int)Length()`);
 `fixed T x[n]` = embedded arrays, whose size is written as the count C#
 gives it, a character in it too, unless it names what is the native side's;
 `stackalloc` = a local array, and beside it the view of it where a `Span`
-takes it, or the pointer where that is written to (declared without elements: an initializer is refused; it ends with its
-block, so a view of it kept longer is refused, and what it holds at first
-is undefined);
+takes it, or the pointer where that is written to (declared without
+elements: an initializer is refused; it ends with its block, so a view of
+it kept longer is refused, and what it holds at first is undefined);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text, wherever it is read: in
 what this side emits and in a native stub alike. Only a literal makes one,

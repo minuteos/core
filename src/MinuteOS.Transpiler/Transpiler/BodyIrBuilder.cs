@@ -264,7 +264,7 @@ sealed class BodyIrBuilder
             for (int i = 2; !used.Add(name); i++) name = $"{sym.Name}_{i}";
             _frameSlot[sym] = name;
         }
-        foreach (var p in method.ParameterList.Parameters)
+        foreach (var p in MemberMarkers.Parameters(method))
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps) Assign(ps);
         if (method.Body != null)
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())

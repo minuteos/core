@@ -231,3 +231,11 @@ ok public class It2 { public int v; } public async Task<int> M(int a) { return a
 ok public async Task<int> M(int a) { return Node.Two(await Leaf(3)); } } public static class Xa { extension(Node) { public static int Two(int a) { int c = a; return c; } }
 ok public async Task<int> M(int a) { return int.Two(await Leaf(3)); } } public static class Xa { extension(int) { public static int Two(int a) { int c = a; return c; } }
 ok public async Task<int> M(Node? n) { return n.Ad(await Leaf(3)); } } public static class Xa { extension(Node? n) { public int Ad(int a) { int c = a; return c; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) { return await Ext.PlusAsync(p, a); } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Node? p) { public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(Pt q) { return await q.Fx(3); } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { public static async Task<int> Fx(this Pt p, int a) { await Task.Yield(); return p.v + a; }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { [Worker] public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) => await Ext.PlusAsync(p, a); }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public Task<int> Fx(int a) => Ext.PlusAsync(p, a); }

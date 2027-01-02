@@ -4066,7 +4066,7 @@ public class TranspilerTests
         // C# long/ulong literal suffixes widen (C++ long can be 32-bit)
         Assert.Contains("1LL", cpp);
         Assert.Contains("1ULL", cpp);
-        // stackalloc is a local array, and the pointer a variable beside it where it is led elsewhere
+        // stackalloc is a local array, and the pointer a variable beside it where it is written to
         Assert.Contains("uint8_t __at_buf[16]; uint8_t* buf = __at_buf;", cpp);
     }
 
