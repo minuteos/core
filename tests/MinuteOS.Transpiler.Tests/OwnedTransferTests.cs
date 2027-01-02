@@ -410,6 +410,18 @@ public class OwnedTransferTests
     }
 
     [Fact]
+    public void Consumer_DeclaredInASwitchSection_IsFreedOnEveryWayOut()
+    {
+        var cpp = Cpp(MakeNode + """
+            [ByVal] public class W {
+                [Owned] static Node? Make() { return new Node(); }
+                static int F(int c) { switch (c) { case 1: Node? n = Make(); if (n.V > 2) break; return n.V; case 2: return 7; } return 0; } }
+            """);
+        Assert.Matches(@"case 1:\s*\{[\s\S]*Free\(n\);\s*break;[\s\S]*int __ret = n->V;\s*::MemPoolGet<Node>\(\)->Free\(n\);\s*return __ret;\s*\}\s*\}\s*case 2:", cpp);
+        Assert.Equal(2, cpp.Split("->Free(n);").Length - 1);
+    }
+
+    [Fact]
     public void Consumer_MultipleOwners_AllFreedAtExit()
     {
         var cpp = Cpp(MakeNode + """

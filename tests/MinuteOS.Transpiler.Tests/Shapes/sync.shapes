@@ -660,7 +660,25 @@ ok static int M(int x) { scoped System.Span<int> s = stackalloc int[2]; s[0] = x
 ok static int M(System.Span<int> t) { scoped System.Span<int> s = t; return s[0]; }
 ok static int M(System.Span<int> t) { scoped ref readonly int s = ref t[0]; return s; }
 ok static int M(System.Span<int> t) { scoped ref int s = ref t[0]; s = 4; return t[0]; }
-gap(switch-local) static int M(int x) { switch (x) { case 1: int s = 2; return s; default: return 0; } }
+ok static int M(int x) { switch (x) { case 1: int s = 2; return s; default: return 0; } }
+ok static int M(int x) { switch (x) { case 1: { int s = 2; return s; } default: return 0; } }
+ok static int M(int x) { switch (x) { case 1: var s = Next(); return s; case 2: var t = Next(); return t + 1; default: return 0; } }
+ok static int M(int x) { switch (x) { case 1: Next(); return 1; case 2: int s = Next() + Next(); return s; case 3: return 2; } return 0; }
+ok static int M(int x) { switch (x) { case 1: const int s = 2; return s; default: return 0; } }
+ok static int M(int x, int[] a) { switch (x) { case 1: ref int s = ref a[0]; s = 1; return s; default: return 0; } }
+ok static int M(int x) { for (int i = 0; i < 3; i++) { switch (x) { case 1: int s = Next(); if (s > 2) continue; break; case 2: int t = 1; return t; } } return 0; }
+ok static int M(int x) { switch (x) { case 1: int s = 1; switch (s) { case 1: int u = 2; return u; case 2: return s; } break; case 2: return 7; } return 0; }
+ok static int M(int x) { switch (x) { case 1: int s, t = 3; s = t; return s; case 2: return 1; } return 0; }
+ok static int M(int x) { switch (x) { case 1: if (x > 2) goto done; int s = 2; return s; default: return 0; } done: return 4; }
+ok static int M(int x) { switch (x) { case 1: Node i = new Node(1); return i.n; case 2: Next(); break; } return 0; } class Node { public int n; public Node(int a) { n = a; } }
+ok static int M(int x) { switch (x) { case 1: case 3: again: int s = Next(); if (s > 2) goto again; return s; case 2: return 2; } return 0; }
+ok static int M(int x) { switch (x) { case 1: int s; s = Next(); return s; on: return 5; case 2: goto on; } return 0; }
+refused static int M(int x) { switch (x) { case 1: int s = 2; return s; case 2: s = 5; return s; default: return 0; } }
+refused static int M(int x) { switch (x) { case 1: int s; int k = 4; s = k; return s; case 2: s = 5; return s; default: return 0; } }
+refused static int M(int x) { switch (x) { case 1: int s = Next(); return s; on: return 5; case 2: goto on; } return 0; }
+gap(goto-local) static int M(int x) { switch (x) { case 1: if (x > 3) goto on; int s = Next(); return s; on: return 5; case 2: return 2; } return 0; }
+gap(goto-local) static int M(int x) { { if (x > 3) goto on; int s = Next(); return s; on: return 5; } }
+gap(goto-local) static int M(int x) { if (x > 3) goto on; int s = Next(); return s; on: return 5; }
 ok static int sink; [IfDefined("NOPE")] static void A(int a) { int b = a; sink = b + Next(); }
 ok [IfDefined("NOPE")] static int cf = 3; static int M(int x) { return x; }
 ok [IfDefined("NOPE")] static int Cp { get { int a = Next(); return a + 1; } } static int M(int x) { return x; }

@@ -435,9 +435,9 @@ from rare to every other line. Each is a row of measurement 3:
   in scope at a `return`, a `throw` and an awaited child's
   exception-propagate path - innermost first. Past the block the owner is
   gone: later exits owe it nothing. A loop body is a block like any other,
-  so an owner received per iteration is released per iteration. Still
-  refused: an owner declared directly in a `switch` section (its scope has
-  no single end), or anywhere in a switch that uses `goto case`; a
+  so an owner received per iteration is released per iteration, and so is a
+  `switch` section that shares its locals with no other. Still refused: an
+  owner anywhere in a switch that uses `goto case`; a
   goto-carrying body; and handing a nested owner to an
   `[Owned]` parameter - the sanctioned handoff reasons about a top-level
   statement only.

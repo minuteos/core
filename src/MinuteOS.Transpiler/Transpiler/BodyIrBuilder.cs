@@ -547,11 +547,13 @@ sealed class BodyIrBuilder
     }
 
     // A nested block is the scope of the owners received in it (docs/byref.md): falling off its end releases them.
-    private void EmitScope(BlockSyntax block)
+    private void EmitScope(BlockSyntax block) => EmitScope(block, block.Statements);
+
+    private void EmitScope(SyntaxNode block, SyntaxList<StatementSyntax> statements)
     {
-        EmitStmts(block.Statements);
+        EmitStmts(statements);
         // a trailing break/continue released on its own way out and, being deferred, did not close the state
-        if (!_closed && block.Statements.LastOrDefault() is not (BreakStatementSyntax or ContinueStatementSyntax))
+        if (!_closed && statements.LastOrDefault() is not (BreakStatementSyntax or ContinueStatementSyntax))
             EmitOwnedReleases(src: null, within: block);
         _ownedConsumers.RemoveAll(c => DeclaredIn(c.Sym, block));
     }
@@ -1491,7 +1493,8 @@ sealed class BodyIrBuilder
             _blockSwitches.Push((after, cases));
             var jump = _jumpScope;
             _jumpScope = true;
-            EmitStmts(sw.Sections[si].Statements);
+            if (KeepsItsLocals(sw.Sections[si])) EmitBraced(() => EmitScope(sw.Sections[si], sw.Sections[si].Statements));
+            else EmitStmts(sw.Sections[si].Statements);
             _jumpScope = jump;
             _blockSwitches.Pop();
             // C# forbids fallthrough: every path breaks, jumps or closes, so
@@ -1500,6 +1503,23 @@ sealed class BodyIrBuilder
 
         SwitchTo(after);
     }
+
+    // Whether a section is printed as a block, which the next case label passes over: it declares locals, and another names none of them, nor a label of it.
+    private bool KeepsItsLocals(SwitchSectionSyntax section)
+    {
+        var declared = section.Statements.Select(s => { while (s is LabeledStatementSyntax marked) s = marked.Statement; return s; })
+            .OfType<LocalDeclarationStatementSyntax>().SelectMany(s => s.Declaration.Variables).ToList();
+        if (declared.Count == 0) return false;
+        var shared = section.Parent!.ChildNodes().OfType<SwitchSectionSyntax>().Where(other => other != section)
+            .SelectMany(other => other.DescendantNodes()).OfType<IdentifierNameSyntax>().Select(name => _model.GetSymbolInfo(name).Symbol)
+            .FirstOrDefault(named => named is ILocalSymbol or ILabelSymbol && named.DeclaringSyntaxReferences.Any(at => section.Contains(at.GetSyntax())));
+        if (shared != null && declared.FirstOrDefault(v => v.Initializer != null) is { } given)
+            throw new TranspileException(
+                $"`{given}` at {given.GetLocation().GetLineSpan()} gives a local its value in a `switch` section that shares `{shared.Name}` with another one, "
+                + "and C++ does not jump past that: declare the local ahead of the `switch` (docs/dialect.md)");
+        return shared == null;
+    }
+
     // An arm's own block dissolves into its block state - the printer braces the
     // arm, so its declarations keep their C# scope without a second brace pair.
     // A BARE block statement in a statement list gets its own braced sub-state
@@ -1516,7 +1536,9 @@ sealed class BodyIrBuilder
     // The braces introduce a fresh scope no outer case label or goto can jump
     // into (C# forbids a goto entering a block), so the body is not itself
     // jump-scoped - its declarations split like any state-scope declaration.
-    private void EmitInlineBlock(BlockSyntax b)
+    private void EmitInlineBlock(BlockSyntax b) => EmitBraced(() => EmitScope(b));
+
+    private void EmitBraced(Action emit)
     {
         int body = NewBlock(), after = NewBlock();
         _ir.BlockOf[body] = after;
@@ -1525,7 +1547,7 @@ sealed class BodyIrBuilder
         SwitchTo(body);
         var jump = _jumpScope;
         _jumpScope = false;
-        EmitScope(b);
+        emit();
         _jumpScope = jump;
         if (!_closed) Goto(after);
 
