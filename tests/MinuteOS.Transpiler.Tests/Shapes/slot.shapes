@@ -14,7 +14,7 @@ ok public class W { static byte F() { Span<byte> v = Rings.ring.View(); ref byte
 ok public class W { static readonly uint[] tbl = { 1, 2 }; static uint F() { Seg? s = Rings.ring.Cur(); uint t = 0; foreach (uint x in tbl) { t += x; } return t + s.n; } }
 ok public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } } public class W { [Owned] In? held; public void Go() { In? t = Own.Take(ref held); if (t != null) t.Fill(1); held = t; } }
 gap(const-getter) public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
-gap(generic-owner) public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
+ok public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
 gap(owned-conditional) public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
 refused public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
 
@@ -43,3 +43,7 @@ refused public class In { public async Task Wait() { await Task.Yield(); } } pub
 refused public class W { [Owned] volatile Seg cur; public W() { cur = new Seg(1); } public uint N() => cur.n; }
 refused [ByVal] public class BV { public uint n; } public class W { [Owned] volatile BV? cur; public W() { cur = new BV(); } }
 gap(constexpr-call) public class Eat { public uint n = 1; [Constexpr] public Eat([Owned] Seg s) { } }
+ok public class Cell<T> { [Owned] Seg cur; public T v; public Cell(uint n) { cur = new Seg(n); } public uint N() { return cur.n; } } public class W { [Owned] Cell<uint> c; public W() { c = new Cell<uint>(1); } public uint N() { return c.N(); } }
+ok public class Out { public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } } public class W { static void F(Out.Cell<uint> c) { c.Fill(1); } }
+ok public class Cell<T, U> { [Owned] Seg? cur; public T v; public U u; public void Fill(uint n) { cur = new Seg(n); } } public class Sub : Cell<uint, byte> { [Owned] Seg? more; public void Two(uint n) { more = new Seg(n); } } public class W { static void F(Sub c) { c.Fill(1); c.Two(2); } }
+ok public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class Sub<T> : Cell<T> { [Owned] Seg? more; public void Two(uint n) { more = new Seg(n); } } public class W { static void F(Sub<int> c) { c.Fill(1); c.Two(2); } }

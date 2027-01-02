@@ -107,6 +107,12 @@ static class ObjectModel
         foreach (var decl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
         {
             if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol t || Native(t)) continue;
+            // a block's member is a function of its class, with the receiver ahead of its parameters, and declares only its own type parameters
+            if (decl.Members.OfType<ExtensionBlockDeclarationSyntax>().FirstOrDefault(block => block.TypeParameterList != null
+                    && block.Members.Any(member => !MemberMarkers.IsNativeStub(member, model))) is { } generic)
+                throw new TranspileException(
+                    $"`extension{generic.TypeParameterList}` at {generic.Keyword.GetLocation().GetLineSpan()} is an extension block with type parameters, "
+                    + "which the C++ functions of its members do not declare: write a method with a `this` parameter, which declares its own (docs/dialect.md)");
             // a `[Packed]` class is handed over as the words it is made of, and one that dispatches is more than its words: it has a vtable
             static bool Dispatched(ISymbol m) => !m.IsStatic && m is IMethodSymbol or IPropertySymbol && (m.IsVirtual || m.IsAbstract || m.IsOverride);
             if (MemberMarkers.PackedWords(t) != null && !IsReferenceClass(t) && (Chain(t).SelectMany(c => c.GetMembers()).FirstOrDefault(Dispatched)

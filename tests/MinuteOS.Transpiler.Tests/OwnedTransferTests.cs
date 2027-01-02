@@ -875,6 +875,11 @@ public class OwnedTransferTests
     }
 
     [Fact]
+    public void OwnedField_InAGenericClass_IsTornDownByItsTemplate()
+        => Assert.Contains("template<typename T> inline void Cell<T>::__drop(Cell* p) { if (p->cur) ::MemPoolGet<Seg>()->Free(p->cur); }",
+            Cpp(Makers + "public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } }"));
+
+    [Fact]
     public void OwnedField_Volatile_FailsLoud()
     {
         var ex = Assert.Throws<TranspileException>(() => Cpp(Makers + "public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }"));
