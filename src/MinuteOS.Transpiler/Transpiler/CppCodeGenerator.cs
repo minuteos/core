@@ -80,6 +80,7 @@ class CppCodeGenerator
     public string RenderExpression(ExpressionSyntax expr, IEnumerable<(ExpressionSyntax Name, string Said)> names)
         => Waiting([.. names.Select(n => (n.Name, (CppExpr)Atom(n.Said)))], () => Expr(expr)).Print();
 
+
     /// <summary>The receiver parameter of an extension method being lowered to a
     /// subclass member: it behaves exactly like C++ `this`.</summary>
     protected IParameterSymbol? _receiver;
@@ -849,7 +850,7 @@ class CppCodeGenerator
         }
         var (operands, result) = Signature(_model, at);
         var arithmetic = token is not ("==" or "!=" or "<" or "<=" or ">" or ">=");
-        var through = operands.Select(t => arithmetic && t is INamedTypeSymbol { EnumUnderlyingType: { } under } ? _typeMapper.MapType(under) : null).ToList();
+        var through = operands.Select(t => arithmetic && NamedEnum(t) is { } en ? _typeMapper.MapType(en.EnumUnderlyingType!) : null).ToList();
         var taken = values.Select((v, i) => i < through.Count && through[i] is { } under ? new CppCast(under, v) : v).ToList();
         // C# folds a negated literal one past the largest `int` or `long` to the smallest, which C++ has no literal for
         if (at.IsKind(SyntaxKind.UnaryMinusExpression) && _model.GetConstantValue(at) is { HasValue: true, Value: int.MinValue or long.MinValue } least)
@@ -866,7 +867,7 @@ class CppCodeGenerator
             return new CppCast(folded.Value is long ? "int64_t" : "int", new CppBinary(new CppCast(folded.Value is long ? "uint64_t" : "unsigned", taken[0]), token, taken[1]));
         }
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
-        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Grouped(result!)), value) : value;
+        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(result!), value) : value;
     }
 
     // C# takes a shift's count modulo the width of what it shifts, where C++ leaves one at or past the width undefined.
@@ -904,15 +905,15 @@ class CppCodeGenerator
         _ => ([], null),
     };
 
-    // An enum nested in a native type, each member of which has its own native name, groups macros of the header: nothing says there is such a type there.
-    private static ITypeSymbol Grouped(ITypeSymbol t)
-        => t is INamedTypeSymbol { EnumUnderlyingType: { } under } en && MemberMarkers.CppName(en) == null && ObjectModel.Native(en)
-            && en.GetMembers().OfType<IFieldSymbol>().All(m => MemberMarkers.CppName(m) != null) ? under : t;
+    // The casts to its name and to its underlying type hold whatever the native side declares under that name, an enum or an integer. One that is
+    // only nested in a native type has no name to go by: it may group macros of the header, with no such type there.
+    internal static INamedTypeSymbol? NamedEnum(ITypeSymbol? t)
+        => t is INamedTypeSymbol { TypeKind: TypeKind.Enum } en && (MemberMarkers.CppName(en) != null || !ObjectModel.Native(en)) ? en : null;
 
     /// <summary>Whether `at` stores or steps by a built-in operator that C++ lacks for an `enum class`.</summary>
     internal static bool IsEnumArithmetic(SemanticModel model, ExpressionSyntax at)
         => model.GetOperation(at) is ICompoundAssignmentOperation or IIncrementOrDecrementOperation
-            && Signature(model, at).Operands.Any(t => t?.TypeKind == TypeKind.Enum);
+            && Signature(model, at).Operands.Any(t => NamedEnum(t) != null);
 
     // The C++ expression for a C# one: a node, or the text a translator still renders whole.
     protected CppExpr Expr(ExpressionSyntax expr)
@@ -948,7 +949,7 @@ class CppCodeGenerator
 
     // The enum a constant 0 becomes by itself, which C++ wants told.
     internal static ITypeSymbol? ZeroAsEnum(SemanticModel model, ExpressionSyntax zero)
-        => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en ? Grouped(en) : null;
+        => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } ? NamedEnum(model.GetTypeInfo(zero).ConvertedType) : null;
 
     /// <summary>Whether a header cannot name what an expression names where it stands: a constant is then
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
@@ -1669,7 +1670,7 @@ class CppCodeGenerator
         {
             var f = $"{rpfx}_{access.Name.Identifier.Text}";
             var bits = new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
-            return symbol is IPropertySymbol { Type: { TypeKind: TypeKind.Enum } read } ? new CppCast(_typeMapper.MapType(Grouped(read)), bits) : bits;
+            return NamedEnum((symbol as IPropertySymbol)?.Type) is { } read ? new CppCast(_typeMapper.MapType(read), bits) : bits;
         }
 
         // a table's length is its initializer's (the C array is declared without a bound); any other array, and a string, is a span,
@@ -2225,8 +2226,8 @@ class CppCodeGenerator
     // A field declared as an enum is that enum in C# and bits of the register's word in C++, which no `enum class` shifts
     // into: it goes there as its underlying type, as it does to any arithmetic (Operate).
     private CppExpr Positioned(CppExpr value, string field, SimpleNameSyntax named)
-        => new CppBinary(new CppBinary(_model.GetSymbolInfo(named).Symbol is IPropertySymbol { Type: INamedTypeSymbol { EnumUnderlyingType: { } stored } }
-            ? new CppCast(_typeMapper.MapType(stored), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
+        => new CppBinary(new CppBinary(NamedEnum((_model.GetSymbolInfo(named).Symbol as IPropertySymbol)?.Type) is { } stored
+            ? new CppCast(_typeMapper.MapType(stored.EnumUnderlyingType!), value) : value, "<<", Atom($"{field}_Pos")), "&", Atom($"{field}_Msk"));
 
     /// <summary>`v with { F = x, ... }` as a value: masked merge over v.</summary>
     private CppExpr RegisterWith(WithExpressionSyntax w, string pfx)

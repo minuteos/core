@@ -434,3 +434,4 @@ ok public unsafe struct S { public fixed byte b[(char)65 + sizeof(char)]; }
 ok public enum Early { X = Late.Y } public enum Late { Y = 2 }
 ok public enum E : uint { A = 0x80000000, B = A | 1, C } public enum F : long { A = long.MinValue, B } public enum G : int { A = int.MinValue, B }
 gap(native-enum) [CppName("NE"), Include("natives.h")] public enum NE : byte { A = 1, B = 2 } public enum E : byte { X = (byte)(NE.A | NE.B), Y = (byte)(NE.A & NE.B) }
+ok [CppName("TIM_TypeDef"), Include("natives.h")] public class RT { [CppName("R")] public uint R; public enum Md : uint { None = 0, [CppName("REG_Lo_Msk")] Lo = 1, [CppName("REG_Hi_Msk")] Hi = 2 } } public class W { static RT? t; static void F() { t.R |= (uint)(RT.Md.Lo | RT.Md.Hi); } }

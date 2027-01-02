@@ -1603,7 +1603,7 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         if (instr.Src != null) EmitLineDirective(instr.Src);
         // C# switches on an enum's value, any constant a case and no member owed one: so does this, on the underlying type
-        var under = _model.GetTypeInfo(((SwitchStatementSyntax)instr.Src!).Expression).Type is INamedTypeSymbol { TypeKind: TypeKind.Enum } en
+        var under = NamedEnum(_model.GetTypeInfo(((SwitchStatementSyntax)instr.Src!).Expression).Type) is { } en
             ? _typeMapper.MapType(en.EnumUnderlyingType!) : null;
         var value = ComposeParts(d.Value.ToArray());
         WriteLine($"switch ({(under == null ? value : $"({under})({value})")})");

@@ -1104,9 +1104,9 @@ class CppHeaderGenerator
                     int.MinValue => "(-2147483647 - 1)",
                     long.MinValue => "(-9223372036854775807LL - 1)",
                     uint count => $"{count}u",
-                    long count => $"{count}LL",
+                    long count => count.ToString(System.Globalization.CultureInfo.InvariantCulture) + "LL",
                     ulong count => $"{count}ULL",
-                    var count => $"{count}",
+                    var count => System.Convert.ToString(count, System.Globalization.CultureInfo.InvariantCulture),
                 });
             WriteLine($"{member.Identifier.Text}{value},");
             _declared.Add(_model.GetDeclaredSymbol(member)!);
