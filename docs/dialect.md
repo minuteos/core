@@ -537,8 +537,10 @@ suspends; array fields with initializers = C arrays (`.Length` = the
 initializer's count; taken as a value, the span of its elements - a
 `[Constexpr]` one only as a `ReadOnlySpan`; the native side takes the array
 itself); any other array = a `Span` (`.Length` = `(int)Length()`);
-`fixed T x[n]` = embedded arrays; `stackalloc` = local arrays (declared
-without elements: an initializer is refused);
+`fixed T x[n]` = embedded arrays; `stackalloc` = a local array, and the view
+of it where a `Span` takes it (declared without elements: an initializer is
+refused; it ends with its block, so a view of it kept longer is refused, and
+what it holds at first is undefined);
 `delegate*<A, R>` = C function pointers; string literals in `char[]` tables.
 `string` = `ReadOnlySpan<char>` over static text, wherever it is read: in
 what this side emits and in a native stub alike. Only a literal makes one,
