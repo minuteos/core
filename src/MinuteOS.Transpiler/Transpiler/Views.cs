@@ -127,6 +127,10 @@ sealed class Views
             ? source.Parts.Where(part => part is ExpressionSyntax at && !Carries(views.Declared(at))).Select(views.InFrame).OfType<ISymbol>() : [];
     }
 
+    /// <summary>The `stackalloc` a view leads to, itself or through the views it was made from. A store can add none (CheckUse).</summary>
+    internal static ExpressionSyntax? Stacked(ExpressionSyntax view, ITypeSymbol? type, SemanticModel model, Func<IMethodSymbol, bool> owns)
+        => Carries(type) ? new Views(model, owns).Reach(view).Parts.OfType<StackAllocArrayCreationExpressionSyntax>().FirstOrDefault() : null;
+
     /// <summary>The locals an awaited call holds until it ends, for its frame to keep.</summary>
     internal static IEnumerable<ISymbol> Kept(InvocationExpressionSyntax call, SemanticModel model, Func<IMethodSymbol, bool> owns)
     {

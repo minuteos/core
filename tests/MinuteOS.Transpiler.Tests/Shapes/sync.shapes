@@ -680,7 +680,6 @@ ok static int M(int x) { if (x > 2) goto end; x++; end: int s = 2; return x + s;
 ok static int M(int x) { int s = 2; again: x += s; if (x < 9) goto again; int t = x; return t; }
 ok static int M(int x) { if (x > 2) goto end; { int s = 2; x += s; } end: return x; }
 ok static int M(int x) { if (x > 2) goto end; for (int i = 0; i < 3; i++) { int k = i; if (k > 1) goto end; x += k; } end: return x; }
-gap(stackalloc-span) static int M() { System.Span<int> s = stackalloc int[4]; s[0] = 1; return s[0] + s.Length; }
 ok static int M(int x) { switch (x) { case 1: int s; s = 0; if (x > 0) goto on; s = x * 3; on: return s; default: return 2; } }
 ok static int M(int x) { switch (x) { case 1: return 1; default: int s = Next(); if (s > 3) goto on; s = Next() * 10 + Next(); on: return s; } }
 ok static int M(int x) { switch (x) { case 1: goto on; default: on: int s = Next(); return s; } }
@@ -695,3 +694,25 @@ ok static int M(int x) { if (x > 2) goto end; System.Span<int> s = stackalloc in
 ok const uint Ku = 2; static uint M(uint x) { switch (x) { case 1: x = 5; goto case 2; case Ku: x++; break; } return x; }
 ok static int M(int x) { switch (x) { case 1: x = 5; break; case -1: x = 3; goto case 1; case 2: goto case -1; } return x; }
 ok static int M(char x) { int r = 0; switch (x) { case 'a': r = 5; goto case (char)98; case 'b': r++; break; } return r; }
+ok static int M() { System.Span<int> s = stackalloc int[4]; s[0] = 1; return s[0] + s.Length; }
+ok static int M() { System.Span<byte> s = stackalloc byte[4]; return Len(s); } static int Len(System.Span<byte> s) { return s.Length; }
+ok static int M(int n) { System.Span<int> s = stackalloc int[n + 1]; return s.Length; }
+ok static int M() { System.ReadOnlySpan<int> s = stackalloc int[4]; return s.Length; }
+ok static int M() { System.Span<int> s = stackalloc int[4], t = stackalloc int[2]; return s.Length + t.Length; }
+ok static int M() { int r = 0; System.Span<int> s = stackalloc int[3]; foreach (var x in s) r += x; return r; }
+refused static int M() { return Len(stackalloc byte[4]); } static int Len(System.Span<byte> s) { return s.Length; }
+refused static int M(bool c) { System.Span<int> s = c ? stackalloc int[4] : default; return s.Length; }
+refused static int M(bool c) { System.Span<int> o = stackalloc int[1]; if (c) { System.Span<int> s = stackalloc int[2]; o = s; } return o.Length; }
+refused static int M(bool c) { System.Span<int> o = stackalloc int[1]; for (int i = 0; i < 2; i++) { System.Span<int> s = stackalloc int[2]; s[0] = i; o = s; } return o[0]; }
+gap(stackalloc-pointer) static unsafe int M(bool c) { int* o = stackalloc int[1]; if (c) { int* s = stackalloc int[2]; s[0] = 1; o = s; } return o[0]; }
+ok static int M(int x) { System.Span<Pt> s = stackalloc Pt[2]; s[1] = new Pt(); return s[1].v + s.Length; }
+ok static T G<T>(T v) where T : unmanaged { System.Span<T> s = stackalloc T[2]; s[1] = v; return s[1]; } static int M(int x) { return G(x); }
+ok static int M(int x) { System.Span<int> s = stackalloc int[Next()]; return s.Length; }
+ok static int M(int x) { System.Span<int> s = stackalloc int[4]; System.Span<int> t = s.Slice(1); t[0] = 3; return s[1] + t.Length; }
+ok static int M(int x) { System.Span<int> s = stackalloc int[0]; return s.Length; }
+ok static int M(int x) { { System.Span<int> s = stackalloc int[1]; x += s.Length; } { System.Span<byte> s = stackalloc byte[2]; x += s.Length; } return x; }
+refused static int M(int x) { System.Span<int> s = (stackalloc int[2]); return s.Length; }
+ok static int M(int x) { scoped System.Span<int> s = stackalloc int[2]; s[0] = x; return s[0]; }
+ok static int M(int x) { switch (x) { case 1: goto on; default: on: System.Span<int> s = stackalloc int[2]; s[0] = x; return s[0]; } }
+refused static int M(int x) { switch (x) { case 1: int k; System.Span<int> s = stackalloc int[2]; s[0] = x; k = s[0]; return k; case 2: k = 5; return k; } return 0; }
+ok static int M(int x) { scoped System.Span<int> s = stackalloc int[2]; s[0] = x; return s[0] + s.Length; }

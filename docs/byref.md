@@ -541,10 +541,13 @@ from it, and of no use on a temporary. Awaited, every local that lies in
 is a local of the frame (`async-lowering/README.md`). The frame takes
 those locals from this check (`Views.Kept`), so what the check lets
 through is what the frame holds; what lies in no local - a `stackalloc` -
-is refused there. A pointer the call is given lends the by-value locals
-it points into - an inline member of one - as a place does, and a
-temporary the call is made on is refused; an object the body owns is the
-owner rules' to follow, not this check's.
+is refused there, as is a view of one that the frame would have to hold, in
+a local or a temp: the array ends with its part of the method. A raw
+pointer to one is followed by no check, so once the method may have
+suspended, the block of the array names no pointer. A pointer the call is
+given lends the by-value locals it points into - an inline member of one -
+as a place does, and a temporary the call is made on is refused; an object
+the body owns is the owner rules' to follow, not this check's.
 
 **Not delivered:**
 

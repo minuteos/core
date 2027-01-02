@@ -138,6 +138,9 @@ sealed class BodyIrBuilder
             // shape since C# 13 ref-in-async, so the lowering rejects it here;
             // a ref local confined to one state keeps reference semantics.
             foreach (var sym in _frameLocals)
+            {
+                if (sym is ILocalSymbol { Type: var type } && sym.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var made })
+                    RequireNotStacked(sym.Name, made, type);
                 if (sym is ILocalSymbol { IsRef: true } rl)
                     throw new TranspileException(
                         $"by-ref local `{rl.Name}` at "
@@ -145,6 +148,7 @@ sealed class BodyIrBuilder
                         + "crosses a suspension - a frame slot stores a value, not a reference, so writes through "
                         + "it after the resume would be lost; keep the ref within one segment or use the referent "
                         + "directly (docs/tac-ir.md)");
+            }
         }
         return Finish(method, shape);
     }
@@ -227,9 +231,9 @@ sealed class BodyIrBuilder
         => statements.Select(s => { while (s is LabeledStatementSyntax marked) s = marked.Statement; return s; }).OfType<LocalDeclarationStatementSyntax>()
             .SelectMany(d => d.Declaration.Variables);
 
-    // The locals C++ does not jump past: a `stackalloc` is declared as an array, which has no value.
-    private static IEnumerable<VariableDeclaratorSyntax> Given(IEnumerable<SyntaxNode> statements)
-        => Locals(statements).Where(v => v.Initializer is { Value: not StackAllocArrayCreationExpressionSyntax });
+    // The locals C++ does not jump past: a pointer to a `stackalloc` is declared as the array, which has no value.
+    private IEnumerable<VariableDeclaratorSyntax> Given(IEnumerable<SyntaxNode> statements)
+        => Locals(statements).Where(v => v.Initializer is { Value: not StackAllocArrayCreationExpressionSyntax } || IsViewOfStack(v));
 
     // An await-free loop/goto lowered inside the current state: its backedge
     // re-executes earlier instructions, so ordered def/use reasoning is
@@ -884,8 +888,10 @@ sealed class BodyIrBuilder
                     throw new TranspileException(
                         $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
                         + "elements: store them after it (docs/dialect.md)");
-                EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text,
-                    new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain))), src: ld);
+                bool view = IsViewOfStack(v);
+                if (!view && !_syncBody && !_worker) RequireNoSuspension(ld, v);
+                EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text, new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain),
+                    view ? ld.Declaration.Type : null)), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
@@ -1918,8 +1924,32 @@ sealed class BodyIrBuilder
                 $"`{held}` at {held.GetLocation().GetLineSpan()} leads into `{into.Name}`, which this body holds by value, and is evaluated ahead of an await: "
                 + "await into a local first (docs/async-lowering/README.md)");
     }
+    // Whatever the frame keeps is asked here: a local, and a value taken into a temp.
+    private void RequireNotStacked(string kept, ExpressionSyntax value, ITypeSymbol? type)
+    {
+        if (Views.Stacked(value, type, _model, _middleEnd.OwnsReturn) is { } stacked)
+            throw new TranspileException(
+                $"`{kept}` at {value.GetLocation().GetLineSpan()} leads to `{stacked}`, which ends with its part of the async method, and is kept "
+                + "past an await: use it ahead of the await, or keep the array in an object (docs/byref.md, views)");
+    }
+
+    // No check follows a raw pointer: once the body may have suspended, the block of a stack array names none.
+    private void RequireNoSuspension(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v)
+    {
+        var after = Marked(ld).Parent!.ChildNodes().OfType<StatementSyntax>().SkipWhile(s => s.SpanStart <= ld.SpanStart)
+            .SkipWhile(s => !ContainsSuspension(s, _model)).ToList();
+        if (after.SelectMany(s => s.DescendantNodes()).OfType<ExpressionSyntax>().FirstOrDefault(e => _model.GetTypeInfo(e).Type is IPointerTypeSymbol) is { } named)
+            throw new TranspileException(
+                $"`{v}` at {v.GetLocation().GetLineSpan()} is an array that ends with its part of the async method, and `{after[0]}` suspends the method while "
+                + $"`{named}` at {named.GetLocation().GetLineSpan()} may lead to it: be done with the pointer ahead of that (docs/byref.md, views)");
+    }
+
+    private bool IsViewOfStack(VariableDeclaratorSyntax v)
+        => v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax && _model.GetDeclaredSymbol(v) is ILocalSymbol local && ObjectModel.IsView(local.Type);
+
     private string NewExprTemp(ExpressionSyntax e)
     {
+        RequireNotStacked(e.ToString(), e, Held.Type(e, _model));
         var name = $"__x{_exprTempN++}";
         if (_exprTempDecls.Count < _exprTempN)
         {
