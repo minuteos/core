@@ -116,7 +116,9 @@ readonly record struct WaitPart(string Result, string? Factory, ExpressionSyntax
 /// __r and calls the callee - with our resume/frame linkage when Resume is
 /// set (a transpiled or forwarding callee), as a plain call for a direct
 /// async_once.</summary>
-readonly record struct AwaitCallPart(ExpressionSyntax Callee, InvocationExpressionSyntax Inv, int? Resume);
+readonly record struct AwaitCallPart(InvocationExpressionSyntax Inv, int? Resume);
+/// <summary>A call of an async function, printed as one: what is taken of the callee ahead of the arguments may be one of them, an extension's receiver.</summary>
+readonly record struct LinkedCallPart(InvocationExpressionSyntax Inv, string Linkage);
 /// <summary>The opening line of a collected allocation (docs/gc.md): declares
 /// __r and calls the awaitable alloc with the type's index - an async_once
 /// shape, so the AwaitCheckPart/ResPart machinery applies unchanged.</summary>
@@ -145,9 +147,6 @@ enum PartMode
     Plain,        // TranslateExpression as-is
     Constructed,  // a creation's `T(args)` alone, for a placement construct
     Target,       // the left side of a store line: grouped as an assignment's target
-    AwaitCallee,  // TranslateAwaitCallee
-    AwaitArgs,    // ", " + joined TranslateArguments (empty when no args)
-    CallArgs,     // joined TranslateArguments, no leading comma (frameless call)
     Result,       // an async result value: folded (Plain) for worker/frameless, split (Root) for framed
 }
 
