@@ -1098,14 +1098,16 @@ class CppHeaderGenerator
 
         foreach (var member in en.Members)
         {
-            var value = "";
-            if (member.EqualsValue?.Value is { } written)
-            {
-                // what C# counts is written as its value, in the underlying type, which an `enum class` does not become by itself
-                bool counted = ObjectModel.IsValue(written, _model);
-                value = (counted && _model.GetTypeInfo(written).Type is INamedTypeSymbol { EnumUnderlyingType: { } under } ? $" = ({_typeMapper.MapType(under)})" : " = ")
-                    + Declared(written, inPlace: true, counted ? _ => true : null);
-            }
+            var value = member.EqualsValue?.Value is not { } written ? "" : " = " + (!ObjectModel.IsValue(written, _model) ? Declared(written, inPlace: true)
+                : ((IFieldSymbol)_model.GetDeclaredSymbol(member)!).ConstantValue switch
+                {
+                    int.MinValue => "(-2147483647 - 1)",
+                    long.MinValue => "(-9223372036854775807LL - 1)",
+                    uint count => $"{count}u",
+                    long count => $"{count}LL",
+                    ulong count => $"{count}ULL",
+                    var count => $"{count}",
+                });
             WriteLine($"{member.Identifier.Text}{value},");
             _declared.Add(_model.GetDeclaredSymbol(member)!);
         }
@@ -1279,10 +1281,10 @@ class CppHeaderGenerator
                     size = ((IFieldSymbol)_model.GetDeclaredSymbol(v)!).FixedSize.ToString();
                 else
                 {
-                    // the size is written whole: what has to be a value, where C++ cannot read the name yet or counts a character in a byte, has none beside it
+                    // beside a native name the size is its text, and nothing in it can be written as a value
                     bool undeclared = Names(v.ArgumentList.Arguments[0].Expression, Incomplete) || written.Any(n => Undeclared(Bound(n)));
                     if (undeclared || written.Any(n => n is LiteralExpressionSyntax { Token: { Value: > '\x7f', Text: var said } } && !said.StartsWith("'\\x")
-                            || n is CastExpressionSyntax { Type: PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.CharKeyword } }))
+                            || n is CastExpressionSyntax { Type: PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.CharKeyword }, Expression: not LiteralExpressionSyntax { Token.Value: <= 0xFF } }))
                         throw new TranspileException(
                             $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} {(undeclared ? "names what C++ has not declared yet" : "has a `char` in it that may be no byte")} beside `{foreign}`, whose value is not C#'s to write: nothing can stand for it there");
                     size = ExprGen.RenderExpression(v.ArgumentList.Arguments[0].Expression, written.Where(n => n is NameSyntax or MemberAccessExpressionSyntax)
@@ -1734,10 +1736,10 @@ class CppHeaderGenerator
 
     // What a class declares cannot move below the types it names. C++ reads an instance field's initial value and a default
     // argument with the class complete, as it reads a body; a constant's value, a static's, an enum member's it reads in place.
-    private string Declared(ExpressionSyntax value, bool inPlace, Func<INamedTypeSymbol, bool>? unnameable = null)
+    private string Declared(ExpressionSyntax value, bool inPlace)
     {
         var outer = (_unnameable, _inPlace);
-        (_unnameable, _inPlace) = (unnameable ?? (inPlace ? Incomplete : Later), inPlace);
+        (_unnameable, _inPlace) = (inPlace ? Incomplete : Later, inPlace);
         var text = TranslateExpression(value);
         (_unnameable, _inPlace) = outer;
         return text;

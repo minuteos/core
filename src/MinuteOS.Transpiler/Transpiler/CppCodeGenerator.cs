@@ -866,7 +866,7 @@ class CppCodeGenerator
             return new CppCast(folded.Value is long ? "int64_t" : "int", new CppBinary(new CppCast(folded.Value is long ? "uint64_t" : "unsigned", taken[0]), token, taken[1]));
         }
         CppExpr value = taken.Count == 1 ? new CppUnary(token, taken[0]) : new CppBinary(taken[0], token, taken[1]);
-        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Typed(result!)), value) : value;
+        return through.Any(t => t != null) ? new CppCast(_typeMapper.MapType(Grouped(result!)), value) : value;
     }
 
     // C# takes a shift's count modulo the width of what it shifts, where C++ leaves one at or past the width undefined.
@@ -904,9 +904,10 @@ class CppCodeGenerator
         _ => ([], null),
     };
 
-    // An enum nested in a native type without a name of its own may be this side's grouping of the header's macros: its values are integers there.
-    private static ITypeSymbol Typed(ITypeSymbol t)
-        => t is INamedTypeSymbol { EnumUnderlyingType: { } under } en && ObjectModel.Native(en) && MemberMarkers.CppName(en) == null ? under : t;
+    // An enum nested in a native type, each member of which has its own native name, groups macros of the header: nothing says there is such a type there.
+    private static ITypeSymbol Grouped(ITypeSymbol t)
+        => t is INamedTypeSymbol { EnumUnderlyingType: { } under } en && MemberMarkers.CppName(en) == null && ObjectModel.Native(en)
+            && en.GetMembers().OfType<IFieldSymbol>().All(m => MemberMarkers.CppName(m) != null) ? under : t;
 
     /// <summary>Whether `at` stores or steps by a built-in operator that C++ lacks for an `enum class`.</summary>
     internal static bool IsEnumArithmetic(SemanticModel model, ExpressionSyntax at)
@@ -947,7 +948,7 @@ class CppCodeGenerator
 
     // The enum a constant 0 becomes by itself, which C++ wants told.
     internal static ITypeSymbol? ZeroAsEnum(SemanticModel model, ExpressionSyntax zero)
-        => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en ? Typed(en) : null;
+        => model.GetConversion(zero) is { IsEnumeration: true, IsImplicit: true } && model.GetTypeInfo(zero).ConvertedType is INamedTypeSymbol en ? Grouped(en) : null;
 
     /// <summary>Whether a header cannot name what an expression names where it stands: a constant is then
     /// printed as its value (docs/transpiler-architecture.md, "Where a header's text stands").</summary>
@@ -1668,7 +1669,7 @@ class CppCodeGenerator
         {
             var f = $"{rpfx}_{access.Name.Identifier.Text}";
             var bits = new CppBinary(new CppBinary(Expr(access.Expression), "&", Atom($"{f}_Msk")), ">>", Atom($"{f}_Pos"));
-            return symbol is IPropertySymbol { Type: { TypeKind: TypeKind.Enum } read } ? new CppCast(_typeMapper.MapType(Typed(read)), bits) : bits;
+            return symbol is IPropertySymbol { Type: { TypeKind: TypeKind.Enum } read } ? new CppCast(_typeMapper.MapType(Grouped(read)), bits) : bits;
         }
 
         // a table's length is its initializer's (the C array is declared without a bound); any other array, and a string, is a span,

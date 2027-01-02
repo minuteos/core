@@ -174,12 +174,13 @@ drove every rule, and `ports/README.md` for validation workflow).
   stand. An enum the native side declares (`[CppName]`) is written the same
   way: the casts hold for a plain `enum`, an `enum class` and an integer
   type alike, and ask the header for no operator. One nested in a native
-  type without a `[CppName]` of its own may group macros that have no such
-  type there, so its values are cast to the underlying type instead. A
-  register field declared as an enum is that enum where it is read - the
-  field's bits converted to it, so no wider than its underlying type - and
-  bits of the register's word where it is stored, where it goes as its
-  underlying type.
+  type without a `[CppName]` of its own, each member of which has one,
+  groups macros that have no such type there: its values are cast to the
+  underlying type. An enum member of the program is written as the value C#
+  counts, unless a native name is in it. A register field declared as an
+  enum is that enum where it is read - the field's bits converted to it, so
+  no wider than its underlying type - and bits of the register's word where
+  it is stored, where it goes as its underlying type.
 - **A number is computed in the type C# gave it.** C++ converts a
   printed operand as C# does wherever the two promote alike, and nothing
   is written. Where they do not - an `int` beside a `uint`, which C#
