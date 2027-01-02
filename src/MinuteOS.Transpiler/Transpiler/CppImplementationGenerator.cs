@@ -1091,7 +1091,10 @@ class CppImplementationGenerator : CppCodeGenerator
         StmtLine sl => P(sl.Value, ";"),
         AssignLine al => P(al.Target, $" {al.Op} ", al.Value, ";", al.CloseBrace ? " }" : null),
         DeclInitLine di => P(ExpandDecl(di.Decl), " = ", di.Init, ";"),
-        StackAllocLine sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
+        StackAllocLine { View: null } sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
+        // the size is written, and so evaluated, once
+        StackAllocLine sa => P($"{MapType(sa.Element)} __at_{sa.Name}[", sa.Size, "]; ",
+            $"{MapType(sa.View)} {sa.Name} = {{ __at_{sa.Name}, sizeof(__at_{sa.Name}) / sizeof({MapType(sa.Element)}) }};"),
         // A frame-resident owned backing stores into its frame slot; a plain one
         // declares a local (docs/memory.md).
         OwnedBackingLine o => _framedOwned.Contains(o.Name)
