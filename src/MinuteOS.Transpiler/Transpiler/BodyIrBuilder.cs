@@ -888,10 +888,8 @@ sealed class BodyIrBuilder
                     throw new TranspileException(
                         $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
                         + "elements: store them after it (docs/dialect.md)");
-                bool view = IsViewOfStack(v);
-                if (!view && !_syncBody && !_worker) RequireNoSuspension(ld, v);
                 EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text, new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain),
-                    view ? ld.Declaration.Type : null)), src: ld);
+                    IsViewOfStack(v) ? ld.Declaration.Type : null)), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
@@ -1931,17 +1929,6 @@ sealed class BodyIrBuilder
             throw new TranspileException(
                 $"`{kept}` at {value.GetLocation().GetLineSpan()} leads to `{stacked}`, which ends with its part of the async method, and is kept "
                 + "past an await: use it ahead of the await, or keep the array in an object (docs/byref.md, views)");
-    }
-
-    // No check follows a raw pointer: once the body may have suspended, the block of a stack array names none.
-    private void RequireNoSuspension(LocalDeclarationStatementSyntax ld, VariableDeclaratorSyntax v)
-    {
-        var after = Marked(ld).Parent!.ChildNodes().OfType<StatementSyntax>().SkipWhile(s => s.SpanStart <= ld.SpanStart)
-            .SkipWhile(s => !ContainsSuspension(s, _model)).ToList();
-        if (after.SelectMany(s => s.DescendantNodes()).OfType<ExpressionSyntax>().FirstOrDefault(e => _model.GetTypeInfo(e).Type is IPointerTypeSymbol) is { } named)
-            throw new TranspileException(
-                $"`{v}` at {v.GetLocation().GetLineSpan()} is an array that ends with its part of the async method, and `{after[0]}` suspends the method while "
-                + $"`{named}` at {named.GetLocation().GetLineSpan()} may lead to it: be done with the pointer ahead of that (docs/byref.md, views)");
     }
 
     private bool IsViewOfStack(VariableDeclaratorSyntax v)

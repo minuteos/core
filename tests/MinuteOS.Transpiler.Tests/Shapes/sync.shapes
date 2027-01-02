@@ -690,7 +690,7 @@ ok static unsafe int M(int x) { switch (x) { case 1: int k; int* s = stackalloc 
 refused static int M(int x) { if (x > 2) goto end; mid: int k = 3; x += k; if (x < 2) goto mid; end: return x; }
 refused static int M(int x) { switch (x) { case 1: int s = 1; if (x > 0) { int t = Next() * 10 + Next(); s += t; goto on; } s = Next(); on: return s; case 2: return 3; } return 1; }
 ok static int M(int x) { switch (x) { case 1: System.Span<int> s = stackalloc int[2]; s[0] = x; return s[0]; default: return 0; } }
-ok static int M(int x) { if (x > 2) goto end; System.Span<int> s = stackalloc int[2]; s[0] = x; x = s[0]; end: return x; }
+refused static int M(int x) { if (x > 2) goto end; System.Span<int> s = stackalloc int[2]; s[0] = x; x = s[0]; end: return x; }
 ok const uint Ku = 2; static uint M(uint x) { switch (x) { case 1: x = 5; goto case 2; case Ku: x++; break; } return x; }
 ok static int M(int x) { switch (x) { case 1: x = 5; break; case -1: x = 3; goto case 1; case 2: goto case -1; } return x; }
 ok static int M(char x) { int r = 0; switch (x) { case 'a': r = 5; goto case (char)98; case 'b': r++; break; } return r; }
@@ -716,3 +716,6 @@ ok static int M(int x) { scoped System.Span<int> s = stackalloc int[2]; s[0] = x
 ok static int M(int x) { switch (x) { case 1: goto on; default: on: System.Span<int> s = stackalloc int[2]; s[0] = x; return s[0]; } }
 refused static int M(int x) { switch (x) { case 1: int k; System.Span<int> s = stackalloc int[2]; s[0] = x; k = s[0]; return k; case 2: k = 5; return k; } return 0; }
 ok static int M(int x) { scoped System.Span<int> s = stackalloc int[2]; s[0] = x; return s[0] + s.Length; }
+gap(native-span) [CppName("native_table"), Include("natives.h")] static int Tab(System.Span<int> a, int n) { return 0; } static int M(int x) { System.Span<int> s = stackalloc int[2]; s[0] = x; return Tab(s, 2); }
+gap(native-span) [CppName("native_table"), Include("natives.h")] static int Tab([CppType("const int*")] System.ReadOnlySpan<int> a, int n) { return 0; } static int M(int x) { System.Span<int> s = stackalloc int[2]; s[0] = x; return Tab(s, 2); }
+ok [CppName("native_table"), Include("natives.h")] static unsafe int Tab(int* a, int n) { return 0; } static unsafe int M(int x) { int* s = stackalloc int[2]; s[0] = x; return Tab(s, 2); }
