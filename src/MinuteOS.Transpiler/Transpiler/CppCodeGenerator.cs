@@ -1659,10 +1659,10 @@ class CppCodeGenerator
             return Atom(flat);
 
         // A C# 14 extension property read `recv.P` lowers to the holder's static
-        // getter `Holder::P(recv)` (the receiver is the getter's parameter).
-        if (symbol is IPropertySymbol { ContainingType: { TypeKind: TypeKind.Extension } extProp })
+        // getter `Holder::P(recv)` (an instance one's receiver is the getter's parameter).
+        if (symbol is IPropertySymbol { ContainingType: { TypeKind: TypeKind.Extension } extProp, IsStatic: var onType })
             return new CppCall(Atom($"{extProp.ContainingType.ToDisplayString().Replace(".", "::")}::{access.Name.Identifier.Text}"),
-                [Expr(access.Expression)]);
+                onType ? [] : [Expr(access.Expression)]);
 
         // Register-field read (E.F on a [RegisterFields] view): masked extract.
         if (symbol is IPropertySymbol
@@ -1913,14 +1913,14 @@ class CppCodeGenerator
     }
 
     // An extension's receiver is its first parameter (GenerateParameterList): the call is the holder's static.
-    private (CppExpr Callee, ExpressionSyntax Receiver)? ExtensionCall(InvocationExpressionSyntax invocation)
+    private (CppExpr Callee, ExpressionSyntax? Receiver)? ExtensionCall(InvocationExpressionSyntax invocation)
     {
         if (_model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol im || MemberMarkers.ExtensionHolder(im) is not { } holder
             || invocation.Expression is not MemberAccessExpressionSyntax ema) return null;
         var called = CppNames.Of(im, _model.Compilation);
         if (ema.Name is GenericNameSyntax generic && !ObjectModel.Native(holder))
             called = Given(called, generic);
-        return (Atom($"{holder.ToDisplayString().Replace(".", "::")}::{called}"), ema.Expression);
+        return (Atom($"{holder.ToDisplayString().Replace(".", "::")}::{called}"), im.IsStatic ? null : ema.Expression);
     }
 
     // System.Runtime.CompilerServices.Unsafe (plus the injected MinuteOS.Ptr) is

@@ -227,3 +227,15 @@ ok public async Task<int> M(int a) { switch (a) { case 1: System.Span<int> s = s
 ok static unsafe int Sum(int* s, int k) { return s[0] + k; } public async Task<int> M(int a) { int r; unsafe { int* s = stackalloc int[3]; s[0] = a; r = Sum(s, 2) + s[0]; } await Task.Yield(); return r; }
 refused [Collected] public class Gc { public int v; } public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; int r = 0; foreach (var x in s) { r += x; Gc? g = new Gc(); r += g.v; } await Task.Yield(); return r; }
 ok public async Task<int> M(int a) { int r = 0; System.Span<int> s = stackalloc int[3]; foreach (var x in s) r += x; await Task.Yield(); return r + a; }
+ok public class It2 { public int v; } public async Task<int> M(int a) { return await It2.Later(a); } } public static class Xa { extension(Foo.It2) { public static async Task<int> Later(int a) { await Task.Yield(); return a + 1; } }
+ok public async Task<int> M(int a) { return Node.Two(await Leaf(3)); } } public static class Xa { extension(Node) { public static int Two(int a) { int c = a; return c; } }
+ok public async Task<int> M(int a) { return int.Two(await Leaf(3)); } } public static class Xa { extension(int) { public static int Two(int a) { int c = a; return c; } }
+ok public async Task<int> M(Node? n) { return n.Ad(await Leaf(3)); } } public static class Xa { extension(Node? n) { public int Ad(int a) { int c = a; return c; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) { return await Ext.PlusAsync(p, a); } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Node? p) { public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(Pt q) { return await q.Fx(3); } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { public static async Task<int> Fx(this Pt p, int a) { await Task.Yield(); return p.v + a; }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { [Worker] public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) => await Ext.PlusAsync(p, a); }
+ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public Task<int> Fx(int a) => Ext.PlusAsync(p, a); }

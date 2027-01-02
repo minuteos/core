@@ -363,6 +363,11 @@ static class MemberMarkers
         return a.ConstructorArguments is [{ Value: int n }] ? n : 2;
     }
 
+    /// <summary>What a method's function takes: an instance member of an extension block, the block's receiver first.</summary>
+    public static IEnumerable<ParameterSyntax> Parameters(MethodDeclarationSyntax method)
+        => method.Parent is ExtensionBlockDeclarationSyntax { ParameterList.Parameters: [var self, ..] } && !method.Modifiers.Any(SyntaxKind.StaticKeyword)
+            ? method.ParameterList.Parameters.Prepend(self) : method.ParameterList.Parameters;
+
     // The static holder class of an extension method, or null when it is not an
     // extension. A classic `this`-parameter extension lives directly in the holder;
     // a C# 14 extension block is a nested Extension type, so the holder is its
