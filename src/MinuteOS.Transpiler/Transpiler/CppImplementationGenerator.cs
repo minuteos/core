@@ -238,6 +238,8 @@ class CppImplementationGenerator : CppCodeGenerator
                 }
                 var ftype = MapType(fieldType);
                 if (HasModifier(field, SyntaxKind.VolatileKeyword)) ftype = "volatile " + ftype;
+                var gate = MemberMarkers.IfDefined(field, _model);
+                if (gate != null) _sb.AppendLine($"#if {gate}");
                 var pp = MemberMarkers.PlacementParts(field, _model);
                 var placement = _options.Backend.Placement(pp.Used, pp.Weak, pp.Section);
                 foreach (var v in field.Declaration.Variables)
@@ -247,13 +249,14 @@ class CppImplementationGenerator : CppCodeGenerator
                     {
                         var obj = _typeMapper.MapObject(created);
                         _sb.AppendLine($"{placement}alignas({obj}) char {className}::{v.Identifier.Text}[sizeof({obj})];");
-                        cctors.Add((className, new CppNew(Atom(v.Identifier.Text),
-                            Constructed((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)).Print() + ";"));
+                        var construct = $"    {new CppNew(Atom(v.Identifier.Text), Constructed((BaseObjectCreationExpressionSyntax)v.Initializer!.Value)).Print()};";
+                        cctors.Add((className, gate != null ? $"#if {gate}\n{construct}\n#endif" : construct));
                         continue;
                     }
                     var init = v.Initializer != null ? $" = {TranslateExpression(v.Initializer.Value)}" : "";
                     _sb.AppendLine($"{placement}{ftype} {className}::{v.Identifier.Text}{suffix}{init};");
                 }
+                if (gate != null) _sb.AppendLine("#endif");
                 _sb.AppendLine();
             }
 
@@ -263,7 +266,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 _sb.AppendLine($"void {cls.Key}::__cctor()");
                 _sb.AppendLine("{");
                 foreach (var (_, construct) in cls)
-                    _sb.AppendLine($"    {construct}");
+                    _sb.AppendLine(construct);
                 _sb.AppendLine("}");
                 _sb.AppendLine();
             }
@@ -271,9 +274,9 @@ class CppImplementationGenerator : CppCodeGenerator
             foreach (var (_, className, ctor) in ctors.Where(c => c.Ns == nsName))
                 GenerateConstructorImpl(className, ctor);
             foreach (var (_, className, method) in methods.Where(m => m.Ns == nsName))
-                GenerateMethodImpl(className, method);
+                Gated(method, () => GenerateMethodImpl(className, method));
             foreach (var (_, className, prop) in properties.Where(p => p.Ns == nsName))
-                GeneratePropertyImpl(className, prop);
+                Gated(prop, () => GeneratePropertyImpl(className, prop));
 
             if (wrapped) { _sb.AppendLine("}"); _sb.AppendLine(); }
         }
@@ -284,6 +287,15 @@ class CppImplementationGenerator : CppCodeGenerator
         if (UsesEither(_sb.ToString(poolIncludeAt, _sb.Length - poolIncludeAt)))
             _sb.Insert(poolIncludeAt, $"#include <{EitherInclude}>\n");
         return _sb.ToString();
+    }
+
+    // A member the header declares under a macro is defined under it.
+    private void Gated(MemberDeclarationSyntax member, Action define)
+    {
+        var gate = MemberMarkers.IfDefined(member, _model);
+        if (gate != null) _sb.AppendLine($"#if {gate}");
+        define();
+        if (gate != null) _sb.AppendLine("#endif");
     }
 
     private void CollectImplementations(
@@ -391,7 +403,7 @@ class CppImplementationGenerator : CppCodeGenerator
                             // Members marked [Inline]/[Constexpr] - and generic methods
                             // (templates) - are emitted with their full body in the
                             // header, so they are skipped here.
-                            case MethodDeclarationSyntax method when method.Body != null && !MemberMarkers.IsEmptyBody(method, _model) && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model):
+                            case MethodDeclarationSyntax method when method.Body != null && !MemberMarkers.IsEmptyBody(method, _model) && !MemberMarkers.HeaderOnly(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)):
                                 methods.Add((ns, className, method));
                                 break;
 
@@ -427,9 +439,9 @@ class CppImplementationGenerator : CppCodeGenerator
                             case ExtensionBlockDeclarationSyntax ext:
                                 var recv = ext.ParameterList?.Parameters.FirstOrDefault();
                                 foreach (var em in ext.Members.OfType<MethodDeclarationSyntax>())
-                                    if (em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && em.TypeParameterList == null
+                                    if (em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && !MemberMarkers.HeaderOnly(em, _model)
                                         && !AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
-                                        && !MemberMarkers.ForcesHeaderBody(em, _model) && !MemberMarkers.IsInlinableBody(em, _model) && !MemberMarkers.IsDeferInline(em, _model))
+                                        && !MemberMarkers.IsInlinableBody(em, _model))
                                     {
                                         if (recv != null) _extReceiverOf[em] = recv;
                                         methods.Add((ns, className, em));
