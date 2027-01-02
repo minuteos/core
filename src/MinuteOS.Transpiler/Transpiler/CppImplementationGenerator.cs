@@ -403,7 +403,7 @@ class CppImplementationGenerator : CppCodeGenerator
                             // Members marked [Inline]/[Constexpr] - and generic methods
                             // (templates) - are emitted with their full body in the
                             // header, so they are skipped here.
-                            case MethodDeclarationSyntax method when method.Body != null && !MemberMarkers.IsEmptyBody(method, _model) && method.TypeParameterList == null && !MemberMarkers.ForcesHeaderBody(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)) && !MemberMarkers.IsDeferInline(method, _model):
+                            case MethodDeclarationSyntax method when method.Body != null && !MemberMarkers.IsEmptyBody(method, _model) && !MemberMarkers.HeaderOnly(method, _model) && (!MemberMarkers.IsInlinableBody(method, _model) || MemberMarkers.IsExternC(method, _model)):
                                 methods.Add((ns, className, method));
                                 break;
 
@@ -439,9 +439,9 @@ class CppImplementationGenerator : CppCodeGenerator
                             case ExtensionBlockDeclarationSyntax ext:
                                 var recv = ext.ParameterList?.Parameters.FirstOrDefault();
                                 foreach (var em in ext.Members.OfType<MethodDeclarationSyntax>())
-                                    if (em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && em.TypeParameterList == null
+                                    if (em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && !MemberMarkers.HeaderOnly(em, _model)
                                         && !AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
-                                        && !MemberMarkers.ForcesHeaderBody(em, _model) && !MemberMarkers.IsInlinableBody(em, _model) && !MemberMarkers.IsDeferInline(em, _model))
+                                        && !MemberMarkers.IsInlinableBody(em, _model))
                                     {
                                         if (recv != null) _extReceiverOf[em] = recv;
                                         methods.Add((ns, className, em));
@@ -1092,7 +1092,7 @@ class CppImplementationGenerator : CppCodeGenerator
         AssignLine al => P(al.Target, $" {al.Op} ", al.Value, ";", al.CloseBrace ? " }" : null),
         DeclInitLine di => P(ExpandDecl(di.Decl), " = ", di.Init, ";"),
         StackAllocLine { View: null } sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
-        // a span is a view: the array is its storage, and ends with the block (Views), so neither is ever framed; its size is written, and so evaluated, once
+        // the size is written, and so evaluated, once
         StackAllocLine sa => P($"{MapType(sa.Element)} __at_{sa.Name}[", sa.Size, "]; ",
             $"{MapType(sa.View)} {sa.Name} = {{ __at_{sa.Name}, sizeof(__at_{sa.Name}) / sizeof({MapType(sa.Element)}) }};"),
         // A frame-resident owned backing stores into its frame slot; a plain one

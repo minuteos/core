@@ -1567,9 +1567,9 @@ class CppHeaderGenerator
             // [DeferInline]: declare in-class, define below every type (a later sibling
             // it dereferences is complete only there), always-inline. A body that names a later type goes there by itself.
             bool always = MemberMarkers.IsDeferInline(method, _model);
-            bool noFile = MemberMarkers.HeaderOnly(method, _model);
+            bool headerOnly = MemberMarkers.HeaderOnly(method, _model);
             bool inHeader = !Pure(method)
-                && (method.ExpressionBody != null || MemberMarkers.IsEmptyBody(method, _model) || noFile
+                && (method.ExpressionBody != null || MemberMarkers.IsEmptyBody(method, _model) || headerOnly
                     || (MemberMarkers.IsInlinableBody(method, _model) && PackedReturnWords(method) == null));
             if (always || (inHeader && constexprKw == "" && NamesLater(method)))
             {
@@ -1596,7 +1596,7 @@ class CppHeaderGenerator
             {
                 WriteLine($"{head} {{ }}");
             }
-            else if (noFile || statements)
+            else if (headerOnly || statements)
             {
                 EmitInlineBody(head, method);
             }

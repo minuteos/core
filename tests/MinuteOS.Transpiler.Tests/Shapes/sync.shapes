@@ -676,9 +676,9 @@ ok static int M(int x) { switch (x) { case 1: int s; s = Next(); return s; on: r
 refused static int M(int x) { switch (x) { case 1: int s = 2; return s; case 2: s = 5; return s; default: return 0; } }
 refused static int M(int x) { switch (x) { case 1: int s; int k = 4; s = k; return s; case 2: s = 5; return s; default: return 0; } }
 refused static int M(int x) { switch (x) { case 1: int s = Next(); return s; on: return 5; case 2: goto on; } return 0; }
-gap(goto-local) static int M(int x) { switch (x) { case 1: if (x > 3) goto on; int s = Next(); return s; on: return 5; case 2: return 2; } return 0; }
-gap(goto-local) static int M(int x) { { if (x > 3) goto on; int s = Next(); return s; on: return 5; } }
-gap(goto-local) static int M(int x) { if (x > 3) goto on; int s = Next(); return s; on: return 5; }
+refused static int M(int x) { switch (x) { case 1: if (x > 3) goto on; int s = Next(); return s; on: return 5; case 2: return 2; } return 0; }
+refused static int M(int x) { { if (x > 3) goto on; int s = Next(); return s; on: return 5; } }
+refused static int M(int x) { if (x > 3) goto on; int s = Next(); return s; on: return 5; }
 ok static int sink; [IfDefined("NOPE")] static void A(int a) { int b = a; sink = b + Next(); }
 ok [IfDefined("NOPE")] static int cf = 3; static int M(int x) { return x; }
 ok [IfDefined("NOPE")] static int Cp { get { int a = Next(); return a + 1; } } static int M(int x) { return x; }
@@ -694,3 +694,10 @@ ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, u
 ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } [Inline] static Hp Gp(uint a) { return new Hp(a, a); } static uint M(uint k) { return Gp(k).q; }
 ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } static Hp Gp(uint a) { uint x = a + 1; return new Hp(a, x); } static uint M(uint k) { return Gp(k).q; }
 gap(default-struct) [ByVal] class Hq { public uint p; public Hq(uint a) { p = a; } } static uint M(uint k) { Hq h = default; return h.p; }
+ok static int M(int x) { switch (x) { case 1: System.Span<int> s = stackalloc int[2]; s[0] = x; return s[0]; default: return 0; } }
+refused static int M(int x) { if (x > 2) goto end; System.Span<int> s = stackalloc int[2]; s[0] = x; x = s[0]; end: return x; }
+ok static int M(int x) { if (x > 2) goto end; int s; s = 2; x = s; end: return x; }
+ok static int M(int x) { if (x > 2) goto end; x++; end: int s = 2; return x + s; }
+ok static int M(int x) { int s = 2; again: x += s; if (x < 9) goto again; int t = x; return t; }
+ok static int M(int x) { if (x > 2) goto end; { int s = 2; x += s; } end: return x; }
+ok static int M(int x) { if (x > 2) goto end; for (int i = 0; i < 3; i++) { int k = i; if (k > 1) goto end; x += k; } end: return x; }

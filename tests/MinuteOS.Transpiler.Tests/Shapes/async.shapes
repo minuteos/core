@@ -213,3 +213,22 @@ refused public async Task<int> M(int c) { System.Span<int> s = stackalloc int[8]
 ok public async Task<int> M(int c) { { System.Span<int> s = stackalloc int[2]; s[0] = c; c += s[0]; } if (c == 1) { await Task.Yield(); return 1; } return c; }
 ok public async Task<int> M(int c) { int n = 0; if (c == 1) { await Task.Yield(); n = 1; } System.Span<int> s = stackalloc int[2]; s[0] = c; return s[0] + n; }
 ok [IfDefined("NOPE")] public async Task<int> A(int a) { await Task.Yield(); return a; } public int M(int a) { return a; }
+refused static int Sum(System.Span<int> s, Gc? k) { return s[0] + k.v; } [Collected] public class Gc { public int v; } public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; int r = Sum(s, new Gc()); await Task.Yield(); return r; }
+refused static int Sum(System.Span<int> s, int k) { return s[0] + k; } public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; return Sum(s, await Leaf(1)); }
+refused static int Sum(System.Span<int> s, int k) { return s[0] + k; } public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; return Sum(s.Slice(1), await Leaf(1)); }
+refused static int Sum(System.Span<int> s, int k) { return s[0] + k; } public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; return Sum(a > 1 ? s : default, await Leaf(1)); }
+refused static int Sum(System.Span<int> s, int k) { return s[0] + k; } static System.Span<int> Two(System.Span<int> s, int k) { return s; } public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; return Sum(a > 1 ? s : Two(s, await Leaf(1)), 2); }
+ok static int Sum(int k, System.Span<int> s) { return s[0] + k; } public async Task<int> M(int a) { int k = await Leaf(1); System.Span<int> s = stackalloc int[3]; s[0] = a; return Sum(k, s); }
+ok public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; return s[0] + await Leaf(1); }
+ok public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[0] = a; return s.Length + await Leaf(1); }
+ok public int[] buf; static int Sum(System.Span<int> s, int k) { return s[0] + k; } public async Task<int> M(int a) { System.Span<int> s = buf; return Sum(s, await Leaf(1)); }
+refused public async Task<int> M(int a) { if (a > 2) goto end; System.Span<int> s = stackalloc int[2]; s[0] = a; a = s[0]; end: return a; }
+ok public async Task<int> M(int a) { switch (a) { case 1: System.Span<int> s = stackalloc int[2]; s[0] = a; return s[0]; default: return 0; } }
+refused static unsafe int Sum(int* s, Gc? k) { return s[0] + k.v; } [Collected] public class Gc { public int v; } public async Task<int> M(int a) { int r; unsafe { int* s = stackalloc int[3]; s[0] = a; r = Sum(s, new Gc()); } await Task.Yield(); return r; }
+refused static unsafe int Sum(int* s, Gc? k) { return s[0] + k.v; } [Collected] public class Gc { public int v; } public async Task<int> M(int a) { int r; unsafe { int* s = stackalloc int[3]; s[0] = a; r = Sum(s + 1, new Gc()); } await Task.Yield(); return r; }
+refused static unsafe int Sum(int* s, Gc? k) { return s[0] + k.v; } [Collected] public class Gc { public int v; } public async Task<int> M(int a) { int r; unsafe { int* s = stackalloc int[3]; s[0] = a; Gc? g = new Gc(); r = Sum(s, g); } await Task.Yield(); return r; }
+refused static unsafe int Sum(int* s, Gc? k) { return s[0] + k.v; } [Collected] public class Gc { public int v; } public async Task<int> M(int a) { int r; unsafe { int* s = stackalloc int[3]; s[0] = a; int* t = s; Gc? g = new Gc(); r = Sum(t, g); } await Task.Yield(); return r; }
+ok static unsafe int Sum(int* s, int k) { return s[0] + k; } public async Task<int> M(int a) { int r; unsafe { int* s = stackalloc int[3]; s[0] = a; r = Sum(s, 2) + s[0]; } await Task.Yield(); return r; }
+ok public unsafe int* q; static unsafe int Sum(int* s, Gc? k) { return s[0] + k.v; } [Collected] public class Gc { public int v; } public async Task<int> M(int a) { int r; unsafe { int* s = q; r = Sum(s, new Gc()); } await Task.Yield(); return r; }
+gap(goto-local) public async Task<int> M(int a) { int r = 0; unsafe { if (a > 2) goto end; int s = 3; r = s; end: r++; } await Task.Yield(); return r; }
+ok [Collected] public class Gc { public int v; } public async Task<int> M(int a) { int r; unsafe { { int* s = stackalloc int[3]; s[0] = a; r = s[0]; } Gc? g = new Gc(); r += g.v; } await Task.Yield(); return r; }

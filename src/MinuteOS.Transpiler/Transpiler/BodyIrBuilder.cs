@@ -138,11 +138,10 @@ sealed class BodyIrBuilder
             // shape since C# 13 ref-in-async, so the lowering rejects it here;
             // a ref local confined to one state keeps reference semantics.
             foreach (var sym in _frameLocals)
-                if (sym is ILocalSymbol view && Views.Stacked(view, _model, _middleEnd.OwnsReturn) is { } stacked)
-                    throw new TranspileException(
-                        $"`{view.Name}` leads to `{stacked}` at {stacked.GetLocation().GetLineSpan()}, which ends with its part of the async method, and is used on "
-                        + "past a branch that awaits: use it ahead of the branch, or keep the array in the object (docs/byref.md, views)");
-                else if (sym is ILocalSymbol { IsRef: true } rl)
+                if (sym is ILocalSymbol { Type: var type } && sym.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var made })
+                    RequireNotStacked(sym.Name, made, type);
+            foreach (var sym in _frameLocals)
+                if (sym is ILocalSymbol { IsRef: true } rl)
                     throw new TranspileException(
                         $"by-ref local `{rl.Name}` at "
                         + $"{rl.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax().GetLocation().GetLineSpan()} "
@@ -214,6 +213,14 @@ sealed class BodyIrBuilder
     {
         _jumpScope = body != null && body.DescendantNodes().Any(n =>
             (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
+        if (!_jumpScope || ContainsSuspension(body!, _model)) return;
+        foreach (var jump in body!.DescendantNodes().OfType<GotoStatementSyntax>())
+            if (jump.Expression is { } to && _model.GetSymbolInfo(to).Symbol is ILabelSymbol { DeclaringSyntaxReferences: [var at] } && at.GetSyntax() is var label
+                && label.Parent!.ChildNodes().OfType<LocalDeclarationStatementSyntax>().Where(d => d.SpanStart > jump.SpanStart && d.SpanStart < label.SpanStart)
+                    .SelectMany(d => d.Declaration.Variables).FirstOrDefault(v => v.Initializer != null) is { } passed)
+                throw new TranspileException(
+                    $"`{jump}` at {jump.GetLocation().GetLineSpan()} jumps past `{passed}`, which gives a local its value, and C++ does not: "
+                    + "declare the local ahead of the jump (docs/dialect.md)");
     }
 
     // An await-free loop/goto lowered inside the current state: its backedge
@@ -847,8 +854,15 @@ sealed class BodyIrBuilder
                     throw new TranspileException(
                         $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
                         + "elements: store them after it (docs/dialect.md)");
+                bool view = _model.GetDeclaredSymbol(v) is ILocalSymbol { Type: var held } && ObjectModel.IsView(held);
+                // no check follows a raw pointer, so nothing may suspend while there is one
+                if (!view && !_syncBody && !_worker
+                    && ld.Parent!.ChildNodes().FirstOrDefault(s => s.SpanStart > ld.SpanStart && ContainsSuspension(s, _model)) is { } suspends)
+                    throw new TranspileException(
+                        $"`{v}` at {v.GetLocation().GetLineSpan()} is an array that ends with its part of the async method, and `{suspends}` suspends the method "
+                        + "in the block of its pointer: give the pointer a block of its own (docs/byref.md, views)");
                 EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text, new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain),
-                    _model.GetDeclaredSymbol(v) is ILocalSymbol { Type: var held } && ObjectModel.IsView(held) ? ld.Declaration.Type : null)), src: ld);
+                    view ? ld.Declaration.Type : null)), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
@@ -1885,8 +1899,17 @@ sealed class BodyIrBuilder
                 $"`{held}` at {held.GetLocation().GetLineSpan()} leads into `{into.Name}`, which this body holds by value, and is evaluated ahead of an await: "
                 + "await into a local first (docs/async-lowering/README.md)");
     }
+    // Whatever the frame keeps is asked here: a local, and a value taken into a temp.
+    private void RequireNotStacked(string kept, ExpressionSyntax value, ITypeSymbol? type)
+    {
+        if (Views.Stacked(value, type, _model, _middleEnd.OwnsReturn) is { } stacked)
+            throw new TranspileException(
+                $"`{kept}` at {value.GetLocation().GetLineSpan()} leads to `{stacked}`, which ends with its part of the async method, and is kept "
+                + "past an await: use it ahead of the await, or keep the array in an object (docs/byref.md, views)");
+    }
     private string NewExprTemp(ExpressionSyntax e)
     {
+        RequireNotStacked(e.ToString(), e, Held.Type(e, _model));
         var name = $"__x{_exprTempN++}";
         if (_exprTempDecls.Count < _exprTempN)
         {

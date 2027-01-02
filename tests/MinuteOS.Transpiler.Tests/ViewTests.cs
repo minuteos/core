@@ -239,8 +239,9 @@ public class ViewTests
     public void AnActivation_DoesNotOutliveWhatItsCallWasGiven(string member, string said) => Assert.Contains(said, Rejected(member, Runner + "\n"));
 
     [Theory]
-    [InlineData("Span<int> s = stackalloc int[2]; if (c) { await System.Threading.Tasks.Task.Yield(); return 1; } return s[1];", "`s` leads to `stackalloc int[2]`")]
-    [InlineData("Span<int> s = stackalloc int[2]; var t = s.Slice(1); if (c) { await System.Threading.Tasks.Task.Yield(); return 1; } return t[0];", "`t` leads to `stackalloc int[2]`")]
+    [InlineData("Span<int> s = stackalloc int[2]; if (c) { await System.Threading.Tasks.Task.Yield(); return 1; } return s[1];", "leads to `stackalloc int[2]`, which ends with its part of the async method")]
+    [InlineData("Span<int> s = stackalloc int[2]; var t = s.Slice(1); if (c) { await System.Threading.Tasks.Task.Yield(); return 1; } return t[0];", "leads to `stackalloc int[2]`")]
+    [InlineData("Span<int> s = stackalloc int[2]; return Two(s, await System.Threading.Tasks.Task.FromResult(1)); } static int Two(Span<int> s, int k) { return s[0] + k;", "leads to `stackalloc int[2]`")]
     public void AViewOfAStackArray_IsNotKeptInTheFrame(string body, string said)
         => Assert.Contains(said, Rejected("async System.Threading.Tasks.Task<int> M(bool c) { " + body + " }"));
 

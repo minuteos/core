@@ -373,7 +373,8 @@ static class MemberMarkers
          : null;
 
     /// <summary>The validated [Packed] word count of a method's by-value return:
-    /// null when the return is not packed (a nullable/pointer return needs none, nor a body its caller sees),
+    /// null when the return is not packed (a nullable/pointer return needs none, nor does a method that is
+    /// dispatched, whose wrapper would not be, or whose body stays in the header),
     /// the word count when supported, and a fail-loud throw WITH the source
     /// location on an unsupported width (only 2 words are emittable). The one
     /// place the width is validated - three emission sites share it.</summary>
@@ -384,7 +385,8 @@ static class MemberMarkers
         if (words is int and not 2)
             throw new TranspileException(
                 $"[Packed({words})]: only 2-word packed returns are supported at {method.ReturnType.GetLocation().GetLineSpan()}");
-        return HeaderOnly(method, model) ? null : words;
+        return HeaderOnly(method, model) || method.Modifiers.Any(m => m.Kind() is SyntaxKind.VirtualKeyword or SyntaxKind.OverrideKeyword or SyntaxKind.AbstractKeyword)
+            ? null : words;
     }
 
     /// <summary>[ConstPointer] on a parameter: C# cannot express pointer-to-const.</summary>

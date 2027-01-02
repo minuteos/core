@@ -70,7 +70,7 @@ whoever filed the row; the gate checks only that this table names it:
 | `generic-new` | a type parameter `new T()` creates is given a pointer - a reference class, a `T?`: there is no object to make where it stands, and `T()` would be the null pointer, so `_made` has C++ refuse the instantiation | which members of a generic are instantiated is C++'s to know, so the refusal is its own: a check here either refuses what C++ never instantiates or misses what it reaches through another member |
 | `ref-storage` | a `ref` to storage C++ declares otherwise than C# does - a `volatile`, a register, a pinned parameter, a field read in a getter - is a plain `T&`, which does not bind to it; nor does a method's `ref readonly` to a constant | |
 | `stackalloc-pointer` | a pointer given a `stackalloc` is emitted as the array itself, which cannot be given another | |
-| `goto-local` | a `goto` ahead, past a local declared with a value, is a jump C++ refuses | |
+| `goto-local` | a `goto` ahead past a local declared with a value is refused, but not in an `async` method that awaits, where the local may be in the frame: there C++ refuses the one that is not | |
 | `fixed-size` | a fixed buffer's size is printed as written, for the model binds no name in it: a native constant there keeps its C# name, and a `char` that is no byte is not refused (`'é'` does not compile; `(char)300` is cut) | |
 | `sequence-warning` | defined since C++17, but g++'s `-Wsequence-point` still questions it; the build only warns | |
 
