@@ -359,7 +359,7 @@ public class EvaluationOrderTests
     [InlineData("var g = long (int q) => q; n = (int)g(x);", "auto g = [](int q) -> int64_t { return q; };")]
     [InlineData("var g = ref int (ref int q) => ref q; n = g(ref x);", "auto g = [](int& q) -> int& { return q; };")]
     [InlineData("var g = ref readonly int (ref readonly int q) => ref q; n = g(in x);", "auto g = [](int q) -> int { return q; };")]
-    [InlineData("var g = Item? () => default; Item? i = g();", "auto g = []() -> Item* { return {}; };")]
+    [InlineData("var g = Item? () => default; Item? i = g();", "auto g = []() -> Item* { return (Item*){}; };")]
     public void Lambda_IsWrittenWithTheSignatureItDeclares(string statements, string emitted)
         => Assert.StartsWith(emitted, Body(statements));
 

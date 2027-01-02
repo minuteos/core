@@ -789,7 +789,6 @@ class CppCodeGenerator
             AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } store => store.Right == e,
             // an async method's value goes under the cast to the result word; a lambda's return type is deduced
             ReturnStatementSyntax or ArrowExpressionClauseSyntax => Held.Returning(e, _model) is { IsAsync: false },
-            ParenthesizedLambdaExpressionSyntax said => Returned(said) != "",
             // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
             ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
             // what a task is completed with goes under the cast to the result word, as an async method's value does
