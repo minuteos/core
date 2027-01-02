@@ -1847,11 +1847,10 @@ sealed class BodyIrBuilder
     }
     // The awaited call line: callee and arguments stay deferred syntax, rendered by
     // the backend (their refs, receiver included, ride on this instruction).
-    // linkageArgs carries the call linkage (`&sN, __base`) for a transpiled callee -
-    // resumeEdge is the state that linkage targets - or is empty for a frameless
-    // intrinsic (async_once) call.
+    // linkageResume is the state a transpiled callee's linkage targets, null for a
+    // frameless intrinsic (async_once) call.
     private void EmitAwaitCall(InvocationExpressionSyntax inv, int? linkageResume)
-        => EmitParts(P(new AwaitCallPart(inv.Expression, inv, linkageResume)),
+        => EmitParts(P(new AwaitCallPart(inv, linkageResume)),
             linkageResume is int r ? new[] { r } : null, src: inv);
 
     // Await of a transpiled child: our resume state and frame ride the call as its

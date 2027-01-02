@@ -239,3 +239,11 @@ ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public st
 ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { [Worker] public async Task<int> Fx(int a) { await Task.Yield(); return p.v + a; } }
 ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public async Task<int> Fx(int a) => await Ext.PlusAsync(p, a); }
 ok public async Task<int> M(int a) { await Task.Yield(); return a; } } public static class Xa { extension(Pt p) { public Task<int> Fx(int a) => Ext.PlusAsync(p, a); }
+ok static Pt Ix(int a) { Pt p = default; p.v = a; return p; } public async Task<int> M(int a) { return await Ix(5).PlusAsync(1); }
+ok static Pt Ix(int a) { Pt p = default; p.v = a; return p; } public async Task<int> M(int a) { int r = await Ix(Next()).PlusAsync(Next()); return r; }
+ok public async Task<int> M(int a) { Pt q = default; return await q.PlusAsync(1); }
+ok static Pt Ix(int a) { Pt p = default; p.v = a; return p; } public Task<int> M(int a) { return Ix(5).PlusAsync(1); }
+ok static Pt Ix(int a) { Pt p = default; p.v = a; return p; } public Task<int> M(int a) => Ix(Next()).PlusAsync(Next());
+ok public async Task<int> M(int a) { Pt q = default; q.v = 1; return await q.PlusAsync(Next()) + await q.PlusAsync(q.v++); }
+ok public async Task<int> M(Node? n) { return await n.Work(Next()); }
+ok public async Task M(int a) { await Task.Delay(Next()); await Leaf(Next() + Next()); }
