@@ -619,3 +619,14 @@ ok static long M(int a) { var g = long (int q) => q; return g(a) * 4; }
 ok static int M(int a) { var g = ref int (ref int q) => ref q; int y = a; g(ref y) = 7; return y; }
 ok static int M(int a) { var g = void (ref int q) => q = 2; int y = a; g(ref y); return y; }
 ok static unsafe int M(int a) { var g = (delegate*<int, int> f, int k) => f(k); return g(&Dq, a); } static int Dq(int v) { return v * 2; }
+ok [Constexpr] static readonly int[] ct = { 1, 2 }; static int M(int a) { var g = (ref readonly int q) => q; return g(in ct[a]); }
+ok [Constexpr] static readonly int[] ct = { 1, 2 }; static int M(int a) { var g = ref readonly int (int i) => ref ct[i]; int y = g(a); return y; }
+ok static int M(byte b) { var g = (ref readonly int q) => q; int k = b; return g(in k); }
+ok static int M(int a) { var g = Probe? () => default; Probe? p = g(); return p == null ? 1 : 0; }
+ok static int M(int a) { var g = Pt () => new(); return g().v; }
+ok static int M(int a) { var g = Pt () => default; return g().v; }
+gap(ref-storage) static volatile int vq; static int M(int a) { var g = (ref int q) => q; return g(ref vq); }
+gap(ref-storage) static volatile int vq; static int G(ref int q) { return q; } static int M(int a) { return G(ref vq); }
+gap(ref-storage) static uint M(int a) { var g = (ref uint q) => q; return g(ref tim.R_raw); }
+gap(ref-storage) [Constexpr] static readonly int[] ct = { 1, 2 }; static int G(ref readonly int q) { return q; } static int M(int a) { return G(in ct[a]); }
+gap(ref-storage) int fq; int Pq { get { var g = (ref int q) => q; return g(ref fq); } }

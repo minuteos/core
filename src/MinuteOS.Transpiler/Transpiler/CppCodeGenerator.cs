@@ -789,6 +789,7 @@ class CppCodeGenerator
             AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.SimpleAssignmentExpression } store => store.Right == e,
             // an async method's value goes under the cast to the result word; a lambda's return type is deduced
             ReturnStatementSyntax or ArrowExpressionClauseSyntax => Held.Returning(e, _model) is { IsAsync: false },
+            ParenthesizedLambdaExpressionSyntax said => Returned(said) != "",
             // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
             ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
             // what a task is completed with goes under the cast to the result word, as an async method's value does
@@ -1213,13 +1214,15 @@ class CppCodeGenerator
         // hoist a computation out of it.
         var save = _stmtSplit;
         _stmtSplit = false;
+        // what is only read is given by value, as an `in` is: it may be a constant or a converted value, which C++ binds no reference to
+        string Taken(ParameterSyntax p) => Declare(p, byRef: !p.Modifiers.Any(SyntaxKind.ReadOnlyKeyword));
         // captures nothing (Closures.Validate), so it converts to a plain function pointer
         var result = lambda switch
         {
             SimpleLambdaExpressionSyntax { ExpressionBody: { } body } simple =>
-                $"[]({Declare(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
+                $"[]({Taken(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
-                $"[]({string.Join(", ", paren.ParameterList.Parameters.Select(p => Declare(p)))}){Returned(paren)} {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+                $"[]({string.Join(", ", paren.ParameterList.Parameters.Select(Taken))}){Returned(paren)} {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
             _ => throw new TranspileException(
                 $"Only expression-bodied lambdas are supported at {lambda.GetLocation().GetLineSpan()}"),
         };
@@ -1231,7 +1234,7 @@ class CppCodeGenerator
     private string Returned(ParenthesizedLambdaExpressionSyntax lambda) => lambda.ReturnType switch
     {
         null or PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword } => "",
-        RefTypeSyntax by => $" -> {MapType(by.Type)}&",
+        RefTypeSyntax by => $" -> {MapType(by.Type)}{(by.ReadOnlyKeyword.RawKind == 0 ? "&" : "")}",
         var type => $" -> {MapType(type)}",
     };
 
@@ -2250,11 +2253,11 @@ class CppCodeGenerator
     }
 
     // A lambda's parameter may have no declared type, which C++ writes `auto`.
-    private string Declare(ParameterSyntax p)
+    private string Declare(ParameterSyntax p, bool byRef = true)
     {
         var type = MemberMarkers.CppTypeOf(p, _model) ?? (p.Type != null ? MapType(p.Type) : "auto");
         if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
-        bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
+        bool isRef = byRef && p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
         return Declare(type + (isRef ? "&" : ""), p.Identifier.Text);
     }
 

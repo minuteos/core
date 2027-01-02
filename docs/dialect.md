@@ -131,8 +131,8 @@ drove every rule, and `ports/README.md` for validation workflow).
 - **A lambda is a function, not a closure** (`Closures`). It is emitted as a
   C++ lambda that captures nothing, `[](...) { ... }`, which converts to a
   plain function pointer; its parameters are written as a method's are, by
-  `ref` and `out` too, and a return type where it declares one. One that
-  captures a local, a parameter or `this`
+  `ref` and `out` too, and a return type where it declares one. A
+  `ref readonly` of a lambda is the value. One that captures a local, a parameter or `this`
   is refused, and so is one that names a constant local, which is a local of
   the C++ function: a capture needs storage and a lifetime, and the dialect
   hands out neither behind the program's back. What a lambda needs it takes
