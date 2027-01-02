@@ -4956,6 +4956,25 @@ public class TranspilerTests
         => Assert.Contains(emitted, _transpiler.Transpile("public unsafe class W { static int M(int n) { " + body + " } }", "W.cs").OutputFiles.First(f => f.RelativePath.EndsWith(".cpp")).Content);
 
     [Fact]
+    public void Transpile_StaticMemberOfAnExtensionBlock_HasNoReceiver()
+    {
+        var cpp = string.Concat(_transpiler.Transpile("""
+            [ByVal] public class It { public int v; }
+            public static class X
+            {
+                static int held;
+                extension(It) { public static int Twice(int a) { int b = a; return b + b; } public static int Held { get => held; set => held = value; } }
+            }
+            public class W { static int F() { It.Held = 3; return It.Twice(4) + It.Held; } }
+            """, "W.cs").OutputFiles.Select(f => f.Content));
+        Assert.Contains("static int Twice(int a);", cpp);
+        Assert.Contains("int X::Twice(int a)", cpp);
+        Assert.Contains("X::Held(3);", cpp);
+        Assert.Contains("X::Twice(4)", cpp);
+        Assert.Contains("X::Held()", cpp);
+    }
+
+    [Fact]
     public void Transpile_IfDefined_GatesTheDefinitionAndTheTeardown()
     {
         var files = _transpiler.Transpile("""

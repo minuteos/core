@@ -435,15 +435,15 @@ class CppImplementationGenerator : CppCodeGenerator
                                 break;
 
                             // A C# 14 extension block: its statement-bodied methods are
-                            // out-of-line holder methods with the receiver prepended.
+                            // out-of-line holder methods, an instance one's with the receiver prepended.
                             case ExtensionBlockDeclarationSyntax ext:
                                 var recv = ext.ParameterList?.Parameters.FirstOrDefault();
                                 foreach (var em in ext.Members.OfType<MethodDeclarationSyntax>())
-                                    if (em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && !MemberMarkers.HeaderOnly(em, _model)
-                                        && !AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
-                                        && !MemberMarkers.IsInlinableBody(em, _model))
+                                    if (!AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
+                                        && (AsyncClassifier.IsAsync(em, _model) ? em.Body != null || em.ExpressionBody != null
+                                            : em.Body != null && !MemberMarkers.IsEmptyBody(em, _model) && !MemberMarkers.HeaderOnly(em, _model) && !MemberMarkers.IsInlinableBody(em, _model)))
                                     {
-                                        if (recv != null) _extReceiverOf[em] = recv;
+                                        if (recv != null && !HasModifier(em, SyntaxKind.StaticKeyword)) _extReceiverOf[em] = recv;
                                         methods.Add((ns, className, em));
                                     }
                                 break;
@@ -615,7 +615,7 @@ class CppImplementationGenerator : CppCodeGenerator
 
         var name = CppNames.Of(method, _model);
         var frameType = $"__frame_{className.Replace("::", "_")}_{name}";
-        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword) || _extensionReceiver != null;
         var shape = RestoreBuilt(method).Shape!.Value;
         _frameType = frameType;
         _inAsync = true;
@@ -738,7 +738,7 @@ class CppImplementationGenerator : CppCodeGenerator
         WriteLine($"auto* __f = ({frameType}*)_drEnter(::MemPoolGet<{frameType}>(), __ret, __retf{(gcMap != null ? ", " + gcMap : "")});");
         if (!isStatic) WriteLine("__f->__self = this;");
         var seeded = new HashSet<string>();
-        foreach (var p in method.ParameterList.Parameters)
+        foreach (var p in MemberMarkers.Parameters(method))
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
             {
                 if (_typeMapper.MapType(ps.Type) == "va_list")
@@ -801,14 +801,14 @@ class CppImplementationGenerator : CppCodeGenerator
     {
         var name = CppNames.Of(method, _model);
         var wkType = $"__wk_{className.Replace("::", "_")}_{name}";
-        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword);
+        bool isStatic = HasModifier(method, SyntaxKind.StaticKeyword) || _extensionReceiver != null;
         _workerType = wkType;
         _inFreeFunction = true;
         _asyncSelf = isStatic ? null : "__self";
         RestoreBuilt(method);
 
         var selfDecl = isStatic ? "" : $" {className}* __self;";
-        var paramDecls = string.Concat(method.ParameterList.Parameters.Select(p =>
+        var paramDecls = string.Concat(MemberMarkers.Parameters(method).Select(p =>
             _model.GetDeclaredSymbol(p) is IParameterSymbol ps
                 ? $" {_typeMapper.MapType(ps.Type)} {ps.Name};" : ""));
 
@@ -844,7 +844,7 @@ class CppImplementationGenerator : CppCodeGenerator
         _indent++;
         WriteLine($"auto* __w = ({wkType}*)_wkEnter(::MemPoolGet<{wkType}>(), __ret, __retf, &{wkType}::__body);");
         if (!isStatic) WriteLine("__w->__self = this;");
-        foreach (var p in method.ParameterList.Parameters)
+        foreach (var p in MemberMarkers.Parameters(method))
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps)
                 WriteLine($"__w->{ps.Name} = {ps.Name};");
         WriteLine($"return _drSuspend(&_wkResume, __w, _ASYNC_RES(0, AsyncResult::Sleep));");
@@ -938,7 +938,7 @@ class CppImplementationGenerator : CppCodeGenerator
         // PopulateRawSlots - so vars key on the same, letting two same-named locals in
         // disjoint scopes get their own slots instead of colliding.
         var vars = new List<(ISymbol? sym, string name, string type)>();
-        foreach (var p in method.ParameterList.Parameters)
+        foreach (var p in MemberMarkers.Parameters(method))
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps && _frameLocals.Contains(ps))
                 vars.Add((ps, Slot(ps), MemberMarkers.CppTypeOf(p, _model) ?? _typeMapper.MapType(ps.Type)));
         if (method.Body != null)

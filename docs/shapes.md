@@ -54,7 +54,6 @@ whoever filed the row; the gate checks only that this table names it:
 
 | Key | Root cause | Owed by |
 |---|---|---|
-| `extension-static` | a static member of an extension block is called on its type, which is printed where C++ takes an argument | |
 | `delegate` | a delegate maps to `Delegate<...>`: a local's header is not included, and this tree has no such header. So a lambda in a `var`, which is a closure type of C++'s own, has no type to wait in a frame with | |
 | `await` | an await the lowering does not reach prints as the `await(...)` macro | |
 | `declaration-order` | what the header's order (`docs/transpiler-architecture.md`, "Where a header's text stands") leaves: two types, or two types nested in a class, that each name the other; a type, or a type nested in a class, that would have to pass something it names, though by a pointer, or something that brings a macro, such as a `[Peripheral]` holder; a nested type that names, outside a function body, a constant or a static it would pass; a public nested type that holds a private one; a nested type written in parts, the receiver of an extension block or a member of a `[Union]` class, declared below what uses it; a `[Constexpr]` member's value that names a `[Constexpr]` method of its class, a type nested further down or a `[Constexpr]` member that comes later | |

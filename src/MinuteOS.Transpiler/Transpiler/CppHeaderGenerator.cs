@@ -761,8 +761,8 @@ class CppHeaderGenerator
         }
 
         // Group members by access, across all partials (each carries its own model).
-        // A C# 14 extension block contributes its members as static holder members
-        // with the block's receiver prepended (recv) - see GenerateParameterList.
+        // A C# 14 extension block contributes its members as static holder members,
+        // an instance one with the block's receiver prepended (recv) - see GenerateParameterList.
         var publicMembers = new List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)>();
         var privateMembers = new List<(MemberDeclarationSyntax m, SemanticModel model, ParameterSyntax? recv)>();
 
@@ -785,7 +785,7 @@ class CppHeaderGenerator
                 if (m is ExtensionBlockDeclarationSyntax ext)
                 {
                     var recv = ext.ParameterList?.Parameters.FirstOrDefault();
-                    foreach (var em in ext.Members) Classify(em, model, recv);
+                    foreach (var em in ext.Members) Classify(em, model, HasModifier(em, SyntaxKind.StaticKeyword) ? null : recv);
                     continue;
                 }
                 if (unionFields.Contains(m)) continue;
@@ -1371,6 +1371,14 @@ class CppHeaderGenerator
         // block's receiver; like any static member function it cannot be const.
         var recv = _extensionReceiver;
         bool isStatic = HasModifier(prop, SyntaxKind.StaticKeyword) || recv != null;
+        // one function stores the value, and another with its name takes a receiver of a type that converts to or from it: C++ would choose by what is stored
+        if (_model.GetDeclaredSymbol(prop) is { IsStatic: true, SetMethod: not null } set && (set.ContainingType.TypeKind == TypeKind.Extension ? set.ContainingType.ContainingType : set.ContainingType) is { } holder
+            && holder.GetTypeMembers().Where(t => t.ExtensionParameter is { } on
+                    && (_model.Compilation.ClassifyConversion(set.Type, on.Type).Exists || _model.Compilation.ClassifyConversion(on.Type, set.Type).Exists))
+                .SelectMany(t => t.GetMembers(set.Name)).FirstOrDefault(other => other is IPropertySymbol { IsStatic: false }) is { } beside)
+            throw new TranspileException(
+                $"`{set.Name}` at {prop.Identifier.GetLocation().GetLineSpan()} is stored through a function of `{holder.Name}` that C++ would choose between with "
+                + $"`{beside.ToDisplayString()}`: give one of them another name (docs/dialect.md)");
         // a property is replaced as a method is: `virtual` where the base says so, which C++ needs told to dispatch to what replaces it
         bool replaces = HasModifier(prop, SyntaxKind.OverrideKeyword);
         if (_model.GetDeclaredSymbol(prop) is { ContainingType: { TypeKind: TypeKind.Class } own } declared
@@ -1462,7 +1470,7 @@ class CppHeaderGenerator
                     // except in a class template or an extension block, where it must be
                     // inline in the header (the definition can never be emitted out of
                     // line). The setter declaration also keeps `static` (H4).
-                    if (!_inGenericType && recv == null && prop.Parent is not InterfaceDeclarationSyntax) WriteLine($"{head};");
+                    if (!_inGenericType && prop.Parent is not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)) WriteLine($"{head};");
                     else if (outside == null) EmitInlineBody(head, accessor);
                     else
                     {

@@ -264,7 +264,7 @@ sealed class BodyIrBuilder
             for (int i = 2; !used.Add(name); i++) name = $"{sym.Name}_{i}";
             _frameSlot[sym] = name;
         }
-        foreach (var p in method.ParameterList.Parameters)
+        foreach (var p in MemberMarkers.Parameters(method))
             if (_model.GetDeclaredSymbol(p) is IParameterSymbol ps) Assign(ps);
         if (method.Body != null)
             foreach (var d in method.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
@@ -2089,7 +2089,7 @@ sealed class BodyIrBuilder
                     && _model.GetSymbolInfo(call).Symbol is IMethodSymbol called)
                 {
                     // an extension that takes its receiver by value copies it where it stands
-                    bool copied = (called.ReducedFrom?.Parameters[0] ?? called.ContainingType.ExtensionParameter) is { RefKind: RefKind.None };
+                    bool copied = !called.IsStatic && (called.ReducedFrom?.Parameters[0] ?? called.ContainingType.ExtensionParameter) is { RefKind: RefKind.None };
                     bool pointer = Held.IsPointer(receiver, _model);
                     if (copied && !pointer || receiver is not BaseExpressionSyntax && !Own(receiver))
                     {
