@@ -251,7 +251,7 @@ public class EvaluationOrderTests
     // what prints as one expression, where no statement can go before it
     [InlineData("for (int i = 0; i < 3; i += Use(n, Next())) { }")]
     [InlineData("switch (Use(n, Next())) { default: break; }")]
-    [InlineData("switch (x) { case 1: int r = Use(n, Next()); n = r; break; }")]
+    [InlineData("again: int r = Use(n, Next()); n = r; if (n < 3) goto again;")]
     [InlineData("System.Func<int> f = () => Use(n, Next()); n = Run(f);")]
     [InlineData("System.Func<int> f = () => n + Next(); n = Run(f);")]
     [InlineData("System.Func<int> f = () => head.next.v = Next(); n = Run(f);")]

@@ -1461,7 +1461,7 @@ class CppImplementationGenerator : CppCodeGenerator
                     if (j.Target == stop) return;
                     if (_ir.ForOf.TryGetValue(j.Target, out var ff)) { s = PrintFoldedFor(j.Target, ff); goto next; }
                     if (_ir.DoOf.TryGetValue(j.Target, out var dd)) { s = PrintFoldedDo(j.Target, dd); goto next; }
-                    if (_ir.BlockOf.TryGetValue(j.Target, out var ba)) { s = PrintFoldedBlock(j.Target, ba); goto next; }
+                    if (_ir.BlockOf.TryGetValue(j.Target, out var ba)) { s = PrintFoldedBlock(j.Target, ba.After, ba.Jumps); goto next; }
                     // the unique fallthrough entry of a label block prints the label
                     if (_ir.LabelOf.TryGetValue(j.Target, out var ln)) WriteLine($"{ln}:;");
                     s = j.Target;
@@ -1682,11 +1682,12 @@ class CppImplementationGenerator : CppCodeGenerator
     // The structured print of a dissolved bare block: braces around its chain,
     // keeping the block's locals in their own C++ scope. The braces are also a
     // fresh scope no enclosing case label or goto can jump into, so the body
-    // prints without the jump-scope disciplines. Returns the after block.
-    private int PrintFoldedBlock(int body, int after)
+    // prints without the jump-scope disciplines, unless it is a section with
+    // jumps of its own. Returns the after block.
+    private int PrintFoldedBlock(int body, int after, bool jumps)
     {
         var jump = _jumpScope;
-        _jumpScope = false;
+        _jumpScope = jumps;
         WriteLine("{");
         _indent++;
         PrintChain(body, stop: after);

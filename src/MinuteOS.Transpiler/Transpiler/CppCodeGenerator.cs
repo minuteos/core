@@ -105,7 +105,7 @@ class CppCodeGenerator
     // section label and its goto agree though they may spell the value
     // differently (`case 0x0A:` and `goto case 10;` -> one label, not two).
     protected string CaseGotoLabel(ExpressionSyntax caseValue)
-        => $"__case_{CurrentSwitchId}_{Sanitize(_model.GetConstantValue(caseValue).Value?.ToString() ?? "")}";
+        => $"__case_{CurrentSwitchId}_{Sanitize(BodyIrBuilder.CaseKey(caseValue, _model).Replace('-', 'n'))}";
     protected string DefaultGotoLabel() => $"__case_{CurrentSwitchId}_default";
     private static string Sanitize(string s) => new(s.Where(char.IsLetterOrDigit).ToArray());
 
