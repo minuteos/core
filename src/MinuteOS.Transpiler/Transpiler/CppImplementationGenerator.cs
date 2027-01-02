@@ -918,11 +918,9 @@ class CppImplementationGenerator : CppCodeGenerator
                 return P("return _ASYNC_RES((intptr_t)(",
                     new ExprPart(inv!.ArgumentList.Arguments[0].Expression, PartMode.Plain), "), AsyncResult::Complete);");
             case ForwardKind.AsyncOnce:
-                return P("return _drSuspend(__ret, __retf, ", new ExprPart(inv!.Expression, PartMode.AwaitCallee),
-                    "(", new ExprPart(inv, PartMode.CallArgs), "));");
+                return P("return _drSuspend(__ret, __retf, ", new LinkedCallPart(inv!, ""), ");");
             case ForwardKind.Transpiled:
-                return P("return ", new ExprPart(inv!.Expression, PartMode.AwaitCallee),
-                    "(__ret, __retf", new ExprPart(inv, PartMode.AwaitArgs), ");");
+                return P("return ", new LinkedCallPart(inv!, "__ret, __retf"), ";");
             default:
                 return P("return _ASYNC_RES(0, AsyncResult::Complete);");
         }
@@ -1115,11 +1113,7 @@ class CppImplementationGenerator : CppCodeGenerator
             _ => "0",
         }),
         WaitPart w => P("_ASYNC_RES(", WaitRaw(w), $", AsyncResult::{w.Result})"),
-        AwaitCallPart a => a.Resume is int r
-            ? P("{ __async_res_t __r { ", new ExprPart(a.Callee, PartMode.AwaitCallee), $"({ContRef(r)}, __base",
-                new ExprPart(a.Inv, PartMode.AwaitArgs), ") };")
-            : P("{ __async_res_t __r { ", new ExprPart(a.Callee, PartMode.AwaitCallee), "(",
-                new ExprPart(a.Inv, PartMode.CallArgs), ") };"),
+        AwaitCallPart a => P("{ __async_res_t __r { ", new LinkedCallPart(a.Inv, a.Resume is int r ? $"{ContRef(r)}, __base" : ""), " };"),
         AwaitCheckPart c => ExpandAwaitCheck(c),
         // The collected allocation (docs/gc.md): an async_once-shaped call on the
         // type index, and the block it yields placement-constructed in place.
@@ -1267,6 +1261,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? $"f.{Slot(dp.Sym)}" : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
+                LinkedCallPart call => LinkedCall(call),
                 OpVal or CallVal or StoreVal => ValueExpr(p, sp => SlotText(sp.Raw)).Print(),
                 _ => ComposeParts(ExpandPart(p).ToArray()),
             });
@@ -1308,28 +1303,20 @@ class CppImplementationGenerator : CppCodeGenerator
         PartMode.Plain => TranslateExpression((ExpressionSyntax)ep.Node),
         PartMode.Constructed => Constructed((BaseObjectCreationExpressionSyntax)ep.Node).Print(),
         PartMode.Target => Target((ExpressionSyntax)ep.Node),
-        PartMode.AwaitCallee => AwaitCallee((ExpressionSyntax)ep.Node),
-        PartMode.AwaitArgs => StmtArguments((InvocationExpressionSyntax)ep.Node) is { Length: > 0 } passed ? ", " + passed : "",
-        PartMode.CallArgs => string.Join(", ", TranslateArguments((InvocationExpressionSyntax)ep.Node)),
         PartMode.Result => _workerType != null || _framelessAsync
             ? TranslateExpression((ExpressionSyntax)ep.Node) : SplitExpr((ExpressionSyntax)ep.Node).Print(),
         _ => throw new InvalidOperationException(),
     };
 
-    private string AwaitCallee(ExpressionSyntax callee)
-    {
-        var call = (InvocationExpressionSyntax)callee.Parent!;
-        using var anchors = AnchorCallee(call);
-        return Callee(call).Print();
-    }
-
     // An awaited call's arguments are a statement's: they split, in order, ahead of the call.
-    private string StmtArguments(InvocationExpressionSyntax call)
+    private string LinkedCall(LinkedCallPart part)
     {
-        _stmtSplit = true;
-        var s = string.Join(", ", TranslateArguments(call));
+        using var anchors = AnchorCallee(part.Inv);
+        var callee = Callee(part.Inv).Print();
+        _stmtSplit = part.Linkage != "";
+        var given = TranslateArguments(part.Inv).ToList();
         _stmtSplit = false;
-        return s;
+        return $"{callee}({string.Join(", ", part.Linkage != "" ? given.Prepend(part.Linkage) : given)})";
     }
 
     // A statement-position expression render: the statement-level split set
@@ -1356,6 +1343,7 @@ class CppImplementationGenerator : CppCodeGenerator
                 DeclPart dp => _frameLocals.Contains(dp.Sym) ? Ref(Slot(dp.Sym), write: true) : dp.Unframed,
                 BareDeclPart bd => _frameLocals.Contains(bd.Sym) ? "" : bd.Unframed,
                 ExprPart ep => RenderPart(ep),
+                LinkedCallPart call => LinkedCall(call),
                 OpVal or CallVal or StoreVal => ValueExpr(p, sp => Ref(sp.Raw, sp.Write)).Print(),
                 _ => RenderScratch(ExpandPart(p)),
             });

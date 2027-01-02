@@ -1851,7 +1851,7 @@ sealed class BodyIrBuilder
     // resumeEdge is the state that linkage targets - or is empty for a frameless
     // intrinsic (async_once) call.
     private void EmitAwaitCall(InvocationExpressionSyntax inv, int? linkageResume)
-        => EmitParts(P(new AwaitCallPart(inv.Expression, inv, linkageResume)),
+        => EmitParts(P(new AwaitCallPart(inv, linkageResume)),
             linkageResume is int r ? new[] { r } : null, src: inv);
 
     // Await of a transpiled child: our resume state and frame ride the call as its
