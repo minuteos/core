@@ -639,3 +639,21 @@ ok static int M(int x) { var g = Probe? () => null; return g() == null ? 1 : 0; 
 ok static Probe? sp; static int M(int x) { var g = Probe? () => sp; return g() == null ? 1 : 0; }
 ok class Rc { public int a; } static Rc? sr; static int M(int x) { var g = Rc () => sr; return g().a; }
 refused static Probe? sp; static int M(int x) { var g = Probe () => sp; return g().A; }
+ok static int M(System.Span<int> t) { scoped System.Span<int> s = t; return s[0]; }
+ok static int M(System.Span<int> t) { scoped ref readonly int s = ref t[0]; return s; }
+ok static int M(System.Span<int> t) { scoped ref int s = ref t[0]; s = 4; return t[0]; }
+ok static int sink; [IfDefined("NOPE")] static void A(int a) { int b = a; sink = b + Next(); }
+ok [IfDefined("NOPE")] static int cf = 3; static int M(int x) { return x; }
+ok [IfDefined("NOPE")] static int Cp { get { int a = Next(); return a + 1; } } static int M(int x) { return x; }
+ok public class Cs { [IfDefined("NOPE")] public static readonly Seg2 s = new Seg2(1); } public class Seg2 { public int n; public Seg2(int a) { n = a; } } static int M(int x) { return x; }
+ok static int sink; [IfDefined("__GNUC__")] static void A(int a) { int b = a; sink = b + Next(); }
+ok [IfDefined("__GNUC__")] static int cf = 3; static int M(int x) { return x; }
+ok [IfDefined("__GNUC__")] static int Cp { get { int a = Next(); return a + 1; } } static int M(int x) { return x; }
+ok public class Cs { [IfDefined("__GNUC__")] public static readonly Seg2 s = new Seg2(1); } public class Seg2 { public int n; public Seg2(int a) { n = a; } } static int M(int x) { return x; }
+ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } [Inline] static Hp Gp(uint a) { uint x = a + 1; return new Hp(a, x); } static uint M(uint k) { return Gp(k).q; }
+ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } class Gg<T> { public static Hp Gp(uint a) { uint x = a + 1; return new Hp(a, x); } } static uint M(uint k) { return Gg<int>.Gp(k).q; }
+ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } static Hp Gp<T>(uint a) { uint x = a + 1; return new Hp(a, x); } static uint M(uint k) { return Gp<int>(k).q; }
+ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } [DeferInline] static Hp Gp(uint a) { uint x = a + 1; return new Hp(a, x); } static uint M(uint k) { return Gp(k).q; }
+ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } [Inline] static Hp Gp(uint a) { return new Hp(a, a); } static uint M(uint k) { return Gp(k).q; }
+ok [Packed] [ByVal] class Hp { public uint p; public uint q; public Hp(uint a, uint b) { p = a; q = b; } } static Hp Gp(uint a) { uint x = a + 1; return new Hp(a, x); } static uint M(uint k) { return Gp(k).q; }
+gap(default-struct) [ByVal] class Hq { public uint p; public Hq(uint a) { p = a; } } static uint M(uint k) { Hq h = default; return h.p; }
