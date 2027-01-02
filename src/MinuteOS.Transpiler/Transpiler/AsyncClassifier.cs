@@ -20,6 +20,9 @@ static class AsyncClassifier
     public static bool ReturnsTask(MethodDeclarationSyntax method, SemanticModel model)
         => IsTask(model.GetTypeInfo(method.ReturnType).Type);
 
+    /// <summary>`Task.FromResult`: a task that is complete, with the value given.</summary>
+    public static bool IsFromResult(ISymbol? called) => called is IMethodSymbol { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" };
+
     public static bool IsTask(ITypeSymbol? type)
         => type is { Name: "Task" or "ValueTask" } && type.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
 
@@ -235,7 +238,7 @@ static class AsyncClassifier
         {
             if (IsSuspendIntrinsic(inv, model, options))
                 return (ForwardKind.Intrinsic, inv);
-            if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" })
+            if (IsFromResult(m))
                 return (ForwardKind.FromResult, inv);
             // An async_once intrinsic is a frameless call: it takes no linkage.
             if (IsAsyncOnce(m))

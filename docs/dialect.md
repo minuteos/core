@@ -137,8 +137,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   as an argument, or it is a static method. Debts: an instance method given
   where a delegate is expected captures its receiver in the same way and is
   not refused yet; and until delegates have a design, even a lambda that
-  captures nothing has nowhere to go but a `var` local (`docs/shapes.md`,
-  keys `delegate`, `lambda-frame`).
+  captures nothing has nowhere to go but a `var` local that no `await`
+  is passed with (`docs/shapes.md`, key `delegate`).
 - **A type is named so that only one can be meant.** A type in a namespace
   is written from the root (`::N1::C`), and a nested one through its
   containers (`Outer::Inner`), wherever it is used: emitted code does not

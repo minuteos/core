@@ -486,7 +486,7 @@ ok static unsafe void M(Item? p, int x, bool c) { probe.A = x = 1; x = probe.A =
 refused static int M() { return cells == null ? 1 : 2; }
 refused static int M() { return cells == default ? 1 : 2; }
 
-gap(value-init) static int M(int x) { return Weigh(new(), Next()); }
+ok static int M(int x) { return Weigh(new(), Next()); }
 ok static T Any<T>(T a, int b) { return a; } static int M(int x) { return Any(default(int), x); }
 ok static int Over(int a) { return a; } static int Over(Item? a) { return 1; } static int M(int x) { return Over(default(int)); }
 
@@ -608,3 +608,8 @@ ok static float M(float x) { return x * 2f - 1F / 3f + 1e3f + .5f; }
 refused static double M(int x) { return x % 2d; }
 refused static float M(float x) { return x % 2.5f; }
 ok static int M(int x) { return x % 2; }
+ok static int M(int x) { return Weigh(default, Next()); }
+ok static int M(Item? p, int x) { return UseItem(null, Next()); } static int UseItem(Item? i, int b) { return b; }
+ok static int M(int x) { return Weigh(new Pt(), Next()) + Weigh(default(Pt), Next()); }
+ok static T Id<T>(T a, int b) { return a; } static int M(int x) { Pt p = Id<Pt>(new(), Next()); return p.v; }
+ok static T Id<T>(T a, int b) { return a; } static int M(int x) { Pt p = Id<Pt>(default, Next()); return p.v; }

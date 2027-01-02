@@ -105,7 +105,7 @@ sealed class ThrowAnalyzer
         if (_options.TypeMap.SuspendIntrinsics.ContainsKey($"{m.ContainingType.ToDisplayString()}.{m.Name}"))
             return false;
         if (AsyncClassifier.IsAsyncOnce(m)) return false;
-        if (m is { Name: "FromResult", ContainingType.Name: "Task" or "ValueTask" }) return false;
+        if (AsyncClassifier.IsFromResult(m)) return false;
         // dynamic dispatch: any override could throw - stay conservative until
         // a whole-program override closure is worth its weight
         if (m.IsVirtual || m.IsAbstract || m.IsOverride

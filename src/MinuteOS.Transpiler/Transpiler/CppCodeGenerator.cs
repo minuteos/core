@@ -351,7 +351,9 @@ class CppCodeGenerator
                 v = Whole();
                 break;
         }
-        return settled || !Conflict(EvaluationOf(e), after) ? v : EmitStep(new TacTake(_tempN++, v, place || IsObject(e), e));
+        if (settled || !Conflict(EvaluationOf(e), after)) return v;
+        // a temp says no type: what it takes has to
+        return EmitStep(new TacTake(_tempN++, v is TacLeaf { E: CppBraces } ? new TacLeaf(Typed(e)) : v, place || IsObject(e), e));
     }
 
     // The kind of a class or struct an expression holds by value, not through a pointer (T?).
@@ -789,14 +791,18 @@ class CppCodeGenerator
             ReturnStatementSyntax or ArrowExpressionClauseSyntax => Held.Returning(e, _model) is { IsAsync: false },
             // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
             ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
+            // what a task is completed with goes under the cast to the result word, as an async method's value does
+            ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax made } when AsyncClassifier.IsFromResult(_model.GetSymbolInfo(made).Symbol) => false,
             // a type parameter C++ deduces is deduced from what says a type
             ArgumentSyntax given => !Held.Deduces(given, _model),
             CastExpressionSyntax or InitializerExpressionSyntax => true,
             _ => false,
         };
-        // null or an empty object: the declared target decides (Held)
-        return initializes ? new CppBraces() : Atom($"({_typeMapper.MapType(_typeMapper.Written(value, Held.Type(value, _model)!))}){{}}");
+        return initializes ? new CppBraces() : Typed(value);
     }
+
+    // null or an empty object, where nothing else says its type: the declared target decides (Held)
+    private CppExpr Typed(ExpressionSyntax value) => Atom($"({_typeMapper.MapType(_typeMapper.Written(value, Held.Type(value, _model)!))}){{}}");
 
     // The type C# converts both arms of a conditional to where the target names one: told to the first arm (Widened).
     private string? ArmType(ConditionalExpressionSyntax chosen)

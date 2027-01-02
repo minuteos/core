@@ -514,10 +514,10 @@ literal: an operand, a `var`, a condition, a `case`, an enum member, a
 lambda's return, and a `return` in an async method, which goes under the
 cast to the result word. `T` is the C# type of the expression; for a reference type Roslyn's
 annotation of a `default` is flow state, so the declared target decides
-between null and an empty object, as it does for `this` and `new`. Debt:
-an argument C++ cannot deduce from - a generic callee, an overloaded
-constructor, a temp the splitter takes the argument into,
-`Task.FromResult` - still gets `{}` (`shapes.md`, `value-init`).
+between null and an empty object, as it does for `this` and `new`. An
+argument is no such place where nothing C++ initializes stands behind it:
+one the splitter takes into a temp, which is `auto`, and what
+`Task.FromResult` is given, which goes under the cast to the result word.
 
 Who builds nodes today:
 
