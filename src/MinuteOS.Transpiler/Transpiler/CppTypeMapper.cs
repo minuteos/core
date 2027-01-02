@@ -100,7 +100,7 @@ class CppTypeMapper
         IFunctionPointerTypeSymbol { Signature: var taken } => taken.Parameters.Select(p => p.Type).Append(taken.ReturnType).Select(Unmapped).FirstOrDefault(u => u != null),
         INamedTypeSymbol named => ObjectModel.Library(named) && MemberMarkers.CppName(named) == null && !s_specialKeywords.ContainsKey(named.SpecialType)
             && named.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T && !AsyncClassifier.IsTask(named) && !Maps(named)
-                ? named : named.TypeArguments.Append(named.ContainingType).Select(Unmapped).FirstOrDefault(u => u != null),
+                ? named : named.TypeArguments.Append(Holder(named)).Select(Unmapped).FirstOrDefault(u => u != null),
         _ => null,
     };
 
@@ -120,16 +120,17 @@ class CppTypeMapper
                 + "which is not there when the program runs, and the type map gives it no C++ type (docs/dialect.md)")
             : type;
 
-    /// <summary>A type, among what a type is made of, nested in a class template that is given a type parameter of where it is written.
-    /// One with a C++ name of its own is not written through the class.</summary>
+    /// <summary>The class a nested type is written through: none for one with a C++ name of its own.</summary>
+    private static INamedTypeSymbol? Holder(INamedTypeSymbol named) => MemberMarkers.CppName(named) == null ? named.ContainingType : null;
+
+    /// <summary>A type, among what a type is made of, nested in a class template that is given a type parameter of where it is written.</summary>
     private static INamedTypeSymbol? Through(ITypeSymbol? type) => type switch
     {
         IArrayTypeSymbol array => Through(array.ElementType),
         IPointerTypeSymbol pointer => Through(pointer.PointedAtType),
         IFunctionPointerTypeSymbol { Signature: var taken } => taken.Parameters.Select(p => p.Type).Append(taken.ReturnType).Select(Through).FirstOrDefault(t => t != null),
-        INamedTypeSymbol { ContainingType: { } holder } named
-            when MemberMarkers.CppName(named) == null && !SymbolEqualityComparer.Default.Equals(holder, holder.OriginalDefinition) && Open(holder) => named,
-        INamedTypeSymbol named => named.TypeArguments.Append(named.ContainingType).Select(Through).FirstOrDefault(t => t != null),
+        INamedTypeSymbol named when Holder(named) is { } holder && !SymbolEqualityComparer.Default.Equals(holder, holder.OriginalDefinition) && Open(holder) => named,
+        INamedTypeSymbol named => named.TypeArguments.Append(Holder(named)).Select(Through).FirstOrDefault(t => t != null),
         _ => null,
     };
 
@@ -247,13 +248,15 @@ class CppTypeMapper
         var inTemplate = false;
         for (var c = named.ContainingType; c != null; c = c.ContainingType)
         {
+            // a native type is written as its header names it, wherever C# declares it: the chain ends there
+            if (MemberMarkers.CppName(c) != null) return $"{MapNamed(c, headers)}::{name}";
             // inside a template its own name stands for it with its own parameters; given other arguments, it is named with them
             var given = c.Arity > 0 && !SymbolEqualityComparer.Default.Equals(c, c.OriginalDefinition);
-            name = $"{MemberMarkers.CppName(c) ?? c.Name}{(given ? $"<{string.Join(", ", c.TypeArguments.Select(t => MapType(t, headers)))}>" : "")}::{name}";
+            name = $"{c.Name}{(given ? $"<{string.Join(", ", c.TypeArguments.Select(t => MapType(t, headers)))}>" : "")}::{name}";
             (top, inTemplate) = (c, inTemplate || c.Arity > 0 && !given);
         }
-        // which a rooted name would have to spell; and a native type stands where its header puts it, in no namespace of C#'s
-        if (inTemplate || MemberMarkers.CppName(top) != null) return name;
+        // which a rooted name would have to spell
+        if (inTemplate) return name;
         // rooted, so that nothing the name is written in can offer another of that name: a namespace, or a class with such a member
         return top.ContainingNamespace is { IsGlobalNamespace: false } ns ? $"::{ns.ToDisplayString().Replace(".", "::")}::{name}"
             : s_namesInScope.GetValue(top.ContainingAssembly, NamesInScope).Contains(top.Name) ? $"::{name}" : name;

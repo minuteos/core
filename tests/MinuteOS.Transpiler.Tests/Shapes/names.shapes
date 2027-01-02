@@ -206,3 +206,6 @@ refused public class G<T> { public class In { public T t; } public static int M<
 refused public class G<T> { public class In { public T t; } public G<T[]>.In? deep; }
 ok public class G<T> { public class In { public T t; public static int K() { return 1; } } public enum Kind { A, B } } public class H<U> { public int Use() { return G<U>.In.K() + (int)G<U>.Kind.B; } } public class W { public static int F(H<int> h) { return h.Use(); } }
 refused public class G<T> { public class In { public static int K() { return 1; } } } public class W { public static int F() { return G<System.Text.StringBuilder>.In.K(); } }
+ok public class NBox<T> { public enum Kind { A, B } } public class Outer { [CppName("NBox")] public class Box<T> { public enum Kind { A, B } } public static int F() { return (int)Box<int>.Kind.B; } }
+ok public class NB9 { public enum Kind { A, B } } public class G<T> { [CppName("NB9")] public class Nat { public enum Kind { A, B } } public static int F() { return 1; } } public class W { public static int F() { return (int)G<int>.Nat.Kind.B + G<long>.F(); } }
+ok public class G<T> { [CppName("int")] public struct In { } } public class W { public static int F(G<System.Text.StringBuilder>.In x) { return 1; } }
