@@ -402,6 +402,8 @@ static class Held
             case ReturnStatementSyntax or ArrowExpressionClauseSyntax when Returning(e, model) is { } member
                 && (member.IsAsync ? (member.ReturnType as INamedTypeSymbol)?.TypeArguments.FirstOrDefault() : member.ReturnType) is { } returned:
                 return (ObjectModel.IsPointer(returned), Either(returned) || Starred(returned), "the return");
+            case ParenthesizedLambdaExpressionSyntax { ReturnType: not null } lambda when lambda.ExpressionBody == e && model.GetSymbolInfo(lambda).Symbol is IMethodSymbol { ReturnType: var said }:
+                return (ObjectModel.IsPointer(said), Either(said) || Starred(said), "the return");
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax { Identifier: var name, Parent: VariableDeclarationSyntax { Type: var written } } }:
                 return Bare(written).IsVar ? (ObjectModel.IsPointer(written, model), false, "")
                     : (Written(written, model), Either(model.GetTypeInfo(Bare(written)).Type), $"`{name}`");

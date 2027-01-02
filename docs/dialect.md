@@ -130,15 +130,18 @@ drove every rule, and `ports/README.md` for validation workflow).
   instantiates the second where C# names the first.
 - **A lambda is a function, not a closure** (`Closures`). It is emitted as a
   C++ lambda that captures nothing, `[](...) { ... }`, which converts to a
-  plain function pointer. One that captures a local, a parameter or `this`
+  plain function pointer; its parameters are written as a method's are, by
+  `ref` and `out` too, and a return type where it declares one. A
+  `ref readonly` of a lambda is the value, and a declared return takes what
+  a method's does: a `new` into a `T?` is refused. One that captures a local, a parameter or `this`
   is refused, and so is one that names a constant local, which is a local of
   the C++ function: a capture needs storage and a lifetime, and the dialect
   hands out neither behind the program's back. What a lambda needs it takes
   as an argument, or it is a static method. Debts: an instance method given
   where a delegate is expected captures its receiver in the same way and is
   not refused yet; and until delegates have a design, even a lambda that
-  captures nothing has nowhere to go but a `var` local (`docs/shapes.md`,
-  keys `delegate`, `lambda-frame`).
+  captures nothing has nowhere to go but a `var` local that no `await`
+  is passed with (`docs/shapes.md`, key `delegate`).
 - **A type is named so that only one can be meant.** A type in a namespace
   is written from the root (`::N1::C`), and a nested one through its
   containers (`Outer::Inner`), wherever it is used: emitted code does not

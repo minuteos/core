@@ -351,7 +351,9 @@ class CppCodeGenerator
                 v = Whole();
                 break;
         }
-        return settled || !Conflict(EvaluationOf(e), after) ? v : EmitStep(new TacTake(_tempN++, v, place || IsObject(e), e));
+        if (settled || !Conflict(EvaluationOf(e), after)) return v;
+        // a temp says no type: what it takes has to
+        return EmitStep(new TacTake(_tempN++, v is TacLeaf { E: CppBraces } ? new TacLeaf(Typed(e)) : v, place || IsObject(e), e));
     }
 
     // The kind of a class or struct an expression holds by value, not through a pointer (T?).
@@ -789,14 +791,18 @@ class CppCodeGenerator
             ReturnStatementSyntax or ArrowExpressionClauseSyntax => Held.Returning(e, _model) is { IsAsync: false },
             // a constructor's argument says its type: `{}` there is whatever a constructor of that count takes, C++'s copy among them
             ArgumentSyntax { Parent.Parent: BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax } => false,
+            // what a task is completed with goes under the cast to the result word, as an async method's value does
+            ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax made } when AsyncClassifier.IsFromResult(_model.GetSymbolInfo(made).Symbol) => false,
             // a type parameter C++ deduces is deduced from what says a type
             ArgumentSyntax given => !Held.Deduces(given, _model),
             CastExpressionSyntax or InitializerExpressionSyntax => true,
             _ => false,
         };
-        // null or an empty object: the declared target decides (Held)
-        return initializes ? new CppBraces() : Atom($"({_typeMapper.MapType(_typeMapper.Written(value, Held.Type(value, _model)!))}){{}}");
+        return initializes ? new CppBraces() : Typed(value);
     }
+
+    // null or an empty object, where nothing else says its type: the declared target decides (Held)
+    private CppExpr Typed(ExpressionSyntax value) => Atom($"({_typeMapper.MapType(_typeMapper.Written(value, Held.Type(value, _model)!))}){{}}");
 
     // The type C# converts both arms of a conditional to where the target names one: told to the first arm (Widened).
     private string? ArmType(ConditionalExpressionSyntax chosen)
@@ -1207,22 +1213,29 @@ class CppCodeGenerator
         // hoist a computation out of it.
         var save = _stmtSplit;
         _stmtSplit = false;
-        // A lambda parameter without a declared type must become `auto x` - C++
-        // rejects a bare identifier as a parameter.
-        string Param(ParameterSyntax p) => p.Type != null ? $"{MapType(p.Type)} {p.Identifier.Text}" : $"auto {p.Identifier.Text}";
+        // what is only read is given by value, as an `in` is: it may be a constant or a converted value, which C++ binds no reference to
+        string Taken(ParameterSyntax p) => Declare(p, byRef: !p.Modifiers.Any(SyntaxKind.ReadOnlyKeyword));
         // captures nothing (Closures.Validate), so it converts to a plain function pointer
         var result = lambda switch
         {
             SimpleLambdaExpressionSyntax { ExpressionBody: { } body } simple =>
-                $"[]({Param(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
+                $"[]({Taken(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
-                $"[]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+                $"[]({string.Join(", ", paren.ParameterList.Parameters.Select(Taken))}){Returned(paren)} {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
             _ => throw new TranspileException(
                 $"Only expression-bodied lambdas are supported at {lambda.GetLocation().GetLineSpan()}"),
         };
         _stmtSplit = save;
         return result;
     }
+
+    // C++ deduces what the body is where C# converts it to what the lambda says it returns; to `void` there is nothing to convert.
+    private string Returned(ParenthesizedLambdaExpressionSyntax lambda) => lambda.ReturnType switch
+    {
+        null or PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword } => "",
+        RefTypeSyntax by => $" -> {MapType(by.Type)}{(by.ReadOnlyKeyword.RawKind == 0 ? "&" : "")}",
+        var type => $" -> {MapType(type)}",
+    };
 
     protected string TranslateLiteral(LiteralExpressionSyntax lit)
     {
@@ -2232,15 +2245,19 @@ class CppCodeGenerator
             parms.Add(Declare(MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text));
         foreach (var p in paramList.Parameters)
         {
-            if (p.Type == null) continue;
-            var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
-            if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
-            bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
-            var refSuffix = isRef ? "&" : "";
             // Default arguments belong only on the header declaration, never the definition.
-            parms.Add(Declare(type + refSuffix, p.Identifier.Text));
+            if (p.Type != null) parms.Add(Declare(p));
         }
         return string.Join(", ", parms);
+    }
+
+    // A lambda's parameter may have no declared type, which C++ writes `auto`.
+    private string Declare(ParameterSyntax p, bool byRef = true)
+    {
+        var type = MemberMarkers.CppTypeOf(p, _model) ?? (p.Type != null ? MapType(p.Type) : "auto");
+        if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
+        bool isRef = byRef && p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
+        return Declare(type + (isRef ? "&" : ""), p.Identifier.Text);
     }
 
     protected static bool HasModifier(MemberDeclarationSyntax member, SyntaxKind kind)

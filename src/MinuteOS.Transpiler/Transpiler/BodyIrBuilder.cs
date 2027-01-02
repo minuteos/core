@@ -413,7 +413,7 @@ sealed class BodyIrBuilder
             {
                 // a named argument's label binds to the callee's parameter: its name is no slot of this body
                 if (id.Parent is NameColonSyntax || _model.GetSymbolInfo(id).Symbol is not { } sym
-                    || sym is not (ILocalSymbol or IParameterSymbol)) continue;
+                    || !Slotted(sym)) continue;
                 bool write = id.Parent is AssignmentExpressionSyntax a && a.Left == id
                     && a.OperatorToken.IsKind(SyntaxKind.EqualsToken);
                 refs.Add(new FrameRef(Slot(sym), write, outerCond || UnderConditional(id, stmt)));
@@ -423,11 +423,14 @@ sealed class BodyIrBuilder
                         refs.Add(new FrameRef(Slot(named), false, outerCond || UnderConditional(id, stmt)));
             }
             else if (node is VariableDeclaratorSyntax { Initializer: not null } d
-                && _model.GetDeclaredSymbol(d) is ILocalSymbol ds)
+                && _model.GetDeclaredSymbol(d) is ILocalSymbol ds && Slotted(ds))
                 refs.Add(new FrameRef(Slot(ds), true, outerCond || UnderConditional(d, stmt)));
         }
         return refs.ToArray();
     }
+    // What a body may keep in its frame: its own parameters and locals. A lambda's are the lambda's: they live in its call.
+    private static bool Slotted(ISymbol? sym)
+        => sym is ILocalSymbol or IParameterSymbol && sym.ContainingSymbol is not IMethodSymbol { MethodKind: MethodKind.AnonymousFunction };
     // The nodes of `at` that print where it stands: not what was held ahead of an await, which a frame slot stands in for (StoreVal.Reached).
     private static IEnumerable<SyntaxNode> Printed(SyntaxNode at, IReadOnlyCollection<SyntaxNode>? held, Func<SyntaxNode, bool>? into = null)
         => at.DescendantNodesAndSelf(n => held?.Contains(n) != true && into?.Invoke(n) != false).Where(n => held?.Contains(n) != true);
@@ -1862,7 +1865,8 @@ sealed class BodyIrBuilder
         if (_exprTempDecls.Count < _exprTempN)
         {
             // a constant 0 that becomes an enum is spilled as that enum (CppCodeGenerator.Expr)
-            var type = CppCodeGenerator.ZeroAsEnum(_model, e) ?? Held.Type(e, _model);
+            // a `null` has no type but the one its taker gives it
+            var type = CppCodeGenerator.ZeroAsEnum(_model, e) ?? Held.Type(e, _model) ?? _model.GetTypeInfo(e).ConvertedType;
             // A collected value is always the pointer (T?): the expression's
             // annotation is nullable flow state (a non-null `C?` reads as `C`)
             // and an allocation's type is the object - the slot maps as T*.
@@ -2277,14 +2281,14 @@ sealed class BodyIrBuilder
         foreach (var id in Printed(node, held, n => !Valued(n)).OfType<IdentifierNameSyntax>().Where(id => !Valued(id)))
         {
             var sym = _model.GetSymbolInfo(id).Symbol;
-            if (sym is ILocalSymbol or IParameterSymbol)
-                Add(sym, state);
+            if (!Slotted(sym)) continue;
+            Add(sym!, state);
             // where an alias is used, the locals it leads into are
             if (sym is ILocalSymbol)
                 foreach (var named in Views.Named(id, _model, _middleEnd.OwnsReturn)) Add(named, state);
         }
         foreach (var d in node.DescendantNodesAndSelf().OfType<VariableDeclaratorSyntax>())
-            if (_model.GetDeclaredSymbol(d) is ILocalSymbol ds)
+            if (_model.GetDeclaredSymbol(d) is ILocalSymbol ds && Slotted(ds))
                 Add(ds, state);
     }
     // Awaits/returns inside a nested lambda or local function belong to that body,
