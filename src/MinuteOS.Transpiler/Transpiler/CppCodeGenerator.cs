@@ -1213,22 +1213,27 @@ class CppCodeGenerator
         // hoist a computation out of it.
         var save = _stmtSplit;
         _stmtSplit = false;
-        // A lambda parameter without a declared type must become `auto x` - C++
-        // rejects a bare identifier as a parameter.
-        string Param(ParameterSyntax p) => p.Type != null ? $"{MapType(p.Type)} {p.Identifier.Text}" : $"auto {p.Identifier.Text}";
         // captures nothing (Closures.Validate), so it converts to a plain function pointer
         var result = lambda switch
         {
             SimpleLambdaExpressionSyntax { ExpressionBody: { } body } simple =>
-                $"[]({Param(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
+                $"[]({Declare(simple.Parameter)}) {{ return {TranslateExpression(body)}; }}",
             ParenthesizedLambdaExpressionSyntax paren when paren.ExpressionBody != null =>
-                $"[]({string.Join(", ", paren.ParameterList.Parameters.Select(Param))}) {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
+                $"[]({string.Join(", ", paren.ParameterList.Parameters.Select(p => Declare(p)))}){Returned(paren)} {{ return {TranslateExpression((ExpressionSyntax)paren.ExpressionBody)}; }}",
             _ => throw new TranspileException(
                 $"Only expression-bodied lambdas are supported at {lambda.GetLocation().GetLineSpan()}"),
         };
         _stmtSplit = save;
         return result;
     }
+
+    // C++ deduces what the body is where C# converts it to what the lambda says it returns; to `void` there is nothing to convert.
+    private string Returned(ParenthesizedLambdaExpressionSyntax lambda) => lambda.ReturnType switch
+    {
+        null or PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword } => "",
+        RefTypeSyntax by => $" -> {MapType(by.Type)}&",
+        var type => $" -> {MapType(type)}",
+    };
 
     protected string TranslateLiteral(LiteralExpressionSyntax lit)
     {
@@ -2238,15 +2243,19 @@ class CppCodeGenerator
             parms.Add(Declare(MemberMarkers.CppTypeOf(recv, _model) ?? MapType(recv.Type), recv.Identifier.Text));
         foreach (var p in paramList.Parameters)
         {
-            if (p.Type == null) continue;
-            var type = MemberMarkers.CppTypeOf(p, _model) ?? MapType(p.Type);
-            if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
-            bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
-            var refSuffix = isRef ? "&" : "";
             // Default arguments belong only on the header declaration, never the definition.
-            parms.Add(Declare(type + refSuffix, p.Identifier.Text));
+            if (p.Type != null) parms.Add(Declare(p));
         }
         return string.Join(", ", parms);
+    }
+
+    // A lambda's parameter may have no declared type, which C++ writes `auto`.
+    private string Declare(ParameterSyntax p)
+    {
+        var type = MemberMarkers.CppTypeOf(p, _model) ?? (p.Type != null ? MapType(p.Type) : "auto");
+        if (MemberMarkers.IsConstPointer(p, _model)) type = "const " + type;
+        bool isRef = p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword));
+        return Declare(type + (isRef ? "&" : ""), p.Identifier.Text);
     }
 
     protected static bool HasModifier(MemberDeclarationSyntax member, SyntaxKind kind)

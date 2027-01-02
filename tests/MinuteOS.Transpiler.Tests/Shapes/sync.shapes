@@ -613,3 +613,9 @@ ok static int M(Item? p, int x) { return UseItem(null, Next()); } static int Use
 ok static int M(int x) { return Weigh(new Pt(), Next()) + Weigh(default(Pt), Next()); }
 ok static T Id<T>(T a, int b) { return a; } static int M(int x) { Pt p = Id<Pt>(new(), Next()); return p.v; }
 ok static T Id<T>(T a, int b) { return a; } static int M(int x) { Pt p = Id<Pt>(default, Next()); return p.v; }
+ok static int M(int a) { var g = (ref int q) => q++; int y = a; g(ref y); return y; }
+ok static int M(int a) { var g = (out int q) => q = 5; int y; g(out y); return y; }
+ok static long M(int a) { var g = long (int q) => q; return g(a) * 4; }
+ok static int M(int a) { var g = ref int (ref int q) => ref q; int y = a; g(ref y) = 7; return y; }
+ok static int M(int a) { var g = void (ref int q) => q = 2; int y = a; g(ref y); return y; }
+ok static unsafe int M(int a) { var g = (delegate*<int, int> f, int k) => f(k); return g(&Dq, a); } static int Dq(int v) { return v * 2; }

@@ -353,6 +353,14 @@ public class EvaluationOrderTests
         Assert.Contains("auto g = [](unsigned q) { return q + 1; };", cpp);
     }
 
+    [Theory]
+    [InlineData("var g = (ref int q) => q++; n = g(ref x);", "auto g = [](int& q) { return q++; };")]
+    [InlineData("var g = (out int q) => q = 5; n = g(out x);", "auto g = [](int& q) { return q = 5; };")]
+    [InlineData("var g = long (int q) => q; n = (int)g(x);", "auto g = [](int q) -> int64_t { return q; };")]
+    [InlineData("var g = ref int (ref int q) => ref q; n = g(ref x);", "auto g = [](int& q) -> int& { return q; };")]
+    public void Lambda_IsWrittenWithTheSignatureItDeclares(string statements, string emitted)
+        => Assert.StartsWith(emitted, Body(statements));
+
     [Fact]
     public void CompletedTask_OfAnEmptyValue_SaysItsType()
         => Assert.Contains("return _ASYNC_RES((intptr_t)((unsigned){}), AsyncResult::Complete);", Async("public Task<uint> M() { return Task.FromResult<uint>(default); }"));
