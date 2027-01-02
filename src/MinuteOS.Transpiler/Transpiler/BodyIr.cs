@@ -61,7 +61,8 @@ readonly record struct AssignLine(List<object> Target, string Op, List<object> V
 /// <summary>A declaration with initializer: `&lt;decl&gt; = &lt;init&gt;;`.</summary>
 readonly record struct DeclInitLine(LocalDeclPart Decl, List<object> Init);
 /// <summary>A stackalloc-backed local array: `T name[&lt;size&gt;];` where the C#
-/// variable is the decayed pointer; with a `View`, the variable is that view of it.</summary>
+/// variable is the decayed pointer; with a `View`, the variable stands beside it: a
+/// span of it, or a pointer that may be led elsewhere.</summary>
 readonly record struct StackAllocLine(TypeSyntax Element, string Name, ExprPart Size, TypeSyntax? View);
 /// <summary>The address of a materialized owned `new`'s backing store: `&amp;name`
 /// as a plain local, or `&amp;f.name` when the store is frame-resident (the pointer

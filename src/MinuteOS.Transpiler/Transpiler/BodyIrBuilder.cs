@@ -231,9 +231,9 @@ sealed class BodyIrBuilder
         => statements.Select(s => { while (s is LabeledStatementSyntax marked) s = marked.Statement; return s; }).OfType<LocalDeclarationStatementSyntax>()
             .SelectMany(d => d.Declaration.Variables);
 
-    // The locals C++ does not jump past: a pointer to a `stackalloc` is declared as the array, which has no value.
+    // The locals C++ does not jump past: what is declared as a `stackalloc` array has no value.
     private IEnumerable<VariableDeclaratorSyntax> Given(IEnumerable<SyntaxNode> statements)
-        => Locals(statements).Where(v => v.Initializer is { Value: not StackAllocArrayCreationExpressionSyntax } || IsViewOfStack(v));
+        => Locals(statements).Where(v => v.Initializer is { Value: not StackAllocArrayCreationExpressionSyntax } || StandsBeside(v));
 
     // An await-free loop/goto lowered inside the current state: its backedge
     // re-executes earlier instructions, so ordered def/use reasoning is
@@ -889,7 +889,7 @@ sealed class BodyIrBuilder
                         $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
                         + "elements: store them after it (docs/dialect.md)");
                 EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text, new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain),
-                    IsViewOfStack(v) ? ld.Declaration.Type : null)), src: ld);
+                    StandsBeside(v) ? ld.Declaration.Type : null)), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);
@@ -1931,8 +1931,16 @@ sealed class BodyIrBuilder
                 + "past an await: use it ahead of the await, or keep the array in an object (docs/byref.md, views)");
     }
 
-    private bool IsViewOfStack(VariableDeclaratorSyntax v)
-        => v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax && _model.GetDeclaredSymbol(v) is ILocalSymbol local && ObjectModel.IsView(local.Type);
+    // Whether a local given a `stackalloc` is a variable beside the array: a view of it, or a pointer that is written to, which an array's name cannot be.
+    private bool StandsBeside(VariableDeclaratorSyntax v)
+        => v.Initializer?.Value is StackAllocArrayCreationExpressionSyntax && _model.GetDeclaredSymbol(v) is ILocalSymbol local
+            && (ObjectModel.IsView(local.Type) || v.FirstAncestorOrSelf<MemberDeclarationSyntax>()!.DescendantNodes().Any(n => (MiddleEnd.Stored(n) ?? n switch
+            {
+                PrefixUnaryExpressionSyntax { RawKind: (int)SyntaxKind.AddressOfExpression } at => at.Operand,
+                ArgumentSyntax { RefKindKeyword.RawKind: (int)SyntaxKind.RefKeyword or (int)SyntaxKind.OutKeyword } handed => handed.Expression,
+                RefExpressionSyntax bound => bound.Expression,
+                _ => null,
+            }) is { } written && SymbolEqualityComparer.Default.Equals(_model.GetSymbolInfo(Held.Peeled(written)).Symbol, local)));
 
     private string NewExprTemp(ExpressionSyntax e)
     {
