@@ -37,8 +37,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   its members are functions of the holder, which declare only their own. A
   static member of a block is such a function too, called on the type; a
   static property with a setter is refused beside one of its name that is
-  called on what the stored value converts to, as C++ would choose between
-  them by the value. A method of a number or an enum (`HasFlag`) changes
+  called on a type which converts to or from its own, as C++ would choose
+  between them by the value. A method of a number or an enum (`HasFlag`) changes
   nothing.
 - **A `ref` local is a C++ reference**: it names one thing for good, so
   `r = ref other` is refused. A `ref` field is bound once, by
