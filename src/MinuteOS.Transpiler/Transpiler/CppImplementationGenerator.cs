@@ -1682,7 +1682,8 @@ class CppImplementationGenerator : CppCodeGenerator
     // The structured print of a dissolved bare block: braces around its chain,
     // keeping the block's locals in their own C++ scope. The braces are also a
     // fresh scope no enclosing case label or goto can jump into, so the body
-    // prints without the jump-scope disciplines. Returns the after block.
+    // prints without the jump-scope disciplines, unless it is a section with
+    // jumps of its own. Returns the after block.
     private int PrintFoldedBlock(int body, int after, bool jumps)
     {
         var jump = _jumpScope;

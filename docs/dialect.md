@@ -163,23 +163,22 @@ drove every rule, and `ports/README.md` for validation workflow).
   of two enums is their underlying type. A `switch` on an enum switches on
   `(U)e` with `(U)` labels: C# takes any constant for a case and owes no
   member one, where C++ would warn. A `switch` section that declares locals
-  is a block of its own; one that gives a local its value and shares a
-  local or a label with another section is refused, and so is a `goto`
-  ahead past such a local, as C++ does not jump past one. A `[Flags]` enum
-  is no different, and neither is an operand that is awaited: the rule is
-  one (`transpiler-architecture.md`, "One rule per construct"). Refused: a
+  is a block of its own; a local given its value where a label of the
+  `switch` or a `goto` ahead jumps past it, as when another section names
+  it, is refused: C++ does not jump past one. A `[Flags]` enum is no
+  different, and neither is an operand that is awaited: the rule is one
+  (`transpiler-architecture.md`, "One rule per construct"). Refused: a
   postfix step whose old value is used, a step through a property (but for
   a native instance property, which is a field), and a compound store
   through a target that cannot be evaluated twice where no temporary can
-  stand. An
-  enum the native side declares (`[CppName]`) is left to its header, which
-  alone knows what it is there and which operators it has: nothing is
-  written out for it, the 0 included (`shapes.md`, `native-enum`). A
-  register field declared as an enum of the program is that enum where it
-  is read - the field's bits converted to it, so no wider than its
-  underlying type - and bits of the register's word where it is stored,
-  where it goes as its underlying type; one declared as a native enum
-  stays the word either way.
+  stand. An enum the native side declares (`[CppName]`) is left to its
+  header, which alone knows what it is there and which operators it has:
+  nothing is written out for it, the 0 included (`shapes.md`,
+  `native-enum`). A register field declared as an enum of the program is
+  that enum where it is read - the field's bits converted to it, so no
+  wider than its underlying type - and bits of the register's word where it
+  is stored, where it goes as its underlying type; one declared as a native
+  enum stays the word either way.
 - **A number is computed in the type C# gave it.** C++ converts a
   printed operand as C# does wherever the two promote alike, and nothing
   is written. Where they do not - an `int` beside a `uint`, which C#

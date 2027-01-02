@@ -220,8 +220,8 @@ expression as the statement it is.
    initialized declaration, so the declaration cannot split in place and
    cannot be braced. (A declaration inside a *nested* block is not in the
    jump scope — the block's braces already stop the jump — so it splits
-   normally; a switch section that declares locals no other section names is
-   such a block.)
+   normally; a switch section that declares locals no other section names, and
+   has no `goto` or label of its own, is such a block.)
 5. **By-ref locals never cross a suspension** — a frame slot is plain
    storage, not a re-seatable C++ reference, so framing a `ref` local would
    silently demote it to a value copy (writes through it after the resume

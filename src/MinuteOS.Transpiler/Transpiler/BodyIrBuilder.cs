@@ -221,7 +221,6 @@ sealed class BodyIrBuilder
     private static bool Jumps(SyntaxNode scope)
         => scope.DescendantNodes().Any(n => n.IsKind(SyntaxKind.GotoStatement) || n is LabeledStatementSyntax);
 
-    // A statement with the labels ahead of it.
     private static StatementSyntax Marked(StatementSyntax s) => s.Parent is LabeledStatementSyntax mark ? Marked(mark) : s;
 
     private static IEnumerable<VariableDeclaratorSyntax> Locals(IEnumerable<SyntaxNode> statements)
@@ -580,6 +579,10 @@ sealed class BodyIrBuilder
 
     private static bool IsLoop(SyntaxNode n)
         => n is ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax;
+
+    private static bool JumpsToCases(SyntaxNode n)
+        => n is SwitchStatementSyntax && n.DescendantNodes().Any(g => g.Kind() is SyntaxKind.GotoCaseStatement or SyntaxKind.GotoDefaultStatement);
+
     private void EmitStatement(StatementSyntax stmt)
     {
         // The synthetic marker for an expression body.
@@ -959,9 +962,9 @@ sealed class BodyIrBuilder
                     $"`{site}` at {site.GetLocation().GetLineSpan()} awaits while constructing - not yet supported "
                     + "(docs/memory.md)");
             // a site that runs again rebuilds its storage under a borrow local, where C# keeps the old object
-            if (names.Count > 1 && site.Ancestors().TakeWhile(a => a != ld.Parent).Any(IsLoop))
+            if (names.Count > 1 && site.Ancestors().TakeWhile(a => a != ld.Parent).Any(a => IsLoop(a) || JumpsToCases(a)))
                 throw new TranspileException(
-                    $"`{site}` at {site.GetLocation().GetLineSpan()} rebuilds local {at} inside a loop while a "
+                    $"`{site}` at {site.GetLocation().GetLineSpan()} rebuilds local {at} where it can run again while a "
                     + "borrow local may still name the object it replaces - not yet supported (docs/byref.md)");
             var storage = $"__own_{Slot(local)}__{++n}";
             var created = site is ObjectCreationExpressionSyntax { Type: var t } ? t : ObjectModel.Pointee(declared);
@@ -1000,8 +1003,7 @@ sealed class BodyIrBuilder
             throw new TranspileException(
                 $"owned call `{inv}` {at} received in a goto-carrying body - a jump can bypass or re-run the "
                 + "placed release, not yet supported (docs/memory.md)");
-        if (ld.Ancestors().OfType<SwitchStatementSyntax>().Any(sw => sw.DescendantNodes().OfType<GotoStatementSyntax>()
-                .Any(g => g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))))
+        if (ld.Ancestors().Any(JumpsToCases))
             throw new TranspileException(
                 $"owned call `{inv}` {at} received inside a switch that jumps between its sections - a "
                 + "`goto case` leaves the owner's block past the placed release, not yet supported (docs/memory.md)");

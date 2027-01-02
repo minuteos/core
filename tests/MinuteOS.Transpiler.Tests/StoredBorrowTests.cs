@@ -161,7 +161,7 @@ public class StoredBorrowTests
 
     [Fact]
     public void Holder_ForbidsRebuildingWhatItKeepsInALoop()
-        => Assert.Contains("loop", Rejected(Driver + """
+        => Assert.Contains("can run again", Rejected(Driver + """
             [ByVal] public class W { static int F() { Bus? b = new Bus(); Driver? d = new Driver(b); for (int i = 0; i < 2; i++) { b = new Bus(); } d.Tx(); return b.n; } }
             """));
 
