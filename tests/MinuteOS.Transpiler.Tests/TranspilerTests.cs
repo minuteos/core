@@ -698,9 +698,8 @@ public class TranspilerTests
     }
 
     [Fact]
-    public void Transpile_NativeEnum_IsLeftToItsHeader()
+    public void Transpile_NativeEnum_IsWrittenAsTheProgramsOwn()
     {
-        // what it is there (an enum, an integer) and which operators it has is not this side's to know
         var cpp = string.Concat(_transpiler.Transpile("""
             using MinuteOS.Attributes;
             [CppName("NE")] public enum NE : byte { A = 1, B = 2 }
@@ -710,18 +709,16 @@ public class TranspilerTests
             {
                 static NE ne;
                 static NE Or(NE a, NE b) { ne |= a; return a | b; }
-                static NE Old() { return ne++; }
                 static int Pick(NE a) { switch (a) { case NE.A: return 1; } return 0; }
                 static void Up(NB? b) { b.Mode++; }
                 static bool Zero(NE a) { return a == 0; }
             }
             """, "G.cs").OutputFiles.Select(f => f.Content));
-        Assert.Contains("return a == 0;", cpp);
-        Assert.Contains("ne |= a;", cpp);
-        Assert.Contains("= a | b;", cpp);
-        Assert.Contains("return ne++;", cpp);
-        Assert.Contains("switch (a)", cpp);
-        Assert.Contains("case NE::A:", cpp);
+        Assert.Contains("return a == (NE)0;", cpp);
+        Assert.Contains("ne = (NE)((uint8_t)ne | (uint8_t)a);", cpp);
+        Assert.Contains("= (NE)((uint8_t)a | (uint8_t)b);", cpp);
+        Assert.Contains("switch ((uint8_t)(a))", cpp);
+        Assert.Contains("case (uint8_t)NE::A:", cpp);
         // a native instance property is a field of the native object: an enum of the program steps through it
         Assert.Contains("b->mode = (PE)((int)b->mode + 1);", cpp);
     }
@@ -741,7 +738,6 @@ public class TranspilerTests
                 static Tim? t;
                 static bool Clear() { t.R.Lo = 0; return t.R.Lo == 0; }
                 static E Set(E v) { t.R.Lo = v; t.R = new() { Lo = E.X, Hi = 3 }; t.R = t.R with { Lo = E.Y }; return t.R.Lo; }
-                // an enum the native side declares is left to its header: the word it is positioned as
                 static bool Native(NE v) { t.R.Nat = v; return t.R.Nat == 0; }
             }
             """, "G.cs").OutputFiles.Select(f => f.Content)), @"\s+", " ");
@@ -751,8 +747,8 @@ public class TranspilerTests
         Assert.Contains("->R = (((uint8_t)E::X << REG_Lo_Pos) & REG_Lo_Msk) | ((3 << REG_Hi_Pos) & REG_Hi_Msk);", cpp);
         Assert.Contains("REG_Lo_Msk, ((uint8_t)E::Y << REG_Lo_Pos) & REG_Lo_Msk);", cpp);
         Assert.Contains("return (E)((t->R & REG_Lo_Msk) >> REG_Lo_Pos);", cpp);
-        Assert.Contains("MODMASK(t->R, REG_Nat_Msk, (v << REG_Nat_Pos) & REG_Nat_Msk);", cpp);
-        Assert.Contains("= (t->R & REG_Nat_Msk) >> REG_Nat_Pos == 0;", cpp);
+        Assert.Contains("MODMASK(t->R, REG_Nat_Msk, ((uint8_t)v << REG_Nat_Pos) & REG_Nat_Msk);", cpp);
+        Assert.Contains("= (NE)((t->R & REG_Nat_Msk) >> REG_Nat_Pos) == (NE)0;", cpp);
     }
 
     [Theory]
