@@ -198,3 +198,11 @@ ok public class G<T> { public class In { public T t; public static int K() { ret
 refused public class G<T> { public class In { public T t; } } public class W { public static T F<T>(G<T>.In x) { return x.t; } public static int H(G<int>.In x) { return F(x); } }
 refused public static class X { extension<T>(T t) { public T Same() { return t; } } } public class W { public static uint F(uint x) { return x.Same(); } }
 ok public static class X { public static T Same<T>(this T t) { return t; } public static uint M<T, U>(this T t, U u) { return 1; } } public class W { public static uint F(uint x) { return x.Same() + x.M(5L) + x.M<uint, long>(5); } }
+ok public class NBox<T> { public enum Kind { A, B } public class In { public static int K() { return 1; } } } [CppName("NBox")] public class Box<T> { public enum Kind { A, B } public class In { public static extern int K(); } } public class W { public static int F() { return (int)Box<int>.Kind.B + Box<int>.In.K(); } }
+ok public class NBox<T> { public enum Kind { A, B } } namespace N9 { [CppName("NBox")] public class NBox<T> { public enum Kind { A, B } } public class U { public static int F() { return (int)NBox<int>.Kind.B; } } }
+ok public class NBox<T> { public enum Kind { A, B } public Kind k; } [CppName("NBox")] public class Box<T> { public enum Kind { A, B } public Kind k; } public class D : Box<int> { public int U() { return k == Kind.B ? 1 : 0; } }
+ok public class G<T> { [CppName("int")] public struct In { } public In v; } public class H<U> { public G<U>.In x; } public class W { public static int F(H<int> h) { return 1; } }
+refused public class G<T> { public class In { public T t; } public static int M<U>(G<U>.In? x) { return 1; } }
+refused public class G<T> { public class In { public T t; } public G<T[]>.In? deep; }
+ok public class G<T> { public class In { public T t; public static int K() { return 1; } } public enum Kind { A, B } } public class H<U> { public int Use() { return G<U>.In.K() + (int)G<U>.Kind.B; } } public class W { public static int F(H<int> h) { return h.Use(); } }
+refused public class G<T> { public class In { public static int K() { return 1; } } } public class W { public static int F() { return G<System.Text.StringBuilder>.In.K(); } }

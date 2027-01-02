@@ -100,29 +100,35 @@ class CppTypeMapper
         IFunctionPointerTypeSymbol { Signature: var taken } => taken.Parameters.Select(p => p.Type).Append(taken.ReturnType).Select(Unmapped).FirstOrDefault(u => u != null),
         INamedTypeSymbol named => ObjectModel.Library(named) && MemberMarkers.CppName(named) == null && !s_specialKeywords.ContainsKey(named.SpecialType)
             && named.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T && !AsyncClassifier.IsTask(named) && !Maps(named)
-                ? named : named.TypeArguments.Select(Unmapped).FirstOrDefault(u => u != null),
+                ? named : named.TypeArguments.Append(named.ContainingType).Select(Unmapped).FirstOrDefault(u => u != null),
         _ => null,
     };
 
     /// <summary>Refuses what is written with a type the library alone has: its C# name would be all there is to write. The map itself
     /// answers for any type, as more than what emits asks it.</summary>
     public ITypeSymbol Written(SyntaxNode written, ITypeSymbol type)
-        => Unmapped(type) is { } library
-            ? throw new TranspileException($"`{written}` at {written.GetLocation().GetLineSpan()} is of `{library.ToDisplayString()}`, a type of the .NET library, "
-                + "which is not there when the program runs, and the type map gives it no C++ type (docs/dialect.md)")
-            : Through(type) is { } nested
+        => Through(Named(written, type)) is { } nested
             ? throw new TranspileException($"`{written}` at {written.GetLocation().GetLineSpan()} names `{nested.Name}` through `{nested.ContainingType.ToDisplayString()}`, "
                 + "whose arguments are type parameters here: C++ cannot tell that it is a type, nor find a type argument through it - "
                 + $"declare `{nested.Name}` outside, or name it through types (docs/dialect.md)")
             : type;
 
-    /// <summary>A type, among what a type is made of, nested in a class template that is given a type parameter of where it is written.</summary>
+    /// <summary>A type named where a type's member is: what C++ takes as a name, with no word on whether it is a type.</summary>
+    public ITypeSymbol Named(SyntaxNode written, ITypeSymbol type)
+        => Unmapped(type) is { } library
+            ? throw new TranspileException($"`{written}` at {written.GetLocation().GetLineSpan()} is of `{library.ToDisplayString()}`, a type of the .NET library, "
+                + "which is not there when the program runs, and the type map gives it no C++ type (docs/dialect.md)")
+            : type;
+
+    /// <summary>A type, among what a type is made of, nested in a class template that is given a type parameter of where it is written.
+    /// One with a C++ name of its own is not written through the class.</summary>
     private static INamedTypeSymbol? Through(ITypeSymbol? type) => type switch
     {
         IArrayTypeSymbol array => Through(array.ElementType),
         IPointerTypeSymbol pointer => Through(pointer.PointedAtType),
         IFunctionPointerTypeSymbol { Signature: var taken } => taken.Parameters.Select(p => p.Type).Append(taken.ReturnType).Select(Through).FirstOrDefault(t => t != null),
-        INamedTypeSymbol { ContainingType: { } holder } named when !SymbolEqualityComparer.Default.Equals(holder, holder.OriginalDefinition) && Open(holder) => named,
+        INamedTypeSymbol { ContainingType: { } holder } named
+            when MemberMarkers.CppName(named) == null && !SymbolEqualityComparer.Default.Equals(holder, holder.OriginalDefinition) && Open(holder) => named,
         INamedTypeSymbol named => named.TypeArguments.Append(named.ContainingType).Select(Through).FirstOrDefault(t => t != null),
         _ => null,
     };
@@ -243,11 +249,11 @@ class CppTypeMapper
         {
             // inside a template its own name stands for it with its own parameters; given other arguments, it is named with them
             var given = c.Arity > 0 && !SymbolEqualityComparer.Default.Equals(c, c.OriginalDefinition);
-            name = $"{c.Name}{(given ? $"<{string.Join(", ", c.TypeArguments.Select(t => MapType(t, headers)))}>" : "")}::{name}";
+            name = $"{MemberMarkers.CppName(c) ?? c.Name}{(given ? $"<{string.Join(", ", c.TypeArguments.Select(t => MapType(t, headers)))}>" : "")}::{name}";
             (top, inTemplate) = (c, inTemplate || c.Arity > 0 && !given);
         }
-        // which a rooted name would have to spell
-        if (inTemplate) return name;
+        // which a rooted name would have to spell; and a native type stands where its header puts it, in no namespace of C#'s
+        if (inTemplate || MemberMarkers.CppName(top) != null) return name;
         // rooted, so that nothing the name is written in can offer another of that name: a namespace, or a class with such a member
         return top.ContainingNamespace is { IsGlobalNamespace: false } ns ? $"::{ns.ToDisplayString().Replace(".", "::")}::{name}"
             : s_namesInScope.GetValue(top.ContainingAssembly, NamesInScope).Contains(top.Name) ? $"::{name}" : name;

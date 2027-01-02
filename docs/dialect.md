@@ -33,6 +33,8 @@ drove every rule, and `ports/README.md` for validation workflow).
   struct it holds. An extension block is given a copy of what its members
   are called on, in C# too, so `extension(ref T)` is refused outside a
   native holder: a `this ref` extension method is given the variable. A
+  block with type parameters (`extension<T>(T t)`) is refused as well:
+  its members are functions of the holder, which declare only their own. A
   method of a number or an enum (`HasFlag`) changes nothing.
 - **A `ref` local is a C++ reference**: it names one thing for good, so
   `r = ref other` is refused. A `ref` field is bound once, by

@@ -673,7 +673,6 @@ class CppHeaderGenerator
                 if (_body.Length > 0) _body.AppendLine();
                 Open(ns);
             }
-            // an interface is written as a plain class, whatever type parameters it has
             var template = TemplatePrefix(((TypeDeclarationSyntax)type).TypeParameterList);
             WriteLine($"{template}{(type is StructDeclarationSyntax ? "struct" : "class")} {type.Identifier.Text};");
         }
