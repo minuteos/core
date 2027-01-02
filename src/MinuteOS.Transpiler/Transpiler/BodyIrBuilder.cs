@@ -208,9 +208,28 @@ sealed class BodyIrBuilder
     // (the lowering keeps declarations foldable there - docs/tac-ir.md).
     private void ResetBody(SyntaxNode? body)
     {
-        _jumpScope = body != null && body.DescendantNodes().Any(n =>
-            (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)) || n is LabeledStatementSyntax);
+        _jumpScope = body != null && Jumps(body);
+        if (!_jumpScope || ContainsSuspension(body!, _model)) return;
+        foreach (var jump in body!.DescendantNodes().OfType<GotoStatementSyntax>())
+            if (jump.Expression is { } to && _model.GetSymbolInfo(to).Symbol is ILabelSymbol { DeclaringSyntaxReferences: [var at] } && at.GetSyntax() is StatementSyntax label
+                && Given(Marked(label).Parent!.ChildNodes()).FirstOrDefault(v => v.SpanStart > jump.SpanStart && v.SpanStart < label.SpanStart) is { } passed)
+                throw new TranspileException(
+                    $"`{jump}` at {jump.GetLocation().GetLineSpan()} jumps past `{passed}`, which gives a local its value, and C++ does not: "
+                    + "declare the local ahead of the jump (docs/dialect.md)");
     }
+
+    private static bool Jumps(SyntaxNode scope)
+        => scope.DescendantNodes().Any(n => n.IsKind(SyntaxKind.GotoStatement) || n is LabeledStatementSyntax);
+
+    private static StatementSyntax Marked(StatementSyntax s) => s.Parent is LabeledStatementSyntax mark ? Marked(mark) : s;
+
+    private static IEnumerable<VariableDeclaratorSyntax> Locals(IEnumerable<SyntaxNode> statements)
+        => statements.Select(s => { while (s is LabeledStatementSyntax marked) s = marked.Statement; return s; }).OfType<LocalDeclarationStatementSyntax>()
+            .SelectMany(d => d.Declaration.Variables);
+
+    // The locals C++ does not jump past: a `stackalloc` is declared as an array, which has no value.
+    private static IEnumerable<VariableDeclaratorSyntax> Given(IEnumerable<SyntaxNode> statements)
+        => Locals(statements).Where(v => v.Initializer is { Value: not StackAllocArrayCreationExpressionSyntax });
 
     // An await-free loop/goto lowered inside the current state: its backedge
     // re-executes earlier instructions, so ordered def/use reasoning is
@@ -332,7 +351,8 @@ sealed class BodyIrBuilder
         var c = model.GetConstantValue(e);
         if (!c.HasValue)
             throw new TranspileException($"could not resolve the case constant at {e.GetLocation().GetLineSpan()}");
-        return $"{c.Value?.GetType().FullName}:{c.Value}";
+        // a jump may spell the constant in another type than the label's: both are the switch's
+        return c.Value is char unit ? $"{(int)unit}" : $"{c.Value}";
     }
     // Defers an await-free statement as an instruction the backend renders after
     // analysis. Its analysis-relevant facts are captured now, from the syntax: the
@@ -543,11 +563,13 @@ sealed class BodyIrBuilder
     }
 
     // A nested block is the scope of the owners received in it (docs/byref.md): falling off its end releases them.
-    private void EmitScope(BlockSyntax block)
+    private void EmitScope(BlockSyntax block) => EmitScope(block, block.Statements);
+
+    private void EmitScope(SyntaxNode block, SyntaxList<StatementSyntax> statements)
     {
-        EmitStmts(block.Statements);
+        EmitStmts(statements);
         // a trailing break/continue released on its own way out and, being deferred, did not close the state
-        if (!_closed && block.Statements.LastOrDefault() is not (BreakStatementSyntax or ContinueStatementSyntax))
+        if (!_closed && statements.LastOrDefault() is not (BreakStatementSyntax or ContinueStatementSyntax))
             EmitOwnedReleases(src: null, within: block);
         _ownedConsumers.RemoveAll(c => DeclaredIn(c.Sym, block));
     }
@@ -558,6 +580,27 @@ sealed class BodyIrBuilder
 
     private static bool IsLoop(SyntaxNode n)
         => n is ForStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachStatementSyntax;
+
+    // A nested switch's jumps are its own.
+    private IEnumerable<string> CaseJumps(SyntaxNode scope, SyntaxNode sw)
+        => scope.DescendantNodes().OfType<GotoStatementSyntax>()
+            .Where(g => !g.IsKind(SyntaxKind.GotoStatement) && g.FirstAncestorOrSelf<SwitchStatementSyntax>() == sw)
+            .Select(g => g.Expression != null ? CaseKey(g.Expression, _model) : DefaultCaseKey);
+
+    private bool ReachesItself(SwitchSectionSyntax section)
+    {
+        var sw = (SwitchStatementSyntax)section.Parent!;
+        var reached = new List<SwitchSectionSyntax> { section };
+        for (int i = 0; i < reached.Count; i++)
+            foreach (var to in CaseJumps(reached[i], sw))
+            {
+                var next = sw.Sections.First(s => s.Labels.Any(l => (l is CaseSwitchLabelSyntax c ? CaseKey(c.Value, _model) : DefaultCaseKey) == to));
+                if (next == section) return true;
+                if (!reached.Contains(next)) reached.Add(next);
+            }
+        return false;
+    }
+
     private void EmitStatement(StatementSyntax stmt)
     {
         // The synthetic marker for an expression body.
@@ -937,9 +980,9 @@ sealed class BodyIrBuilder
                     $"`{site}` at {site.GetLocation().GetLineSpan()} awaits while constructing - not yet supported "
                     + "(docs/memory.md)");
             // a site that runs again rebuilds its storage under a borrow local, where C# keeps the old object
-            if (names.Count > 1 && site.Ancestors().TakeWhile(a => a != ld.Parent).Any(IsLoop))
+            if (names.Count > 1 && site.Ancestors().TakeWhile(a => a != ld.Parent).Any(a => IsLoop(a) || a is SwitchSectionSyntax section && ReachesItself(section)))
                 throw new TranspileException(
-                    $"`{site}` at {site.GetLocation().GetLineSpan()} rebuilds local {at} inside a loop while a "
+                    $"`{site}` at {site.GetLocation().GetLineSpan()} rebuilds local {at} where it can run again while a "
                     + "borrow local may still name the object it replaces - not yet supported (docs/byref.md)");
             var storage = $"__own_{Slot(local)}__{++n}";
             var created = site is ObjectCreationExpressionSyntax { Type: var t } ? t : ObjectModel.Pointee(declared);
@@ -1434,7 +1477,8 @@ sealed class BodyIrBuilder
     // its breaks and goto-cases ride the CFG as scanned edges). Sections share
     // one C# declaration scope and their case labels jump over statements, so
     // section lowering runs under the jump-scope disciplines (declarations keep
-    // the fold, splitting statements wrap).
+    // the fold, splitting statements wrap), unless the section is a block
+    // (KeepsItsLocals) with no jump of its own.
     private void EmitInlineSwitch(SwitchStatementSyntax sw)
     {
         var sections = new List<(ExpressionSyntax?[] Labels, int Target)>();
@@ -1471,11 +1515,7 @@ sealed class BodyIrBuilder
         // sections; DescendantNodes would also pick up a nested switch's
         // goto-cases and mark this switch's like-valued section (a spurious,
         // colliding __case_* label once both dissolve into one function).
-        var gotoTargets = sw.DescendantNodes().OfType<GotoStatementSyntax>()
-            .Where(g => (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))
-                && g.FirstAncestorOrSelf<SwitchStatementSyntax>() == sw)
-            .Select(g => g.Expression != null ? CaseKey(g.Expression, _model) : DefaultCaseKey)
-            .ToHashSet();
+        var gotoTargets = CaseJumps(sw, sw).ToHashSet();
 
         RecordRefs(sw.Expression, _curState);
         CloseTerm(new DrDispatch(P(new ExprPart(sw.Expression, PartMode.Plain)),
@@ -1487,7 +1527,8 @@ sealed class BodyIrBuilder
             _blockSwitches.Push((after, cases));
             var jump = _jumpScope;
             _jumpScope = true;
-            EmitStmts(sw.Sections[si].Statements);
+            if (KeepsItsLocals(sw.Sections[si])) EmitBraced(() => EmitScope(sw.Sections[si], sw.Sections[si].Statements), jumps: Jumps(sw.Sections[si]));
+            else EmitStmts(sw.Sections[si].Statements);
             _jumpScope = jump;
             _blockSwitches.Pop();
             // C# forbids fallthrough: every path breaks, jumps or closes, so
@@ -1496,6 +1537,22 @@ sealed class BodyIrBuilder
 
         SwitchTo(after);
     }
+
+    // Whether a section is printed as a block, which the next case label passes over: it declares locals, and another names none of them, nor a label of it.
+    private bool KeepsItsLocals(SwitchSectionSyntax section)
+    {
+        if (!Locals(section.Statements).Any()) return false;
+        var sections = ((SwitchStatementSyntax)section.Parent!).Sections;
+        var shared = sections.Where(other => other != section).SelectMany(other => other.DescendantNodes()).OfType<IdentifierNameSyntax>()
+            .Select(name => _model.GetSymbolInfo(name).Symbol).Where(named => named is ILocalSymbol or ILabelSymbol)
+            .SelectMany(named => named!.DeclaringSyntaxReferences).Where(at => section.Contains(at.GetSyntax())).ToList();
+        if (shared.Count > 0 && Given(section.Statements).FirstOrDefault(v => section != sections.Last() || shared.Any(at => at.Span.Start > v.SpanStart)) is { } given)
+            throw new TranspileException(
+                $"`{given}` at {given.GetLocation().GetLineSpan()} gives a local its value in a `switch` section that shares a local or a label with another one, "
+                + "and C++ does not jump past that: declare the local ahead of the `switch` (docs/dialect.md)");
+        return shared.Count == 0;
+    }
+
     // An arm's own block dissolves into its block state - the printer braces the
     // arm, so its declarations keep their C# scope without a second brace pair.
     // A BARE block statement in a statement list gets its own braced sub-state
@@ -1512,16 +1569,18 @@ sealed class BodyIrBuilder
     // The braces introduce a fresh scope no outer case label or goto can jump
     // into (C# forbids a goto entering a block), so the body is not itself
     // jump-scoped - its declarations split like any state-scope declaration.
-    private void EmitInlineBlock(BlockSyntax b)
+    private void EmitInlineBlock(BlockSyntax b) => EmitBraced(() => EmitScope(b), jumps: false);
+
+    private void EmitBraced(Action emit, bool jumps)
     {
         int body = NewBlock(), after = NewBlock();
-        _ir.BlockOf[body] = after;
+        _ir.BlockOf[body] = (after, jumps);
         Goto(body);
 
         SwitchTo(body);
         var jump = _jumpScope;
-        _jumpScope = false;
-        EmitScope(b);
+        _jumpScope = jumps;
+        emit();
         _jumpScope = jump;
         if (!_closed) Goto(after);
 

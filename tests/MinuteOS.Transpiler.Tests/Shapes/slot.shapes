@@ -15,6 +15,7 @@ ok public class W { static readonly uint[] tbl = { 1, 2 }; static uint F() { Seg
 ok public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } } public class W { [Owned] In? held; public void Go() { In? t = Own.Take(ref held); if (t != null) t.Fill(1); held = t; } }
 gap(const-getter) public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
 ok public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
+ok public class W { [IfDefined("NOPE")] [Owned] Seg? cur; [IfDefined("NOPE")] public void Fill(uint n) { cur = new Seg(n); } }
 refused public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
 
 refused public class W { static uint F() { Seg? s = Rings.ring.Cur(); Rings.ring.Clear(); return s.n; } }
@@ -46,8 +47,32 @@ ok public class Cell<T> { [Owned] Seg cur; public T v; public Cell(uint n) { cur
 ok public class Out { public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } } public class W { static void F(Out.Cell<uint> c) { c.Fill(1); } }
 ok public class Cell<T, U> { [Owned] Seg? cur; public T v; public U u; public void Fill(uint n) { cur = new Seg(n); } } public class Sub : Cell<uint, byte> { [Owned] Seg? more; public void Two(uint n) { more = new Seg(n); } } public class W { static void F(Sub c) { c.Fill(1); c.Two(2); } }
 ok public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class Sub<T> : Cell<T> { [Owned] Seg? more; public void Two(uint n) { more = new Seg(n); } } public class W { static void F(Sub<int> c) { c.Fill(1); c.Two(2); } }
-ok public class W { [IfDefined("NOPE")] [Owned] Seg? cur; [IfDefined("NOPE")] public void Fill(uint n) { cur = new Seg(n); } }
 ok public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public uint n; }
 ok public class W { [IfDefined("NOPE")] [Owned] Seg? cur; [Owned] Seg? two; public void Fill(uint n) { two = new Seg(n); } }
 ok public class In { [Owned] Seg? s; } public class W { [IfDefined("NOPE")] readonly In cur = new In(); public uint n; }
 ok public class W { [IfDefined("__GNUC__")] [Owned] Seg? cur; [IfDefined("__GNUC__")] public void Fill(uint n) { cur = new Seg(n); } }
+ok public class W { uint M(uint x) { uint r = 0; switch (x) { case 1: Seg? s = Ring.Make(3); r = s.n; break; case 2: r = 4; break; } return r; } }
+ok public class W { uint M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); return s.n; case 2: Seg? t = Ring.Make(4); if (t.n > x) return 1; break; } return 0; } }
+refused public class W { uint M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); return Rings.Sink(s); case 2: return 1; } return 0; } }
+ok public class W { uint M(uint x) { switch (x) { case 1: Seg? s = new Seg(3); return s.n; case 2: return 1; } return 0; } }
+ok public class W { uint M(uint x) { switch (x) { case 1: Seg? s = null; if (x > 0) s = new Seg(3); return s == null ? 0 : s.n; case 2: return 1; } return 0; } }
+ok public class W { async Task<uint> M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); x = s.n; break; case 2: x = 1; break; } await Task.Yield(); return x; } }
+ok public class W { uint M(uint x) { for (uint i = 0; i < 3; i++) { switch (x) { case 1: Seg? s = Ring.Make(3); if (i > 1) continue; x = s.n; break; case 2: return 1; } } return x; } }
+refused public class W { uint M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); if (s.n > 2) goto case 2; break; case 2: return 1; } return x; } }
+refused public class W { uint M(uint x) { switch (x) { case 1: Seg? s = null; uint k = 0; again: Seg? p = s; s = new Seg(k + 5); k++; if (k < 2) goto again; return p.n * 10 + s.n; case 2: return 1; } return 0; } }
+refused public class W { uint M(uint x) { uint r = 0; switch (x) { case 1: Seg? s = Ring.Make(3); if (s.n > 2) goto done; r = s.n; break; case 2: r = 4; break; } done: return r; } }
+refused public class W { uint M(uint x) { switch (x) { case 1: again: Seg? s = Ring.Make(3); if (s.n > x) goto again; return s.n; case 2: return 1; } return x; } }
+refused public class W { async Task<uint> M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); if (s.n > 2) goto done; x = s.n; break; case 2: x = 1; break; } done: x++; await Task.Yield(); return x; } }
+ok public class W { uint M(uint x) { switch (x) { case 1: Seg? s = Ring.Make(3); return s.n; case 2: if (x > 1) goto done; break; } done: return x; } }
+refused public class W { uint M(uint x) { Seg? s = null; uint k = 0; switch (x) { case 1: Seg? p = s; s = new Seg(k + 5); k++; if (k < 2) goto case 1; return p.n * 10 + s.n; case 2: return 1; } return 0; } }
+refused public class W { uint M(uint x) { switch (x) { case 1: Seg? s = null; uint k = 0; switch (x) { case 2: return 3; default: Seg? p = s; s = new Seg(k + 5); k++; if (k < 2) goto default; return p.n * 10 + s.n; } case 2: return 1; } return 0; } }
+refused public class W { uint M(uint x) { Seg? s = null; uint k = 0; switch (x) { case 2: return 1; default: Seg? p = s; s = new Seg(k + 5); k++; if (k < 2) goto default; return p.n * 10 + s.n; } } }
+ok public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: s = new Seg(5); goto case 2; case 2: return s == null ? 0 : s.n; } return 0; } }
+ok public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: Seg? p = s; s = new Seg(5); return p == null ? s.n : 0; case 2: return 2; } return 0; } }
+ok public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: s = new Seg(5); goto case 2; case 2: x++; break; } Seg? p = s; return p == null ? 0 : p.n; } }
+ok public class W { uint M(uint x) { Seg? s = null; Seg? p = s; switch (x) { case 1: s = new Seg(5); goto case 2; case 2: return p == null ? 1 : p.n; } return s == null ? 0 : s.n; } }
+ok public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: s = new Seg(5); break; case 2: switch (x + 1) { case 1: x++; goto case 2; case 2: x++; break; } break; } Seg? p = s; return p == null ? x : p.n; } }
+ok public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: s = new Seg(5); break; case 2: x++; goto case 1; } Seg? p = s; return p == null ? x : p.n; } }
+refused public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: Seg? p = s; s = new Seg(x); if (x++ > 4) return p == null ? 0 : p.n; goto default; case 2: return 1; default: x++; goto case 1; } } }
+refused public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: switch (x) { case 1: Seg? p = s; s = new Seg(x); if (x++ > 4) return p == null ? 0 : p.n; break; } goto case 1; case 2: return 1; } return 0; } }
+ok public class W { uint M(uint x) { Seg? s = null; switch (x) { case 1: s = new Seg(5); goto case 2u; case 2: x++; break; } Seg? p = s; return p == null ? 0 : p.n; } }
