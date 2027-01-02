@@ -237,8 +237,9 @@ reads the text in place: a constant's or a static's value, an enum member, a
 fixed size. One the native side names keeps its name: its value is not C#'s
 to say, nor is that of a constant made of one. One behind `[IfDefined]`
 keeps its name too, for it may not be there at all. Where C++ cannot name
-such a constant either, it is refused; only a fixed size, which is written
-whole, takes a gated constant's value.
+such a constant either, it is refused. A fixed size and an enum member are
+the value C# counts whatever they name, but for what is the native side's;
+only the size takes a gated constant's.
 
 ## The per-body IR
 
