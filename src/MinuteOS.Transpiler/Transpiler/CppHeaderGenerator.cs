@@ -785,7 +785,8 @@ class CppHeaderGenerator
                 if (m is ExtensionBlockDeclarationSyntax ext)
                 {
                     var recv = ext.ParameterList?.Parameters.FirstOrDefault();
-                    foreach (var em in ext.Members) Classify(em, model, recv);
+                    // a static member of the block is the holder's as it stands: it is called on the type
+                    foreach (var em in ext.Members) Classify(em, model, HasModifier(em, SyntaxKind.StaticKeyword) ? null : recv);
                     continue;
                 }
                 if (unionFields.Contains(m)) continue;
@@ -1462,7 +1463,7 @@ class CppHeaderGenerator
                     // except in a class template or an extension block, where it must be
                     // inline in the header (the definition can never be emitted out of
                     // line). The setter declaration also keeps `static` (H4).
-                    if (!_inGenericType && recv == null && prop.Parent is not InterfaceDeclarationSyntax) WriteLine($"{head};");
+                    if (!_inGenericType && prop.Parent is not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax)) WriteLine($"{head};");
                     else if (outside == null) EmitInlineBody(head, accessor);
                     else
                     {

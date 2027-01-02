@@ -704,7 +704,7 @@ refused static int M() { return Len(stackalloc byte[4]); } static int Len(System
 refused static int M(bool c) { System.Span<int> s = c ? stackalloc int[4] : default; return s.Length; }
 refused static int M(bool c) { System.Span<int> o = stackalloc int[1]; if (c) { System.Span<int> s = stackalloc int[2]; o = s; } return o.Length; }
 refused static int M(bool c) { System.Span<int> o = stackalloc int[1]; for (int i = 0; i < 2; i++) { System.Span<int> s = stackalloc int[2]; s[0] = i; o = s; } return o[0]; }
-gap(stackalloc-pointer) static unsafe int M(bool c) { int* o = stackalloc int[1]; if (c) { int* s = stackalloc int[2]; s[0] = 1; o = s; } return o[0]; }
+ok static unsafe int M(bool c) { int* o = stackalloc int[1]; if (c) { int* s = stackalloc int[2]; s[0] = 1; o = s; } return o[0]; }
 ok static int M(int x) { System.Span<Pt> s = stackalloc Pt[2]; s[1] = new Pt(); return s[1].v + s.Length; }
 ok static T G<T>(T v) where T : unmanaged { System.Span<T> s = stackalloc T[2]; s[1] = v; return s[1]; } static int M(int x) { return G(x); }
 ok static int M(int x) { System.Span<int> s = stackalloc int[Next()]; return s.Length; }
@@ -719,3 +719,10 @@ ok static int M(int x) { scoped System.Span<int> s = stackalloc int[2]; s[0] = x
 gap(native-span) [CppName("native_table"), Include("natives.h")] static int Tab(System.Span<int> a, int n) { return 0; } static int M(int x) { System.Span<int> s = stackalloc int[2]; s[0] = x; return Tab(s, 2); }
 gap(native-span) [CppName("native_table"), Include("natives.h")] static int Tab([CppType("const int*")] System.ReadOnlySpan<int> a, int n) { return 0; } static int M(int x) { System.Span<int> s = stackalloc int[2]; s[0] = x; return Tab(s, 2); }
 ok [CppName("native_table"), Include("natives.h")] static unsafe int Tab(int* a, int n) { return 0; } static unsafe int M(int x) { int* s = stackalloc int[2]; s[0] = x; return Tab(s, 2); }
+ok static unsafe int M(int x) { int* p = stackalloc int[3]; int* e = p + 3; int r = 0; for (int i = 0; i < 3; i++) p[i] = i; while (p != e) r += *p++; return r; }
+ok static unsafe int M(int x) { var p = stackalloc int[3]; p[1] = x; p += 1; return *p; }
+ok static unsafe void Mv(ref int* p) { p++; } static unsafe int M(int x) { int* p = stackalloc int[3]; p[1] = x; Mv(ref p); return *p; }
+ok static unsafe int M(int x) { int* p = stackalloc int[3]; int** q = &p; (*q)[0] = x; return p[0]; }
+ok static unsafe int M(int x) { byte* p = stackalloc byte[3]; p[1] = 2; return p[1]++ + p[1]; }
+ok static unsafe int M(int x) { int* p = stackalloc int[3], q = stackalloc int[2]; p = q; p[0] = 4; return q[0]; }
+ok static unsafe int M(int x) { switch (x) { case 1: int* s = stackalloc int[2]; s[0] = x; s++; return s[-1]; default: return 0; } }

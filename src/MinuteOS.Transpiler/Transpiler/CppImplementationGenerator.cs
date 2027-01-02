@@ -443,7 +443,7 @@ class CppImplementationGenerator : CppCodeGenerator
                                         && !AsyncClassifier.IsIntrinsicDefinition(em, _model, _options) && !MemberMarkers.IsNativeStub(em, _model)
                                         && !MemberMarkers.IsInlinableBody(em, _model))
                                     {
-                                        if (recv != null) _extReceiverOf[em] = recv;
+                                        if (recv != null && !HasModifier(em, SyntaxKind.StaticKeyword)) _extReceiverOf[em] = recv;
                                         methods.Add((ns, className, em));
                                     }
                                 break;
@@ -1094,7 +1094,8 @@ class CppImplementationGenerator : CppCodeGenerator
         StackAllocLine { View: null } sa => P($"{MapType(sa.Element)} {sa.Name}[", sa.Size, "];"),
         // the size is written, and so evaluated, once
         StackAllocLine sa => P($"{MapType(sa.Element)} __at_{sa.Name}[", sa.Size, "]; ",
-            $"{MapType(sa.View)} {sa.Name} = {{ __at_{sa.Name}, sizeof(__at_{sa.Name}) / sizeof({MapType(sa.Element)}) }};"),
+            $"{MapType(sa.View)} {sa.Name} = " + (_model.GetTypeInfo(sa.View).Type is IPointerTypeSymbol
+                ? $"__at_{sa.Name};" : $"{{ __at_{sa.Name}, sizeof(__at_{sa.Name}) / sizeof({MapType(sa.Element)}) }};")),
         // A frame-resident owned backing stores into its frame slot; a plain one
         // declares a local (docs/memory.md).
         OwnedBackingLine o => _framedOwned.Contains(o.Name)
