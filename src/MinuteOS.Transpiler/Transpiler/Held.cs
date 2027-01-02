@@ -379,12 +379,16 @@ static class Held
             case ArgumentSyntax { Parent.Parent: { } call } argument when Given(call, argument, model) is { } given:
                 return Parameter(given, argument.RefKindKeyword.IsKind(SyntaxKind.None), model);
             // an extension's receiver is its first argument
-            case MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax call } access when access.Expression == e:
-                if (Given(call, e, model) is { Parameter: { } receiver } handed)
+            case MemberAccessExpressionSyntax access when access.Expression == e:
+                if (access.Parent is InvocationExpressionSyntax on && Given(on, e, model) is { Parameter: { } receiver } handed)
                     return Parameter(handed, receiver.RefKind == RefKind.None, model);
-                return model.GetOperation(call) is IInvocationOperation { TargetMethod.ContainingType.ExtensionParameter: { } self, Instance.Syntax: var reached }
-                    && e.Span.Contains(reached.Span)
-                    ? (ObjectModel.IsPointer(self.Type), Either(self.Type) && self.RefKind == RefKind.None, $"parameter `{self.Name}`") : null;
+                return (access.Parent is InvocationExpressionSyntax ? model.GetOperation(access.Parent) : model.GetOperation(access)) switch
+                {
+                    IInvocationOperation { TargetMethod.ContainingType.ExtensionParameter: { } self, Instance.Syntax: var reached } => (self, reached),
+                    IPropertyReferenceOperation { Property.ContainingType.ExtensionParameter: { } self, Instance.Syntax: var reached } => (self, reached),
+                    _ => default((IParameterSymbol Self, SyntaxNode Reached)?),
+                } is var (taken, at) && e.Span.Contains(at.Span)
+                    ? (ObjectModel.IsPointer(taken.Type), Either(taken.Type) && taken.RefKind == RefKind.None, $"parameter `{taken.Name}`") : null;
             case AssignmentExpressionSyntax store when store.Right == e && Either(Flow(store.Left, model)):
                 return (IsPointer(store.Left, model), store.Kind() is SyntaxKind.SimpleAssignmentExpression or SyntaxKind.CoalesceAssignmentExpression
                     && model.GetSymbolInfo(store.Left).Symbol is not IDiscardSymbol && Surely(store.Left, model) != null, $"`{store.Left}`");

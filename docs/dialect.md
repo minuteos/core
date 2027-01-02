@@ -171,14 +171,12 @@ drove every rule, and `ports/README.md` for validation workflow).
   postfix step whose old value is used, a step through a property (but for
   a native instance property, which is a field), and a compound store
   through a target that cannot be evaluated twice where no temporary can
-  stand. An enum the native side declares (`[CppName]`) is left to its
-  header, which alone knows what it is there and which operators it has:
-  nothing is written out for it, the 0 included (`shapes.md`,
-  `native-enum`). A register field declared as an enum of the program is
-  that enum where it is read - the field's bits converted to it, so no
-  wider than its underlying type - and bits of the register's word where it
-  is stored, where it goes as its underlying type; one declared as a native
-  enum stays the word either way.
+  stand. An enum the native side declares (`[CppName]`) is written the same
+  way: the casts hold for a plain `enum`, an `enum class` and an integer
+  type alike, and ask the header for no operator. A register field declared
+  as an enum is that enum where it is read - the field's bits converted to
+  it, so no wider than its underlying type - and bits of the register's
+  word where it is stored, where it goes as its underlying type.
 - **A number is computed in the type C# gave it.** C++ converts a
   printed operand as C# does wherever the two promote alike, and nothing
   is written. Where they do not - an `int` beside a `uint`, which C#

@@ -151,7 +151,7 @@ ok public unsafe struct Early { [IfDefined("NOPE")] public const int G = 2; [Ext
 ok public unsafe struct Early { [ByVal] public partial class X { public In p; } public fixed byte b[In.K + byte.MaxValue]; public struct In { public const int K = 3; } public partial class X : Item { public X() : base(1) { } } }
 ok [ByVal] public class Early { public static readonly In? s = new In(); public const int A = unchecked((byte)(In.B + 100)); [ByVal] public class In { public const byte B = 200; public int v; } }
 ok [ByVal] public class Early { public static readonly In? s = new In(); public const int Z = sizeof(char) + In.K; [ByVal] public class In { public const int K = 3; public int v; } }
-gap(fixed-size) public unsafe struct Early { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; public fixed byte b[N]; }
+ok public unsafe struct Early { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; public fixed byte b[N]; }
 ok public struct Early { public In i; public static int F() => 1; public struct In { public int v; public int G() => F(); } }
 gap(declaration-order) [ByVal] public class Early { public In? p; [CppMacro("PA", "7")] public enum Mid { A } [ByVal] public class In { public int v; } }
 ok public struct Early { public Mode m; public Mode P { get; set; } public enum Mode : byte { A = K, B } public const int K = 1; }
@@ -216,7 +216,7 @@ refused public struct Early { public const int Z = '€' + Late.K; } public stru
 refused public struct Early { public const char C = Late.H; public const int D = Late.Y; } public struct Late { public Early e; public const char H = (char)300; public const int Y = H + 1; }
 refused public struct Outer { public Inner i; public const int A = Inner.W; public struct Inner { public int v; public const int W = sizeof(char) * 2; } }
 ok public struct S { public const int Z = -1 << sizeof(char); public const long Y = -3L << sizeof(char); public static int M(int x) { return (-1 << sizeof(char)) + (-1 << x) + (-2 << 3); } }
-gap(fixed-size) public unsafe struct S { public fixed byte b['é']; }
+ok public unsafe struct S { public fixed byte b['é']; }
 ok [ByVal] public class C { public int P { get; set; } public static int M(C a) { for (int i = 0; i < 2; _ = a.P = i++) { } return a.P; } }
 ok [ByVal] public class C { public int P { get; set; } public void S(int x) => _ = P = x; public int Q { get => P; set => _ = P = value; } }
 ok [ByVal] public class C { public int P { get; set; } static int n; static int Next() { return n++; } public static int M(C a) { int s = 0; do { s += 1; } while ((a.P = Next()) < 7); return s; } }
@@ -390,3 +390,15 @@ ok public interface IG<T> { static abstract T Make(); } public struct S : IG<S> 
 refused public interface IG<T> { int M(T a); } public class K : IG<int>, IG<long> { public int M(int a) { return 1; } public int M(long a) { return 2; } } public class W { public static int F(IG<int>? g, IG<long>? h) { return g.M(1) + h.M(2); } }
 ok public interface IG<T> { T Get(); } public struct S : IG<int> { public int Get() { return 1; } } public class W { public static int F<U>(U u) where U : IG<int> { return u.Get(); } public static int H() { return F(new S()); } }
 ok public interface IG<T> { event System.Action? E; T Get(); }
+ok public unsafe struct S { public fixed byte b[(char)300]; }
+ok public unsafe struct S { public fixed byte b['a']; }
+ok public unsafe struct Early { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; public fixed byte b[N + 1]; public fixed byte c[(N) * 2]; }
+ok public static class Nn { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; } public unsafe struct Early { public fixed byte b[Nn.N]; }
+ok public static class Nn { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; } public unsafe struct Early { public const int M = Nn.N + 1; public fixed byte b[M]; }
+ok public static class Nn { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; public const int K = N + 2; } public unsafe struct Early { public fixed byte b[Nn.K]; }
+ok [CppName("NPlain"), Include("natives.h")] public enum NPlain { [CppName("NPlain_A")] A = 1, [CppName("NPlain_B")] B = 2 } public unsafe struct Early { public fixed byte b[(int)NPlain.B]; }
+refused public unsafe struct S { public const char C = 'x'; public fixed byte b[C]; public const char D = (char)300; public fixed byte d[D]; }
+ok public unsafe struct S { public fixed byte b[sizeof(char) * 4]; public fixed byte c[sizeof(int)]; }
+ok public unsafe struct S { public fixed byte b['\xe9']; public fixed byte c['a' + 1]; }
+ok public unsafe struct S { public fixed byte b['a' + sizeof(char)]; }
+ok public static class Nn { [CppName("NPri_Low"), Include("natives.h")] public const int N = 7; } public unsafe struct Early { public fixed byte b[Nn.N + 'a']; }

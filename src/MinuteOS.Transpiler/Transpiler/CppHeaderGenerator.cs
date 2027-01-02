@@ -168,7 +168,7 @@ class CppHeaderGenerator
 
         foreach (var id in within.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
-            var symbol = model.GetSymbolInfo(id).Symbol;
+            var symbol = Bound(id, model);
 
             // [Include] on a referenced native stub names the header it lives in.
             if (MemberMarkers.IncludeOf(symbol) is string native)
@@ -1274,8 +1274,12 @@ class CppHeaderGenerator
                 if (value && written.FirstOrDefault(n => ObjectModel.Foreign(n, _model, gated: false) || ObjectModel.Foreign(Bound(n), _model.Compilation, gated: false)) is { } foreign)
                     throw new TranspileException(
                         $"The size of `{v.Identifier.Text}` at {v.GetLocation().GetLineSpan()} names what C++ has not declared yet beside `{foreign}`, whose value is not C#'s to write: nothing can stand for it there");
+                // C# counts a character by its UTF-16 unit, which a one-byte `char` may not hold
+                value |= written.Any(n => n.IsKind(SyntaxKind.CharacterLiteralExpression) || n is CastExpressionSyntax { Type: PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.CharKeyword } })
+                    && !written.Any(n => ObjectModel.Foreign(n, _model, gated: false) || ObjectModel.Foreign(Bound(n), _model.Compilation, gated: false));
+                var names = written.Where(n => n is NameSyntax or MemberAccessExpressionSyntax).Select(n => (n, MemberMarkers.CppName(Bound(n)))).Where(n => n.Item2 != null);
                 var size = string.Join(", ", v.ArgumentList.Arguments.Select(a => value
-                    && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : TranslateExpression(a.Expression)));
+                    && _model.GetDeclaredSymbol(v) is IFieldSymbol { FixedSize: var count } ? count.ToString() : ExprGen.RenderExpression(a.Expression, names!)));
                 WriteLine($"{elemType} {v.Identifier.Text}[{size}];");
             }
             return;
@@ -1688,9 +1692,10 @@ class CppHeaderGenerator
     }
 
     // The model binds no constant in a fixed buffer's size: a name there is bound as if written in its place, and the field's symbol has the value.
-    private ISymbol? Bound(ExpressionSyntax named)
-        => _model.GetSymbolInfo(named).Symbol ?? (named.Ancestors().Any(a => a is BracketedArgumentListSyntax { Parent: VariableDeclaratorSyntax })
-            ? _model.GetSpeculativeSymbolInfo(named.SpanStart, named, SpeculativeBindingOption.BindAsExpression).Symbol : null);
+    private ISymbol? Bound(ExpressionSyntax named) => Bound(named, _model);
+    private static ISymbol? Bound(ExpressionSyntax named, SemanticModel model)
+        => model.GetSymbolInfo(named).Symbol ?? (named.Ancestors().Any(a => a is BracketedArgumentListSyntax { Parent: VariableDeclaratorSyntax })
+            ? model.GetSpeculativeSymbolInfo(named.SpanStart, named, SpeculativeBindingOption.BindAsExpression).Symbol : null);
 
     private bool Names(SyntaxNode written, Func<INamedTypeSymbol, bool> such)
         => written.DescendantNodesAndSelf().OfType<ExpressionSyntax>().Any(e => Named(e).Any(such));
