@@ -76,6 +76,10 @@ class CppCodeGenerator
         return result;
     }
 
+    /// <summary>An expression in which the model binds no name: each name given is printed as it is said to be.</summary>
+    public string RenderExpression(ExpressionSyntax expr, IEnumerable<(ExpressionSyntax Name, string Said)> names)
+        => Waiting([.. names.Select(n => (n.Name, (CppExpr)Atom(n.Said)))], () => Expr(expr)).Print();
+
 
     /// <summary>The receiver parameter of an extension method being lowered to a
     /// subclass member: it behaves exactly like C++ `this`.</summary>
