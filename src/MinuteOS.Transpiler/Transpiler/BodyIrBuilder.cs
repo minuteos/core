@@ -838,8 +838,9 @@ sealed class BodyIrBuilder
                     throw new TranspileException(
                         $"`{sa.Initializer}` at {sa.Initializer.GetLocation().GetLineSpan()} is not supported - the local array is declared without its "
                         + "elements: store them after it (docs/dialect.md)");
-                EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text,
-                    new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain))), src: ld);
+                EmitParts(P(new StackAllocLine(saArr.ElementType, v.Identifier.Text, new ExprPart(saArr.RankSpecifiers[0].Sizes[0], PartMode.Plain),
+                    _model.GetDeclaredSymbol(v) is ILocalSymbol { Type: var held } viewed && ObjectModel.IsView(held)
+                        ? new LocalDeclPart(viewed, ld.Declaration.Type, v.Identifier.Text, Declare: true) : null)), src: ld);
                 continue;
             }
             var sym = _model.GetDeclaredSymbol(v);

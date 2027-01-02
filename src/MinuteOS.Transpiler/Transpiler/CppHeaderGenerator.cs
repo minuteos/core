@@ -495,7 +495,7 @@ class CppHeaderGenerator
             if (of is { IsGenericType: true } && laid.Add(of))
                 foreach (var field in of.GetMembers().OfType<IFieldSymbol>())
                     if (!field.IsStatic && field.RefKind == RefKind.None
-                        && !field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute"))
+                        && MemberMarkers.IfDefined(field) == null)
                         Holds(field.Type);
         }
         void Holds(ITypeSymbol? value)
@@ -1623,8 +1623,9 @@ class CppHeaderGenerator
                 var argNames = string.Join(", ", forwarded);
                 WriteLine($"{staticKw}{AlwaysInline}{ret} {n}({parms}){constPart};");
                 WriteLine($"{staticKw}__minute_packed2 _{n}_impl({parms}){constPart};   // transpiler-internal");
-                Below($"{AlwaysInline}{ret} {className}::{n}({parms}){constPart} "
-                    + $"{{ auto __p = _{n}_impl({argNames}); {ret} __v; __builtin_memcpy(&__v, &__p, sizeof __v); return __v; }}");
+                // read through a union, as the class need have no constructor without arguments
+                Below($"{AlwaysInline}{ret} {className}::{n}({GenerateParameterList(method.ParameterList, defaults: false)}){constPart} "
+                    + $"{{ union {{ __minute_packed2 w; {ret} v; }} __u = {{ _{n}_impl({argNames}) }}; return __u.v; }}");
             }
             else if (MemberMarkers.IsInlinableBody(method, _model))
             {
@@ -1775,17 +1776,18 @@ class CppHeaderGenerator
         _indent--;
 
         var frees = new List<string>();
+        void Free(IFieldSymbol f, string free) => frees.Add(MemberMarkers.IfDefined(f) is { } gate ? $"\n#if {gate}\n{free}\n#endif\n" : free);
         foreach (var f in type.GetMembers().OfType<IFieldSymbol>())
         {
             if (MemberMarkers.InlineNeedsDrop(f))
             {
                 var obj = _typeMapper.MapObject(InlineMembers.CreatedType(f)!);
-                frees.Add($"{obj}::__drop({(InlineMembers.IsRaw(f) ? $"({obj}*)" : "&")}p->{f.Name});");
+                Free(f, $"{obj}::__drop({(InlineMembers.IsRaw(f) ? $"({obj}*)" : "&")}p->{f.Name});");
             }
             if (!MemberMarkers.IsOwnedField(f)) continue;
             var elem = ObjectModel.Pointee(f.Type);
             var mapped = _typeMapper.MapObject(elem);
-            frees.Add((MemberMarkers.IsSlot(f) ? $"if (p->{f.Name}) " : "") + (MemberMarkers.NeedsDrop(elem)
+            Free(f, (MemberMarkers.IsSlot(f) ? $"if (p->{f.Name}) " : "") + (MemberMarkers.NeedsDrop(elem)
                 ? $"{mapped}::__release(p->{f.Name});"
                 : $"::MemPoolGet<{mapped}>()->Free(p->{f.Name});"));
         }

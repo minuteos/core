@@ -15,7 +15,7 @@ ok public class W { static readonly uint[] tbl = { 1, 2 }; static uint F() { Seg
 ok public class In { [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } } public class W { [Owned] In? held; public void Go() { In? t = Own.Take(ref held); if (t != null) t.Fill(1); held = t; } }
 gap(const-getter) public class W { [Owned] Seg? cur; public uint Lazy { get { if (cur == null) cur = new Seg(1); return cur.n; } } }
 ok public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class W { static void F(Cell<uint> c) { c.Fill(1); } }
-gap(owned-conditional) public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
+ok public class W { [IfDefined("NOPE")] [Owned] Seg? cur; [IfDefined("NOPE")] public void Fill(uint n) { cur = new Seg(n); } }
 refused public class W { [Owned] volatile Seg? cur; public void Fill(uint n) { cur = new Seg(n); } }
 
 refused public class W { static uint F() { Seg? s = Rings.ring.Cur(); Rings.ring.Clear(); return s.n; } }
@@ -47,3 +47,7 @@ ok public class Cell<T> { [Owned] Seg cur; public T v; public Cell(uint n) { cur
 ok public class Out { public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } } public class W { static void F(Out.Cell<uint> c) { c.Fill(1); } }
 ok public class Cell<T, U> { [Owned] Seg? cur; public T v; public U u; public void Fill(uint n) { cur = new Seg(n); } } public class Sub : Cell<uint, byte> { [Owned] Seg? more; public void Two(uint n) { more = new Seg(n); } } public class W { static void F(Sub c) { c.Fill(1); c.Two(2); } }
 ok public class Cell<T> { [Owned] Seg? cur; public T v; public void Fill(uint n) { cur = new Seg(n); } } public class Sub<T> : Cell<T> { [Owned] Seg? more; public void Two(uint n) { more = new Seg(n); } } public class W { static void F(Sub<int> c) { c.Fill(1); c.Two(2); } }
+ok public class W { [IfDefined("NOPE")] [Owned] Seg? cur; public uint n; }
+ok public class W { [IfDefined("NOPE")] [Owned] Seg? cur; [Owned] Seg? two; public void Fill(uint n) { two = new Seg(n); } }
+ok public class In { [Owned] Seg? s; } public class W { [IfDefined("NOPE")] readonly In cur = new In(); public uint n; }
+ok public class W { [IfDefined("__GNUC__")] [Owned] Seg? cur; [IfDefined("__GNUC__")] public void Fill(uint n) { cur = new Seg(n); } }

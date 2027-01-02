@@ -248,6 +248,10 @@ static class MemberMarkers
     public static bool IsStructural(ITypeSymbol type)
         => type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.StructuralAttribute");
 
+    /// <summary>The macro a field's emission is gated with, and so whatever names the field.</summary>
+    public static string? IfDefined(IFieldSymbol field) => field.GetAttributes()
+        .FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "MinuteOS.Attributes.IfDefinedAttribute")?.ConstructorArguments[0].Value as string;
+
     /// <summary>[IfDefined(macro)] on a member: the macro to gate its emission with
     /// `#if macro` / `#endif`, or null.</summary>
     public static string? IfDefined(MemberDeclarationSyntax member, SemanticModel model)

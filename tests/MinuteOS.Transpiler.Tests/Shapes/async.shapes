@@ -188,3 +188,9 @@ ok static int Len2(string s, int k) { return (s == null ? 0 : s.Length) + k; } p
 refused static int Nn(int[]? a, int k) { return k; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Nn(null, await Leaf(x)); }
 gap(await-null) static int Nn(object? a, int k) { return k; } public async Task<int> M(Node? p, Node? r, int x, bool c) { return Nn(null, await Leaf(x)); }
 ok [CppName("native_gen"), Include("natives.h")] static Task<int> Ng<T>(T a) => null; public async Task<int> M(Node? p, Node? r, int x, bool c) { return await Leaf(x); }
+ok public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[1] = a; int r = s[1] + s.Length; await Task.Yield(); return r; }
+ok public async Task<int> M(int a) { await Task.Yield(); System.Span<int> s = stackalloc int[3]; s[1] = a; return s[1] + s.Length; }
+ok public async Task<int> M(int a, bool c) { System.Span<int> s = stackalloc int[3]; s[1] = a; if (c) { await Task.Yield(); return 1; } return s[1]; }
+ok public async Task<int> M(int a) { int r = 0; for (int i = 0; i < 2; i++) { System.Span<int> s = stackalloc int[3]; s[1] = a; r += s[1]; await Task.Yield(); } return r; }
+ok public async Task<int> M(int a) { System.Span<int> s = stackalloc int[3]; s[1] = a; return await Leaf(s[1]) + 1; }
+ok [IfDefined("NOPE")] public async Task<int> A(int a) { await Task.Yield(); return a; } public int M(int a) { return a; }
